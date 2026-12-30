@@ -270,6 +270,8 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
     if p.eat("crate") { p.expect("::")? }
     let origin = p.ident()?
     p.expect("::")?
+    if origin == "std" && (p.at("{") || (p.at("io") && p.pos+2 < p.tokens.len() &&
+        p.tokens[p.pos+2].text == "{")) { return p.standard_group()? }
     if origin == "std" && os_module(p.peek()) { return p.os_import()? }
     if p.enum_index(origin) is .Some(i) { return p.import_variants(i)? }
     let part = p.ident()?
@@ -364,6 +366,8 @@ fn Parser.drop_value(mut p: Parser) -> Expr fails { Diagnostic } {
     p.expect("(")?
     let v = p.expression(0, "")?
     p.expect(")")?
+    if v.cell_guard != "" && is_ref(v.ty) { return p.drop_guard(v)? }
+    if p.cell_mode && p.cell_release(v.ty, "value", 0)? != "" { return p.cell_drop(v)? }
     if v.ty.starts_with("Sender<") { return p.drop_sender(v)? }
     if v.ty.starts_with("&") { return expr("({ let _ = ${v.code} })", "()") }
     expr("tt_drop(move ${v.code})", "()")

@@ -1,0 +1,386 @@
+namespace tetanus
+
+// Shared<T> is linear and has no weak handles. For single-threaded Rust
+// code using interior mutability, pass typed storage down the call stack.
+// Handles are one-based indices. Zero denotes an empty Weak; a slot is
+// never reused while an expired Weak could still refer to its index.
+fn cell_type(ty: str) -> bool {
+    ty.starts_with("#Rc<") || ty.starts_with("Weak<") || ty.starts_with("RefCell<")
+}
+
+priv fn cell_tag(ty: str) -> str {
+    let digest = std.enc.hex_32(std.hash.blake3(ty))
+    digest[0..16].clone()
+}
+
+priv fn Parser.cell_table(mut p: Parser, ty: str) -> str {
+    if !p.cell_types.contains(ty) { p.cell_types.push(ty.clone()) }
+    cell_tag(ty)
+}
+
+priv fn cell_owned(code: str, ty: str) -> Expr {
+    Expr { code: code.clone(), ty: ty.clone(), cell_owned: true }
+}
+
+fn Parser.cell_call(mut p: Parser, at: lex.Token, base: str, name: str, hint: str) -> Expr fails { Diagnostic } {
+    let kind = if base == "Rc" { "#Rc" } else { base.clone() }
+    if name == "new" {
+        let inner = if type_name(hint) == kind && type_args(hint).len() == 1 { type_args(hint)[0].clone() } else { "" }
+        if base == "Weak" {
+            p.expect(")")?
+            if inner == "" { fail error_at(at, "Weak::new needs a type annotation") }
+            let _ = p.cell_table(inner)
+            return cell_owned("TtHandle { id: 0 }", hint)
+        }
+        let v = p.expression(0, inner)?
+        require_type(at, inner, v.ty)?
+        p.finish_args()?
+        if v.ty == "Vec<_>" || is_ref(v.ty) { fail error_at(at, "expected a concrete owned payload") }
+        let tag = p.cell_table(v.ty)
+        return cell_owned("tt_put(heap.t_$tag, move ${v.code})", "$kind<${v.ty}>")
+    }
+    let v = p.expression(0, "")?
+    if name == "ptr_eq" && base != "RefCell" && is_ref(v.ty) && type_name(pointee(v.ty)) == kind {
+        p.expect(",")?
+        let other = p.arg_code(v.ty)?
+        p.finish_args()?
+        return expr("((${v.code}).id == ($other).id)", "bool")
+    }
+    p.finish_args()?
+    let ty = pointee(v.ty)
+    if !is_ref(v.ty) || type_name(ty) != kind || base == "RefCell" { fail error_at(at, "expected a borrowed $base") }
+    let inner = type_args(ty)[0]
+    let tag = p.cell_table(inner)
+    let args = "heap.t_$tag, ${v.code}"
+    if name == "clone" { return cell_owned("tt_retain($args, ${base == "Weak"})", ty) }
+    if base == "Rc" && name == "downgrade" { return cell_owned("tt_retain($args, true)", "Weak<$inner>") }
+    if name == "strong_count" || name == "weak_count" { return expr("tt_count($args, ${name == "weak_count"})", "usize") }
+    fail error_at(at, "unsupported $base function '$name'")
+}
+
+fn Parser.cell_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let ty = pointee(recv.ty)
+    let inner = type_args(ty)[0]
+    let tag = p.cell_table(inner)
+    let code = recv.code
+    let args = "heap.t_$tag, $code"
+    if ty.starts_with("#Rc<") && at.text != "clone" {
+        p.pos -= 1
+        return p.member(expr("tt_get_$tag($args)", "&$inner"), hint)?
+    }
+    p.expect("(")?
+    if ty.starts_with("RefCell<") && at.text == "replace" {
+        let v = p.arg_code(inner)?
+        p.finish_args()?
+        let work = "let cell = ($code).clone(); let next = move $v; tt_check(heap.t_$tag, cell, true); "
+        return cell_owned("({ $work tt_swap_$tag(heap.t_$tag, cell, next) })", inner)
+    }
+    p.expect(")")?
+    if ty.starts_with("RefCell<") {
+        if at.text == "borrow" || at.text == "borrow_mut" {
+            let borrow = if at.text == "borrow" { "&$inner" } else { "&mut $inner" }
+            let read = "tt_read_$tag($args, ${at.text == "borrow_mut"})"
+            return Expr { code: read, ty: borrow, cell_guard: code.clone() }
+        }
+    } else {
+        if at.text == "clone" { return cell_owned("tt_retain($args, ${ty.starts_with("Weak<")})", ty) }
+        if ty.starts_with("Weak<") {
+            if at.text == "upgrade" { return cell_owned("tt_upgrade($args)", "Option<#Rc<$inner>>") }
+            if at.text == "strong_count" || at.text == "weak_count" {
+                return expr("tt_count($args, ${at.text == "weak_count"})", "usize")
+            }
+        }
+    }
+    fail error_at(at, "unsupported $ty method '${at.text}'")
+}
+
+fn Parser.assign_cell(p: Parser, lhs: Expr, op: lex.Token, rhs: Expr) -> str fails { Diagnostic } {
+    let tag = cell_tag(lhs.ty)
+    let args = "heap.t_$tag, cell"
+    let code = "({ let assigned = ${stored_value(rhs)}; let cell = ${lhs.cell_guard}; "
+    if !lhs.cell_guard.starts_with("guard_") { code.push("tt_check($args, true); ") }
+    if op.text == "=" {
+        code.push("let old = tt_swap_$tag($args, assigned); ")
+        code.push(p.cell_release(lhs.ty, "old", 0)?)
+    } else {
+        code.push("let value = tt_get_$tag($args); value ${op.text} assigned; let _ = tt_swap_$tag($args, value)")
+    }
+    code.push(" })")
+    code
+}
+
+fn Parser.cell_render(p: Parser, code: str, ty: str, spec: literal.Spec, depth: u64, at: lex.Token) -> str fails { Diagnostic } {
+    let inner = type_args(ty)[0]
+    let tag = cell_tag(inner)
+    let read = "tt_get_$tag(heap.t_$tag, $code)"
+    if ty.starts_with("#Rc<") && !p.record(inner).is_some() && !p.enum_index(inner).is_some() {
+        return p.render(read, inner, spec, depth + 1, at)?
+    }
+    if spec.mode != "?" || spec.alternate { fail error_at(at, "shared node formatting requires {:?}") }
+    if ty.starts_with("Weak<") { return literal.quote("(Weak)") }
+    let v = if p.record(inner).is_some() || p.enum_index(inner).is_some() {
+        "tt_node_$tag(heap, $read)"
+    } else { p.render(read, inner, spec, depth+1, at)? }
+    if ty.starts_with("#Rc<") { return v }
+    "({ let cell_text = \"RefCell { value: \"; if tt_readable(heap.t_$tag, $code) { cell_text.push($v) } else { cell_text.push(\"<borrowed>\") }; cell_text.push(\" }\"); cell_text })"
+}
+
+// Release the contents of a slot only once, when its last strong owner
+// goes away. The caller has already released the table lock at that point.
+fn Parser.cell_release(p: Parser, ty: str, code: str, depth: u64) -> str fails { Diagnostic } {
+    if depth > 48 { fail p.error("recursive inline cell payload") }
+    if is_ref(ty) || ty == "" { return "" }
+    if cell_type(ty) {
+        let tag = cell_tag(type_args(ty)[0])
+        return "tt_release_$tag(heap, $code, ${ty.starts_with("Weak<")}); "
+    }
+    let out = ""
+    if ty.starts_with("Vec<") || ty.starts_with("Option<") {
+        let item = "item$depth"
+        let release = p.cell_release(type_args(ty)[0], item, depth+1)?
+        if release == "" { return "" }
+        if ty.starts_with("Vec<") { return "for $item in $code { $release }; " }
+        return "if $code is .Some($item) { $release }; "
+    }
+    if ty.starts_with("(") {
+        let fields = type_args(ty)
+        for i in 0..fields.len() { out.push(p.cell_release(fields[i], "($code).$i", depth+1)?) }
+    } else if p.record(ty) is .Some(i) {
+        let r = p.records[i]
+        for f in r.fields { out.push(p.cell_release(substitute(f.ty, r.types_for(ty)), "($code).${f.code}", depth+1)?) }
+    } else if p.enum_index(type_name(ty)) is .Some(i) {
+        let item = p.enums[i]
+        let arms = ""
+        let needed = false
+        for v in item.variants {
+            let binding = "part$depth"
+            let args = if v.ty == "" { "" } else { "($binding)" }
+            let release = p.cell_release(substitute(v.ty, item.arguments(ty)), binding, depth+1)?
+            if release != "" { needed = true }
+            arms.push(".${v.code}$args => { $release }, ")
+        }
+        if needed { out.push("match $code { $arms }; ") }
+    }
+    out
+}
+
+fn Parser.cell_support(p: Parser, source: str) -> str fails { Diagnostic } {
+    let fields: Vec<str> = []
+    let init: Vec<str> = []
+    let end = ""
+    let body = ""
+    let names: Vec<str> = []
+    for ty in p.cell_types {
+        let tag = cell_tag(ty)
+        let target = blood_type(ty)
+        let table = "std.sync.Mutex<Vec<TtSlot<$target>>>"
+        fields.push("t_$tag: $table")
+        names.push("t_$tag")
+        init.push("t_$tag: std.sync.Mutex.new(Vec.new<TtSlot<$target>>())")
+        end.push("let _ = t_$tag.into_inner(); ")
+        let release = p.cell_release(ty, "payload", 0)?
+        body.push("\nfn tt_get_$tag(table: $table, handle: TtHandle) -> $target {\n")
+        body.push("    table.with({ mut slots => let .Some(v) = slots[handle.id-1].value else { assert false }; v.clone() })\n}\n")
+        body.push("fn tt_read_$tag(table: $table, handle: TtHandle, write: bool) -> $target {\n")
+        body.push("    tt_check(table, handle, write); tt_get_$tag(table, handle)\n}\n")
+        body.push("fn tt_swap_$tag(table: $table, handle: TtHandle, v: $target) -> $target {\n")
+        body.push("    table.with({ mut slots => let .Some(old) = slots[handle.id-1].value.take() else { assert false }; slots[handle.id-1].value = .Some(v.clone()); old })\n}\n")
+        body.push("fn tt_release_$tag(heap: TtHeap, handle: TtHandle, weak: bool) {\n")
+        body.push("    if handle.id == 0 { return }\n")
+        body.push("    let dropped: Option<$target> = heap.t_$tag.with({ mut slots =>\n")
+        body.push("        if weak { slots[handle.id-1].weak -= 1 } else { slots[handle.id-1].strong -= 1 }\n")
+        body.push("        if !weak && slots[handle.id-1].strong == 0 { slots[handle.id-1].value.take() } else { .None }\n    })\n")
+        body.push("    if dropped is .Some(payload) { $release }\n}\n")
+    }
+    let emitted: Vec<str> = []
+    while true {
+        let changed = false
+        for ty in p.cell_types {
+            let tag = cell_tag(ty)
+            if emitted.contains(ty) || (!source.contains("tt_node_$tag(") && !body.contains("tt_node_$tag(")) { continue }
+            let text = p.render("value", ty, literal.Spec { mode: "?" }, 0, p.tokens[0])?
+            body.push("fn tt_node_$tag(heap: TtHeap, value: ${blood_type(ty)}) -> str { $text }\n")
+            emitted.push(ty.clone())
+            changed = true
+        }
+        if !changed { break }
+    }
+    let out = "\nstruct TtHeap { ${std.text.join(fields, ", ")} }\n"
+    out.push("fn tt_heap() -> TtHeap { TtHeap { ${std.text.join(init, ", ")} } }\n")
+    out.push("fn tt_finish(move heap: TtHeap) { let TtHeap { ${std.text.join(names, ", ")} } = move heap; $end }\n")
+    out.push(r#"
+struct TtHandle { id: u64 }
+struct TtSlot<T> { strong: u64, weak: u64, value: Option<T>, loans: i64 = 0 }
+// Positive counts represent shared Ref guards. -1 is an exclusive RefMut.
+fn tt_readable<T>(table: std.sync.Mutex<Vec<TtSlot<T>>>, h: TtHandle) -> bool {
+    table.with({ mut slots => slots[h.id-1].loans >= 0 })
+}
+fn tt_check<T>(table: std.sync.Mutex<Vec<TtSlot<T>>>, h: TtHandle, write: bool) {
+    table.with({ mut slots =>
+        let active = slots[h.id-1].loans
+        assert active == 0 || (!write && active > 0)
+    })
+}
+fn tt_lock<T>(table: std.sync.Mutex<Vec<TtSlot<T>>>, h: TtHandle, write: bool) {
+    tt_check(table, h, write)
+    table.with({ mut slots =>
+        if write { slots[h.id-1].loans = -1 } else { slots[h.id-1].loans += 1 }
+    })
+}
+fn tt_unlock<T>(table: std.sync.Mutex<Vec<TtSlot<T>>>, h: TtHandle) {
+    table.with({ mut slots =>
+        if slots[h.id-1].loans < 0 { slots[h.id-1].loans = 0 } else { slots[h.id-1].loans -= 1 }
+    })
+}
+fn tt_put<T: std.Clone>(table: std.sync.Mutex<Vec<TtSlot<T>>>, move value: T) -> TtHandle {
+    table.with({ mut slots =>
+        slots.push(TtSlot { strong: 1u64, weak: 0u64, value: .Some(value.clone()) })
+        TtHandle { id: slots.len() }
+    })
+}
+fn tt_retain<T>(table: std.sync.Mutex<Vec<TtSlot<T>>>, handle: TtHandle, weak: bool) -> TtHandle {
+    if handle.id != 0 {
+        table.with({ mut slots =>
+            if weak { slots[handle.id-1].weak += 1 } else { slots[handle.id-1].strong += 1 }
+        })
+    }
+    handle.clone()
+}
+fn tt_count<T>(table: std.sync.Mutex<Vec<TtSlot<T>>>, handle: TtHandle, weak: bool) -> u64 {
+    if handle.id == 0 { return 0 }
+    table.with({ mut slots =>
+        if weak && slots[handle.id-1].strong > 0 { slots[handle.id-1].weak } else { slots[handle.id-1].strong }
+    })
+}
+fn tt_upgrade<T>(table: std.sync.Mutex<Vec<TtSlot<T>>>, handle: TtHandle) -> Option<TtHandle> {
+    if handle.id == 0 { return .None }
+    table.with({ mut slots =>
+        if slots[handle.id-1].strong == 0 { .None }
+        else { slots[handle.id-1].strong += 1; .Some(handle.clone()) }
+    })
+}
+"#)
+    out.push(body)
+    out
+}
+
+fn Parser.cell_body(p: Parser, sig: Function, body: str) -> str fails { Diagnostic } {
+    if sig.name == "main" { return "{ let heap = tt_heap(); defer tt_finish(move heap); $body }" }
+    let prelude = ""
+    for arg in sig.params {
+        let release = p.cell_release(arg.ty, arg.code, 0)?
+        if release != "" {
+            prelude.push("let live_${arg.code} = true; defer { if live_${arg.code} { $release } }; ")
+        }
+    }
+    if prelude == "" { return body.clone() }
+    "{ $prelude $body }"
+}
+
+fn Parser.cell_drop(mut p: Parser, v: Expr) -> Expr fails { Diagnostic } {
+    let release = p.cell_release(v.ty, v.code, 0)?
+    for i in 0..p.locals.len() {
+        if p.locals[i].code == v.code {
+            p.check_cell_owner(v.code)?
+            p.locals[i].ty = "#dropped"
+            return expr("({ live_${v.code} = false; $release })", "()")
+        }
+    }
+    if v.cell_owned {
+        let drop = p.cell_release(v.ty, "temp", 0)?
+        return expr("({ let temp = ${v.code}; $drop })", "()")
+    }
+    fail p.error("drop requires an owned binding")
+}
+
+fn Parser.cell_guard_binding(mut p: Parser, name: str, writable: bool, value: Expr) -> str fails { Diagnostic } {
+    if name == "_" { return "let _ = ${value.code}" }
+    if value.cell_guard.starts_with("guard_") { fail p.error("moving a RefCell guard is unsupported") }
+    let tag = cell_tag(pointee(value.ty))
+    let code = p.bind(name, value.ty, writable)
+    p.locals[p.locals.len()-1].cell_lock = true
+    p.locals[p.locals.len()-1].shared_owner = value.cell_guard.clone()
+    let exclusive = value.ty.starts_with("&mut ")
+    let args = "heap.t_$tag, guard_$code"
+    "let guard_$code = (${value.cell_guard}).clone(); tt_lock($args, $exclusive); let live_$code = true; defer { if live_$code { tt_unlock($args) } }"
+}
+
+fn cell_guard_read(b: Binding) -> Expr {
+    let tag = cell_tag(pointee(b.ty))
+    let lock = "guard_${b.code}"
+    let ty = if b.writable { b.ty.clone() } else { "&${pointee(b.ty)}" }
+    Expr { code: "tt_get_$tag(heap.t_$tag, $lock)", ty, cell_guard: lock }
+}
+
+fn Parser.drop_guard(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
+    for i in 0..p.locals.len() {
+        let b = p.locals[i]
+        if !b.cell_lock || "guard_${b.code}" != value.cell_guard { continue }
+        let tag = cell_tag(pointee(b.ty))
+        let code = "({ live_${b.code} = false; tt_unlock(heap.t_$tag, ${value.cell_guard}) })"
+        p.locals[i].ty = "#dropped"
+        return expr(code, "()")
+    }
+    fail p.error("expected a named RefCell guard")
+}
+
+fn Parser.cell_vector(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let ty = pointee(recv.ty)
+    let tag = cell_tag(ty)
+    let args = "heap.t_$tag, cell"
+    let code = "({ let cell = (${recv.cell_guard}).clone(); "
+    if !recv.cell_guard.starts_with("guard_") { code.push("tt_lock($args, true); defer tt_unlock($args); ") }
+    code.push("let data = tt_get_$tag($args); ")
+    p.expect("(")?
+    if at.text == "push" {
+        let v = p.arg_code(element(ty))?
+        p.finish_args()?
+        code.push("data.push(move $v); ")
+    } else {
+        p.expect(")")?
+        if at.text == "clear" {
+            code.push(p.cell_release(ty, "data", 0)?)
+            code.push("data.clear(); ")
+        } else { code.push("let popped = data.try_pop(); ") }
+    }
+    code.push("let _ = tt_swap_$tag($args, data); ")
+    if at.text == "pop" { return cell_owned("$code popped })", "Option<${element(ty)}>") }
+    expr("$code })", "()")
+}
+
+fn Parser.discard_cell(p: Parser, value: Expr) -> str fails { Diagnostic } {
+    let release = p.cell_release(value.ty, "temp", 0)?
+    "({ let temp = ${value.code}; $release })"
+}
+
+fn Parser.cell_deref(mut p: Parser, value: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let ty = type_args(value.ty)[0]
+    if !copy_scalar(ty) { fail error_at(at, "moving out of an Rc is unsupported") }
+    let tag = p.cell_table(ty)
+    let code = "tt_get_$tag(heap.t_$tag, ${value.code})"
+    if value.cell_owned {
+        code = "({ let temp = ${value.code}; defer tt_release_$tag(heap, temp, false); tt_get_$tag(heap.t_$tag, temp) })"
+    }
+    expr(code, ty)
+}
+
+// Evaluate the replacement before dropping the old local, including when
+// the right-hand side clones that same local.
+fn Parser.reassign_cell(p: Parser, lhs: Expr, op: lex.Token, rhs: Expr) -> str fails { Diagnostic } {
+    if op.text != "=" { fail error_at(op, "expected plain assignment") }
+    p.check_cell_owner(lhs.code)?
+    for b in p.locals {
+        if b.code != lhs.code || b.ty != lhs.ty { continue }
+        let release = p.cell_release(lhs.ty, lhs.code, 0)?
+        return "({ let replacement = ${stored_value(rhs)}; $release ${lhs.code} = move replacement })"
+    }
+    fail error_at(op, "shared handle replacement requires an owned local")
+}
+
+priv fn Parser.check_cell_owner(p: Parser, code: str) fails { Diagnostic } {
+    for b in p.locals {
+        if b.cell_lock && b.ty != "#dropped" && b.shared_owner.contains(code) {
+            fail p.error("cannot release a value while its RefCell is borrowed")
+        }
+    }
+}

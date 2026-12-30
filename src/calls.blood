@@ -155,6 +155,7 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
         }
     }
     let args: Vec<str> = []
+    let slice_origin = ""
     let shared_owner = ""
     if receiver is .Some(v) {
         if f.params.is_empty() || f.params[0].name != "self" { fail error_at(at, "expected a method with self") }
@@ -192,6 +193,16 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
              element(pointee(ty)) == element(pointee(value.ty))) {
             require_type(at, ty, value.ty)?
         }
+        if ty == "TcpStream" { p.transfer_local(value.code) }
+        if split_result(f.result) && mutable_slice(ty) {
+            if value.slice_span != "" {
+                if value.slice_span != "tt_full((${value.slice_origin}).len())" {
+                    fail error_at(at, "pass a whole mutable local to a split function")
+                }
+                value.code = value.slice_origin.clone()
+            }
+            slice_origin = value.code.clone()
+        }
         if f.borrows_string {
             shared_owner = if value.shared_owner == "" { value.code.clone() } else { value.shared_owner.clone() }
         }
@@ -205,6 +216,16 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
     if !types.is_empty() { p.resolve_bounds(mut types, at)? }
     let target = if types.is_empty() { index } else { p.specialize(f, types, at)? }
     let suffix = if f.io { "?" } else { "" }
+    if p.cell_mode { args.insert(0, "heap") catch { std.NotFound {} => assert false } }
     let code = target_fn(p.functions[target], target)
-    Expr { code: "$code(${std.text.join(args, ", ")})$suffix", ty: p.functions[target].result.clone(), shared_owner }
+    let result = p.functions[target].result
+    let live_thread = if f.io && p.box_io {
+        for b in p.locals { if b.ty.starts_with("JoinHandle<") { break true } } else { false }
+    } else { false }
+    if f.io && (p.handle_record(result) || live_thread) {
+        // An I/O failure during construction cannot unwind past a live linear
+        // thread or channel. Follow Rust's infallible constructor boundary.
+        return expr("($code(${std.text.join(args, ", ")}) catch { _ => tt_abort<${blood_type(result)}>() })", result)
+    }
+    Expr { code: "$code(${std.text.join(args, ", ")})$suffix", ty: result.clone(), shared_owner, slice_origin }
 }

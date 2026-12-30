@@ -19,6 +19,8 @@ struct CargoRequest {
     trusted: bool = false,
     expanded: bool = false,
     args: Vec<str> = [],
+    no_run: bool = false,
+    filters: TestFilters = TestFilters {},
 }
 
 priv fn cargo_cli(args: Vec<str>) -> CargoRequest fails { Diagnostic } {
@@ -32,9 +34,16 @@ priv fn cargo_cli(args: Vec<str>) -> CargoRequest fails { Diagnostic } {
         let k = args[i]
         i += 1
         if k == "--" {
+            if c.verb == "test" { c.filters.parse(args, i)?; break }
             if c.verb != "run" { fail cargo_error("program arguments require run") }
             while i < args.len() { c.args.push(args[i].clone()); i += 1 }
             break
+        }
+        if c.verb == "test" && k == "--no-run" { c.no_run = true; continue }
+        if c.verb == "test" && !k.starts_with("-") {
+            if !c.filters.include.is_empty() { fail cargo_error("put additional test filters after --") }
+            c.filters.include.push(k.clone())
+            continue
         }
         if k == "--workspace" || k == "--all" { c.workspace = true; continue }
         if k == "--no-default-features" { c.defaults = false; continue }
@@ -46,7 +55,7 @@ priv fn cargo_cli(args: Vec<str>) -> CargoRequest fails { Diagnostic } {
         if k == "--trusted" { c.trusted = true; continue }
         if k == "--expand" { c.expanded = true; continue }
         if k == "--all-targets" || k == "--benches" || k == "--bins" || k == "--examples" || k == "--tests" {
-            if c.verb != "check" && (c.verb != "test" || k == "--all-targets" || k == "--benches") {
+            if c.verb != "check" && c.verb != "test" {
                 fail cargo_error("unsupported target group '$k' for ${c.verb}")
             }
             c.groups.push(k.clone())
@@ -75,7 +84,7 @@ priv fn cargo_cli(args: Vec<str>) -> CargoRequest fails { Diagnostic } {
     if c.kind != "" && !c.groups.is_empty() { fail cargo_error("choose named targets or target groups") }
     if c.expanded && !c.trusted { fail cargo_error("--expand requires --trusted") }
     if c.output != "" && (c.verb != "build" || c.output == "-") { fail cargo_error("-o requires build and a file path") }
-    if c.kind == "bench" && c.verb != "check" { fail cargo_error("--bench requires check") }
+    if c.kind == "bench" && c.verb != "check" && c.verb != "test" { fail cargo_error("--bench requires check or test") }
     if !c.excluded.is_empty() && !c.workspace { fail cargo_error("--exclude requires --workspace") }
     if c.packages.len() > 1 && c.verb != "check" && c.verb != "test" {
         fail cargo_error("select a single package for this command")
@@ -125,7 +134,8 @@ priv fn member_features(pkg: CargoPackage, requested: Vec<str>, mut matched: Vec
     out
 }
 
-priv fn cargo_jobs(c: CargoRequest, packages: Vec<CargoPackage>) -> Vec<CargoJob> fails { Diagnostic } {
+priv fn cargo_jobs(c: CargoRequest, packages: Vec<CargoPackage>) -> Vec<CargoJob>
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
     let jobs: Vec<CargoJob> = []
     let multi = c.verb == "test" || c.verb == "check"
     let all = c.groups.contains("--all-targets")
@@ -147,6 +157,7 @@ priv fn cargo_jobs(c: CargoRequest, packages: Vec<CargoPackage>) -> Vec<CargoJob
         let requested = member_features(pkg, c.features, mut matched)
         for f in requested { node.enable(f)? }
         node.expand()
+        let benches = if all || c.groups.contains("--benches") { pkg.bench_overrides()? } else { [] }
         for t in pkg.targets {
             if t.kind == "proc-macro" && (c.kind == "lib" || (c.kind == "" && multi)) {
                 fail cargo_error("cannot translate a proc-macro target '${pkg.name}'")
@@ -164,8 +175,11 @@ priv fn cargo_jobs(c: CargoRequest, packages: Vec<CargoPackage>) -> Vec<CargoJob
                     (kind == "example" && (all || c.groups.contains("--examples"))) || (kind == "lib" && all)
                 normal = direct && c.verb == "check"
                 harness = (direct && c.verb == "test") || (t.test_enabled && (all || c.groups.contains("--tests"))) ||
-                    ((all || c.groups.contains("--benches")) && (kind == "bench" || kind == "lib" || kind == "bin"))
-            } else if c.verb == "test" { harness = t.test_enabled }
+                    ((all || c.groups.contains("--benches")) && t.bench_enabled(benches))
+            } else if c.verb == "test" {
+                harness = t.test_enabled
+                normal = kind == "example" && !harness
+            }
             else if c.verb == "check" { normal = kind == "lib" || kind == "bin" }
             else { normal = kind == "bin" && (pkg.default_run == "" || pkg.default_run == t.name) }
             if !normal && !harness { continue }
@@ -259,10 +273,11 @@ fn cargo_driver(args: Vec<str>) -> u8
         if testing { local.verb = "test" }
         let build = if merged.is_empty() { prepare_build(local, j, [])? } else { shared.clone() }
         let inputs = [node.pkg.manifest.clone() for node in graph]
+        let panics: Vec<PanicTest> = []
         let code = try {
             let mode = CargoMode { testing, release: request.release, build, expanded: request.expanded }
-            let ts = cargo_tokens(graph, target, mode, mut inputs)?
-            translate_tokens(move ts)?
+            let ts = cargo_tokens(graph, target, mode, request.filters, mut panics, mut inputs)?
+            translate_mode(move ts, !panics.is_empty())?
         } catch {
             Diagnostic { line, col, message } => {
                 std.sys.Stdio.eprintln("${target.path}:$line:$col: error: $message")
@@ -290,7 +305,10 @@ fn cargo_driver(args: Vec<str>) -> u8
                 fail cargo_error("refusing to replace existing or linked expansion output")
             }
         }
-        let job = Invocation { action, output, inputs, input: target.path.clone(), args: request.args.clone(), optimized: request.release }
+        let compile_only = request.no_run || (request.verb == "test" && !testing)
+        let job = Invocation { action, output, inputs, panics, input: target.path.clone(),
+                               compile_only, nocapture: request.filters.nocapture,
+                               args: request.args.clone(), optimized: request.release }
         let status = finish(job, code)?
         if status != 0 { return status }
     }

@@ -307,7 +307,7 @@ def exercise(root, driver, env):
     passed = 0
 
     def compare(label, action, *flags, file=manifest, expected=None, reject=False, test_name=None,
-                diagnostic=None):
+                diagnostic=None, absent=None):
         nonlocal passed
         cmd = [action, "--manifest-path", file, *flags]
         logging = [] if action == "test" else ["--quiet"]
@@ -321,6 +321,8 @@ def exercise(root, driver, env):
                 raise AssertionError(f"{label}: {proc.args!r} stdout {proc.stdout!r}, expected {expected!r}")
             if test_name and test_name.encode() not in log:
                 raise AssertionError(f"{label}: no evidence for {test_name} in {log!r}")
+            if absent and absent.encode() in log:
+                raise AssertionError(f"{label}: unexpected {absent} in {log!r}")
             if diagnostic and not re.search(diagnostic, log, re.IGNORECASE):
                 raise AssertionError(f"{label}: unexpected diagnostic {log!r}")
         passed += 1
@@ -372,6 +374,55 @@ def exercise(root, driver, env):
     compare("failed assertion", "test", *select, "--lib", "--features", "broken", reject=True,
             test_name="deliberate_failure", diagnostic=b"failed|assertion|panic")
 
+    suite = package(root, "selection", """
+        fn main() {}
+        #[test] fn outer() { assert_eq!(40+2, 42); }
+        mod nested {
+            #[test] #[should_panic(expected="reason")]
+            fn missing() { eprintln!("earlier"); let v: Option<i32> = None; v.expect("reason"); }
+            #[test] #[should_panic] fn empty() { let v: Option<i32> = None; v.unwrap(); }
+            #[test] fn outer() { assert_ne!(0, 3); }
+            #[test] #[ignore="slow"] fn delayed() { assert!(true); }
+            #[test] #[should_panic(expected="bad number")]
+            fn where_failed() { panic!("bad number {}", 42); }
+            #[test] #[should_panic] fn assert_failed() { assert_eq!(4, 7); }
+        }
+    """)
+    write(suite.parent / "benches/sample.rs", "#[test] fn measured() { assert!(true); }\n")
+    compare("named bench test", "test", "--bench", "sample", file=suite, test_name="measured")
+    compare("bench group", "test", "--benches", file=suite, test_name="measured")
+    compare("all target test", "test", "--all-targets", file=suite, test_name="nested::where_failed")
+    compare("test no-run", "test", "--no-run", file=suite, absent=" ... ok")
+    compare("earlier stderr", "test", "missing", "--", "--nocapture", file=suite, test_name="earlier")
+    compare("substring selection", "test", "outer", file=suite, test_name="nested::outer", absent="delayed")
+    compare("exact selection", "test", "outer", "--", "--exact", file=suite,
+            test_name="test outer ... ok", absent="nested::outer")
+    compare("filter union and skip", "test", "--", "outer", "failed", "--skip", "where_failed",
+            "--skip", "nested::outer", file=suite, test_name="assert_failed", absent="nested::outer")
+    compare("only ignored", "test", "--", "--ignored", file=suite,
+            test_name="nested::delayed ... ok", absent="nested::outer")
+    compare("include ignored", "test", "--", "--include-ignored", file=suite,
+            test_name="nested::delayed ... ok", absent=" ... ignored")
+    compare("conflicting ignored filters", "test", "--", "--include-ignored", "--ignored",
+            file=suite, reject=True, diagnostic=b"ignored")
+    compare("list names", "test", "--", "--list", "nested", file=suite,
+            test_name="nested::outer: test", absent=" ... ok")
+    compare("empty selection", "test", "absent", file=suite, test_name="running 0 tests", absent=" ... ok")
+    for label, body in (
+        ("unexpected success", "let _x = 1;"),
+        ("different panic", 'panic!("a different reason");'),
+        ("nonpanic exit", 'eprintln!("tetanus test panic: denied"); std::process::exit(101);'),
+    ):
+        write(suite.parent / "src/main.rs",
+              'fn main() {} #[test] #[should_panic(expected="denied")] fn rejects() { ' + body + ' }')
+        compare(label, "test", file=suite, reject=True, test_name=None if label == "nonpanic exit" else "rejects")
+        compare(label + " built", "test", "--no-run", file=suite, absent="FAILED")
+        compare(label + " listed", "test", "--", "--list", file=suite, test_name="rejects: test")
+
+    write(suite.parent / "examples/invalid.rs", "fn main() { missing_example(); }")
+    compare("default test checks examples", "test", "--no-run", file=suite, reject=True,
+            diagnostic=b"missing_example")
+    compare("named test skips examples", "test", "--bin", "selection", "--no-run", file=suite)
     targets = package(root, "groups", """
         fn main() {}
         #[test]

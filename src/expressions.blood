@@ -28,7 +28,9 @@ fn binary(lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
     }
     let ty = if prec >= 4 { pointee(lhs.ty) } else { lhs.ty.clone() }
     let other = if prec >= 4 { pointee(rhs.ty) } else { rhs.ty.clone() }
-    if ty == "IoKind" && other == ty && (op.text == "==" || op.text == "!=") {
+    if (op.text == "==" || op.text == "!=") &&
+        ((string_type(ty) && string_type(other)) || (other == ty &&
+            (ty == "IoKind" || network_address(ty)))) {
         return expr("(${lhs.code} ${op.text} ${rhs.code})", "bool")
     }
     if scalar_type(ty) { return scalar_binary(expr(lhs.code, ty), op, expr(rhs.code, other))? }
@@ -56,6 +58,10 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str) -> Expr fails { Di
     let left = p.prefix(hint)?
     let compared = false
     while true {
+        if p.at("(") && boxed_signature(pointee(left.ty)) is .Some(index) {
+            left = p.call_boxed(left, index)?
+            continue
+        }
         if p.at("?") { left = p.propagate(left)?; continue }
         if p.eat(".") {
             if p.custom_iterator(left) { left = p.adapt_iterator(left)?; continue }
@@ -70,6 +76,10 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str) -> Expr fails { Di
         let op = p.take()?
         if prec == 10 {
             let ty = p.read_type()?
+            if integer_pointer(left.ty) || ty.starts_with("#Const<") || integer_pointer(ty) {
+                left = pointer_cast(left, ty, op)?
+                continue
+            }
             if integer.valid(ty) && p.enum_index(left.ty) is .Some(i) {
                 left = p.enum_number(left, i, ty, op)?
                 continue
@@ -139,12 +149,12 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             p.pos += 1
             let mutable = p.take()?.text == "mut"
             let place = p.take()?
-            let local = p.local(place.text, place)?
+            let local = p.raw_place(place)?
             if !copy_scalar(local.ty) || (mutable && !local.writable) || p.at(".") || p.at("[") {
                 fail error_at(place, "raw borrows require a scalar local with the requested access")
             }
             let tag = if mutable { "#RawMut" } else { "#RawConst" }
-            return expr(local.code, "$tag<${local.ty}>")
+            return Expr { code: local.code.clone(), ty: "$tag<${local.ty}>", static_slot: local.static_slot.clone() }
         }
         let exclusive = p.eat("mut")
         if !exclusive && hint.starts_with("#Const<") {
@@ -153,8 +163,17 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             require_type(t, item, value.ty)?
             return expr(value.code, hint)
         }
+        let array_temp = p.at("[")
         let v = p.expression(11, pointee(hint))?
-        if exclusive && !v.writable { fail error_at(t, "cannot mutably borrow an immutable binding") }
+        if v.static_slot != "" { fail error_at(t, "use a raw address to access a mutable static") }
+        if exclusive && !v.writable && !array_temp { fail error_at(t, "cannot mutably borrow an immutable binding") }
+        if exclusive && v.slice_span != "" && v.ty.starts_with("[") {
+            return Expr { code: v.code.clone(), ty: "&mut ${v.ty}", slice_origin: v.slice_origin.clone(),
+                          slice_span: v.slice_span.clone(), slice_parent: v.slice_parent.clone() }
+        }
+        if exclusive && mutable_slice(hint) && element(v.ty) != "" && element(v.ty) == element(pointee(hint)) {
+            return expr(v.code, hint)
+        }
         if !exclusive && hint.starts_with("&") && !hint.starts_with("&mut ") {
             return p.deref_coercion(v, hint, t)?
         }
@@ -163,22 +182,30 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     }
     if name == "*" {
         let v = p.expression(11, "")?
+        if integer_pointer(v.ty) { fail error_at(t, "cannot dereference an integer address without a backing allocation") }
+        if v.ty.starts_with("#BoundMut<") {
+            if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
+            return Expr { code: "${v.slice_origin}[tt_index(${v.code}, 0u64)]",
+                          ty: type_args(v.ty)[0].clone(), writable: true }
+        }
         if v.ty.starts_with("#RawConst<") || v.ty.starts_with("#RawMut<") {
             if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
-            return Expr { code: v.code.clone(), ty: type_args(v.ty)[0].clone(), writable: v.ty.starts_with("#RawMut<") }
+            return Expr { code: v.code.clone(), ty: type_args(v.ty)[0].clone(), writable: v.ty.starts_with("#RawMut<"), static_slot: v.static_slot.clone() }
         }
         if v.ty.starts_with("#Const<") || v.ty.starts_with("#Ptr<") {
             if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
             let code = if v.ty.starts_with("#Ptr<") { "(${v.code})[0]" } else { v.code.clone() }
             return expr(code, type_args(v.ty)[0])
         }
+        if v.ty.starts_with("#Rc<") { return p.cell_deref(v, t)? }
         if v.ty.starts_with("Box<") {
             return Expr { code: "(${v.code}).view()", ty: type_args(v.ty)[0].clone(), writable: v.writable, box_place: v.code.clone() }
         }
         if !is_ref(v.ty) && p.project_deref(v, t)? is .Some(inner) { return inner }
         if !is_ref(v.ty) { fail error_at(t, "cannot dereference '${v.ty}'") }
         return Expr { code: v.code.clone(), ty: pointee(v.ty), writable: v.ty.starts_with("&mut "),
-                      entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone() }
+                      entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone(),
+                      cell_guard: v.cell_guard.clone(), cell_owned: v.cell_owned }
     }
     if name == "try" && p.eat("!") {
         p.expect("(")?
@@ -281,6 +308,10 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             if p.foreign[i].name == name { return p.foreign_call(i, t)? }
         }
     }
+    if p.at("(") && !p.boxes.is_empty() {
+        let v = p.local(name, t)?
+        if boxed_signature(pointee(v.ty)) is .Some(i) { return p.call_boxed(v, i)? }
+    }
     if p.at("(") { fail error_at(t, "unknown function '$name'") }
     if p.at("{") && p.record(name).is_some() { return p.construct(t, hint)? }
     p.local(name, t)?
@@ -301,7 +332,10 @@ fn Parser.assertion(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
             x = number(token, y.ty, false)?
         }
         if !inferred_type(y.ty, x.ty) { require_type(at, x.ty, y.ty)? }
-        condition = "(${x.code} $op ${y.code})"
+        if mutable_slice(x.ty) && mutable_slice(y.ty) {
+            let negate = if op == "!=" { "!" } else { "" }
+            condition = "${negate}std.slice.eq(${x.code}, ${y.code})"
+        } else { condition = "(${x.code} $op ${y.code})" }
     }
     if p.eat(",") && !p.at(")") {
         let message = p.take()?
@@ -312,6 +346,7 @@ fn Parser.assertion(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
         return expr("if !($condition) { tt_panic<()>(${literal.quote(text)}) }", "()")
     }
     p.expect(")")?
+    if p.panic_tests { return expr("if !($condition) { tt_panic<()>(\"assertion failed\") }", "()") }
     expr("assert $condition", "()")
 }
 
@@ -328,8 +363,11 @@ fn Parser.subscript(mut p: Parser, v: Expr) -> Expr fails { Diagnostic } {
         require_type(at, "usize", index.ty)?
         first = index.code.clone()
     }
-    let writable = v.writable || v.ty.starts_with("&mut ")
+    let writable = if is_ref(v.ty) { v.ty.starts_with("&mut ") } else { v.writable }
     if p.eat("]") {
+        if v.slice_span != "" {
+            return Expr { code: "${v.slice_origin}[tt_index(${v.slice_span}, $first)]", ty: item, writable }
+        }
         if text { fail error_at(at, "strings require a UTF-8 byte range") }
         return Expr { code: "${v.code}[$first]", ty: item, writable }
     }
@@ -344,5 +382,14 @@ fn Parser.subscript(mut p: Parser, v: Expr) -> Expr fails { Diagnostic } {
     p.expect("]")?
     let source = if ty.starts_with("Vec<") { "(${v.code}).view_of()" } else { v.code.clone() }
     let slice = if text { "str" } else { "[$item]" }
+    if writable && !text {
+        let span = slice_bounds(v)
+        if last != "" {
+            let lo = if first == "" { "0u64" } else { first.clone() }
+            span = "tt_subrange($span, $lo, $last)"
+        } else if first != "" { span = "tt_advance($span, $first)" }
+        return Expr { code: "$source[$first..$last]", ty: slice, writable: true,
+                      slice_origin: slice_root(v), slice_span: span, slice_parent: v.code.clone() }
+    }
     expr("$source[$first..$last]", slice)
 }

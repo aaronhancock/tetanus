@@ -14,13 +14,29 @@ struct Closure {
     signature_only: bool = false,
     once: bool = false,
     taken: bool = false,
+    owned: bool = false,
+    copyable: bool = true,
+}
+
+// A by-value callback parameter transfers the environment, even if its
+// bound is Fn and the receiver can be called repeatedly inside the wrapper.
+priv fn Parser.copy_capture(p: Parser, ty: str) -> bool {
+    if is_ref(ty) { return !ty.starts_with("&mut ") }
+    if ty.starts_with("[") { return p.copy_capture(element(ty)) }
+    if ty.starts_with("(") || option_type(ty) {
+        for part in type_args(ty) { if !p.copy_capture(part) { return false } }
+        return true
+    }
+    if p.record(ty) is .Some(i) { return p.records[i].derives.contains("Copy") }
+    if p.enum_index(type_name(ty)) is .Some(i) { return p.enums[i].derives.contains("Copy") }
+    copy_scalar(ty) || ty == "&str"
 }
 
 fn Parser.closure_binding(mut p: Parser, name: str, writable: bool) -> str fails { Diagnostic } {
     p.capture_closure(name, writable, ";")?
 }
 
-priv fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -> str fails { Diagnostic } {
+fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -> str fails { Diagnostic } {
     let owned = p.eat("move")
     let params: Vec<Binding> = []
     if !p.eat("||") {
@@ -39,6 +55,7 @@ priv fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: s
     let start = p.pos
     let depth = 0u64
     let identifiers: Vec<str> = []
+    let exclusive: Vec<str> = []
     while depth > 0 || (!p.at(stop) && !(stop == ")" && p.at(","))) {
         let t = p.take()?
         if t.text == "{" || t.text == "(" || t.text == "[" { depth += 1 }
@@ -49,7 +66,15 @@ priv fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: s
         if t.text == "return" || t.text == "?" || t.text == "break" || t.text == "continue" {
             fail error_at(t, "control transfer in a stored closure is unsupported")
         }
-        if t.kind == "id" { identifiers.push(t.text.clone()) }
+        if t.kind == "id" && (p.pos == start+1 || p.tokens[p.pos-2].text != ".") {
+            identifiers.push(t.text.clone())
+            // A closure that borrows a local mutably cannot be copied.
+            // A move closure instead owns its capture and follows its type.
+            if !owned && (assignment(p.peek()) || (p.pos >= start+3 &&
+                p.tokens[p.pos-3].text == "&" && p.tokens[p.pos-2].text == "mut")) {
+                exclusive.push(t.text.clone())
+            }
+        }
         if t.kind == "str" && t.text.contains("{") {
             for b in p.locals { if t.text.contains("{${b.name}") { identifiers.push(b.name.clone()) } }
         }
@@ -58,12 +83,20 @@ priv fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: s
     if stop == ";" { p.expect(";")? }
     let captures: Vec<Binding> = []
     let declarations: Vec<str> = []
-    for b in p.locals {
-        if !identifiers.contains(b.name) { continue }
+    let copyable = true
+    // Resolve the same innermost binding as Parser.local. Older bindings
+    // with the same name must remain untouched by a move closure.
+    let visible = Map.new<str, u64>()
+    for i in 0..p.locals.len() { visible.insert(p.locals[i].name.clone(), i) }
+    for i in 0..p.locals.len() {
+        let b = p.locals[i]
+        if !identifiers.contains(b.name) || visible.lookup(b.name) != .Some(i) { continue }
         let shadow = for param in params { if param.name == b.name { break true } } else { false }
         if shadow { continue }
+        if b.ty == "#dropped" { fail error_at(p.tokens[start], "capture of a moved value") }
         let bound = b.clone()
-        if owned {
+        if exclusive.contains(b.name) || (owned && !p.copy_capture(b.ty)) { copyable = false }
+        if owned && name != "#boxed" {
             let code = "captured_${p.closures.len()}_${captures.len()}"
             declarations.push("let $code = ${stored_value(expr(b.code, b.ty))}")
             bound.code = code
@@ -72,7 +105,7 @@ priv fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: s
         captures.push(move bound)
     }
     let id = p.closures.len()
-    p.closures.push(Closure { captures, params, result, start, end, writable })
+    p.closures.push(Closure { captures, params, result, start, end, writable, owned, copyable })
     let _ = p.bind(name, "#closure$id", writable)
     if declarations.is_empty() { return "// closure $name" }
     std.text.join(declarations, "; ")
@@ -152,7 +185,7 @@ fn Parser.bound_name(mut p: Parser) -> str fails { Diagnostic } {
     p.callback_signature(name)?
 }
 
-priv fn Parser.callback_signature(mut p: Parser, name: str) -> str fails { Diagnostic } {
+fn Parser.callback_signature(mut p: Parser, name: str) -> str fails { Diagnostic } {
     p.expect("(")?
     let types: Vec<str> = []
     while !p.eat(")") {
@@ -236,7 +269,7 @@ fn callback_function(f: Function) -> bool {
     false
 }
 
-priv fn Parser.constrain_callback(mut p: Parser, index: u64, signature: str, at: lex.Token) fails { Diagnostic } {
+fn Parser.constrain_callback(mut p: Parser, index: u64, signature: str, at: lex.Token) fails { Diagnostic } {
     let types = type_args(signature)
     if types.len() != p.closures[index].params.len()+1 { fail error_at(at, "callback argument count mismatch") }
     for i in 0..types.len()-1 {
@@ -311,6 +344,7 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token) -> Expr fai
             p.closures.push(Closure { captures: [], params: function.params.clone(), result: function.result.clone(),
                                       start: function.start, end: function.end, target })
         } else { fail error_at(token, "expected a closure or function") }
+        if p.closures[call].taken { fail error_at(token, "closure has already been consumed") }
         if pointer && !p.closures[call].captures.is_empty() {
             fail error_at(token, "a capturing closure cannot coerce to a function pointer")
         }
@@ -341,13 +375,7 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token) -> Expr fai
     p.substitutions = move substitutions
     p.closures[call].writable = writable
     p.closures[call].once = once
-    if !once {
-        let copyable = true
-        for capture in p.closures[call].captures {
-            if !copy_scalar(capture.ty) && capture.ty != "&str" { copyable = false }
-        }
-        if copyable { p.closures[call].taken = false }
-    }
+    p.closures[call].taken = once || !p.closures[call].copyable
     code.push("${body.code} })")
     expr(code, f.result)
 }
@@ -394,6 +422,8 @@ fn Parser.closure_factory(mut p: Parser, index: u64, name: str, writable: bool) 
     p.constrain_callback(closure, f.result, at)?
     let kind = type_name(f.result)
     if kind == "FnMut" && !writable { fail error_at(at, "FnMut binding requires mut") }
+    // An opaque impl Fn return type does not expose Copy.
+    p.closures[closure].copyable = false
     p.closures[closure].once = kind == "FnOnce"
     p.closures[closure].writable = kind != "Fn"
     let env = "factory_$closure"

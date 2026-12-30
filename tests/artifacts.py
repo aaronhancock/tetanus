@@ -78,6 +78,23 @@ def exercise(tmp, driver):
     env["BLOOD_CPU"] = "generic" if env.get("BLOOD_CPU") != "generic" else "native"
     build()
     assert len(entries()) == 4
+    # A shell wrapper can change its selected compiler without a file edit.
+    # Changing just its advertised version must still invalidate the cache.
+    if os.name == "posix":
+        wrapper = tmp / "blood"
+        wrapper.write_text('#!/bin/sh\nif [ "$1" = "--version" ]; then echo "blood $WRAPPER_VERSION"; exit; fi\n'
+                           'exec "$REAL_BLOOD" "$@"\n')
+        wrapper.chmod(0o700)
+        env["REAL_BLOOD"] = env["BLOOD"]
+        env["BLOOD"] = str(wrapper)
+        env["BLOOD_TOOLCHAIN"] = "local"
+        env["WRAPPER_VERSION"] = "first"
+        build()
+        build()
+        assert len(entries()) == 5
+        env["WRAPPER_VERSION"] = "second"
+        build()
+        assert len(entries()) == 6
     print("ok unchanged build, output guard, corruption, parallel writes, profiles, module edits, tool and CPU changes")
 
 

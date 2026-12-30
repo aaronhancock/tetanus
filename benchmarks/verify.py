@@ -1,6 +1,7 @@
 """Reject mixed compiler revisions, partial measurements and stale generated source."""
 import hashlib
 import json
+from statistics import median
 
 import workspace
 from clone_control import control_programs
@@ -12,6 +13,35 @@ from optimize import ARCHIVE, BASELINE, CHAINS, chain_source
 def require(condition, why):
     if not condition:
         raise SystemExit(why)
+
+
+def verify_cache_pair(path, info, data):
+    """Optional comparison against the archived v0.4 executable."""
+    baseline = HERE / "v0.4-results/samples.json"
+    old = json.loads(baseline.read_text())["info"]
+    study = json.loads(path.read_text())
+    hashes = study["sha256"]
+    require(hashes["before"] == old["tetanus_sha256"] and hashes["after"] == info["tetanus_sha256"],
+            "Different compiler in cache comparison")
+    require(hashes["baseline"] == digest(baseline) and hashes["measure"] == info["driver_hash"]
+            and hashes["script"] == digest(HERE / "cache_control.py") and study["blood"] == info["blood"],
+            "Changed cache control inputs")
+    require(set(study["cases"]) == {"collatz", "strings"} and study["pairs"] == 24,
+            "Expected two warm build controls with 24 paired samples")
+    for name, case in study["cases"].items():
+        current = data["cases"][name]
+        require(hashes[name] == current["rust_sha256"] and case["blood_sha256"] == current["blood_sha256"]
+                and case["stdout_sha256"] == hashlib.sha256(EXPECTED[name].encode()).hexdigest(),
+                "Warm build program changed")
+        rows = case["pairs"]
+        require(len(rows) == 24 and sum(r["first"] == "before" for r in rows) == 12,
+                "Unbalanced cache measurements")
+        for metric in ("wall_ms", "cpu_ms", "rss_bytes"):
+            a = [r["before"][metric] for r in rows]
+            b = [r["after"][metric] for r in rows]
+            require(min(a + b) > 0 and case["medians"][metric] == dict(
+                before=median(a), after=median(b), paired_delta=median(y - x for x, y in zip(a, b))),
+                f"Unexpected {metric} summary for {name}")
 
 
 def main():
@@ -111,6 +141,20 @@ def main():
                     all(r["wall_ms"] > 0 and r["binary_bytes"] > 0 for r in group),
                     "Incomplete workspace measurements")
     print("Consistent compiler, sources and samples across the seven benchmark records")
+    if (path / "cache-control.json").exists():
+        verify_cache_pair(path / "cache-control.json", info, data)
+        print("Verified the paired native cache comparison")
+    for name in ("workspace-control", "workspace-repeat"):
+        if not (path / (name + ".json")).exists():
+            continue
+        pair = read(name)
+        previous = json.loads((HERE / "v0.4-results/samples.json").read_text())["info"]
+        require(pair["drivers"] == {"before": previous["tetanus_sha256"], "after": info["tetanus_sha256"]}
+                and pair["script"] == digest(HERE / "metadata_control.py") and pair["blood"] == info["blood"]
+                and pair["sources"] == read("workspace")["sources"] and pair["cargo"] == read("workspace")["cargo"]
+                and all(len(pair["runs"][side]) == 24 for side in ("before", "after")),
+                "Workspace comparison inputs changed")
+        print(f"Verified {name}")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,237 @@
+"""Compare single-threaded shared graphs, mutation and weak lifetimes with rustc."""
+
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+from textwrap import dedent
+
+ROOT = Path(__file__).resolve().parents[1]
+
+PROGRAMS = {
+    "overwrite": """
+        use std::rc::Rc;
+        fn main() {
+            let mut current = Rc::new(100);
+            let before = Rc::downgrade(&current);
+            let another = Rc::new(101);
+            current = another.clone();
+            println!("{} {} {:?}", *current, Rc::strong_count(&another), before.upgrade());
+        }
+    """,
+    "vector_mutation": """
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        fn main() {
+            let n = Rc::new(51);
+            let c: RefCell<Vec<Rc<i32>>> = RefCell::new(vec![]);
+            c.borrow_mut().push(n.clone());
+            c.borrow_mut().push(n.clone());
+            println!("{c:?} {}", Rc::strong_count(&n));
+            {
+                let one = c.borrow_mut().pop();
+                println!("{one:?} {}", Rc::strong_count(&n));
+            }
+            println!("{}", Rc::strong_count(&n));
+            c.borrow_mut().clear();
+            println!("{c:?} {}", Rc::strong_count(&n));
+        }
+    """,
+    "named_guards": """
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        fn main() {
+            let cell = Rc::new(RefCell::new(42));
+            let second = cell.clone();
+            let mut g = cell.borrow_mut();
+            *g -= 3;
+            println!("{} {:?} {}", *g, second, Rc::ptr_eq(&cell, &second));
+            drop(g);
+            println!("{} {:?}", second.replace(123), cell);
+            let x = cell.borrow();
+            let y = second.borrow();
+            println!("{} {}", *x, *y);
+        }
+    """,
+    "aliases": """
+        use std::rc::Rc;
+        use std::cell::RefCell;
+        fn update(data: &Rc<RefCell<i64>>, delta: i64) { *data.borrow_mut() += delta; }
+        fn main() {
+            let data = Rc::new(RefCell::new(45i64));
+            {
+                let next = data.clone();
+                update(&next, -11);
+                println!("{} {:?} {}", *data.borrow(), next, Rc::strong_count(&data));
+                *data.borrow_mut() *= -2;
+            }
+            println!("{data:?} {}", Rc::strong_count(&data));
+        }
+    """,
+    "shared_enum": """
+        use std::rc::Rc;
+        use std::cell::RefCell;
+        #[derive(Debug)]
+        enum Chain { Pair(Rc<RefCell<i32>>, Rc<Chain>), End }
+        fn main() {
+            let x = Rc::new(RefCell::new(9));
+            let head = Rc::new(Chain::Pair(x.clone(), Rc::new(Chain::End)));
+            {
+                let both = Chain::Pair(x.clone(), head.clone());
+                *x.borrow_mut() = 70;
+                println!("{both:?} {}", Rc::strong_count(&x));
+            }
+            println!("{head:?} {}", Rc::strong_count(&x));
+        }
+    """,
+    "back_edge": """
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        #[derive(Debug)]
+        enum Trail { Step(i32, RefCell<Rc<Trail>>), Stop }
+        impl Trail {
+            fn edge(&self) -> Option<&RefCell<Rc<Trail>>> {
+                match self {
+                    Trail::Step(_, e) => Some(e),
+                    Trail::Stop => None,
+                }
+            }
+        }
+        fn main() {
+            let end = Rc::new(Trail::Stop);
+            let x = Rc::new(Trail::Step(1, RefCell::new(end.clone())));
+            let y = Rc::new(Trail::Step(2, RefCell::new(x.clone())));
+            println!("{:?}", y.edge());
+            if let Some(e) = x.edge() { *e.borrow_mut() = y.clone(); }
+            println!("{} {}", Rc::strong_count(&end), Rc::strong_count(&y));
+            if let Some(e) = x.edge() { *e.borrow_mut() = end.clone(); }
+            println!("{} {} {x:?}", Rc::strong_count(&end), Rc::strong_count(&y));
+        }
+    """,
+    "recursive_record": """
+        use std::cell::RefCell;
+        use std::rc::{Rc, Weak};
+        #[derive(Debug)]
+        struct Folder {
+            key: u32,
+            up: RefCell<Weak<Folder>>,
+            items: RefCell<Vec<Rc<Folder>>>,
+        }
+        fn main() {
+            let child = Rc::new(Folder {
+                key: 37, up: RefCell::new(Weak::new()), items: RefCell::new(vec![])
+            });
+            println!("{:?}", child.up.borrow().upgrade());
+            {
+                let root = Rc::new(Folder {
+                    key: 19, up: RefCell::new(Weak::new()),
+                    items: RefCell::new(vec![child.clone(), child.clone()])
+                });
+                *child.up.borrow_mut() = Rc::downgrade(&root);
+                println!("{:?}", child.up.borrow().upgrade());
+                println!("{} {} {}", Rc::strong_count(&child), Rc::strong_count(&root),
+                         Rc::weak_count(&root));
+            }
+            println!("{:?} {}", child.up.borrow().upgrade(), Rc::strong_count(&child));
+        }
+    """,
+    "weak_lifetime": """
+        use std::rc::{Rc, Weak};
+        fn main() {
+            let target = Rc::new(318);
+            let first = Rc::downgrade(&target);
+            let second = Weak::clone(&first);
+            println!("{} {}", first.strong_count(), Rc::weak_count(&target));
+            println!("{}", first.upgrade().is_some());
+            let _ = second.upgrade();
+            let hold = second.upgrade().unwrap();
+            println!("{} {}", *hold, *first.upgrade().unwrap());
+            drop(target);
+            println!("{:?} {}", first.upgrade(), first.strong_count());
+            drop(hold);
+            let next = Rc::new(512);
+            println!("{} {} {:?} {}", first.strong_count(), second.weak_count(),
+                     second.upgrade(), Rc::strong_count(&next));
+        }
+    """,
+}
+
+CONFLICT = """
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    fn main() {
+        let data = Rc::new(RefCell::new(9));
+        let other = data.clone();
+        let hold = data.borrow_mut();
+        let next = other.borrow();
+        println!("{} {}", *next, *hold);
+    }
+"""
+
+
+REJECTED = {
+    "write_shared": "let c = RefCell::new(4); *c.borrow() = 8;",
+    "wrong_value": "let c = RefCell::new(4); *c.borrow_mut() = false;",
+    "wrong_clone": "let c = RefCell::new(4); let d = Rc::clone(&c);",
+    "wrong_weak": "let c = Rc::new(4i32); let d: Weak<u8> = Rc::downgrade(&c);",
+    "expired_binding": "let c = Rc::new(4); drop(c); println!(\"{c}\");",
+    "drop_while_borrowed": "let c = RefCell::new(4); let g = c.borrow(); drop(c); println!(\"{}\", *g);",
+    "immutable_guard": "let c = RefCell::new(4); let g = c.borrow_mut(); *g += 1;",
+    "missing_borrow": "let c = Rc::new(4); let weak = Rc::downgrade(c);",
+}
+
+
+def run(argv, root, env, reject=False):
+    result = subprocess.run(argv, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=60)
+    if reject:
+        if result.returncode <= 0 or b"error" not in result.stderr.lower():
+            raise AssertionError(f"{argv!r} did not reject the program: {result.stderr!r}")
+    elif result.returncode:
+        raise AssertionError(f"{argv!r} exited {result.returncode}: {result.stderr!r}")
+    return result.stdout
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--driver", default=ROOT / "tetanus", type=Path)
+    driver = parser.parse_args().driver.resolve()
+    blood = os.environ.get("BLOOD") or str(ROOT / ".toolchain/bin/blood")
+    env = dict(os.environ, BLOOD=str(Path(shutil.which(blood) or blood).resolve()))
+    with tempfile.TemporaryDirectory(prefix="tetanus-cells-") as tmp:
+        root = Path(tmp)
+        for name, source in {**PROGRAMS, **REJECTED}.items():
+            reject = name in REJECTED
+            if reject:
+                source = "use std::rc::{Rc, Weak}; use std::cell::RefCell; fn main() { " + source + " }"
+            path = root / f"{name}.rs"
+            path.write_text(dedent(source).strip() + "\n")
+            binary = root / name
+            run(["rustc", "--edition=2021", path, "-o", binary], root, env, reject)
+            if reject:
+                run([driver, "check", path], root, env, True)
+            else:
+                reference = run([binary], root, env)
+                actual = run([driver, "run", path], root, env)
+                if actual != reference:
+                    raise AssertionError(f"{name}: expected {reference!r}, received {actual!r}")
+            print(f"ok {name}", flush=True)
+        path = root / "conflict.rs"
+        path.write_text(dedent(CONFLICT).strip() + "\n")
+        binary = root / "conflict"
+        run(["rustc", "--edition=2021", path, "-o", binary], root, env)
+        run([driver, "check", path], root, env)
+        for argv, message in (([binary], b"already mutably borrowed"),
+                              ([driver, "run", path], b"assertion_failed")):
+            failed = subprocess.run(argv, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                    capture_output=True, timeout=60)
+            if not failed.returncode or message not in failed.stderr:
+                raise AssertionError(f"{argv!r} failed to trap a conflicting borrow: {failed.stderr!r}")
+        print("ok conflicting_borrow")
+    print(f"{len(PROGRAMS)} shared graph programs matched and {len(REJECTED)} invalid cases were rejected")
+
+
+if __name__ == "__main__":
+    main()

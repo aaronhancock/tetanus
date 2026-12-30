@@ -80,6 +80,9 @@ priv fn Parser.convert_call(p: Parser, index: u64, code: str) -> Expr {
 }
 
 fn Parser.convert_str(p: Parser, code: str, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    if network_address(ty) {
+        return expr("(try ${network_target(ty)}.parse($code))", "Result<$ty, #AddrParseError>")
+    }
     for c in p.conversions {
         if c.method == "from_str" && c.target == ty { return p.convert_call(c.index, code) }
     }

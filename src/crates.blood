@@ -119,13 +119,12 @@ priv fn crate_source(path: str, features: Vec<str>, testing: bool, release: bool
         ts = expand_macros(ts)?
     }
     if for t in ts { if t.text == "use" { break true } } else { false } { ts = expand_groups(ts)? }
-    if testing { return test_tokens(ts)? }
     ts
 }
 
 struct CargoMode { testing: bool, release: bool, build: Vec<BuildInfo>, expanded: bool }
 
-fn cargo_tokens(nodes: Vec<CrateNode>, target: CargoTarget, mode: CargoMode, mut inputs: Vec<str>) -> Vec<lex.Token>
+fn cargo_tokens(nodes: Vec<CrateNode>, target: CargoTarget, mode: CargoMode, filters: TestFilters, mut panics: Vec<PanicTest>, mut inputs: Vec<str>) -> Vec<lex.Token>
     needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
     let out: Vec<lex.Token> = []
     let testing = mode.testing
@@ -149,6 +148,7 @@ fn cargo_tokens(nodes: Vec<CrateNode>, target: CargoTarget, mode: CargoMode, mut
     } else {
         crate_source(target.path, nodes[0].features, testing, release, crate_info(pkg, target, mode.build), mut inputs)?
     }
+    if testing { ts = filtered_tests(ts, filters, mut panics)? }
     append_crate(mut out, ts, edges, "")?
     if library && !testing { append_fragment(mut out, "fn main() {}") }
     out.push(ts[ts.len()-1].clone())

@@ -6,11 +6,11 @@
 
 Tetanus is an open-source Rust-to-Blood compiler written in [Blood](https://blood-lang.org/). Translate Rust programs into readable Blood source, build native executables, and explore how the two languages handle ownership, types, and errors.
 
-**Version 0.4.0 supports a subset of Rust.** On Apple Silicon, Tetanus passes Blood validation for all 219 standalone programs accepted by rustc in the pinned Rust By Example corpus. Runtime checks cover 203 of those programs. The other 16 contain x86-64 assembly excluded on this target.
+**Version 0.5.0 supports a subset of Rust.** On Apple Silicon, Tetanus passes Blood validation for all 219 standalone programs accepted by rustc in the pinned Rust By Example corpus. Runtime checks cover 203 of those programs. The other 16 contain x86-64 assembly excluded on this target.
 
-On a separate set of 482 listings from *The Rust Programming Language*, Tetanus translates **333 of 360** valid examples and rejects all 122 that rustc rejects. These are compile checks. The [27 remaining gaps](tests/LANGUAGE.md) include networking, interior mutability, low-level memory operations and boxed closures.
+Tetanus also translates **360 of 360** valid standalone listings from *The Rust Programming Language*. Both compilers reject the other 122 listings. The [Rust Book report](tests/LANGUAGE.md) describes the 27 new translations, the runtime checks and the limits of this comparison.
 
-[Rust By Example](tests/COVERAGE.md) · [Rust Book](tests/LANGUAGE.md) · [Language coverage](#language-coverage) · [Performance measurements](benchmarks/V04.md) · [MIT license](LICENSE)
+[Rust By Example](tests/COVERAGE.md) · [Rust Book](tests/LANGUAGE.md) · [Language coverage](#language-coverage) · [Performance measurements](benchmarks/V05.md) · [MIT license](LICENSE)
 
 ## Try it
 
@@ -55,12 +55,17 @@ Cargo commands default to offline operation. For projects using only local paths
 | --- | --- |
 | Package | `-p NAME`, repeated `-p` or `--workspace` with optional `--exclude NAME` for check and test |
 | Target | `--bin NAME`, `--example NAME`, `--lib`, `--test NAME` |
-| Groups | `--bins`, `--examples`, `--tests` for check and test, `--bench NAME`, `--benches` and `--all-targets` for check |
+| Groups | `--bins`, `--examples`, `--tests`, `--bench NAME`, `--benches` and `--all-targets` for check and test |
+| Tests | `--no-run`, a positional name filter and, after `--`, additional filters, `--exact`, `--skip NAME`, `--ignored`, `--include-ignored`, `--list` and `--nocapture` |
 | Features | `--features a,b`, `--no-default-features`, `--all-features` |
 | Lockfile | `--locked`, `--frozen` |
 | Execution | `--release`, `--` followed by program arguments for run |
 
-Library targets support check and test. Build defaults to a binary in the package's `target/tetanus` directory. The test runner executes supported zero-argument tests sequentially, skips ignored tests and stops on the first failure. Doctests and expected-panic tests remain unsupported. The [Cargo comparison suite](tests/cargo.py) includes offline registry archives, two versions of a crate, a vendored Git dependency, patches and feature selection.
+Library targets support check and test. Build defaults to a binary in the package's `target/tetanus` directory. The test runner executes zero-argument tests sequentially and stops at the first failure. Ignored tests are skipped by default. `--no-run` builds temporary executables without launching them. Default test selection also builds examples. The [benchmark selection tests](tests/bench_targets.py) cover manifest overrides, required features and explicit targets.
+
+`#[should_panic]` tests run first in separate processes. The harness checks a panic payload written by the translated panic path, including an optional `expected` substring. This covers explicit panics, assertions, and selected `Option` and `Result` methods. An unrelated nonzero exit or native trap fails the test. Output from ordinary tests uses the inherited streams. Diagnostics, panic text and the order of execution can differ from libtest. Doctests, custom harnesses, and unstable `#[bench]` functions are unsupported.
+
+The [Cargo comparison suite](tests/cargo.py) includes offline registry archives, two versions of a crate, a vendored Git dependency, patches and feature selection.
 
 ### Build scripts and procedural macros
 
@@ -81,15 +86,16 @@ Two optional caches address different costs. Point either at a **trusted, privat
 
 ```sh
 mkdir -p .toolchain
+export BLOOD_TOOLCHAIN=local
 export TETANUS_STORE="$PWD/.toolchain/dev-cache"
 export TETANUS_CACHE="$PWD/.toolchain/dev-cache"
 ./tetanus check examples/readings.rs
 ./tetanus build examples/readings.rs -o .toolchain/readings
 ./tetanus build examples/readings.rs -o .toolchain/readings
-unset TETANUS_STORE TETANUS_CACHE
+unset TETANUS_STORE TETANUS_CACHE BLOOD_TOOLCHAIN
 ```
 
-`TETANUS_STORE` reuses Blood's package store across validation and compilation. `TETANUS_CACHE` caches complete native outputs for build and run in a separate directory. Translation and requested Rust checks still run. The native key covers generated source, manifest, release mode, compiler file identities and version, and selected environment settings. On a hit Tetanus verifies a private copy against the recorded digest and skips the Blood build. Check and emit always invoke Blood. Discard the native cache after changing system libraries, toolchain components or the host environment. The digest detects corruption and cannot protect against a writer who controls both files.
+`TETANUS_STORE` reuses Blood's package store across validation and compilation. `TETANUS_CACHE` caches complete native outputs for build and run in a separate directory. Translation and requested Rust checks still run. The native key covers generated source, manifest, release mode, compiler file identities and version, and selected environment settings. With `BLOOD_TOOLCHAIN=local`, Tetanus also remembers the version of a direct native `blood` executable while its file identity and build settings remain unchanged. Shell wrappers still receive a version query. On a hit Tetanus verifies a private copy against the recorded digest and skips the Blood build. Check and emit always invoke Blood. Discard the native cache after changing system libraries, toolchain components or the host environment. The digest detects corruption and cannot protect against a writer who controls both files.
 
 The default output path can replace an earlier Tetanus translation with its generated header intact. Use `-o` for a different destination. Explicit output paths may replace an existing file. Keep any hand-edited copy separately. Only run programs you trust.
 
@@ -106,15 +112,18 @@ make
 make test      # Blood checks, lint, unit tests, and Python 3 compatibility tests
 make compare   # compare with rustc, test Cargo, language features and caches
 make book      # check the installed Rust By Example book, run reviewed examples, write report
-make language  # compare the separate Rust Programming Language listings
-make optimize  # compare v0.1 and v0.4 translation scaling and borrowing
-make bench     # five workloads, formatting, caches and Cargo in benchmarks/v0.4-results
+make language  # check Rust Book listings and run 17 reviewed comparisons
+python3 tests/network_cases.py  # exercise TCP over local loopback
+make optimize  # compare v0.1 and v0.5 translation scaling and borrowing
+make bench     # five workloads, formatting, caches and Cargo in benchmarks/v0.5-results
 make verify-bench  # verify source, compiler and benchmark hashes after both runs
 ```
 
 The optional expansion tests run when `cargo-expand` is available. Use `python3 tests/build_inputs.py --require-expand` to require them. The book tests run reviewed programs that use local files, processes and threads in temporary directories. The system tests require a POSIX host with `wc` and `sleep`. The book tests use the rust-docs component from the reference rustc 1.94.1 toolchain. They pin the reviewed runtime examples by SHA-256. Use `python3 tests/book.py --output elsewhere.csv` for a compile-only probe of a different edition of the book.
 
-The benchmarks require Python 3.9+, Rust and Blood. The macOS run includes system performance counters. See [measurement details](benchmarks/V04.md#reproduce) for other hosts.
+The [0.5 benchmark report](benchmarks/V05.md) compares CPU time, wall time, memory and executable sizes. Across two unchanged standalone programs, warm native builds took 42–43% less time than with Tetanus 0.4. Fresh builds of the five workloads took 2.56–3.98 times as long as rustc.
+
+The benchmarks require Python 3.9+, Rust and Blood. The macOS run includes system performance counters. See [measurement details](benchmarks/V05.md#reproduce) for other hosts.
 
 ## Language coverage
 
@@ -124,9 +133,10 @@ The benchmarks require Python 3.9+, Rust and Blood. The macOS run includes syste
 | Values | Signed and unsigned 8–64 bit integers, 64-bit `usize` and `isize`, floats, booleans, tuples, arrays, shared slices, strings and boxes |
 | Expressions | Arithmetic, casts, short-circuit logic, bit operations, blocks, conditionals, match guards, ranges, or-patterns and selected destructuring |
 | Control flow | Initialized bindings, shadowing, assignments, `return`, `while`, `while let`, `if let`, `let … else`, integer ranges, collection loops and loop values |
-| Functions | Forward calls, recursion, inherent methods, selected generic functions, enums and structs, statically known function pointers, associated types, selected static and dynamic trait calls, default type arguments on traits, unsafe trait markers, operator overloads and closures |
+| Functions | Forward calls, recursion, inherent methods, selected generic functions, enums and structs, statically known function pointers, associated types, selected static and dynamic trait calls, default type arguments on traits, unsafe trait markers, operator overloads, local closures and boxed `Fn`, `FnMut` and `FnOnce` callbacks |
 | Data | Named, unit and tuple structs, fieldless and payload enums, explicit integer tags, selected derives and imports, type aliases, file-backed and inline modules and block-local declarations |
-| Library | `Option`, `Result`, `?`, conversion traits, integer parsing, selected `String`, `Vec`, `HashMap` and `HashSet` operations, iterator chains, reference counting, files, paths, processes, threads, channels, scalar mutex guards, and standard input |
+| Library | `Option`, `Result`, `?`, conversion traits, integer parsing, selected `String`, `Vec`, `HashMap` and `HashSet` operations, iterator chains, reference counting, files, paths, processes, threads, channels, scalar mutex guards, IP address parsing, TCP listeners and streams, and standard input |
+| Ownership | Selected `Rc`, `Weak` and `RefCell` graphs, runtime borrow checks, disjoint mutable slices, bounded raw views and single-threaded scalar mutable statics |
 | Formatting | Selected `Display` and `Debug` implementations, derived Debug, basic precision, width, alignment, positional and named arguments, print and assertion macros |
 | Macros | A subset of `macro_rules!` with multiple arms, expression arguments and repetition, plus `stringify!`, `vec!` and selected built-ins |
 | Async | Local async functions and blocks that finish on their first poll, selected `block_on` calls, ready futures, single-use awaits and declaration-only signatures for selected future and stream traits |
@@ -137,7 +147,8 @@ Standalone programs need a `fn main()`. Suspending futures, general unsafe code,
 
 - Tetanus uses local checks and Blood's ownership checker. It lacks Rust's region solver, full type inference, drop analysis and complete macro hygiene. Some invalid Rust can be accepted. Tetanus checks selected lifetime declarations, ambiguous returned references and borrows of local strings before erasing lifetimes. Some references, slice values and captures become copies. Mutable aliases are limited to simple cases. Local closures are expanded at supported call sites. Generic functions are checked on specialization.
 - Methods and traits cover selected signatures. HashMap entry updates, mutable lookups, reversed ranges, iterator callbacks and immutable `Deref` projections cover selected forms. Generic `Display` implementations and resuming stored iterator adapters can fail. Map and set hashing uses Blood's deterministic implementation. Rust's randomized hashing behavior is absent.
-- Some iterator chains materialize values earlier than Rust. Erased errors can retain only their display text. Raw pointer operations are limited to bounded reads and direct scalar places. Mutex guards must remain local. Formatting a mutex alongside a temporary lock can show its value where Rust shows a locked state. Key evaluation counts can vary between sorting implementations. A dropped unit-returning thread handle is joined at program shutdown, which can extend execution.
+- Some iterator chains materialize values earlier than Rust. Erased errors can retain only their display text. Raw views need a known allocation. An integer address alone cannot authorize a dereference. Mutex guards must remain local. Formatting a mutex alongside a temporary lock can show its value where Rust shows a locked state. Key evaluation counts can vary between sorting implementations. A dropped unit-returning thread handle is joined at program shutdown, which can extend execution.
+- The shared object store for `RefCell` graphs is single-threaded and retains slot metadata for expired weak references. Boxed callbacks use a finite set of generated capture variants. Captured values must use supported owned types and `move`. Mutable callbacks require a mutable binding or exclusive reference. TCP addresses must be numeric. Shared channel receivers must release their mutex before the job runs.
 - Integer overflow, cast edge cases, unusual Unicode formatting, panics and error reporting may differ. Rust unwinding is absent. The `dbg!` label uses line and column numbers without the source path. Use explicit types for ambiguous literals, run rustc on important inputs, and compare behavior on representative data. A successful translation alone does not establish Rust validity.
 
 ## Implementation

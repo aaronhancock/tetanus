@@ -17,7 +17,7 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT / "tests/language.csv")
     parser.add_argument("--jobs", type=int, default=3)
     args = parser.parse_args()
-    with (ROOT / "tests/language-v0.3.csv").open() as f:
+    with (ROOT / "tests/language-v0.4.csv").open() as f:
         old = {r["id"]: r for r in csv.DictReader(f)}
     sources = list(programs("book", "trpl", "2024"))
     if len(sources) != len(old) or any(k not in old or old[k]["source_sha256"] != hashlib.sha256(s.encode()).hexdigest()
@@ -46,6 +46,9 @@ def main():
     regressed = [r[0] for r in rows if old[r[0]]["status"] == "pass" and r[4] != "pass"]
     changed = [r[0] for r in rows if old[r[0]]["status"] == "gap" and r[4] == "pass"]
     print(len(changed), "newly accepted,", len(regressed), "formerly passing listings rejected")
+    gaps = [r[0] for r in rows if r[4] in ("gap", "mismatch")]
+    if gaps:
+        raise SystemExit(f"Compiler disagreement for {gaps}")
     if regressed:
         raise SystemExit(f"Investigate {regressed}")
 

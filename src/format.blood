@@ -232,7 +232,7 @@ priv fn Parser.debug_value(p: Parser, code: str, ty: str, spec: literal.Spec,
     result
 }
 
-priv fn Parser.render(p: Parser, code: str, source: str, spec: literal.Spec,
+fn Parser.render(p: Parser, code: str, source: str, spec: literal.Spec,
                       depth: u64, at: lex.Token) -> str fails { Diagnostic } {
     if depth > 32 { fail error_at(at, "format nesting limit reached") }
     let ty = pointee(source)
@@ -245,6 +245,8 @@ priv fn Parser.render(p: Parser, code: str, source: str, spec: literal.Spec,
         let unavailable = literal.quote(literal.quote("<locked>"))
         return "({ let text = $prefix; text.push(($code).$method({ mut locked => $data }) ?? $unavailable); text.push($suffix); text })"
     }
+    if network_address(ty) { return "($code).text()" }
+    if cell_type(ty) { return p.cell_render(code, ty, spec, depth, at)? }
     if ty == "RecvError" { return literal.quote("RecvError") }
     if ty == "IoKind" { return code.clone() }
     if ty == "IoError" { return "std.text.show($code)" }
@@ -334,6 +336,14 @@ priv fn Parser.format_value(p: Parser, parts: Vec<literal.Part>, move args: Vec<
         let ty = pointee(args[i].value.ty)
         let view_type = if mutex_item(ty) != "" { ": view ${blood_type(ty)}" } else { "" }
         out.push("${pad}let arg$i$view_type = ${args[i].value.code}\n")
+    }
+    if p.cell_mode {
+        for i in 0..args.len() {
+            if args[i].value.cell_owned {
+                let release = p.cell_release(args[i].value.ty, "arg$i", 0)?
+                out.push("${pad}defer { $release }\n")
+            }
+        }
     }
     if decimal && capacity >= 24 && capacity <= 4096 {
         out.push("${pad}let formatted: str = std.text.with_capacity($capacity)\n")

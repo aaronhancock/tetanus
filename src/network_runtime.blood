@@ -1,0 +1,82 @@
+namespace tetanus
+
+fn network_support(code: str) -> str {
+    let out = ""
+    let listen = code.contains("tt_net_listen(")
+    let connect = code.contains("tt_net_connect(")
+    if listen || connect {
+        out.push(r#"
+fn tt_net_address(text: str) -> std.sys.SocketAddr fails { std.sys.IoError } {
+    std.sys.SocketAddr.parse(text) catch { _ => fail std.sys.io(.Invalid, text) }
+}
+"#)
+    }
+    if listen {
+        out.push(r#"
+fn tt_net_listen(text: str) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.listen(tt_net_address(text)?, std.sys.ListenOptions {})?
+}
+"#)
+    }
+    if connect {
+        out.push(r#"
+fn tt_net_connect(text: str) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.connect(tt_net_address(text)?, .None)?
+}
+"#)
+    }
+    if code.contains("tt_net_reap(") {
+        out.push(r#"
+// Reap finished workers while accepting new connections. Live workers
+// continue independently and are joined on termination of main.
+fn tt_net_reap(mut jobs: Vec<std.sys.Thread<()>>) {
+    let pending = Vec.new_linear<std.sys.Thread<()>>()
+    for task in move std.mem.take(mut jobs) {
+        if task.is_finished() { task.join() } else { pending.push_linear(move task) }
+    }
+    for task in move pending { jobs.push_linear(move task) }
+}
+"#)
+    }
+    if code.contains("tt_net_first(") || code.contains("tt_net_line(") {
+        out.push(r#"
+struct TtSocketLines {
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new(),
+    offset: u64 = 0,
+}
+
+fn tt_net_line(fd: std.os.Fd, mut state: TtSocketLines) -> Option<Result<str, std.sys.IoError>>
+    needs { std.sys.Net } {
+    let line = std.bytes.Bytes.new()
+    loop {
+        if state.offset == state.bytes.len() {
+            state.bytes.clear()
+            state.offset = 0
+            let count = std.sys.Net.recv_upto(fd, mut state.bytes, 8192) catch {
+                error => return .Some(.Err(error)),
+            }
+            if count == 0 {
+                if line.len() == 0 { return .None }
+                break
+            }
+        }
+        let byte = state.bytes.byte(state.offset)
+        state.offset += 1
+        if byte == '\n' {
+            if line.len() > 0 && line.byte(line.len()-1) == '\r' { line.truncate(line.len()-1) }
+            break
+        }
+        line.push_byte(byte)
+    }
+    let text = line.into_str() catch { _ => return .Some(.Err(std.sys.io(.Invalid, ""))) }
+    .Some(.Ok(move text))
+}
+
+fn tt_net_first(fd: std.os.Fd) -> Option<Result<str, std.sys.IoError>> needs { std.sys.Net } {
+    let state = TtSocketLines {}
+    tt_net_line(fd, mut state)
+}
+"#)
+    }
+    out
+}

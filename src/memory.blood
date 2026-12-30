@@ -1,0 +1,224 @@
+namespace tetanus
+
+// Address casts preserve the numeric value. An address without a known
+// allocation is never converted into a Blood view or a host pointer.
+fn integer_pointer(ty: str) -> bool {
+    ty.starts_with("#AddrConst<") || ty.starts_with("#AddrMut<")
+}
+
+fn pointer_cast(v: Expr, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    if ty.starts_with("#Const<") || ty.starts_with("#AddrMut<") {
+        let tag = if ty.starts_with("#Const<") { "#AddrConst" } else { "#AddrMut" }
+        let result = "$tag<${type_args(ty)[0]}>"
+        if integer_pointer(v.ty) { return expr(v.code, result) }
+        if !integer.valid(v.ty) { fail error_at(at, "expected an integer address") }
+        let code = if integer.target(v.ty) == "u64" { v.code.clone() } else { "(${v.code}).to_u64()" }
+        return expr(code, result)
+    }
+    if integer_pointer(v.ty) && integer.valid(ty) {
+        if integer.target(ty) == "u64" { return expr(v.code, ty) }
+        return expr("(${v.code}).to_${integer.target(ty)}()", ty)
+    }
+    fail error_at(at, "unsupported raw pointer cast")
+}
+
+fn split_result(ty: str) -> bool {
+    if !ty.starts_with("(&mut [") { return false }
+    let parts = type_args(ty)
+    parts.len() == 2 && parts[0] == parts[1] && !parts[0].contains(";")
+}
+
+fn mutable_slice(ty: str) -> bool { ty.starts_with("&mut [") && !ty.contains(";") }
+
+fn Parser.split_parameter(p: Parser, f: Function, at: lex.Token) -> str fails { Diagnostic } {
+    if !split_result(f.result) { return "" }
+    let input = ""
+    for b in f.params {
+        if mutable_slice(b.ty) {
+            if input != "" { fail error_at(at, "split results require a single mutable slice input") }
+            require_type(at, type_args(f.result)[0], b.ty)?
+            input = b.code.clone()
+        }
+    }
+    if input == "" { fail error_at(at, "split results need a mutable slice input") }
+    input
+}
+
+fn slice_root(v: Expr) -> str {
+    if v.slice_origin != "" { return v.slice_origin.clone() }
+    v.code.clone()
+}
+
+fn slice_bounds(v: Expr) -> str {
+    if v.slice_span != "" { return v.slice_span.clone() }
+    "tt_full((${v.code}).len())"
+}
+
+// Span operations may revisit their backing place. Reject computed
+// expressions that could evaluate a call or index more than once.
+priv fn Parser.check_backing(p: Parser, root: str, at: lex.Token) fails { Diagnostic } {
+    for b in p.locals {
+        if b.name != "" && b.code == root { return }
+    }
+    fail error_at(at, "a mutable range requires a named backing collection")
+}
+
+fn Parser.slice_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let ty = pointee(recv.ty)
+    let item = element(ty)
+    let name = at.text
+    p.expect("(")?
+    if integer_pointer(recv.ty) {
+        p.expect(")")?
+        if name == "is_null" { return expr("(${recv.code} == 0u64)", "bool") }
+        if name == "addr" { return expr(recv.code, "usize") }
+        fail error_at(at, "integer address has no known backing allocation")
+    }
+    if recv.ty.starts_with("#BoundMut<") {
+        if name != "add" { fail error_at(at, "unsupported bounded pointer method") }
+        if p.unsafe_depth == 0 { fail error_at(at, "pointer addition requires unsafe") }
+        let offset = p.arg_code("usize")?
+        p.finish_args()?
+        return Expr { code: "tt_advance(${recv.code}, $offset)", ty: recv.ty.clone(),
+                      slice_origin: recv.slice_origin.clone() }
+    }
+    let writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
+    if !writable { fail error_at(at, "'$name' requires a mutable collection") }
+    let root = slice_root(recv)
+    p.check_backing(root, at)?
+    if name == "as_mut_ptr" {
+        p.expect(")")?
+        return Expr { code: slice_bounds(recv), ty: "#BoundMut<$item>", slice_origin: root }
+    }
+    if name == "as_mut_slice" {
+        p.expect(")")?
+        return Expr { code: recv.code.clone(), ty: "&mut [$item]", slice_origin: root,
+                      slice_span: slice_bounds(recv) }
+    }
+    let mid = p.arg_code("usize")?
+    p.finish_args()?
+    Expr { code: "tt_split_span(${slice_bounds(recv)}, $mid)", ty: "(&mut [$item], &mut [$item])",
+           slice_origin: root, slice_parent: recv.code.clone() }
+}
+
+fn Parser.raw_slice(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    if p.unsafe_depth == 0 { fail error_at(at, "from_raw_parts_mut requires unsafe") }
+    p.expect("(")?
+    let ptr = p.expression(0, "")?
+    p.expect(",")?
+    let len = p.arg_code("usize")?
+    p.finish_args()?
+    if !ptr.ty.starts_with("#BoundMut<") && !ptr.ty.starts_with("#AddrMut<") {
+        fail error_at(at, "expected a mutable collection pointer")
+    }
+    let item = type_args(ptr.ty)[0]
+    let ty = if hint == "&[$item]" { hint.clone() } else { "&mut [$item]" }
+    if integer_pointer(ptr.ty) {
+        return expr("tt_no_storage<${blood_type(item)}>(${ptr.code}, $len)", ty)
+    }
+    let span = "tt_take(${ptr.code}, $len)"
+    let root = ptr.slice_origin
+    Expr { code: "tt_view($root, $span)", ty, slice_span: span, slice_origin: root.clone(), raw_slice: true }
+}
+
+fn Parser.raw_pair(mut p: Parser, left: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    p.expect(",")?
+    let right = p.expression(0, left.ty)?
+    require_type(at, left.ty, right.ty)?
+    p.finish_args()?
+    if !right.raw_slice || left.slice_origin != right.slice_origin || left.slice_origin == "" {
+        fail error_at(at, "mutable slice pair requires pointers into the same allocation")
+    }
+    if p.split_origin != "" && p.split_origin != left.slice_origin {
+        fail error_at(at, "cannot return mutable slices of local storage")
+    }
+    Expr { code: "tt_pair(${left.slice_span}, ${right.slice_span})", ty: "(${left.ty}, ${left.ty})",
+           slice_origin: left.slice_origin.clone() }
+}
+
+// Rust permits disjoint mutable views of the same allocation. Carry each as
+// a checked range, reborrowing the root at access time. Named views prohibit
+// access to their parent for the duration of the loan.
+priv fn Parser.reserve_slice(mut p: Parser, root: str, last: u64) {
+    if root != "" && last != 0 {
+        p.locals.push(Binding { name: "", code: root.clone(), ty: "()", loan_end: last })
+    }
+}
+
+priv fn Parser.bind_range(mut p: Parser, name: str, ty: str, value: Expr, span: str) {
+    if name == "_" { return }
+    let root = value.slice_origin
+    p.locals.push(Binding { name: name.clone(), ty: ty.clone(), code: "tt_view($root, $span)",
+                            slice_origin: root.clone(), slice_span: span.clone() })
+}
+
+fn Parser.bind_slice(mut p: Parser, value: Expr, name: str, at: lex.Token) -> str fails { Diagnostic } {
+    p.check_backing(value.slice_origin, at)?
+    let span = "range_${p.pos}"
+    let root = value.slice_origin
+    let last = p.last_local_use(name)
+    p.reserve_slice(root, last)
+    if value.slice_parent != root { p.reserve_slice(value.slice_parent, last) }
+    p.bind_range(name, value.ty, value, span)
+    "let $span = ${value.slice_span}"
+}
+
+fn Parser.bind_pair(mut p: Parser, value: Expr, names: Vec<str>, at: lex.Token) -> str fails { Diagnostic } {
+    let root = value.slice_origin
+    p.check_backing(root, at)?
+    let n = p.pos
+    let last = std.num.max(p.last_local_use(names[0]), p.last_local_use(names[1]))
+    p.reserve_slice(root, last)
+    if value.slice_parent != root { p.reserve_slice(value.slice_parent, last) }
+    let ty = type_args(value.ty)[0]
+    p.bind_range(names[0], ty, value, "left$n")
+    p.bind_range(names[1], ty, value, "right$n")
+    "let (left$n, right$n) = ${value.code}"
+}
+
+fn memory_support(code: str) -> str {
+    let out = ""
+    if code.contains("tt_no_storage") {
+        // There is no safe way to recover a Rust allocation from an arbitrary
+        // integer. The generated program traps before making a view.
+        out.push("\nfn tt_no_storage<T>(_address: u64, _len: u64) -> [T] { assert false }\n")
+    }
+    if code.contains("tt_full(") || code.contains("TtSpan") {
+        out.push(r#"
+@derive(Copy)
+struct TtSpan { start: u64, end: u64 }
+
+fn tt_full(n: u64) -> TtSpan { TtSpan { start: 0, end: n } }
+
+fn tt_subrange(r: TtSpan, lo: u64, hi: u64) -> TtSpan {
+    assert lo <= hi && hi <= r.end - r.start
+    TtSpan { start: r.start + lo, end: r.start + hi }
+}
+
+fn tt_advance(r: TtSpan, n: u64) -> TtSpan {
+    tt_subrange(r, n, r.end - r.start)
+}
+
+fn tt_take(r: TtSpan, n: u64) -> TtSpan {
+    tt_subrange(r, 0, n)
+}
+
+fn tt_index(r: TtSpan, index: u64) -> u64 {
+    assert index < r.end - r.start
+    r.start + index
+}
+
+fn tt_view<T>(xs: [T], r: TtSpan) -> [T] from { xs } { xs[r.start..r.end] }
+
+fn tt_pair(a: TtSpan, b: TtSpan) -> (TtSpan, TtSpan) {
+    assert a.end <= b.start || b.end <= a.start || a.start == a.end || b.start == b.end
+    (a, b)
+}
+
+fn tt_split_span(r: TtSpan, mid: u64) -> (TtSpan, TtSpan) {
+    (tt_take(r, mid), tt_advance(r, mid))
+}
+"#)
+    }
+    out
+}

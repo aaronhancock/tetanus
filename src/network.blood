@@ -1,0 +1,143 @@
+namespace tetanus
+
+// Networking lives in the emitted program. The translator never opens an
+// address or starts a server while checking an input.
+// Only qualified paths and explicit imports resolve to these internal types.
+// Ordinary Rust identifiers such as a local enum IpAddr remain user types.
+fn network_name(name: str) -> str {
+    match name {
+        "IpAddr" | "SocketAddr" | "AddrParseError" => "#$name",
+        _ => name.clone(),
+    }
+}
+
+fn network_address(ty: str) -> bool { ty == "#IpAddr" || ty == "#SocketAddr" }
+
+fn network_type(ty: str) -> bool {
+    match ty {
+        "#IpAddr" | "#SocketAddr" | "#AddrParseError" | "TcpListener" | "TcpStream" | "BufReader<&TcpStream>" => true,
+        _ => false,
+    }
+}
+
+fn network_target(ty: str) -> str {
+    match ty {
+        "#IpAddr" | "#SocketAddr" => "std.sys.${ty[1..]}",
+        "#AddrParseError" => "std.Malformed",
+        _ => "std.os.Fd",
+    }
+}
+
+fn Parser.tcp_open(mut p: Parser, at: lex.Token, base: str, method: str) -> Expr fails { Diagnostic } {
+    let passive = base == "TcpListener"
+    if (passive && method != "bind") || (!passive && method != "connect") {
+        fail error_at(at, "unsupported TCP operation '$base::$method'")
+    }
+    let address = p.expression(0, "")?
+    p.finish_args()?
+    if !string_type(pointee(address.ty)) && address.ty != "#SocketAddr" {
+        fail error_at(at, "expected a literal socket address or SocketAddr")
+    }
+    let mode = if passive { "listen" } else { "connect" }
+    let options = if passive { "std.sys.ListenOptions {}" } else { ".None" }
+    // Convert address parsing errors to io::Error inside the operation,
+    // preserving the caller's choice of Result handler.
+    if address.ty != "#SocketAddr" {
+        return expr("(try tt_net_$mode(${address.code}))", "Result<$base, IoError>")
+    }
+    expr("(try std.sys.Net.$mode(${address.code}, $options))", "Result<$base, IoError>")
+}
+
+fn Parser.net_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let method = at.text
+    let ty = pointee(recv.ty)
+    let code = recv.code
+    if network_address(ty) {
+        p.expect(")")?
+        if method == "to_string" { return expr("($code).text()", "String") }
+        if ty == "#SocketAddr" && method == "port" { return expr("($code).port()", "u16") }
+        if ty == "#IpAddr" && (method == "is_ipv4" || method == "is_ipv6") {
+            let tag = if method == "is_ipv4" { "V4" } else { "V6" }
+            return expr("(($code) is .$tag(_))", "bool")
+        }
+    }
+    if ty == "TcpListener" && method == "incoming" {
+        p.expect(")")?
+        let limit = ""
+        if p.at(".") && p.tokens[p.pos+1].text == "take" {
+            p.pos += 2
+            p.expect("(")?
+            limit = p.arg_code("usize")?
+            p.finish_args()?
+        }
+        if !p.at("{") { fail error_at(at, "consume incoming() directly in a for loop") }
+        return Expr { code: code.clone(), ty: "#TcpIncoming", entry_slot: limit }
+    }
+    if (ty == "TcpListener" || ty == "TcpStream") && method == "local_addr" {
+        p.expect(")")?
+        p.expect(".")?
+        p.expect("unwrap")?
+        p.expect("(")?
+        p.expect(")")?
+        p.expect(".")?
+        p.expect("port")?
+        p.expect("(")?
+        p.expect(")")?
+        return expr("(std.sys.Net.local_port($code) catch { _ => { assert false; 0u16 } })", "u16")
+    }
+    if ty == "TcpStream" && method == "write_all" {
+        if !recv.writable && !recv.ty.starts_with("&mut ") { fail error_at(at, "write_all requires a mutable stream") }
+        let payload = p.expression(0, "&[u8]")?
+        if payload.ty != "&[u8]" && !payload.ty.starts_with("&[u8;") && payload.ty != "&Vec<u8>" {
+            fail error_at(at, "write_all requires a byte slice")
+        }
+        p.finish_args()?
+        let value = if payload.ty == "&Vec<u8>" { "(${payload.code}).view_of()" } else { payload.code.clone() }
+        return expr("(try std.sys.Net.send($code, $value))", "Result<(), IoError>")
+    }
+    if ty == "BufReader<&TcpStream>" && method == "lines" {
+        p.expect(")")?
+        // .lines() consumes its reader but only borrows the socket.
+        for i in 0..p.locals.len() {
+            if p.locals[i].ty == ty && p.locals[i].code == code { p.locals[i].ty = "#dropped"; break }
+        }
+        if p.at(".") && p.tokens[p.pos+1].text == "next" {
+            p.pos += 2
+            p.expect("(")?
+            p.expect(")")?
+            return expr("tt_net_first($code)", "Option<Result<String, IoError>>")
+        }
+        return p.socket_lines(code, hint)?
+    }
+    fail error_at(at, "unsupported networking method '$method' on '$ty'")
+}
+
+fn Parser.incoming_loop(mut p: Parser, pattern: IterPattern, source: Expr, at: lex.Token) -> str fails { Diagnostic } {
+    if pattern.deref { fail error_at(at, "incoming TCP connections yield owned results") }
+    let base = p.locals.len()
+    let item = p.bind(pattern.name, "Result<TcpStream, IoError>", pattern.writable)
+    p.loops += 1
+    p.breaks.push("()")
+    let body = p.block("()")?
+    p.breaks.truncate(p.breaks.len()-1)
+    p.loops -= 1
+    p.locals.truncate(base)
+    require_type(at, "()", body.ty)?
+    let header = if source.entry_slot == "" { "while true" } else { "for _ in 0u64..${source.entry_slot}" }
+    let release = if body.code.contains(item) { "" } else {
+        "defer { if move $item is .Ok(fd) { std.sys.Net.close_quiet(move fd) } }; "
+    }
+    let reap = if body.code.contains("tt_background.push_linear(") { "tt_net_reap(mut tt_background); " } else { "" }
+    "$header { let $item = try std.sys.Net.accept(${source.code}); $release$reap${body.code} }"
+}
+
+fn Parser.socket_guards(p: Parser, params: Vec<Binding>, body: str) -> str {
+    let prefix = ""
+    for i in 0..params.len() {
+        if params[i].ty == "TcpStream" && p.locals[i].ty != "#dropped" {
+            prefix.push("defer std.sys.Net.close_quiet(move ${params[i].code}); ")
+        }
+    }
+    if prefix == "" { return body.clone() }
+    "{ $prefix$body }"
+}

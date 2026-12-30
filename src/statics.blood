@@ -1,0 +1,62 @@
+namespace tetanus
+
+// Each program invocation installs one service owning the mutable statics.
+// The layer fixes the storage lifetime and declares the access
+// requirements of its callers.
+fn Parser.mutable_static(mut p: Parser) fails { Diagnostic } {
+    if p.services.contains("Threads") { fail p.error("mutable statics require single-threaded execution") }
+    p.constant()?
+    let i = p.constants.len()-1
+    let ty = p.constants[i].ty
+    if !copy_scalar(ty) || ty == "()" { fail p.error("mutable statics require a scalar type") }
+    p.constants[i].writable = true
+}
+
+fn Parser.has_statics(p: Parser) -> bool {
+    for b in p.constants { if b.writable { return true } }
+    false
+}
+
+fn Parser.static_definitions(p: Parser) -> str {
+    if !p.has_statics() { return "" }
+    let interface = "\nservice TtStatics {\n"
+    let layer = "\nlayer TtStorage(): TtStatics {\n"
+    let methods = ""
+    let cleanup = ""
+    for b in p.constants {
+        if !b.writable { continue }
+        let slot = b.code
+        let ty = blood_type(b.ty)
+        let cell = "std.sync.Shared<std.sync.Mutex<$ty>>"
+        let read = "fn get_$slot() -> $ty"
+        let write = "fn set_$slot(value: $ty)"
+        interface.push("    $read\n    $write\n")
+        layer.push("    let cell_$slot: $cell = std.sync.Shared.new_mutex<$ty>($slot)\n")
+        layer.push("    defer tt_close_$slot(move cell_$slot)\n")
+        methods.push("    $read { cell_$slot.with_mutex({ mut data => data }) }\n")
+        methods.push("    $write { cell_$slot.with_mutex({ mut data => { data = value } }) }\n")
+        cleanup.push("fn tt_close_$slot(move cell: $cell) { cell.release_mutex() }\n")
+    }
+    "$interface}\n$cleanup$layer$methods}\n"
+}
+
+fn static_value(b: Binding) -> Expr {
+    Expr { code: "TtStatics.get_${b.code}()", ty: b.ty.clone(), writable: true, static_slot: b.code.clone() }
+}
+
+// Taking a raw address does not, by itself, read the static. Dereferencing
+// the resulting place still has to pass the unsafe check at the use site.
+fn Parser.raw_place(p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
+    for b in p.locals { if b.name == at.text { return p.local(at.text, at)? } }
+    for b in p.constants {
+        if b.name == at.text && b.writable { return static_value(b) }
+    }
+    p.local(at.text, at)?
+}
+
+fn store_static(lhs: Expr, op: lex.Token, rhs: Expr) -> str {
+    let write = "TtStatics.set_${lhs.static_slot}"
+    if op.text == "=" { return "$write(${rhs.code})" }
+    let operator = op.text[0..op.text.len()-1]
+    "({ let operand = ${rhs.code}; $write(${lhs.code} $operator operand) })"
+}

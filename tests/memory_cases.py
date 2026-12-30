@@ -1,0 +1,207 @@
+"""Compare supported memory operations to Rust. Invalid addresses are compile-only."""
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+POSITIVE = {
+    "integer_address": """
+fn main() {
+    let address = 0x1000usize;
+    let p: *const i32 = address as *const i32;
+    let q = p as *mut i32;
+    let zero = 0usize as *mut u8;
+    assert_eq!(address, p as usize);
+    println!("{} {} {}", p.is_null(), zero.is_null(), q as usize);
+}
+""",
+    "slice_ranges": """
+fn main() {
+    let mut v = vec![1,2,3,4,5,6,7];
+    let values = &mut v[1..=5];
+    let (a, b) = values.split_at_mut(3);
+    assert_eq!(a, &mut [2,3,4]);
+    assert_eq!(b, &mut [5,6]);
+    a[1] += 1;
+    b[1] = a[1] + 10;
+    println!("{a:?} {b:?}");
+    println!("{v:?}");
+}
+""",
+    "nested_ranges": """
+fn main() {
+    let mut a = [1u32,2,3,4];
+    let (left, right) = a.split_at_mut(2);
+    let (first, second) = right.split_at_mut(1);
+    first[0] += 10;
+    second[0] = left[0] * 2;
+    println!("{left:?} {first:?} {second:?}");
+    let (empty, whole) = a.split_at_mut(0);
+    println!("{} {}", empty.len(), whole.len());
+    let (whole, empty) = a.split_at_mut(4);
+    println!("{} {} {whole:?}", whole.len(), empty.len());
+}
+""",
+    "checked_split": """
+use std::slice;
+fn divide(data: &mut [u16], mid: usize) -> (&mut [u16], &mut [u16]) {
+    let len = data.len();
+    let ptr = data.as_mut_ptr();
+    assert!(mid <= len);
+    unsafe {
+        (slice::from_raw_parts_mut(ptr, mid),
+         slice::from_raw_parts_mut(ptr.add(mid), len - mid))
+    }
+}
+fn main() {
+    let mut data = vec![4u16, 7, 8, 9];
+    let (first, second) = divide(&mut data, 2);
+    second[1] = 42;
+    first[0] = second[1] + 1;
+    println!("{first:?} {second:?}");
+    println!("{data:?}");
+}
+""",
+    "raw_window": """
+use std::slice;
+fn main() {
+    let mut data = [1, 2, 3, 4, 5];
+    let raw = data.as_mut_ptr();
+    unsafe { *raw.add(1) += 10; }
+    let window = unsafe { slice::from_raw_parts_mut(raw.add(1), 2) };
+    window[1] = window[0] + 3;
+    println!("{window:?}");
+    println!("{data:?}");
+}
+""",
+    "wrap_split": """
+fn halve(data: &mut [i32], n: usize) -> (&mut [i32], &mut [i32]) {
+    data.split_at_mut(n)
+}
+fn main() {
+    let mut values = [1,2,3,4];
+    let (left, right) = halve(&mut values[..], 2);
+    left[0] = right[1];
+    println!("{values:?}");
+}
+""",
+    "signed_address": """
+fn main() {
+    let addr = -1isize;
+    let ptr = addr as *const i32;
+    let p = 98304u32 as *mut i16;
+    println!("{} {}", ptr as usize, p as u16);
+}
+""",
+    "static_state": """
+static mut COUNT: u32 = 7;
+static mut CODE: i64 = 0;
+unsafe fn advance(amount: u32) {
+    unsafe { COUNT += amount; CODE = COUNT as i64; }
+}
+fn current() -> u32 {
+    unsafe { *(&raw const COUNT) }
+}
+fn main() {
+    let ptr = &raw mut CODE;
+    unsafe {
+        advance(2);
+        advance(3);
+        *ptr *= 2;
+        println!("{} {}", current(), *ptr);
+    }
+}
+""",
+}
+
+INVALID = {
+    "raw_without_unsafe": "let mut a = [1,2]; let p = a.as_mut_ptr(); *p = 9;",
+    "add_without_unsafe": "let mut a = [1,2]; let p = a.as_mut_ptr(); let q = p.add(1);",
+    "outside_unsafe": "let mut a = [1,2]; let p = a.as_mut_ptr(); let v = slice::from_raw_parts_mut(p,1);",
+    "not_mutable": "let v = [1,2]; let (l,r) = v.split_at_mut(1);",
+    "shared_slice": "let mut v = [1,2]; let data = &v[..]; let (l,r) = data.split_at_mut(1);",
+    "overlap": "let mut a = [1,2]; let (l,r) = a.split_at_mut(1); a[1] = 4; r[0] += 1;",
+    "static_outside_unsafe": "STATE += 1;",
+    "static_pointer": "let ptr = &raw const STATE; let x = *ptr;",
+    "const_address": "let p = 1usize as *const u32; unsafe { *p = 2; }",
+    "unsafe_raw_const_write": "let a = 1; let p = &raw const a; unsafe { *p = 4; }",
+}
+
+# These would have undefined behavior if run. Inspect only the generated
+# code or diagnostic, without ever invoking the resulting programs.
+UNBACKED = """
+use std::slice;
+fn main() {
+    let raw = 0x3000usize as *mut i32;
+    let window: &[i32] = unsafe { slice::from_raw_parts_mut(raw, 32) };
+}
+"""
+DEREF = "fn main() { let p = 0usize as *const u32; let _ = unsafe { *p }; }"
+
+# This is safe Rust and must panic at runtime even when both views are unused.
+OUT_OF_BOUNDS = "fn main() { let mut a = [1,2]; let (x,y) = a.split_at_mut(3); }"
+
+
+def verify(driver, work):
+    def invoke(*args, status=0):
+        result = subprocess.run(args, cwd=work, capture_output=True, timeout=60)
+        if result.returncode != status:
+            raise AssertionError((args, result.returncode, result.stdout, result.stderr))
+        return result
+
+    rustc = ["rustc", "--edition=2024", "-Awarnings", "-C", "overflow-checks=yes"]
+    for name, source in POSITIVE.items():
+        path = work / f"{name}.rs"
+        path.write_text(source)
+        invoke(*rustc, path, "-o", "reference")
+        expected = invoke(work / "reference")
+        actual = invoke(driver, "run", path)
+        if (actual.stdout, actual.stderr) != (expected.stdout, expected.stderr):
+            raise AssertionError((name, expected, actual))
+
+    for name, body in INVALID.items():
+        path = work / f"{name}.rs"
+        path.write_text("use std::slice; static mut STATE: u32 = 0; fn main() {" + body + "}")
+        invoke(*rustc, path, "--emit=metadata", status=1)
+        result = invoke(driver, "check", path, status=1)
+        if b"blood trap:" in result.stderr:
+            raise AssertionError((name, result.stderr))
+
+    path = work / "unbacked.rs"
+    path.write_text(UNBACKED)
+    invoke(*rustc, path, "--emit=metadata")
+    emitted = invoke(driver, "emit", path)
+    if b"tt_no_storage<i32>" not in emitted.stdout or b"assert false" not in emitted.stdout:
+        raise AssertionError("unbacked slices must trap before creating a view")
+    path = work / "deref.rs"
+    path.write_text(DEREF)
+    if b"cannot dereference an integer address" not in invoke(driver, "check", path, status=1).stderr:
+        raise AssertionError("missing integer dereference diagnostic")
+
+    path = work / "out_of_bounds.rs"
+    path.write_text(OUT_OF_BOUNDS)
+    invoke(*rustc, path, "-o", "reference")
+    invoke(work / "reference", status=101)
+    result = subprocess.run([driver, "run", path], cwd=work, capture_output=True, timeout=60)
+    if result.returncode == 0 or b"assertion_failed" not in result.stderr:
+        raise AssertionError(("split bound", result))
+    print(f"memory: {len(POSITIVE)} matching runs, {len(INVALID)} rejections, 3 guard checks")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--driver", type=Path, default=ROOT / "tetanus")
+    args = parser.parse_args()
+    os.environ["PATH"] = str(ROOT / ".toolchain" / "bin") + os.pathsep + os.environ["PATH"]
+    os.environ.setdefault("BLOOD_TOOLCHAIN", "local")
+    os.environ.setdefault("BLOOD_CALLS", "off")
+    with tempfile.TemporaryDirectory(prefix="tetanus-memory-") as temp:
+        verify(args.driver.resolve(), Path(temp))
+
+
+if __name__ == "__main__":
+    main()

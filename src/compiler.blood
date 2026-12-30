@@ -7,6 +7,10 @@ pub struct Diagnostic {
 }
 
 struct Binding {
+    cell_lock: bool = false,
+    static_slot: str = "",
+    slice_origin: str = "",
+    slice_span: str = "",
     name: str,
     code: str,
     ty: str,
@@ -44,6 +48,8 @@ struct Record {
 }
 
 struct Parser {
+    cell_mode: bool = false,
+    cell_types: Vec<str> = [],
     tokens: Vec<lex.Token>,
     features: Vec<str> = [],
     split_tokens: Vec<(u64, lex.Token)> = [],
@@ -68,6 +74,7 @@ struct Parser {
     associated_types: Vec<Binding> = [],
     traits: Vec<Interface> = [],
     breaks: Vec<str> = [],
+    split_origin: str = "",
     unsafe_depth: u64 = 0,
     labels: Vec<Binding> = [],
     destructors: Vec<str> = [],
@@ -75,6 +82,12 @@ struct Parser {
     enums: Vec<Enumeration>,
     locals: Vec<Binding>,
     closures: Vec<Closure> = [],
+    boxes: Vec<BoxSignature> = [],
+    box_io: bool = false,
+    indirect: bool = false,
+    initializer: u64 = 0,
+    panic_tests: bool = false,
+    linear_records: Vec<str> = [],
     result: str = "()",
     depth: u64 = 0,
     loops: u64 = 0,
@@ -82,14 +95,21 @@ struct Parser {
 }
 
 struct Expr {
+    static_slot: str = "",
+    slice_origin: str = "",
+    slice_span: str = "",
     code: str,
     ty: str,
     writable: bool = false,
     block_like: bool = false,
     box_place: str = "",
     shared_owner: str = "",
+    slice_parent: str = "",
+    raw_slice: bool = false,
     entry_setup: str = "",
     entry_slot: str = "",
+    cell_guard: str = "",
+    cell_owned: bool = false,
     literal_num: str = "",
 }
 
@@ -163,7 +183,8 @@ fn Parser.local(p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic 
         i -= 1
         let b = p.locals[i]
         if b.name == name && name != "_" {
-            if b.ty == "#dropped" { fail error_at(at, "use after drop") }
+            if b.ty == "#dropped" || b.ty == "#consumed_receiver" { fail error_at(at, "use after drop") }
+            if b.cell_lock { return cell_guard_read(b) }
             let writable = b.writable
             for j in i+1..p.locals.len() {
                 if p.locals[j].loan_end >= p.pos && p.locals[j].shared_owner == b.code {
@@ -173,10 +194,15 @@ fn Parser.local(p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic 
                     fail error_at(at, "cannot use '$name' while it is exclusively borrowed")
                 }
             }
-            return Expr { code: b.code.clone(), ty: b.ty.clone(), writable, shared_owner: b.shared_owner.clone() }
+            return Expr { code: b.code.clone(), ty: b.ty.clone(), writable, shared_owner: b.shared_owner.clone(),
+                          static_slot: b.static_slot.clone(), slice_origin: b.slice_origin.clone(), slice_span: b.slice_span.clone() }
         }
     }
     for b in p.constants {
+        if b.name == name && b.writable {
+            if p.unsafe_depth == 0 { fail error_at(at, "accessing a mutable static requires unsafe") }
+            return static_value(b)
+        }
         if b.name == name { return expr(b.code, b.ty) }
     }
     fail error_at(at, "unknown binding '$name'")
@@ -267,6 +293,7 @@ fn Parser.signature(mut p: Parser) fails { Diagnostic } {
             if t.text == "try_into" { calls.push("try_from") }
         }
         if p.at("!") && (t.text == "assert" || t.text == "assert_eq" || t.text == "assert_ne") {
+            if p.panic_tests { io = true }
             let need = if t.text == "assert" { 1u64 } else { 2u64 }
             let commas = 0u64
             let level = 0u64
@@ -283,6 +310,7 @@ fn Parser.signature(mut p: Parser) fails { Diagnostic } {
                 }
             }
         }
+        if p.panic_tests && p.at("(") && (t.text == "unwrap" || t.text == "unwrap_err" || t.text == "expect") { io = true }
         if t.text == "stdin" && p.at("(") { io = true }
         if p.at("!") && (t.text == "print" || t.text == "println" ||
             t.text == "eprint" || t.text == "eprintln" || t.text == "dbg" || t.text == "panic" || t.text == "unreachable") { io = true }
@@ -372,6 +400,10 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
             else if p.at("error") || p.at("Error") { p.error_impl()? }
             else { p.impl_block(false)? }
         }
+        else if p.at("static") && p.tokens[p.pos+1].text == "mut" {
+            p.pos += 2
+            p.mutable_static()?
+        }
         else if p.eat("const") || p.eat("static") { p.constant()? }
         else if p.eat("type") { p.alias()? }
         else if p.eat("enum") { p.enumeration(derives)? }
@@ -385,7 +417,14 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
     if !p.destructors.is_empty() {
         for j in 0..p.functions.len() { p.functions[j].calls.push("drop") }
     }
+    p.resolve_channel_fields()
     p.propagate_io()
+    // An indirect call can target a factory defined after the caller.
+    // Propagate its effects conservatively for the whole closed program.
+    if p.indirect {
+        p.box_io = for f in p.functions { if f.io { break true } } else { false }
+        if p.box_io { for j in 0..p.functions.len() { p.functions[j].io = true } }
+    }
 }
 
 fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
@@ -408,10 +447,12 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
         }
     }
     p.closures.clear()
+    p.split_origin = p.split_parameter(sig, p.tokens[sig.start])?
     p.validate_type(sig.result)?
     if pointer_wrapper(sig) { return p.validate_pointer_wrapper(sig)? }
     if is_ref(sig.result) && !copy_scalar(pointee(sig.result)) { fail p.error("unsupported return borrow") }
     let args: Vec<str> = []
+    if p.cell_mode && sig.name != "main" { args.push("heap: TtHeap") }
     for b in sig.params {
         p.validate_type(b.ty)?
         let mode = mode_for(b.ty)
@@ -424,17 +465,25 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     let native = !p.foreign.is_empty()
     let entry = !fallible && sig.name == "main"
     let services = if native && !entry { "${p.services}, TtLibm" } else { p.services.clone() }
+    let storage = p.has_statics()
+    if storage && sig.name != "main" { services.push(", TtStatics") }
     if sig.io { out.push(" needs { std.sys.Stdio$services } fails { std.sys.IoError }") }
     else if services != "" { out.push(" needs { ${services[2..services.len()]} }") }
     let mark = p.split_tokens.len()
     let body = p.block(sig.result)?
+    if p.cell_mode { body.code = p.cell_body(sig, body.code)? }
+    if p.services.contains("std.sys.Net") { body.code = p.socket_guards(sig.params, body.code) }
     if body.code.contains("tt_background.push_linear(") {
         if sig.name != "main" { fail p.error("unjoined threads can only be started from main") }
         body.code = "{ let tt_background = Vec.new_linear<std.sys.Thread<()>>(); defer { for job in move tt_background { job.join() } }; ${body.code} }"
     }
     p.restore_tokens(mark)
     for c in p.closures { if !c.used { fail error_at(p.tokens[c.start], "closure needs a direct call") } }
+    if split_result(body.ty) && body.slice_origin != p.split_origin {
+        fail error_at(p.tokens[sig.start], "cannot return split slices without their backing input")
+    }
     require_type(p.tokens[sig.end - 1], sig.result, body.ty)?
+    if storage && sig.name == "main" { body.code = "{ provide { TtStorage } ${body.code} }" }
     if native && entry { out.push(" { provide { TtLibm } ${body.code} }\n") }
     else { out.push(" ${body.code}\n") }
     if fallible {
@@ -453,6 +502,10 @@ pub fn translate(source: str) -> str fails { Diagnostic } {
 }
 
 fn translate_tokens(move tokens: Vec<lex.Token>) -> str fails { Diagnostic } {
+    translate_mode(move tokens, false)?
+}
+
+fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool) -> str fails { Diagnostic } {
     let cfg = false
     let macros = false
     let asynchronous = false
@@ -475,13 +528,19 @@ fn translate_tokens(move tokens: Vec<lex.Token>) -> str fails { Diagnostic } {
     if asynchronous { tokens = lower_async(tokens)? }
     if modules { tokens = resolve_modules(expand_groups(tokens)?)? }
     if nested { tokens = lift_items(tokens)? }
-    let services = os_services(tokens)
-    let p = Parser { services, tokens, functions: [], records: [], enums: [], locals: [] }
+    let (services, cell_mode, indirect) = runtime_requirements(tokens)
+    if panic_tests {
+        for capability in ["std.sys.Process", "std.sys.Fs", "std.sys.Env"] {
+            if !services.contains(capability) { services.push(", $capability") }
+        }
+    }
+    let p = Parser { cell_mode, services, panic_tests, indirect, tokens, functions: [], records: [], enums: [], locals: [] }
     p.collect()?
     let out = "// Generated by Tetanus from Rust\nnamespace converted\n"
     out.push(p.foreign_code()?)
     out.push(p.trait_objects()?)
     out.push(p.definitions)
+    out.push(p.static_definitions())
     out.push(p.enum_code()?)
     for record in p.records {
         let traits: Vec<str> = []
@@ -492,7 +551,8 @@ fn translate_tokens(move tokens: Vec<lex.Token>) -> str fails { Diagnostic } {
         if !traits.is_empty() { out.push("\n@derive(${std.text.join(traits, ", ")})") }
         let params = ["Rs_${arg.name}" for arg in record.generic]
         let name = if params.is_empty() { "Rs_${record.name}" } else { compound("Rs_${record.name}", params) }
-        out.push("\nstruct $name {\n")
+        let linear = if p.handle_record(record.name) { "linear " } else { "" }
+        out.push("\n${linear}struct $name {\n")
         for field in record.fields {
             let placeholders = record.generic.clone()
             for i in 0..placeholders.len() { placeholders[i].ty = "()" }
@@ -508,15 +568,29 @@ fn translate_tokens(move tokens: Vec<lex.Token>) -> str fails { Diagnostic } {
         out.push(p.lower_fn(i)?)
         i += 1
     }
+    if !p.boxes.is_empty() { out.push(p.boxed_code()) }
     if out.contains("tt_panic") {
-        out.push("\nfn tt_panic<T: ?Discard>(message: str) -> T needs { std.sys.Stdio } {\n")
-        out.push("    std.sys.Stdio.eprintln(message)\n    let none: Option<T> = .None\n")
+        let extra = if panic_tests { ", std.sys.Process, std.sys.Fs, std.sys.Env" } else { "" }
+        out.push("\nfn tt_panic<T: ?Discard>(message: str) -> T needs { std.sys.Stdio$extra } {\n")
+        if panic_tests {
+            out.push(r#"    std.sys.Stdio.eprintln(message)
+    if std.sys.Env.arg_bytes(1) is .Some(raw) {
+        let path = raw.to_str() ?? ""
+        if path != "" { std.sys.write_text(path, message) catch { _ => {} } }
+    }
+    std.sys.Process.exit(101)
+"#)
+        } else { out.push("    std.sys.Stdio.eprintln(message)\n") }
+        out.push("    let none: Option<T> = .None\n")
         out.push("    let .Some(v) = move none else { assert false }\n    v\n}\n")
     }
     if out.contains("tt_drop(") { out.push("\nfn tt_drop<T>(move value: T) {}\n") }
     if out.contains("tt_utf8(") { out.push(utf8_support()) }
+    if p.cell_mode { out.push(p.cell_support(out)?) }
     let system = os_support(out)
     out.push(system)
+    let memory = memory_support(out)
+    out.push(memory)
     let helpers = method_support(out)
     out.push(helpers)
     let support = scalar_support(out)

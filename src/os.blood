@@ -2,31 +2,42 @@ namespace tetanus
 
 // Service capabilities are explicit in the generated program. Keep the
 // standard library calls out of the translator's own host environment.
-fn os_services(tokens: Vec<lex.Token>) -> str {
+fn runtime_requirements(tokens: Vec<lex.Token>) -> (str, bool, bool) {
+    let cells = false
+    let indirect = false
     let files = false
     let env = false
     let process = false
     let threads = false
+    let sockets = false
     let unlink = false
-    for t in tokens {
+    for i in 0..tokens.len() {
+        let t = tokens[i]
+        if t.kind != "id" { continue }
+        if t.text == "RefCell" || t.text == "Weak" || t.text == "downgrade" || t.text == "weak_count" { cells = true }
+        if t.text == "dyn" && i+1 < tokens.len() && (tokens[i+1].text == "Fn" || tokens[i+1].text == "FnMut" || tokens[i+1].text == "FnOnce") {
+            indirect = true
+        }
         if t.text == "File" || t.text == "fs" || t.text == "read_to_string" { files = true }
         if t.text == "env" { env = true }
         if t.text == "Command" || t.text == "exit" { process = true }
         if t.text == "thread" { threads = true }
+        if t.text == "TcpStream" || t.text == "TcpListener" { sockets = true }
         if t.text == "remove_file" || t.text == "remove_dir" { unlink = true }
     }
     let services = ""
     if files { services.push(", std.sys.Fs") }
     if env { services.push(", std.sys.Env") }
     if process { services.push(", std.sys.Process") }
+    if sockets { services.push(", std.sys.Net") }
     if threads { services.push(", std.sys.Threads, std.sys.Clock") }
     if unlink { services.push(", std.os.Libc") }
-    services
+    (services, cells, indirect)
 }
 
 fn os_module(name: str) -> bool {
     match name {
-        "fs" | "io" | "path" | "process" | "env" | "os" | "rc" | "sync" | "thread" | "time" => true,
+        "fs" | "io" | "path" | "process" | "env" | "os" | "rc" | "cell" | "sync" | "thread" | "time" | "net" => true,
         _ => false,
     }
 }
@@ -54,13 +65,18 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
             "io" => ["Read", "Write", "BufRead", "BufReader", "Error", "ErrorKind"],
             "process" => ["Command", "Stdio", "Child", "Output", "ExitStatus"],
             "os" => ["unix"],
-            "rc" => ["Rc"],
+            "rc" => ["Rc", "Weak"],
+            "cell" => ["RefCell"],
             "sync" => ["Arc", "Mutex", "mpsc"],
             "mpsc" => ["Sender", "Receiver"],
             "time" => ["Duration"],
+            "net" => ["TcpListener", "TcpStream", "IpAddr", "SocketAddr", "AddrParseError"],
             _ => [],
         }
         if !allowed.contains(t.text) && !(group && t.text == "self") { fail error_at(t, "unsupported standard library import") }
+        if module == "net" && network_name(t.text) != t.text {
+            p.aliases.push(Binding { name: t.text.clone(), code: "", ty: network_name(t.text) })
+        }
         if !group || !p.eat(",") || p.at("}") { break }
     }
     if group { p.expect("}")? }
@@ -68,12 +84,18 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
 }
 
 fn Parser.os_type_path(p: Parser) -> bool {
-    p.at("io") && p.tokens[p.pos+1].text == "::" ||
-        p.at("std") && p.pos+2 < p.tokens.len() && p.tokens[p.pos+2].text == "io"
+    (p.at("io") || p.at("net")) && p.tokens[p.pos+1].text == "::" ||
+        p.at("std") && p.pos+2 < p.tokens.len() && (p.tokens[p.pos+2].text == "io" || p.tokens[p.pos+2].text == "net")
 }
 
 fn Parser.os_read_type(mut p: Parser) -> str fails { Diagnostic } {
     if p.eat("std") { p.expect("::")? }
+    if p.eat("net") {
+        p.expect("::")?
+        let name = network_name(p.ident()?)
+        if !network_type(name) { fail p.error("unsupported std::net type") }
+        return name
+    }
     p.expect("io")?
     p.expect("::")?
     if p.eat("Error") { return "IoError" }
@@ -86,15 +108,18 @@ fn Parser.os_read_type(mut p: Parser) -> str fails { Diagnostic } {
 }
 
 fn os_type(ty: str) -> bool {
+    if network_type(ty) { return true }
     match ty {
         "Path" | "PathBuf" | "IoError" | "RecvError" | "File" | "Command" | "Output" | "ExitStatus" |
         "PipedChild" | "IoKind" | "Child" | "Duration" | "DirEntry" | "BufReader<File>" | "Lines<BufReader<File>>" => true,
-        _ => (ty.starts_with("Arc<") || ty.starts_with("Rc<") || ty.starts_with("JoinHandle<") || ty.starts_with("Mutex<") ||
+        _ => (cell_type(ty) || ty.starts_with("Arc<") || ty.starts_with("Rc<") || ty.starts_with("JoinHandle<") || ty.starts_with("Mutex<") ||
               ty.starts_with("Sender<") || ty.starts_with("Receiver<")) && type_args(ty).len() == 1,
     }
 }
 
 fn os_target(ty: str) -> str {
+    if cell_type(ty) { return "TtHandle" }
+    if network_type(ty) { return network_target(ty) }
     match ty {
         "Path" | "PathBuf" | "DirEntry" => "str",
         "RecvError" => "std.sync.ChannelClosed", "IoError" => "std.sys.IoError",
@@ -118,6 +143,7 @@ fn os_target(ty: str) -> str {
 }
 
 fn os_cleanup(ty: str) -> str {
+    if ty == "TcpListener" { return "std.sys.Net.close_quiet" }
     if ty == "PipedChild" { return "tt_reap" }; if ty == "File" { return "std.sys.Fs.close_quiet" }
     if ty.starts_with("Mutex<") { return "tt_mutex_drop" }
     if ty.starts_with("Rc<Mutex<") { return "std.sync.Shared.release_mutex" }
@@ -130,10 +156,11 @@ fn Parser.os_call(p: Parser, name: str) -> bool {
     if !p.at("::") { return false }
     let item = p.tokens[p.pos+1].text
     if name == "std" { return os_module(item) }
+    if name == "net" || name == "TcpListener" || name == "TcpStream" || name == "BufReader" { return true }
     if name == "String" { return item == "from_utf8_lossy" }
     match name {
         "Path" | "PathBuf" | "File" | "OpenOptions" | "env" | "fs" | "io" | "unix" | "process" |
-        "Command" | "Rc" | "Arc" | "Mutex" | "Duration" | "thread" | "mpsc" => true,
+        "Command" | "Rc" | "Weak" | "RefCell" | "Arc" | "Mutex" | "Duration" | "thread" | "mpsc" => true,
         _ => false,
     }
 }
@@ -160,9 +187,12 @@ fn Parser.os_expression(mut p: Parser, at: lex.Token, hint: str) -> Expr fails {
     else {
         p.expect("::")?
         name = p.ident()?
-        if (os_type(name) || name == "BufReader") && p.eat("::") { base = name.clone(); name = p.ident()? }
+        if (os_type(name) || name == "BufReader" || (base == "rc" && (name == "Rc" || name == "Weak")) || (base == "cell" && name == "RefCell")) && p.eat("::") { base = name.clone(); name = p.ident()? }
     }
     p.expect("(")?
+    if p.cell_mode && (base == "Rc" || base == "RefCell" || base == "Weak") {
+        return p.cell_call(at, base, name, hint)?
+    }
     if base == "io" && name == "stdin" {
         p.expect(")")?
         p.expect(".")?
@@ -177,6 +207,7 @@ fn Parser.os_expression(mut p: Parser, at: lex.Token, hint: str) -> Expr fails {
         p.finish_args()?
         return expr("({ std.sys.Process.exit(($status).to_u8()); assert false })", "!")
     }
+    if base == "TcpListener" || base == "TcpStream" { return p.tcp_open(at, base, name)? }
     if base == "env" && name == "args" {
         p.expect(")")?
         p.expect(".")?
@@ -194,9 +225,11 @@ fn Parser.os_expression(mut p: Parser, at: lex.Token, hint: str) -> Expr fails {
         fail p.error("expected BufReader::new")
     }
     if base == "BufReader" && name == "new" {
-        let file = p.arg_code("File")?
+        let file = p.expression(0, "File")?
         p.finish_args()?
-        return expr(file, "BufReader<File>")
+        if file.ty == "&TcpStream" { return expr(file.code, "BufReader<&TcpStream>") }
+        require_type(at, "File", file.ty)?
+        return expr(file.code, "BufReader<File>")
     }
     if base == "Command" && name == "new" {
         let program = p.path_arg()?
@@ -274,12 +307,14 @@ fn Parser.os_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr
     let mutable = recv.writable || recv.ty.starts_with("&mut ")
     let name = at.text
     let code = recv.code
+    if cell_type(ty) { return p.cell_member(recv, at, hint)? }
     if ty == "Output" {
         if name == "status" { return expr("($code).status", "ExitStatus") }
         if name == "stdout" || name == "stderr" { return expr("($code).$name", "Vec<u8>") }
     }
     if ty == "Child" || ty == "PipedChild" { return p.child_member(recv, at)? }
     p.expect("(")?
+    if network_type(ty) { return p.net_member(recv, at, hint)? }
     if ty == "BufReader<File>" && name == "lines" {
         p.expect(")")?
         return expr(code, "Lines<BufReader<File>>")
@@ -309,6 +344,9 @@ fn Parser.os_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr
         let message = p.arg_code("&str")?
         p.finish_args()?
         let variant = if ty.starts_with("Option<") { "Some" } else { "Ok" }
+        if p.panic_tests {
+            return expr("({ let result = move ($code); let reason = $message; let .$variant(v) = move result else { tt_panic<()>(reason); assert false }; v })", type_args(ty)[0])
+        }
         return expr("({ let result = move ($code); let _ = $message; let .$variant(v) = move result else { assert false }; v })", type_args(ty)[0])
     }
     if ty == "DirEntry" && name == "path" { p.expect(")")?; return expr("($code).clone()", "PathBuf") }

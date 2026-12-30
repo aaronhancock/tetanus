@@ -1,0 +1,74 @@
+namespace tetanus
+
+// Resolve channel message aliases that follow the record declaration.
+// Only workspace-local names are substituted. A generic parameter shadows
+// an alias with the same spelling.
+fn Parser.resolve_channel_fields(mut p: Parser) {
+    for record in p.records {
+        for field in record.fields {
+            if field.ty.starts_with("JoinHandle<") || field.ty.starts_with("Sender<") {
+                p.linear_records.push(record.name.clone())
+                break
+            }
+        }
+    }
+    if p.aliases.is_empty() { return }
+    for i in 0..p.records.len() {
+        let record = p.records[i].clone()
+        if !record.generic.is_empty() { continue }
+        for j in 0..record.fields.len() {
+            let ty = record.fields[j].ty
+            if ty.starts_with("Sender<") || ty.starts_with("Receiver<") {
+                p.records[i].fields[j].ty = substitute(ty, p.aliases)
+            }
+        }
+    }
+}
+
+fn Parser.owner_field(p: Parser, name: str) -> str {
+    if p.owner != "" && p.record(p.owner) is .Some(r) {
+        for field in p.records[r].fields {
+            if field.name == name { return field.ty.clone() }
+        }
+    }
+    ""
+}
+
+fn Parser.handle_record(p: Parser, ty: str) -> bool {
+    p.linear_records.contains(ty)
+}
+
+fn Parser.transfer_local(mut p: Parser, code: str) {
+    for j in 0..p.locals.len() {
+        if p.locals[j].code == code { p.locals[j].ty = "#dropped"; return }
+    }
+}
+
+fn shared_receiver(ty: str) -> bool { ty.starts_with("Arc<Mutex<Receiver<") }
+
+fn Parser.receive_shared(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    // A temporary mutex guard in a match or while-let scrutinee lives
+    // through its body. Only a direct initializer can unlock after recv.
+    if p.initializer == 0 || p.pos != p.initializer+4 {
+        fail error_at(at, "bind a shared receive to a local before matching or invoking a job")
+    }
+    p.unlock_result()?
+    p.expect(".")?
+    p.expect("recv")?
+    p.expect("(")?
+    p.expect(")")?
+    let arg = type_args(type_args(type_args(pointee(recv.ty))[0])[0])[0]
+    if arg == "" { fail error_at(at, "missing channel message type") }
+    expr("(${recv.code}).with_mutex({ mut queue => try queue.recv() })", "Result<$arg, RecvError>")
+}
+
+// A record containing a native join handle is linear. Iterating over
+// drain(..) must remove all elements from the original vector first.
+fn Parser.drain_all(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    if !recv.writable { fail error_at(at, "drain requires a mutable vector") }
+    p.expect("(")?
+    p.expect("..")?
+    p.expect(")")?
+    if !p.at("{") { fail error_at(at, "drain(..) requires a consuming for loop") }
+    expr("std.mem.take(mut ${recv.code})", recv.ty)
+}

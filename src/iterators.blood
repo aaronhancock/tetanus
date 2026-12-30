@@ -274,7 +274,11 @@ priv fn Parser.iter_target(mut p: Parser, method: lex.Token, hint: str) -> str f
 }
 
 
-priv struct RangeInput { bounds: str = "", reverse: bool = false }
+priv struct RangeInput { bounds: str = "", reverse: bool = false, socket: bool = false }
+
+fn Parser.socket_lines(mut p: Parser, fd: str, hint: str) -> Expr fails { Diagnostic } {
+    p.lower_chain(fd, "Result<String, IoError>", hint, false, "", RangeInput { socket: true })?
+}
 
 fn Parser.iter_chain(mut p: Parser, source: str, initial: str, hint: str,
                           consume: bool, cursor: str) -> Expr fails { Diagnostic } {
@@ -498,7 +502,10 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
     // Blood needs an owned place for consuming iteration, even for vec![...].
     if consume { out.push("${pad}let owned_$input = move $source\n") }
     let sequence = if consume { "move owned_$input" } else { source.clone() }
-    if range.reverse {
+    if range.socket {
+        out.push("${pad}let buffer_$input = TtSocketLines {}\n${pad}while true {\n")
+        out.push("${inner}let .Some($input) = move tt_net_line($source, mut buffer_$input) else { break }\n")
+    } else if range.reverse {
         let state = "bounds_$input"
         out.push("${pad}let $state = move $source\n${pad}while ${reverse_more(state)} {\n")
         out.push("$inner${reverse_step(state)}\n${inner}let $input = $state.1\n")

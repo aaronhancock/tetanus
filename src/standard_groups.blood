@@ -1,0 +1,26 @@
+namespace tetanus
+
+// Expand a std::{...} tree into independent imports and validate each
+// through the normal standard-library import parser, including nested self.
+fn Parser.standard_group(mut p: Parser) fails { Diagnostic } {
+    let flat: Vec<lex.Token> = []
+    let prefix: Vec<lex.Token> = [p.tokens[p.pos-2].clone(), p.tokens[p.pos-1].clone()]
+    let pos = p.pos
+    use_tree(p.tokens, mut pos, prefix, [], mut flat, 0)?
+    p.pos = pos
+    p.expect(";")?
+    flat.push(p.tokens[p.tokens.len()-1].clone())
+    let after = p.pos
+    let original = move p.tokens
+    p.tokens = move flat
+    p.pos = 0
+    while !p.at("") { p.import_item()? }
+    p.tokens = move original
+    p.pos = after
+}
+
+test "nested standard import groups keep supported imports and reject unknown members" {
+    let ok = "use std::{io::{BufReader, prelude::*}, sync::{Arc, Mutex, mpsc}, thread, time::Duration}; fn main() {}"
+    assert (try translate(ok)).is_ok()
+    assert (try translate("use std::{io::{Read, Missing}}; fn main() {}")).is_err()
+}

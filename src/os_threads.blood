@@ -28,6 +28,10 @@ fn Parser.concurrent_call(mut p: Parser, at: lex.Token, base: str, name: str, hi
         let expected = mutex_item(hint)
         let value = p.expression(0, expected)?
         p.finish_args()?
+        if value.ty.starts_with("Receiver<") {
+            p.transfer_local(value.code)
+            return expr("std.sync.Mutex.new(move ${value.code})", "Mutex<${value.ty}>")
+        }
         if !copy_scalar(value.ty) || value.ty == "()" { fail error_at(at, "mutex payloads must be scalar") }
         return expr("std.sync.Mutex.new(${value.code})", "Mutex<${value.ty}>")
     }
@@ -49,6 +53,7 @@ fn Parser.concurrent_call(mut p: Parser, at: lex.Token, base: str, name: str, hi
 fn Parser.concurrent_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
     let ty = pointee(recv.ty)
     let code = recv.code
+    if at.text == "lock" && shared_receiver(ty) { return p.receive_shared(recv, at)? }
     if at.text == "lock" { return p.mutex_read(recv, at)? }
     if ty.starts_with("JoinHandle<") && at.text == "join" {
         p.expect(")")?
@@ -85,6 +90,19 @@ fn Parser.concurrent_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str)
     fail error_at(at, "unsupported method '${at.text}' on '$ty'")
 }
 
+// Trait erasure must not make a non-Send callable transferable simply
+// because its generated environment happens to contain portable fields.
+priv fn Parser.check_thread_type(p: Parser, ty: str, at: lex.Token) fails { Diagnostic } {
+    if ty.contains("Rc<") || ty.contains("Weak<") { fail error_at(at, "thread value is not Send") }
+    if ty.contains("#Callable") {
+        for i in 0..p.boxes.len() {
+            if !p.boxes[i].send && ty.contains("Box<#Callable$i>") {
+                fail error_at(at, "a boxed callback crossing a thread boundary requires Send")
+            }
+        }
+    }
+}
+
 // Native thread entries take their captures by value. A move closure may
 // share an Arc or a channel sender, but never borrows the parent's stack.
 priv fn Parser.spawn_thread(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
@@ -92,6 +110,10 @@ priv fn Parser.spawn_thread(mut p: Parser, at: lex.Token) -> Expr fails { Diagno
     p.expect("||")?
     let hint = if p.eat("->") { p.read_type()? } else { "" }
     let start = p.pos
+    let sockets: Vec<u64> = []
+    for i in 0..p.locals.len() {
+        if p.locals[i].ty == "TcpStream" { sockets.push(i) }
+    }
     let body = if p.at("{") {
         p.block(hint)?
     } else {
@@ -100,6 +122,7 @@ priv fn Parser.spawn_thread(mut p: Parser, at: lex.Token) -> Expr fails { Diagno
         expr("{ ${value.code} }", value.ty)
     }
     require_type(at, hint, body.ty)?
+    p.check_thread_type(body.ty, at)?
     p.finish_args()?
     // Match whole identifiers, so text printed by a worker cannot cause
     // the parent to transfer ownership of an unrelated local.
@@ -113,10 +136,22 @@ priv fn Parser.spawn_thread(mut p: Parser, at: lex.Token) -> Expr fails { Diagno
     let captures: Vec<str> = []
     let names: Vec<str> = []
     let cleanup = ""
+    let on_failure = ""
     for i in 0..p.locals.len() {
         let local = p.locals[i].clone()
         if !references.contains(local.code) { continue }
-        if !moved || is_ref(local.ty) || local.ty.starts_with("Rc<") || local.ty.starts_with("Mutex<") || local.ty == "File" {
+        // A by-value argument moves its socket even without an explicit
+        // move marker on the closure. Failed spawn returns ownership here.
+        if sockets.contains(i) && (moved || local.ty == "#dropped") {
+            names.push(local.code.clone())
+            captures.push("move ${local.code}")
+            let close = "defer std.sys.Net.close_quiet(move ${local.code}); "
+            if local.ty == "#dropped" { on_failure.push(close) } else { cleanup.push(close) }
+            p.locals[i].ty = "#dropped"
+            continue
+        }
+        p.check_thread_type(local.ty, at)?
+        if !moved || local.ty == "TcpListener" || local.ty == "BufReader<&TcpStream>" || is_ref(local.ty) || local.ty.starts_with("Rc<") || local.ty.starts_with("Mutex<") || local.ty == "File" {
             fail error_at(p.tokens[start], "expected a movable, owned thread capture")
         }
         names.push(local.code.clone())
@@ -132,6 +167,7 @@ priv fn Parser.spawn_thread(mut p: Parser, at: lex.Token) -> Expr fails { Diagno
     let bind = if names.is_empty() { "" } else { "let ${compound("", names)} = move captured; " }
     let value = if fallible { "try ${body.code} catch { _ => tt_abort<${blood_type(body.ty)}>() }" } else { body.code.clone() }
     let enter = "{ move captured => $bind$cleanup$value }"
+    cleanup.push(on_failure)
     let failed = if cleanup == "" { "_" } else { "err" }
     let drop = if cleanup == "" { "" } else { "let ${compound("", names)} = move err.arg; $cleanup" }
     let thread = "std.sys.Thread<${blood_type(body.ty)}>"

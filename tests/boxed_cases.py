@@ -1,0 +1,215 @@
+"""Compare callable trait objects and one-shot worker jobs against Rust."""
+import argparse
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+CASES = {
+    "mutable_state": """
+fn counter(mut start:i32, step:i32) -> Box<dyn FnMut(i32) -> i32> {
+    Box::new(move |n| { start += step*n; start })
+}
+fn main() {
+    let mut left = counter(0, 2);
+    let mut right = counter(8, -1);
+    println!("{} {}", left(3), right(2));
+    println!("{} {}", left(5), right(4));
+}
+""",
+    "mutable_text": """
+fn main() {
+    let mut buffer = String::from("hi");
+    let mut append: Box<dyn FnMut() -> usize> = Box::new(move || {
+        buffer.push_str("!");
+        buffer.len()
+    });
+    println!("{} {}", append(), append());
+}
+""",
+    "shadowed_string": """
+fn main() {
+    let text = String::from("outer");
+    {
+        let text = String::from("near");
+        let read: Box<dyn Fn()->usize> = Box::new(move || text.len());
+        println!("{} {}", read(), read());
+    }
+    println!("{text}");
+}
+""",
+    "boxed_local": """
+fn value() -> usize { 9 }
+fn main() {
+    let text = String::from("local");
+    let value = move || text.len();
+    let text = String::from("later text");
+    let read: Box<dyn Fn()->usize> = Box::new(value);
+    println!("{} {} {text}", read(), read());
+}
+""",
+    "shadowed_local": """
+fn main() {
+    let data = String::from("outer");
+    {
+        let data = String::from("nested");
+        let read = move || data.len();
+        println!("{}", read());
+    }
+    println!("{data}");
+}
+""",
+    "callback_copy": """
+fn call<F: FnOnce()->usize>(f: F) -> usize { f() }
+fn repeat<F: Fn()->usize>(f: F) -> usize { f() + f() }
+fn main() {
+    let label = String::from("snail");
+    let read = || label.len();
+    let count = 4usize;
+    let by_value = move || count;
+    println!("{} {} {} {}", call(read), repeat(read), call(by_value), by_value());
+    let owned = move || label.len();
+    println!("{}", repeat(owned));
+}
+""",
+    "handlers": """
+type Op = Box<dyn Fn(i32) -> i32>;
+fn plus(n: i32) -> Op { Box::new(move |x| n + x) }
+fn scale(n: i32) -> Op { Box::new(move |x| x * n) }
+fn main() {
+    let list = vec![plus(9), scale(3), plus(-1)];
+    for op in list { println!("{} {}", op(2), op(4)); }
+}
+""",
+    "repeated": """
+fn add(a:i32, b:i32) -> Box<dyn Fn(i32, i32) -> i32 + Send + Sync + 'static> {
+    Box::new(move |x, y| a*x+b*y)
+}
+fn main() {
+    let f = add(3,4);
+    println!("{} {} {}", f(2,3), f(1,1), add(1,1)(10,12));
+}
+""",
+    "consumer": """
+type Work = Box<dyn FnOnce() + Send + 'static>;
+fn call(f: Work) { f(); }
+fn make(text: String) -> Work { Box::new(move || println!("got {text}")) }
+fn main() {
+    call(make(String::from("ok")));
+    call(Box::new(|| println!("finished")));
+}
+""",
+    "named": """
+type Predicate = Box<dyn Fn(i32) -> bool>;
+fn even(x: i32) -> bool { x%2 == 0 }
+fn main() { let f: Predicate = Box::new(even); println!("{} {}", f(7), f(8)); }
+""",
+    "queue": """
+use std::{thread, sync::{mpsc, Arc, Mutex}};
+type Job = Box<dyn FnOnce() + Send + 'static>;
+fn make(n: i32) -> Job { Box::new(move || println!("job {}", n*2)) }
+fn main(){
+    let (tx,rx): (mpsc::Sender<Job>,mpsc::Receiver<Job>) = mpsc::channel();
+    let queue = Arc::new(Mutex::new(rx));
+    let copy = Arc::clone(&queue);
+    let worker = thread::spawn(move || {
+        for _i in 0..3 {
+            let job = copy.lock().unwrap().recv().unwrap();
+            job();
+        }
+    });
+    tx.send(make(5)).unwrap();
+    tx.send(Box::new(|| println!("pause"))).unwrap();
+    tx.send(make(8)).unwrap();
+    worker.join().unwrap();
+}
+""",
+}
+
+INVALID = {
+    "moved_borrow": """
+fn run<F: FnMut()->i32>(mut f: F) -> i32 { f() }
+fn main() {
+    let mut n = 7;
+    let mut next = || { n += 1; n };
+    let _ = run(next);
+    println!("{}", next());
+}
+""",
+    "shadowed_function": """
+fn value() -> i32 { 5 }
+fn main() { let value = 31; let read: Box<dyn Fn()->i32> = Box::new(value); println!("{}", read()); }
+""",
+    "moved_fn": """
+fn run<F: Fn()->usize>(f: F) -> usize { f() }
+fn main() {
+    let text = String::from("owned");
+    let read = move || text.len();
+    let _ = run(read);
+    println!("{}", read());
+}
+""",
+    "moved_fn_mut": """
+fn run<F: FnMut()->usize>(mut f: F) -> usize { f() }
+fn main() {
+    let data = vec![1,2];
+    let read = move || data.len();
+    let _ = run(read);
+    let _ = run(read);
+}
+""",
+    "moved_into_box": """
+fn main() {
+    let name = String::from("job");
+    let job = move || name.len();
+    let worker: Box<dyn Fn()->usize> = Box::new(job);
+    println!("{} {}", worker(), job());
+}
+""",
+    "immutable_box": "fn main(){ let f: Box<dyn FnMut()> = Box::new(|| ()); f(); }",
+    "immutable_capture": "fn main(){ let x=0; let f: Box<dyn FnMut()> = Box::new(move || {x+=1;}); }",
+    "not_send": """use std::thread;
+        fn main() {
+            let op: Box<dyn FnOnce() -> i32> = Box::new(|| 5);
+            let h = thread::spawn(move || op());
+            println!("{}", h.join().unwrap());
+        }""",
+    "once": "fn main(){ let f: Box<dyn FnOnce()> = Box::new(|| ()); f(); f(); }",
+    "bad_result": "fn main(){let f:Box<dyn Fn()->i32> = Box::new(|| true);}",
+    "bad_argument": "fn main(){let f:Box<dyn Fn(i32)> = Box::new(|x: bool| ());}",
+    "missing_arg": "fn main(){let f:Box<dyn Fn(i32)> = Box::new(|_| ()); f();}",
+    "too_many": "fn main(){let f:Box<dyn Fn()> = Box::new(|| ()); f(1);}",
+    "unknown_capture": "fn main(){let f:Box<dyn Fn()->i32> = Box::new(|| missing);}",
+    "escape": "fn bad(v:i32)->Box<dyn Fn()->i32> {Box::new(|| v)} fn main(){}",
+    "invalid_bound": "fn main(){ let f:Box<dyn Fn() + Unknown> = Box::new(|| ());}",
+}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--driver", type=Path, default=ROOT / "tetanus")
+    driver = parser.parse_args().driver.resolve()
+    with tempfile.TemporaryDirectory(prefix="tetanus-boxed-") as tmp:
+        work = Path(tmp)
+        for name, src in {**CASES, **INVALID}.items():
+            path = work / (name + ".rs")
+            path.write_text(src)
+            rust = work / "rust"
+            actual = work / "actual"
+            for cmd in (["rustc", "--edition=2021", path, "-o", rust],
+                        [driver, "build", path, "-o", actual]):
+                result = subprocess.run(cmd, cwd=work, capture_output=True, timeout=60)
+                if result.returncode != int(name in INVALID) or b"blood trap:" in result.stderr:
+                    raise AssertionError((name, cmd[0], result.returncode, result.stderr))
+            if name in CASES:
+                ref = subprocess.run([rust], capture_output=True, cwd=work, timeout=5, check=True)
+                for _ in range(3 if name == "queue" else 1):
+                    got = subprocess.run([actual], capture_output=True, cwd=work, timeout=5, check=True)
+                    assert (ref.stdout, ref.stderr) == (got.stdout, got.stderr), (name, ref, got)
+            print("ok", name, flush=True)
+    print(f"Boxed callbacks: {len(CASES)} runtime matches and {len(INVALID)} matching rejections")
+
+
+if __name__ == "__main__":
+    main()

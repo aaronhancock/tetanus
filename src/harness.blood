@@ -5,6 +5,9 @@ namespace tetanus
 // their original visibility, including when siblings use the same name.
 priv struct Harness {
     prefix: str,
+    filters: TestFilters,
+    panics: Vec<PanicTest> = [],
+    filtered: u64 = 0,
     mates: Vec<u64>,
     hidden: Vec<bool>,
     run: u64 = 0,
@@ -20,19 +23,35 @@ priv struct TestItem {
     test_fn: bool,
     ignore: bool,
     fallible: bool,
+    panic: bool,
+    expected: u64,
 }
 
 priv fn Harness.read_item(mut h: Harness, ts: Vec<lex.Token>, start: u64, limit: u64) -> TestItem fails { Diagnostic } {
     let i = start
     let test_fn = false
     let ignore = false
+    let panic = false
+    let expected = 0u64
     while i < limit && ts[i].text == "#" {
         let inner = ts[i+1].text == "!"
         let open = if inner { i+2 } else { i+1 }
         if open >= limit || ts[open].text != "[" { fail error_at(ts[i], "expected an attribute") }
         let end = h.mates[open]
         let name = ts[open+1].text
-        if name == "should_panic" { fail error_at(ts[i], "#[should_panic] requires panic isolation") }
+        if name == "should_panic" {
+            if panic || inner { fail error_at(ts[i], "expected one outer #[should_panic]") }
+            panic = true
+            if end != open+2 {
+                if (end != open+7 && !(end == open+8 && ts[open+6].text == ",")) ||
+                    ts[open+2].text != "(" || ts[open+3].text != "expected" ||
+                    ts[open+4].text != "=" || ts[open+5].kind != "str" {
+                    fail error_at(ts[i], "expected #[should_panic(expected = string)]")
+                }
+                expected = open+5
+            }
+            for j in i..end+1 { h.hidden[j] = true }
+        }
         if name == "test" || name == "ignore" {
             if inner { fail error_at(ts[i], "expected an outer test attribute") }
             if name == "test" {
@@ -88,7 +107,8 @@ priv fn Harness.read_item(mut h: Harness, ts: Vec<lex.Token>, start: u64, limit:
             }
         }
     }
-    TestItem { begin: start, keyword, body: i, end, test_fn, ignore, fallible }
+    if panic && (!test_fn || fallible) { fail error_at(ts[start], "#[should_panic] needs a unit test returning ()") }
+    TestItem { begin: start, keyword, body: i, end, test_fn, ignore, fallible, panic, expected }
 }
 
 priv fn test_snippet(mut out: Vec<lex.Token>, source: str) {
@@ -148,15 +168,19 @@ priv fn Harness.module_body(mut h: Harness, ts: Vec<lex.Token>, start: u64, limi
         }
     }
     let calls = ""
+    let isolated = ""
+    let selector = "${h.prefix}name"
     for item in items {
         let k = item.keyword
         if ts[k].text == "mod" {
             h.copy_range(ts, item.begin, item.body+1, mut out)?
             let name = ts[k+1].text
             let child = item.body+1
+            let previous = h.panics.len()
             if h.module_body(ts, child, item.end-1, "$scope$name::", declarations, depth+1, mut out)? {
                 calls.push("$name::${h.prefix}$child();")
             }
+            if h.panics.len() != previous { isolated.push("$name::${h.prefix}panic$child($selector);") }
             out.push(ts[item.end-1].clone())
             continue
         }
@@ -164,9 +188,21 @@ priv fn Harness.module_body(mut h: Harness, ts: Vec<lex.Token>, start: u64, limi
         if item.test_fn {
             let name = ts[k+1].text
             let label = if name == "${h.prefix}entry" { "main" } else { name.clone() }
-            if item.ignore {
+            let full = "$scope$label"
+            if !h.filters.selected(full, item.ignore) { h.filtered += 1; continue }
+            if h.filters.listing {
+                h.run += 1
+                calls.push("println!(\"$full: test\");")
+            } else if item.ignore && !h.filters.ignored && !h.filters.include_ignored {
                 h.ignored += 1
                 calls.push("println!(\"test $scope$label ... ignored\");")
+            } else if item.panic {
+                let expected = if item.expected == 0 { "" } else {
+                    literal.decode(ts[item.expected].text) catch { literal.Invalid { message } => fail error_at(ts[item.expected], message) }
+                }
+                isolated.push("if $selector == \"$full\" { $name(); }")
+                h.panics.push(PanicTest { name: full, expected })
+                h.run += 1
             } else {
                 h.run += 1
                 let check = if item.fallible { ".unwrap()" } else { "" }
@@ -174,16 +210,33 @@ priv fn Harness.module_body(mut h: Harness, ts: Vec<lex.Token>, start: u64, limi
             }
         }
     }
+    if !isolated.is_empty() {
+        let vis = if depth == 0 { "" } else { "pub(super) " }
+        test_snippet(mut out, "${vis}fn ${h.prefix}panic$start($selector: &str) { $isolated }")
+    }
     if depth == 0 {
         let count = h.run+h.ignored
-        test_snippet(mut out, "fn main() { println!(\"running $count tests\"); $calls println!(\"test result: ok. ${h.run} passed; ${h.ignored} ignored\"); }")
+        let entry = ""
+        if !isolated.is_empty() {
+            entry.push("let args: Vec<String> = std::env::args().collect(); if args.len() > 1 { ${h.prefix}panic0(&args[1]); return; }")
+        }
+        if h.filters.listing {
+            test_snippet(mut out, "fn main() { $calls println!(\"$count tests, 0 benchmarks\"); }")
+        } else {
+            test_snippet(mut out, "fn main() { $entry println!(\"running $count tests\"); $calls println!(\"test result: ok. ${h.run} passed; ${h.ignored} ignored; ${h.filtered} filtered out\"); }")
+        }
     } else if !calls.is_empty() {
         test_snippet(mut out, "pub(super) fn ${h.prefix}$start() { $calls }")
     }
     !calls.is_empty()
 }
 
-fn test_tokens(tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
+priv fn test_tokens(tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
+    let cases: Vec<PanicTest> = []
+    filtered_tests(tokens, TestFilters {}, mut cases)?
+}
+
+fn filtered_tests(tokens: Vec<lex.Token>, filters: TestFilters, mut cases: Vec<PanicTest>) -> Vec<lex.Token> fails { Diagnostic } {
     let prefix = "__tt_test_"
     for token in tokens {
         if token.kind == "id" { while token.text.starts_with(prefix) { prefix.push("_") } }
@@ -197,9 +250,10 @@ fn test_tokens(tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
             source[i].text = "${prefix}entry"
         }
     }
-    let h = Harness { prefix, mates: local_delimiters(source)?, hidden: Vec.filled<bool>(source.len(), false) }
+    let h = Harness { prefix, filters: filters.clone(), mates: local_delimiters(source)?, hidden: Vec.filled<bool>(source.len(), false) }
     let out: Vec<lex.Token> = []
     let _ = h.module_body(source, 0, source.len()-1, "", [], 0, mut out)?
+    for c in move h.panics { cases.push(move c) }
     out.push(tokens[tokens.len()-1].clone())
     out
 }
@@ -209,8 +263,8 @@ test "test harness rejects unsupported attributes and signatures" {
         "#[test] fn invalid(arg: i32) {}",
         "#[test] fn generic<T>() {}",
         "#[test] fn bad() -> i32 { 0 }",
-        "#[test] #[should_panic] fn bad() {}",
-        "mod inner { #[should_panic(expected = \"x\")] #[test] fn bad() {} }",
+        "#[test] #[should_panic] fn bad() -> Result<(),String> { Ok(()) }",
+        "mod inner { #[should_panic(other = \"x\")] #[test] fn bad() {} }",
         "#[test] struct Invalid;",
         "fn outer() { #[test] fn inner() {} }",
     ] {

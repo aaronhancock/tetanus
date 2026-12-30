@@ -1,0 +1,198 @@
+namespace tetanus
+
+// Blood function values cannot carry a captured environment. Each erased
+// Rust signature gets a tagged set of environments and one dispatch function.
+// Cases are collected during lowering so factories can follow their callers.
+struct BoxSignature {
+    kind: str,
+    args: Vec<str>,
+    send: bool,
+    sync: bool,
+    cases: Vec<CallableCase> = [],
+}
+
+struct CallableCase {
+    fields: Vec<str>,
+    body: str,
+}
+
+fn Parser.box_signature(mut p: Parser, kind: str) -> str fails { Diagnostic } {
+    let signature = p.callback_signature(kind)?
+    let args = type_args(signature)
+    if args[args.len()-1].contains("&") { fail p.error("borrowed closure outputs require lifetime checking") }
+    let send = false
+    let sync = false
+    let lifetime = false
+    while p.eat("+") {
+        if p.eat("Send") { send = true }
+        else if p.eat("Sync") { sync = true }
+        else if !lifetime && p.eat("'static") { lifetime = true }
+        else { fail p.error("expected Send, Sync or 'static for a boxed closure") }
+    }
+    for i in 0..p.boxes.len() {
+        let s = p.boxes[i]
+        if s.kind == kind && s.args == args && s.send == send && s.sync == sync { return "#Callable$i" }
+    }
+    let index = p.boxes.len()
+    p.boxes.push(BoxSignature { kind: kind.clone(), args, send, sync })
+    "#Callable$index"
+}
+
+fn boxed_signature(ty: str) -> Option<u64> {
+    if !ty.starts_with("Box<#Callable") || !ty.ends_with(">") { return .None }
+    try std.num.parse_u64(ty[13..ty.len()-1])
+}
+
+fn Parser.box_callable(mut p: Parser, index: u64, at: lex.Token) -> Expr fails { Diagnostic } {
+    let sig = p.boxes[index].clone()
+    let count = sig.args.len()-1
+    let result = sig.args[count].clone()
+    let args: Vec<str> = []
+    let fields: Vec<str> = []
+    let body = ""
+    let local = p.closure_id(p.peek())
+    if local.is_none() && p.tokens[p.pos].kind == "id" && p.function(p.peek()) is .Some(target) {
+        for b in p.locals {
+            if b.name == p.peek() { fail error_at(p.tokens[p.pos], "expected a callable argument") }
+        }
+        let f = p.functions[target]
+        let _ = p.take()?
+        if f.unsafe_fn || !f.generic.is_empty() || f.params.len() != count || f.result != result {
+            fail error_at(at, "incompatible boxed function")
+        }
+        let actual: Vec<str> = []
+        for i in 0..count {
+            require_type(at, f.params[i].ty, sig.args[i])?
+            actual.push("${mode_for(sig.args[i])}arg$i")
+        }
+        let suffix = if f.io { "?" } else { "" }
+        body = "${target_fn(f, target)}(${std.text.join(actual, ", ")})$suffix"
+    } else {
+        let id = p.closures.len()
+        if local is .Some(i) {
+            let _ = p.take()?
+            if p.closures[i].taken { fail error_at(at, "closure has already been consumed") }
+            if p.closures[i].once && sig.kind != "FnOnce" { fail error_at(at, "expected a reusable closure") }
+            p.constrain_callback(i, compound(sig.kind, sig.args), at)?
+            id = i
+        } else {
+            let base = p.locals.len()
+            let _ = p.capture_closure("#boxed", false, ")")?
+            p.locals.truncate(base)
+        }
+        let f = p.closures[id].clone()
+        if !f.captures.is_empty() && !f.owned { fail error_at(at, "boxed captures require a move closure") }
+        if f.params.len() != count { fail error_at(at, "wrong boxed closure argument count") }
+        require_type(at, f.result, result)?
+        let locals: Vec<Binding> = []
+        for b in f.captures {
+            // Use the binding captured at definition, even after shadowing.
+            let source = expr(b.code, b.ty)
+            if is_ref(source.ty) || !(copy_scalar(source.ty) || source.ty == "String" || source.ty.starts_with("Vec<")) {
+                fail error_at(at, "unsupported boxed closure capture '${b.name}'")
+            }
+            let i = fields.len()
+            fields.push(blood_type(source.ty))
+            args.push(stored_value(source))
+            locals.push(Binding { name: b.name.clone(), code: "env$i", ty: source.ty.clone(), writable: sig.kind != "Fn" && b.writable })
+        }
+        for i in 0..count {
+            let b = f.params[i]
+            require_type(at, b.ty, sig.args[i])?
+            locals.push(Binding { name: b.name.clone(), code: "arg$i", ty: sig.args[i].clone(), writable: b.writable })
+        }
+        let saved = p.locals.clone()
+        let resume = p.pos
+        let mark = p.split_tokens.len()
+        p.locals = move locals
+        p.pos = f.start
+        let value = p.expression(0, result)?
+        if p.pos != f.end { fail p.error("unexpected token in boxed closure") }
+        require_type(at, result, value.ty)?
+        body = value.code.clone()
+        p.restore_tokens(mark)
+        p.locals = move saved
+        p.pos = resume
+        p.closures[id].used = true
+        p.closures[id].taken = !f.copyable
+    }
+    p.finish_args()?
+    let tag = p.boxes[index].cases.len()
+    p.boxes[index].cases.push(CallableCase { fields, body })
+    let payload = if args.is_empty() { "" } else if args.len() == 1 { "(${args[0]})" }
+        else { "(${compound("", args)})" }
+    expr("Box.new(TtCallable$index.Case$tag$payload)", "Box<#Callable$index>")
+}
+
+fn Parser.call_boxed(mut p: Parser, value: Expr, index: u64) -> Expr fails { Diagnostic } {
+    let at = p.take()?
+    let s = p.boxes[index].clone()
+    let once = s.kind == "FnOnce"
+    if once && is_ref(value.ty) { fail error_at(at, "cannot consume a borrowed FnOnce") }
+    let mutable = s.kind == "FnMut"
+    if mutable && !value.writable && !value.ty.starts_with("&mut ") {
+        fail error_at(at, "FnMut needs a mutable binding or an exclusive reference")
+    }
+    let mode = if once { "move " } else if mutable { "mut " } else { "" }
+    let actual: Vec<str> = ["$mode${value.code}"]
+    let n = s.args.len()-1
+    for j in 0..n {
+        if j > 0 { p.expect(",")? }
+        let t = s.args[j]
+        let v = p.expression(0, t)?
+        require_type(at, t, v.ty)?
+        actual.push("${mode_for(t)}${v.code}")
+    }
+    if n > 0 { let _ = p.eat(",") }
+    p.expect(")")?
+    let suffix = if p.box_io { "?" } else { "" }
+    expr("tt_call_$index(${std.text.join(actual, ", ")})$suffix", s.args[n])
+}
+
+fn Parser.boxed_code(p: Parser) -> str {
+    let out = ""
+    for i in 0..p.boxes.len() {
+        let sig = p.boxes[i]
+        let name = "TtCallable$i"
+        let variants: Vec<str> = []
+        let arms: Vec<str> = []
+        for j in 0..sig.cases.len() {
+            let item = sig.cases[j]
+            let names: Vec<str> = []
+            for k in 0..item.fields.len() { names.push("env$k") }
+            let fields = if names.is_empty() { "" } else if names.len() == 1 { "(${item.fields[0]})" }
+                else { "(${compound("", item.fields)})" }
+            let pattern = if names.is_empty() { "" } else if names.len() == 1 { "(env0)" }
+                else { "(${compound("", names)})" }
+            variants.push("Case$j$fields")
+            if sig.kind == "FnMut" {
+                // Move the environment out once, then put its new state back
+                // before handing the result to the caller.
+                let moved = ["move $v" for v in names]
+                let payload = if names.is_empty() { "" } else if names.len() == 1 { "(move env0)" }
+                    else { "(${compound("", moved)})" }
+                arms.push("        .Case$j$pattern => { let answer = ${item.body}; handler.set(move $name.Case$j$payload); move answer },")
+            } else { arms.push("        .Case$j$pattern => { ${item.body} },") }
+        }
+        if variants.is_empty() {
+            // The closed program declares the interface but never constructs
+            // a value of this type. Blood has no empty enum syntax.
+            out.push("\n// No constructors of this callback type in this program.\nstruct $name {}\n")
+        } else { out.push("\nenum $name { ${std.text.join(variants, ", ")} }\n") }
+        let once = sig.kind == "FnOnce"
+        let mode = if once { "move " } else if sig.kind == "FnMut" { "mut " } else { "" }
+        let args: Vec<str> = ["${mode}handler: Box<$name>"]
+        let n = sig.args.len()-1
+        for j in 0..n { args.push("${mode_for(sig.args[j])}arg$j: ${blood_type(sig.args[j])}") }
+        out.push("fn tt_call_$i(${std.text.join(args, ", ")}) -> ${blood_type(sig.args[n])}")
+        if p.box_io { out.push(" needs { std.sys.Stdio${p.services} } fails { std.sys.IoError }") }
+        else if p.services != "" { out.push(" needs { ${p.services[2..]} }") }
+        if variants.is_empty() {
+            out.push(" { tt_abort<${blood_type(sig.args[n])}>() }\n")
+            continue
+        }
+        let read = if once { "move handler.into_inner()" } else if sig.kind == "FnMut" { "move handler.take()" } else { "handler.view()" }
+        out.push(" {\n    match $read {\n${std.text.join(arms, "\n")}\n    }\n}\n")
+    }
+    out
+}

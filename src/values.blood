@@ -37,6 +37,7 @@ fn Parser.collection(mut p: Parser, at: lex.Token, hint: str, dynamic: bool) -> 
 
 fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
     p.expect("::")?
+    if at.text == "slice" && p.eat("from_raw_parts_mut") { return p.raw_slice(at, hint)? }
     if at.text == "slice" && p.eat("from_raw_parts") {
         if p.unsafe_depth == 0 { fail error_at(at, "from_raw_parts requires unsafe") }
         p.expect("(")?
@@ -67,6 +68,7 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
     if p.trait_index(at.text).is_some() { return p.trait_call(at, name, hint)? }
     if at.text == "Box" && name == "new" {
         p.expect("(")?
+        if boxed_signature(ty_hint) is .Some(index) { return p.box_callable(index, at)? }
         let inner = if ty_hint.starts_with("Box<") { type_args(ty_hint)[0].clone() } else { "" }
         let value = p.expression(0, inner)?
         if inner.starts_with("dyn ") { p.expect(")")?; return p.box_object(value, inner, at)? }
@@ -101,6 +103,9 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         let n = p.arg_code("usize")?
         p.finish_args()?
         let ty = if ty_hint.starts_with("Vec<") { ty_hint.clone() } else { "Vec<_>" }
+        if ty != "Vec<_>" && p.handle_record(element(ty)) {
+            return expr("({ let _ = $n; Vec.new_linear<${blood_type(element(ty))}>() })", ty)
+        }
         return expr("Vec.with_capacity($n)", ty)
     }
     if at.text == "Vec" && name == "new" {
@@ -133,12 +138,20 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         fail error_at(at, "invalid tuple field")
     }
     let name = p.ident()?
+    if recv.cell_guard != "" && recv.ty.starts_with("&mut ") && ty.starts_with("Vec<") {
+        if name == "push" || name == "pop" || name == "clear" { return p.cell_vector(recv, at)? }
+    }
     if ty.starts_with("Box<") && p.at("(") {
         let inner = type_args(ty)[0]
         if p.function("$inner::$name") is .Some(i) {
             let value = expr("(${recv.code}).view()", "&$inner")
             return p.invoke(i, at, .Some(value), hint)?
         }
+    }
+    if p.at("(") && (integer_pointer(ty) || ty.starts_with("#BoundMut<") ||
+        (element(ty) != "" && (name == "as_mut_ptr" || name == "split_at_mut" ||
+            (name == "as_mut_slice" && ty.starts_with("Vec<"))))) {
+        return p.slice_method(recv, at)?
     }
     if ty.starts_with("Vec<") && (name == "as_ptr" || name == "as_slice") {
         p.expect("(")?
@@ -152,6 +165,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         p.expect(")")?
         return expr("(${recv.code}).clone()", "PathBuf")
     }
+    if name == "drain" && ty.starts_with("Vec<") { return p.drain_all(recv, at)? }
     if os_method(ty, name) { return p.os_member(recv, at, hint)? }
     if hash_name(type_name(ty)) { return p.hash_member(recv, at, hint)? }
     if p.at("(") && p.function("${type_name(ty)}::$name") is .Some(i) {
@@ -164,6 +178,13 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         return expr(inner.code, "&${inner.ty}")
     }
     if p.at("(") && (name == "into" || name == "try_into") { return p.convert_into(recv, at, hint)? }
+    if ty.starts_with("Vec<") && name == "push" && p.handle_record(element(ty)) {
+        if !recv.writable { fail error_at(at, "push requires a mutable vector") }
+        p.expect("(")?
+        let arg = p.arg_code(element(ty))?
+        p.finish_args()?
+        return expr("${recv.code}.push_linear(move $arg)", "()")
+    }
     if (p.at("(") || p.at("::")) && standard_method_name(ty, name) && !(ty == "Vec<_>" && name == "push") {
         return p.standard_method(recv, at, hint)?
     }
@@ -174,6 +195,13 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
             for f in p.records[i].fields {
                 if f.name == name {
                     f.visible(at)?
+                    if p.handle_record(ty) {
+                        for b in p.locals {
+                            if b.code == code && b.private_scope == "#unpacked" {
+                                return Expr { code: "${code}_f_$name", ty: f.ty.clone(), writable }
+                            }
+                        }
+                    }
                     return Expr { code: "$code.f_$name", ty: substitute(f.ty, p.records[i].types_for(ty)), writable }
                 }
             }
@@ -206,6 +234,9 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     p.expect(")")?
     if name == "len" && (string || vector || array) { return expr("($code).len()", "usize") }
     if name == "is_empty" && (string || vector || array) { return expr("(($code).len() == 0u64)", "bool") }
+    if name == "clone" && p.cell_mode && p.cell_release(ty, "value", 0)? != "" {
+        fail error_at(at, "cloning an aggregate of shared handles is unsupported")
+    }
     if name == "clone" { return expr("($code).clone()", ty) }
     if name == "as_str" && ty == "String" { return expr(code, "&str") }
     if name == "to_string" && p.implements.contains("$ty:Display") {

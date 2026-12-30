@@ -3,6 +3,8 @@ namespace tetanus
 // Find the producer's argument type in a lookahead parser. The real pass
 // still checks every send, including those on other cloned producers.
 fn Parser.channel_hint(p: Parser, sender: str) -> str fails { Diagnostic } {
+    let field = p.owner_field(sender)
+    if field.starts_with("Sender<") { return "($field, Receiver<${type_args(field)[0]}>)" }
     let aliases: Vec<str> = [sender.clone()]
     let start = p.pos
     let depth = 0u64
@@ -54,6 +56,8 @@ priv fn Parser.channel_payload(mut p: Parser, at: u64, start: u64, depth: u64) -
 }
 
 fn Parser.release_handle(p: Parser, local: Binding) -> str {
+    if local.ty == "TcpStream" { return "std.sys.Net.close_quiet(move ${local.code})" }
+    if shared_receiver(local.ty) { return "${local.code}.release_mutex_with({ move q => q.release() })" }
     if local.ty.starts_with("Arc<") {
         let custom = p.shared_cleanup(local.ty)
         if custom != "" { return "$custom(move ${local.code})" }
@@ -93,7 +97,7 @@ fn Parser.receiver_loop(mut p: Parser, name: str, rx: Expr, at: lex.Token, writa
     let base = p.locals.len()
     let receiver = for i in 0..base { if p.locals[i].code == rx.code { break i } }
         else { fail error_at(at, "receiver loops require an owned local") }
-    p.locals[receiver].ty = "#dropped"
+    p.locals[receiver].ty = "#consumed_receiver"
     let item = p.bind(name, ty, writable)
     p.loops += 1
     p.breaks.push("()")

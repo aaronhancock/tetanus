@@ -69,11 +69,11 @@ fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fa
         let value = p.expression(0, args[index])?
         if args[index] == "#Error" && is_ref(value.ty) { value = p.box_error(value, at)? }
         require_type(at, args[index], value.ty)?
-        if is_ref(value.ty) { fail error_at(at, "borrowed payloads are unsupported") }
+        if is_ref(value.ty) && !value.ty.starts_with("&RefCell<") { fail error_at(at, "borrowed payloads are unsupported") }
         args[index] = value.ty.clone()
         let _ = p.eat(",")
         p.expect(")")?
-        code = "(${stored_value(value)})"
+        code = if value.ty.starts_with("&RefCell<") { "((${value.code}).clone())" } else { "(${stored_value(value)})" }
     }
     if args.contains("") { fail error_at(at, "$name needs a $family type annotation") }
     let ty = "$family<${std.text.join(args, ", ")}>"
@@ -306,6 +306,10 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails 
     if (!result && (name == "is_some" || name == "is_none")) ||
         (result && (name == "is_ok" || name == "is_err")) {
         p.expect(")")?
+        if recv.cell_owned {
+            let release = p.cell_release(ty, "result", 0)?
+            return expr("({ let result = $code; defer { $release }; result.$name() })", "bool")
+        }
         return expr("($code).$name()", "bool")
     }
     if name == "transpose" {
@@ -370,7 +374,14 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails 
     if name == "unwrap" || (result && name == "unwrap_err") {
         let variant = if !result { "Some" } else if name == "unwrap" { "Ok" } else { "Err" }
         let i = if name == "unwrap" { 0u64 } else { 1u64 }
-        return expr("({ let .$variant(value) = move ($code) else { assert false }; value })", types[i])
+        let failure = if p.panic_tests {
+            let kind = if result { "Result" } else { "Option" }
+            let other = if !result { "None" } else if name == "unwrap" { "Err" } else { "Ok" }
+            "tt_panic<()>(\"called `$kind::$name()` on a `$other` value\"); assert false"
+        } else { "assert false" }
+        let output = expr("({ let .$variant(value) = move ($code) else { $failure }; value })", types[i])
+        output.cell_owned = recv.cell_owned
+        return output
     }
     fail error_at(at, "unsupported method '$name' on '$ty'")
 }

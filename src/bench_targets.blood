@@ -1,0 +1,238 @@
+namespace tetanus
+
+// Cargo metadata v1 supplies "test", but some versions omit "bench".
+// Read only target overrides from a manifest already validated by Cargo.
+// Discovery, target names and feature gating still come from metadata.
+struct BenchOverride {
+    kind: str = "",
+    name: str = "",
+    enabled: Option<bool> = .None,
+}
+
+fn CargoTarget.bench_enabled(t: CargoTarget, overrides: Vec<BenchOverride>) -> bool {
+    if t.bench_flag is .Some(value) { return value }
+    let kind = if t.kind == "rlib" { "lib" } else { t.kind.clone() }
+    for rule in overrides {
+        if kind == rule.kind && (kind == "lib" || rule.name == t.name) {
+            if rule.enabled is .Some(value) { return value }
+        }
+    }
+    kind == "lib" || kind == "bin" || kind == "bench"
+}
+
+fn CargoPackage.bench_overrides(pkg: CargoPackage) -> Vec<BenchOverride>
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    for t in pkg.targets {
+        if t.bench_flag.is_none() {
+            let text = std.sys.Fs.read_text(pkg.manifest) catch {
+                std.Malformed { .. } => fail cargo_error("invalid UTF-8 in ${pkg.manifest}"),
+                _ => ?,
+            }
+            return bench_tables(text)?
+        }
+    }
+    []
+}
+
+priv struct ManifestReader { s: str, i: u64 = 0 }
+
+priv fn ManifestReader.peek(r: ManifestReader) -> u8 {
+    if r.i < r.s.len() { r.s.byte(r.i) } else { 0 }
+}
+
+priv fn ManifestReader.take(mut r: ManifestReader, c: u8) -> bool {
+    if r.peek() != c { return false }
+    r.i += 1
+    true
+}
+
+priv fn ManifestReader.space(mut r: ManifestReader) {
+    loop {
+        if r.take('#') { r.i = std.bytes.find_byte(r.s, r.i, r.s.len(), '\n') }
+        else if std.text.is_ascii_space(r.peek()) { r.i += 1 }
+        else { break }
+    }
+}
+
+priv fn ManifestReader.expect(mut r: ManifestReader, c: u8) fails { Diagnostic } {
+    r.space()
+    if !r.take(c) { fail cargo_error("cannot read Cargo.toml target declaration at byte ${r.i}") }
+}
+
+priv fn ManifestReader.escape(mut r: ManifestReader) -> u32 fails { Diagnostic } {
+    let c = r.peek()
+    if c == 0 { fail cargo_error("unterminated escape in Cargo.toml") }
+    r.i += 1
+    if c != 'u' && c != 'U' && c != 'x' {
+        return match c {
+            'n' => 10, 'r' => 13, 'b' => 8, 't' => 9, 'f' => 12, 'e' => 27,
+            _ => c.to_u32(),
+        }
+    }
+    let digits = if c == 'u' { 4u64 } else if c == 'U' { 8u64 } else { 2u64 }
+    let n = 0u32
+    for _ in 0..digits {
+        let .Some(d) = std.enc.hex_nibble(r.peek()) else { fail cargo_error("invalid Cargo.toml escape") }
+        n = n * 16 + d.to_u32()
+        r.i += 1
+    }
+    if std.text.Char.check(n).is_none() { fail cargo_error("invalid Cargo.toml character") }
+    n
+}
+
+// Consume the entire quoted token so headers inside strings are inert.
+// Only keys and target names need the decoded text.
+priv fn ManifestReader.quoted(mut r: ManifestReader, decode: bool) -> str fails { Diagnostic } {
+    let q = r.peek()
+    r.i += 1
+    let triple = r.i+1 < r.s.len() && r.peek() == q && r.s.byte(r.i+1) == q
+    if triple {
+        r.i += 2
+        let _ = r.take('\n')
+    }
+    let text = ""
+    let start = r.i
+    while r.i < r.s.len() {
+        if r.peek() == q {
+            let end = r.i
+            r.i += 1
+            if triple {
+                while r.take(q) {}
+                if r.i - end < 3 { continue }
+            }
+            if decode {
+                let stop = if triple { r.i-3 } else { end }
+                text.push(r.s[start..stop])
+            }
+            return text
+        }
+        if q == '"' && r.peek() == '\\' {
+            if decode { text.push(r.s[start..r.i]) }
+            r.i += 1
+            if triple && std.text.is_ascii_space(r.peek()) {
+                while std.text.is_ascii_space(r.peek()) { r.i += 1 }
+            } else {
+                let cp = r.escape()?
+                if decode { text.push_scalar(cp) }
+            }
+            start = r.i
+        } else { r.i += 1 }
+    }
+    fail cargo_error("unterminated quoted value in Cargo.toml")
+}
+
+priv fn ManifestReader.atom(mut r: ManifestReader) -> str fails { Diagnostic } {
+    r.space()
+    if r.peek() == '"' || r.peek() == '\'' { return r.quoted(true)? }
+    let start = r.i
+    while std.text.is_ascii_alnum(r.peek()) || r.peek() == '_' || r.peek() == '-' { r.i += 1 }
+    if start == r.i { fail cargo_error("unexpected key in Cargo.toml at byte $start") }
+    r.s[start..r.i].clone()
+}
+
+priv fn ManifestReader.keys(mut r: ManifestReader) -> Vec<str> fails { Diagnostic } {
+    let keys = [r.atom()?]
+    r.space()
+    while r.take('.') {
+        keys.push(r.atom()?)
+        r.space()
+    }
+    keys
+}
+
+// Skip values iteratively, respecting multiline arrays, inline tables,
+// comments and all four string delimiters.
+priv fn ManifestReader.skip_value(mut r: ManifestReader) fails { Diagnostic } {
+    let depth = 0u64
+    while r.i < r.s.len() {
+        match r.peek() {
+            '"' | '\'' => { let _ = r.quoted(false)? },
+            '[' | '{' => { depth += 1; r.i += 1 },
+            ']' | '}' => {
+                if depth == 0 { return }
+                depth -= 1
+                r.i += 1
+            },
+            ',' | '\n' | '#' => {
+                if depth == 0 { return }
+                if r.peek() == '#' { r.space() } else { r.i += 1 }
+            },
+            _ => r.i += 1,
+        }
+    }
+}
+
+priv fn ManifestReader.field(mut r: ManifestReader, mut rule: BenchOverride, keys: Vec<str>) fails { Diagnostic } {
+    if keys.len() == 1 && rule.kind != "" {
+        if keys[0] == "bench" {
+            rule.enabled = .Some(r.atom()? == "true")
+            return
+        }
+        if keys[0] == "name" { rule.name = r.atom()?; return }
+    }
+    r.skip_value()?
+}
+
+priv fn ManifestReader.inline_target(mut r: ManifestReader, kind: str) -> BenchOverride fails { Diagnostic } {
+    let rule = BenchOverride { kind: kind.clone() }
+    r.expect('{')?
+    r.space()
+    while !r.take('}') {
+        let keys = r.keys()?
+        r.expect('=')?
+        r.field(mut rule, keys)?
+        r.space()
+        if r.take(',') { r.space() }
+    }
+    rule
+}
+
+priv fn target_table(keys: Vec<str>) -> str {
+    if keys.len() == 1 {
+        match keys[0] {
+            "lib" | "bin" | "bench" | "test" | "example" => return keys[0].clone(),
+            _ => {},
+        }
+    }
+    ""
+}
+
+priv fn bench_tables(text: str) -> Vec<BenchOverride> fails { Diagnostic } {
+    let r = ManifestReader { s: text.replace("\r\n", "\n") }
+    if r.s.starts_with("\u{feff}") { r.i = 3 }
+    let out: Vec<BenchOverride> = []
+    let rule = BenchOverride {}
+    let root = true
+    loop {
+        r.space()
+        if r.i == r.s.len() { break }
+        if r.take('[') {
+            if rule.enabled.is_some() { out.push(rule.clone()) }
+            let array = r.take('[')
+            rule = BenchOverride { kind: target_table(r.keys()?) }
+            r.expect(']')?
+            if array { r.expect(']')? }
+            root = false
+            continue
+        }
+        let keys = r.keys()?
+        r.expect('=')?
+        if root && keys.len() == 2 && keys[0] == "lib" && keys[1] == "bench" {
+            out.push(BenchOverride { kind: "lib", enabled: .Some(r.atom()? == "true") })
+        } else if root && target_table(keys) != "" {
+            let kind = keys[0]
+            if kind == "lib" { out.push(r.inline_target(kind)?) }
+            else {
+                r.expect('[')?
+                r.space()
+                while !r.take(']') {
+                    out.push(r.inline_target(kind)?)
+                    r.space()
+                    if r.take(',') { r.space() }
+                }
+            }
+        } else { r.field(mut rule, keys)? }
+    }
+    if rule.enabled.is_some() { out.push(rule) }
+    out
+}
