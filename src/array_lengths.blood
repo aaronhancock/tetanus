@@ -54,10 +54,13 @@ priv fn Parser.length_atom(mut p: Parser, hint: str, depth: u64) -> LengthOperan
     if t.text == "true" || t.text == "false" {
         return LengthOperand { n: if t.text == "true" { 1 } else { 0 }, ty: "bool" }
     }
+    if integer.valid(t.text) && sequence_at(p.tokens, p.pos, ["::", "BITS"]) {
+        p.pos += 2
+        return LengthOperand { n: p.rust_width(t.text, t, 0)? * 8, ty: "u32" }
+    }
     if t.text == "usize" && p.eat("::") {
         if p.eat("MAX") { return LengthOperand { n: std.u64.MAX } }
         if p.eat("MIN") { return LengthOperand { n: 0 } }
-        if p.eat("BITS") { return LengthOperand { n: 64, ty: "u32" } }
     }
     if p.at("::") {
         let name = t.text.clone()
@@ -74,14 +77,21 @@ priv fn Parser.length_atom(mut p: Parser, hint: str, depth: u64) -> LengthOperan
             return LengthOperand { n: p.layout_query(t, name)? }
         }
     }
-    // Revisit immutable item initializers, never runtime local bindings.
+    // Revisit immutable item initializers in the defining impl's scope.
+    let owner = if t.text == "Self" { p.owner.clone() } else { t.text.clone() }
+    let associated = p.eat("::")
+    let key = if associated { "$owner::${p.ident()?}" } else { t.text.clone() }
     for c in p.constants {
-        if c.name != t.text || c.const_start == 0 { continue }
+        if c.name != key || c.const_start == 0 { continue }
+        c.visible(t)?
         let index = c.const_start
         let ty = c.ty.clone()
         let resume = p.pos
+        let previous = p.owner.clone()
+        p.owner = if associated { owner.clone() } else { "" }
         p.pos = index
         let value = p.length_expr(4, ty, depth+1)?
+        p.owner = move previous
         require_type(t, ty, value.ty)?
         p.expect(";")?
         p.pos = resume

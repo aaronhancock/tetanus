@@ -101,8 +101,30 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str) -> Expr fails { Di
         let op = p.take()?
         if prec == 10 {
             let ty = p.read_type()?
+            if ty.starts_with("&dyn ") && tracked_reference(left.ty) && left.ty != ty {
+                let object = expr(copy_borrow(left), pointee(left.ty))
+                let target = p.object_value(object, ty[5..], op)?
+                let roots = borrow_roots(left)
+                for field in p.regions.fields {
+                    if field.place == left.code { roots = [left.code.clone()]; break }
+                }
+                left = Expr { code: target, ty: ty.clone(), roots }
+                continue
+            }
             if integer_pointer(left.ty) || ty.starts_with("#Const<") || integer_pointer(ty) {
-                left = pointer_cast(left, ty, op)?
+                if is_ref(left.ty) && (ty.starts_with("#Const<") || ty.starts_with("#AddrMut<")) {
+                    let target = type_args(ty)[0]
+                    require_type(op, target, pointee(left.ty))?
+                    let mut_ptr = ty.starts_with("#AddrMut<")
+                    if mut_ptr && !left.ty.starts_with("&mut ") { fail error_at(op, "mutable pointer requires a mutable reference") }
+                    // Raw places are emitted at use sites, so never accept a
+                    // computed expression whose effects could be repeated.
+                    let named = for b in p.locals {
+                        if b.code == left.code || (!mut_ptr && b.ty.starts_with("Box<") && left.code == "(${b.code}).view()") { break true }
+                    } else { false }
+                    if !named || !copy_scalar(target) { fail error_at(op, "pointer cast requires a named scalar place") }
+                    left.ty = if mut_ptr { "#RawMut<$target>" } else { "#RawConst<$target>" }
+                } else { left = pointer_cast(left, ty, op)? }
                 continue
             }
             if integer.valid(ty) && p.enum_index(left.ty) is .Some(i) {
@@ -188,6 +210,12 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         if p.at("raw") && (p.tokens[p.pos+1].text == "const" || p.tokens[p.pos+1].text == "mut") {
             p.pos += 1
             let mutable = p.take()?.text == "mut"
+            if p.eat("*") {
+                // Taking the address of a dereferenced pointer performs no
+                // load. A null pointer or a one-past cursor is valid here.
+                let ptr = p.expression(11, "")?
+                return raw_reborrow(ptr, mutable, t)?
+            }
             let place = p.take()?
             let local = p.raw_place(place)?
             if !copy_scalar(local.ty) || (mutable && !local.writable) || p.at(".") || p.at("[") {
@@ -249,7 +277,8 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         }
         if v.ty.starts_with("#Rc<") { return p.cell_deref(v, t)? }
         if v.ty.starts_with("Box<") {
-            return Expr { code: "(${v.code}).view()", ty: type_args(v.ty)[0].clone(), writable: v.writable, box_place: v.code.clone() }
+            return Expr { code: "(${v.code}).view()", ty: type_args(v.ty)[0].clone(), writable: v.writable,
+                          box_place: v.code.clone(), roots: borrow_roots(v) }
         }
         if !is_ref(v.ty) && p.project_deref(v, t)? is .Some(inner) { return inner }
         if !is_ref(v.ty) { fail error_at(t, "cannot dereference '${v.ty}'") }
@@ -265,7 +294,7 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     }
     if name == "self" { return p.local("self", t)? }
     if name == "Self" && !p.owner.is_empty() {
-        let owner = lex.Token { kind: "id", text: p.owner.clone(), line: t.line, col: t.col }
+        let owner = lex.Token { kind: "id", text: p.owner.clone(), line: t.line, col: t.col, scope: t.scope.clone() }
         if p.at("::") {
             if p.enum_index(owner.text).is_some() { return p.variant(owner, hint)? }
             return p.associated(owner, hint)?
@@ -311,12 +340,15 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         return p.invoke(index, t, .None, hint)?
     }
     if p.os_call(name) { return p.os_expression(t, hint)? }
-    if name == "drop" && p.at("(") {
-        if !p.destructors.is_empty() { return p.explicit_drop(t)? }
-        return p.drop_value()?
-    }
+    if name == "drop" && p.at("(") { return p.drop_value()? }
     for b in p.imported {
         if b.name == name {
+            if b.ty == "#BorrowTrait" { continue }
+            if b.ty == "#StandardModule" {
+                if name == "ptr" && p.at("::") { return p.ptr_free_call(hint)? }
+                if p.at("::") { return p.cmp_call(t)? }
+                continue
+            }
             if b.ty == "#StandardFn" {
                 if !p.at("(") && !p.at("::") { continue }
                 if b.code == "min" || b.code == "max" { return p.ordering_call(t, b.code.clone())? }
@@ -353,11 +385,18 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         }
         if (name == "std" || name == "core") && p.tokens[p.pos+1].text == "ptr" {
             p.pos += 2
-            return p.ptr_free_call()?
+            return p.ptr_free_call(hint)?
         }
-        if name == "ptr" { return p.ptr_free_call()? }
-        if name == "std" || name == "core" || name == "mem" { return p.memory_operation(t)? }
+        if name == "std" || name == "core" || name == "mem" { return p.memory_operation(t, hint)? }
         for alias in p.aliases {
+            if alias.name == name && alias.ty == "#Layout" {
+                p.pos += 1
+                return p.layout_value(t)?
+            }
+            if alias.name == name && alias.ty == "#MaybeUninit<T>" {
+                p.pos += 1
+                return p.uninit_value(t, hint, true)?
+            }
             if alias.name == name && p.enum_index(alias.ty).is_some() {
                 return p.variant(lex.Token { kind: "id", text: alias.ty.clone(), line: t.line, col: t.col }, hint)?
             }
@@ -397,7 +436,8 @@ fn Parser.assertion(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
             x = number(token, y.ty, false)?
         }
         let comparison = vector_array_eq(x, op, y)
-        if comparison == "" && !inferred_type(y.ty, x.ty) { require_type(at, x.ty, y.ty)? }
+        let text_pair = (x.ty == "String" && y.ty == "&str") || (x.ty == "&str" && y.ty == "String")
+        if comparison == "" && !text_pair && !inferred_type(y.ty, x.ty) { require_type(at, x.ty, y.ty)? }
         if comparison != "" { condition = comparison }
         else if mutable_slice(x.ty) && mutable_slice(y.ty) {
             let negate = if op == "!=" { "!" } else { "" }

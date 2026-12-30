@@ -54,6 +54,36 @@ CASES = {
         fn head(xs:&[u8])->&[u8] { &xs[..2] }
         fn main(){let v=vec![3u8,5,7]; let h=head(&v); println!("{} {}",h[0],h[1]);}
     """,
+    "borrowed_records": """
+        struct Node { n:i32 }
+        struct View<'a> { data:&'a Node, title:&'a String }
+        impl<'a> View<'a> { fn read(&self) -> &'a Node { self.data } }
+        fn main(){
+            let text=String::from("node");
+            let mut n=Node{n:3};
+            let view=View{data:&n,title:&text};
+            let alias=view.read();
+            println!("{} {} {}",alias.n,view.title,n.n);
+            n.n+=1;
+            println!("{} {}",text,n.n);
+        }
+    """,
+    "borrowed_slice_fields": """
+        struct Window<'a> { items:&'a [u32], extra:&'a Vec<i32> }
+        fn main(){
+            let mut values=[4u32,5,8];
+            let v=vec![1,2];
+            let w=Window{items:&values,extra:&v};
+            println!("{} {} {}",w.items.len(),w.items[1],w.extra[0]);
+            values[1]=7;
+            println!("{}",values[1]);
+        }
+    """,
+    "box_field": """
+        struct Foo{a:i32}
+        struct B<'a>{f:&'a Foo}
+        fn main(){let o=Box::new(Foo{a:3}); let b=B{f:&*o}; println!("{}",b.f.a);}
+    """,
     "record_bounds": """
         struct Pair<'long:'short,'short>{first:&'long i32,second:&'short i32}
         struct Fixed<'r:'static>(&'r i32);
@@ -97,6 +127,19 @@ INVALID.update({
     "static_arg": "fn f(x:&'static str){} fn main(){" + DATA + "f(&x);}",
     "static_local": "fn main(){" + DATA + "let v:&'static str=&x;}",
     "static_member": "struct S{v:&'static str} fn main(){" + DATA + "let s=S{v:&x};}",
+    "mutate_owner": """
+        struct Row<'a>{v:&'a Vec<i32>}
+        fn main(){let mut x=vec![1];let r=Row{v:&x};x.push(2);println!("{}",r.v[0]);}
+    """,
+    "return_through_receiver": """
+        struct Node{n:i32} struct View<'a>{v:&'a Node}
+        impl<'a> View<'a>{fn get(&self)->&'a Node{self.v}}
+        fn main(){let mut n=Node{n:1};let view=View{v:&n};let p=view.get();n.n=3;println!("{}",p.n);}
+    """,
+    "drop_owner": """
+        struct Row<'a>{v:&'a Vec<i32>}
+        fn main(){let x=vec![1];let r=Row{v:&x};drop(x);println!("{}",r.v[0]);}
+    """,
     "alias_record": "struct S<'a>{v:&'a str} fn main(){" + DATA + 'let s=S{v:&x};x.clear();println!("{}",s.v);}',
 })
 

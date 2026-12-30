@@ -2,22 +2,23 @@ namespace tetanus
 
 // Token-tree expansion, before the items pass. Keep caller tokens and their
 // locations intact. Expand before parsing or lowering any expressions.
-priv struct MacroParam { name: str, kind: str, prefix: str = "", separator: str = "" }
+priv struct MacroParam { name: str, kind: str, prefix: str = "", depth: u64 = 0 }
 priv struct MacroToken { token: lex.Token, slot: u64 = std.u64.MAX, bound: bool = false }
-@derive(Copy)
-priv struct MacroArg { start: u64, end: u64 }
+// One node per binding at each repetition depth. Leaves point into the
+// invocation. An empty children list retains the shape of a missing option.
+priv struct MacroArg { start: u64 = 0, end: u64 = 0, children: Vec<u64> = [] }
 priv struct MacroArm {
     params: Vec<MacroParam>,
-    fixed: u64 = 0,
     local: str = "",
-    repeat: str = "",
-    trees: bool = false,
-    comma: str = "",
+    matcher: Vec<MacroRepeat> = [],
     body: Vec<MacroToken>,
     item: bool = false,
     repeats: Vec<MacroRepeat> = [],
 }
-priv struct MacroRepeat { start: u64, end: u64, separator: str, required: bool }
+priv struct MacroRepeat {
+    start: u64, end: u64, parent: u64,
+    separator: str = "", required: bool = false, optional: bool = false,
+}
 priv struct MacroDef { name: str, arms: Vec<MacroArm> }
 
 @derive(Copy)
@@ -61,72 +62,64 @@ priv fn Parser.macro_group(mut p: Parser) -> u64 fails { Diagnostic } {
     p.pos - 1
 }
 
-priv fn Parser.macro_parameter(mut p: Parser, mut arm: MacroArm, separator: str) fails { Diagnostic } {
-    let prefix = ""
-    if !p.at("$$") {
-        if p.at(",") || p.at(";") || closing(p.peek()) || closer(p.peek()) != "" {
-            fail p.error("expected a macro parameter or literal")
-        }
-        prefix = p.take()?.text
-        if !p.at("$$") {
-            arm.params.push(MacroParam { name: "", kind: "exact", prefix, separator: separator.clone() })
-            return
-        }
-    }
-    p.expect("$$")?
-    let name = p.ident()?
-    if name == "_" || arm.parameter(name).is_some() {
-        fail p.error("invalid or duplicate macro parameter '$name'")
-    }
-    p.expect(":")?
-    let kind = p.ident()?
-    if kind != "expr" && kind != "ident" && kind != "ty" && kind != "literal" && kind != "tt" {
-        fail p.error("unsupported macro fragment '$kind'")
-    }
-    arm.params.push(MacroParam { name, kind, prefix, separator: separator.clone() })
+// On entry, end locates the closing delimiter in the source. Once the
+// quantifier is known it instead marks the end of the instruction range.
+priv fn Parser.open_repeat(mut p: Parser, mut groups: Vec<MacroRepeat>, parent: u64, start: u64) -> u64 fails { Diagnostic } {
+    if groups.len() >= 128 { fail p.error("macro repetition limit reached") }
+    let inner = p.pos+1
+    groups.push(MacroRepeat { start, end: p.macro_group()?, parent })
+    p.pos = inner
+    groups.len()-1
 }
 
-// A fixed prefix and one optional trailing repetition. Unseparated
-// token trees consume one token or a balanced delimited group per step.
+priv fn Parser.close_repeat(mut p: Parser, mut group: MacroRepeat, end: u64) -> u64 fails { Diagnostic } {
+    if group.start == end { fail p.error("empty repetition") }
+    group.end = end
+    p.expect(")")?
+    if p.at(",") || p.at(";") { group.separator = p.take()?.text }
+    group.required = p.eat("+")
+    group.optional = !group.required && group.separator == "" && p.eat("?")
+    if !group.required && !group.optional { p.expect("*")? }
+    group.parent
+}
+
+// Keep matcher punctuation and delimiters as literal instructions. Each
+// capture owns its source spans, including zero spans for an absent option.
 priv fn Parser.macro_matcher(mut p: Parser, mut arm: MacroArm) fails { Diagnostic } {
-    let close = closer(p.peek())
-    if close == "" { fail p.error("expected a delimited macro matcher") }
-    let _ = p.take()?
-    let separator = ""
-    while !p.at(close) {
-        if arm.params.len() >= 64 { fail p.error("macro parameter limit reached") }
-        if p.at("$$") && p.tokens[p.pos+1].text == "(" {
-            p.pos += 2
-            p.macro_parameter(mut arm, separator)?
-            p.expect(")")?
-            if !p.eat(",") {
-                if arm.fixed != 0 || arm.params[0].kind != "tt" || arm.params[0].prefix != "" {
-                    fail p.error("expected a comma between repeated arguments")
-                }
-                arm.trees = true
-            }
-            if !p.at("*") && !p.at("+") { fail p.error("expected '*' or '+' after repetition") }
-            arm.repeat = p.take()?.text
-            break
+    let start = p.pos+1
+    let end = p.macro_group()?
+    p.pos = start
+    let group = std.u64.MAX
+    let depth = 0u64
+    while p.pos < end {
+        if group != std.u64.MAX && p.pos == arm.matcher[group].end {
+            group = p.close_repeat(mut arm.matcher[group], arm.params.len())?
+            depth -= 1
+            continue
         }
-        p.macro_parameter(mut arm, separator)?
-        arm.fixed += 1
-        if !p.at(",") && !p.at(";") && !p.at("=>") { break }
-        separator = p.take()?.text
-        if p.at(close) {
-            if separator != "," { fail p.error("expected parameter after separator") }
-            arm.comma = "required"
-            break
+        if arm.params.len() >= 256 { fail p.error("macro matcher limit reached") }
+        if !p.eat("$$") {
+            arm.params.push(MacroParam { name: "", kind: "exact", prefix: p.take()?.text })
+            continue
         }
+        if p.at("(") {
+            if depth >= 16 { fail p.error("macro repetition nesting limit reached") }
+            depth += 1
+            group = p.open_repeat(mut arm.matcher, group, arm.params.len())?
+            continue
+        }
+        let name = p.ident()?
+        if name == "_" || arm.parameter(name).is_some() { fail p.error("invalid or duplicate macro parameter '$name'") }
+        p.expect(":")?
+        let kind = p.ident()?
+        if kind != "expr" && kind != "ident" && kind != "ty" && kind != "literal" && kind != "tt" &&
+            kind != "vis" && kind != "meta" {
+            fail p.error("unsupported macro fragment '$kind'")
+        }
+        arm.params.push(MacroParam { name, kind, depth })
     }
-    if p.eat("$$") {
-        p.expect("(")?
-        p.expect(",")?
-        p.expect(")")?
-        p.expect("?")?
-        arm.comma = "optional"
-    }
-    p.expect(close)?
+    if p.pos != end { fail p.error("invalid macro matcher") }
+    p.pos = end+1
 }
 
 // A literal local in a macro body must never resolve to the caller's variable.
@@ -148,23 +141,48 @@ priv fn Parser.macro_literal(p: Parser, t: lex.Token, local_names: bool) fails {
     }
     if t.kind != "id" { return }
     let name = t.text
+    if local_names { return }
     if name == "macro_rules" || name == "let" || name == "for" ||
         name == "loop" || name == "while" || name == "break" || name == "continue" ||
         name == "self" || name == "unsafe" || name == "mod" || (name == "use" && !p.at("crate")) {
         fail error_at(t, "unsupported macro binding or control flow '$name'")
     }
-    if local_names || reserved(name) || name == "bool" || name == "str" ||
+    if reserved(name) || name == "bool" || name == "str" ||
         integer.valid(name) || scalar_type(name) { return }
     let prev = p.tokens[p.pos-2].text
     if prev == "." || prev == "::" || p.at("!") || p.at("(") || p.at("::") { return }
     fail error_at(t, "pass '$name' as a macro parameter instead of capturing a local")
 }
 
-priv fn Parser.macro_template(mut p: Parser, mut arm: MacroArm) fails { Diagnostic } {
+// Item expansions must keep the generated signature at the surrounding
+// module or impl level. This includes forwarding to another arm by name.
+priv fn Parser.macro_item(mut p: Parser, arm: MacroArm, name: str, end: u64) -> bool fails { Diagnostic } {
+    if p.at(name) && p.tokens[p.pos+1].text == "!" && p.tokens[end-1].text == ";" {
+        p.pos += 2
+        let _ = p.macro_group()?
+        return p.pos+1 == end
+    }
+    // A repetition can generate a sequence of complete items.
+    while p.at("$$") && p.tokens[p.pos+1].text == "(" { p.pos += 2 }
+    while p.at("#") && p.tokens[p.pos+1].text == "[" {
+        p.pos += 1
+        let _ = p.macro_group()?
+    }
+    if p.pos+5 < end && sequence_at(p.tokens, p.pos, ["$$", "crate", "::"]) &&
+        sequence_at(p.tokens, p.pos+4, ["!", "{"]) { return true }
+    if p.at("$$") && p.tokens[p.pos+1].text != "(" {
+        if arm.parameter(p.tokens[p.pos+1].text) is .Some(slot) && arm.params[slot].kind == "vis" { p.pos += 2 }
+    } else if p.eat("pub") && p.at("(") { let _ = p.macro_group()? }
+    p.at("fn") || p.at("struct") || p.at("enum") || p.at("mod") || p.at("impl") || p.at("type") ||
+        (p.at("const") && p.tokens[p.pos+1].kind == "id")
+}
+
+priv fn Parser.macro_template(mut p: Parser, mut arm: MacroArm, macro_name: str) fails { Diagnostic } {
     let start = p.pos + 1
     let end = p.macro_group()?
     p.pos = start
-    arm.item = p.at("fn") || (p.at("pub") && p.tokens[p.pos+1].text == "fn")
+    arm.item = p.macro_item(arm, macro_name, end)?
+    p.pos = start
     let local_names = arm.item
     for param in arm.params { if param.kind == "expr" { local_names = false } }
     // One block-local binding. Rename template identifiers only, so a caller
@@ -177,21 +195,21 @@ priv fn Parser.macro_template(mut p: Parser, mut arm: MacroArm) fails { Diagnost
     }
     let binder = ""
     let binder_end = 0u64
-    let repeat_start = 0u64
-    let repeat_end = std.u64.MAX
-    let uses_repeated = false
+    let group = std.u64.MAX
+    let depth = 0u64
     let cfg_end = 0u64
-    let used = Vec.filled<bool>(arm.params.len(), false)
-    for i in 0..arm.params.len() { if arm.params[i].kind == "exact" { used[i] = true } }
+    // Raw expressions are validated in the expanded program. All other
+    // supported fragments are checked while matching, even if discarded.
+    let used = [param.kind != "expr" for param in arm.params]
     while p.pos < end {
-        if p.pos == repeat_end {
-            if !uses_repeated { fail p.error("macro repetition needs a repeated parameter") }
-            repeat_end = std.u64.MAX
-            p.expect(")")?
-            let separator = if p.at(",") || p.at(";") { p.take()?.text } else { "" }
-            let required = p.eat("+")
-            if !required && !p.eat("*") { fail p.error("expected '*' or '+' in replacement") }
-            arm.repeats.push(MacroRepeat { start: repeat_start, end: arm.body.len(), separator, required })
+        if group != std.u64.MAX && p.pos == arm.repeats[group].end {
+            let bound = for i in arm.repeats[group].start..arm.body.len() {
+                let slot = arm.body[i].slot
+                if slot != std.u64.MAX && arm.params[slot].depth >= depth { break true }
+            } else { false }
+            if !bound { fail p.error("macro repetition needs a repeated parameter") }
+            group = p.close_repeat(mut arm.repeats[group], arm.body.len())?
+            depth -= 1
             continue
         }
         if p.at("#") && p.pos+2 < end && p.tokens[p.pos+1].text == "[" {
@@ -218,12 +236,14 @@ priv fn Parser.macro_template(mut p: Parser, mut arm: MacroArm) fails { Diagnost
             // A single payload bound by a match arm is local to that arm.
             // Keep its references hygienic even when a capture uses the same
             // spelling. Commas in calls and nested blocks do not end the arm.
-            if token.kind == "id" && p.pos >= start+3 && p.tokens[p.pos-2].text == "(" &&
-                p.tokens[p.pos-3].kind == "id" && sequence_at(p.tokens, p.pos, [")", "=>"]) &&
-                token.text != "_" && !reserved(token.text) {
+            let payload = p.pos >= start+3 && p.tokens[p.pos-2].text == "(" &&
+                p.tokens[p.pos-3].kind == "id" && sequence_at(p.tokens, p.pos, [")", "=>"])
+            let bare = p.at("=>") && p.pos >= start+2 &&
+                (p.tokens[p.pos-2].text == "{" || p.tokens[p.pos-2].text == ",")
+            if token.kind == "id" && (bare || payload) && token.text != "_" && !reserved(token.text) {
                 binder = token.text.clone()
                 let resume = p.pos
-                p.pos += 2
+                p.pos += if bare { 1 } else { 2 }
                 while p.pos < end && !p.at(",") && !closing(p.peek()) {
                     if closer(p.peek()) != "" { let _ = p.macro_group()? } else { p.pos += 1 }
                 }
@@ -235,14 +255,9 @@ priv fn Parser.macro_template(mut p: Parser, mut arm: MacroArm) fails { Diagnost
             if !binding && !marker && !bound { p.macro_literal(token, local_names || p.pos <= cfg_end)? }
             arm.body.push(MacroToken { token, bound })
         } else if p.at("(") {
-            if arm.repeat == "" || repeat_end != std.u64.MAX {
-                fail p.error("expected a non-nested repetition with a matching capture")
-            }
-            uses_repeated = false
-            repeat_start = arm.body.len()
-            let inner = p.pos + 1
-            repeat_end = p.macro_group()?
-            p.pos = inner
+            if depth >= 16 { fail p.error("macro repetition nesting limit reached") }
+            depth += 1
+            group = p.open_repeat(mut arm.repeats, group, arm.body.len())?
         } else {
             if p.at("crate") && p.tokens[p.pos+1].text == "::" {
                 // Expansion happens inside a single crate before Cargo
@@ -253,15 +268,11 @@ priv fn Parser.macro_template(mut p: Parser, mut arm: MacroArm) fails { Diagnost
             let name = p.ident()?
             let .Some(slot) = arm.parameter(name) else { fail error_at(token, "unknown macro parameter '$name'") }
             used[slot] = true
-            if slot >= arm.fixed {
-                if repeat_end == std.u64.MAX { fail error_at(token, "repeated parameter used outside repetition") }
-                uses_repeated = true
-            }
+            if arm.params[slot].depth > depth { fail error_at(token, "repeated parameter used outside repetition") }
             arm.body.push(MacroToken { token, slot })
         }
     }
     if used.contains(false) { fail p.error("discarding macro arguments without parsing is unsupported") }
-    if arm.body.is_empty() { fail p.error("empty macro replacements are unsupported") }
     p.pos = end + 1
 }
 
@@ -273,7 +284,7 @@ priv fn Parser.macro_definition(mut p: Parser, name: str) -> MacroDef fails { Di
         let arm = MacroArm { params: [], body: [] }
         p.macro_matcher(mut arm)?
         p.expect("=>")?
-        p.macro_template(mut arm)?
+        p.macro_template(mut arm, name)?
         result.arms.push(arm)
         if !p.eat(";") && !p.at("}") { fail p.error("expected ';' between macro arms") }
     }
@@ -281,105 +292,103 @@ priv fn Parser.macro_definition(mut p: Parser, name: str) -> MacroDef fails { Di
     result
 }
 
-priv fn Parser.tree_arguments(mut p: Parser) -> Vec<MacroArg> fails { Diagnostic } {
-    let close = closer(p.peek())
-    if close == "" { fail p.error("expected a delimited macro invocation") }
-    p.pos += 1
-    let args: Vec<MacroArg> = []
-    while !p.at(close) {
-        let start = p.pos
-        if closing(p.peek()) { fail p.error("mismatched macro delimiter") }
+// Consume one fragment without crossing its enclosing delimiter. The call
+// was balanced by macro_group, so a delimited token tree is a single step.
+priv fn Parser.fragment(mut p: Parser, kind: str, end: u64) -> bool fails { Diagnostic } {
+    let start = p.pos
+    if kind == "vis" {
+        if p.eat("pub") && p.eat("(") {
+            if !p.eat("crate") && !p.eat("self") && !p.eat("super") { return false }
+            if !p.eat(")") { return false }
+        }
+        return true
+    }
+    if p.pos >= end || closing(p.peek()) { return false }
+    if kind == "ident" {
+        if p.tokens[start].kind != "id" || p.at("_") { return false }
+        p.pos += 1
+    } else if kind == "tt" {
+        if closer(p.peek()) != "" { let _ = p.macro_group()? } else { p.pos += 1 }
+    } else if kind == "literal" {
+        let first = p.tokens[start]
+        if first.kind == "sym" || (first.kind == "id" && first.text != "true" && first.text != "false") { return false }
+        p.pos += 1
+    } else if kind == "meta" {
+        if p.tokens[start].kind != "id" { return false }
+        p.pos += 1
+        while p.eat("::") { let _ = p.ident()? }
+        if p.eat("=") { return p.fragment("literal", end)? }
         if closer(p.peek()) != "" { let _ = p.macro_group()? }
-        else { let _ = p.take()? }
-        if args.len() >= 4096 { fail p.error("macro argument limit reached") }
-        args.push(MacroArg { start, end: p.pos })
+    } else if kind == "ty" {
+        if p.at(",") || p.at(";") || p.at("=>") { return false }
+        let mark = p.split_tokens.len()
+        let _ = p.read_type()?
+        p.restore_tokens(mark)
+        if p.pos > end { return false }
+    } else {
+        while p.pos < end && !closing(p.peek()) && !p.at(",") && !p.at(";") && !p.at("=>") {
+            if closer(p.peek()) != "" { let _ = p.macro_group()? } else { p.pos += 1 }
+        }
     }
-    p.pos += 1
-    args
+    p.pos > start
 }
 
-priv fn Parser.macro_arguments(mut p: Parser) -> Vec<MacroArg> fails { Diagnostic } {
-    let close = closer(p.peek())
-    if close == "" { fail p.error("expected a delimited macro invocation") }
-    let _ = p.take()?
-    let args: Vec<MacroArg> = []
-    while !p.at(close) {
+priv fn Parser.match_span(mut p: Parser, arm: MacroArm, first: u64, last: u64, end: u64,
+                          ids: Vec<u64>, mut args: Vec<MacroArg>) -> bool fails { Diagnostic } {
+    for i in first..last {
+        let param = arm.params[i]
         let start = p.pos
-        while !p.at(",") && !p.at(";") && !p.at("=>") && !p.at(close) {
-            if closer(p.peek()) != "" {
-                let _ = p.macro_group()?
-            } else {
-                if closing(p.peek()) || p.at("$$") {
-                    fail p.error("unsupported token in macro argument")
-                }
-                let _ = p.take()?
-            }
-        }
-        if p.pos == start { fail p.error("empty macro argument") }
-        if args.len() >= 4096 { fail p.error("macro argument limit reached") }
-        args.push(MacroArg { start, end: p.pos })
-        if p.at(close) { break }
-        let delimiter = p.take()?
-        if delimiter.text != "," && p.at(close) { fail p.error("expected macro argument") }
-    }
-    p.expect(close)?
-    args
-}
-
-priv fn MacroArm.accepts(arm: MacroArm, n: u64, comma: bool) -> bool {
-    if arm.repeat == "*" && n == arm.fixed { return arm.fixed == 0 || comma }
-    if comma && arm.comma == "" { return false }
-    if !comma && arm.comma == "required" { return false }
-    if arm.repeat == "*" { return n >= arm.fixed }
-    if arm.repeat == "+" { return n > arm.fixed }
-    n == arm.fixed
-}
-
-priv fn Parser.macro_matches(p: Parser, arm: MacroArm, args: Vec<MacroArg>, comma: bool) -> bool {
-    if arm.trees { return arm.repeat == "*" || !args.is_empty() }
-    if !arm.accepts(args.len(), comma) { return false }
-    for i in 0..args.len() {
-        let param = arm.params[std.num.min(i, arm.fixed)]
-        let arg = args[i]
-        if i > 0 {
-            let separator = if i > arm.fixed { "," } else { param.separator }
-            if p.tokens[arg.start - 1].text != separator { return false }
-        }
-        if param.prefix != "" {
-            if p.tokens[arg.start].text != param.prefix { return false }
-            if (param.kind == "exact") != (arg.start + 1 == arg.end) { return false }
+        if param.kind == "exact" {
+            if start >= end || !p.eat(param.prefix) { return false }
+        } else {
+            if !p.fragment(param.kind, end)? { return false }
+            args[ids[i]].start = start
+            args[ids[i]].end = p.pos
         }
     }
     true
 }
 
-priv fn Parser.check_capture(p: Parser, arg: MacroArg, param: MacroParam) fails { Diagnostic } {
-    let first = p.tokens[arg.start]
-    let single = arg.end == arg.start + 1
-    if param.kind == "ident" && (!single || first.kind != "id" || reserved(first.text) || first.text == "_") {
-        fail error_at(first, "macro parameter '${param.name}' expects an identifier")
-    }
-    if param.kind == "literal" && (!single || first.kind == "sym" ||
-        (first.kind == "id" && first.text != "true" && first.text != "false")) {
-        fail error_at(first, "macro parameter '${param.name}' expects a literal")
-    }
-    if param.kind == "tt" && !single {
-        if closer(first.text) == "" { fail error_at(first, "expected one token tree") }
-        let depth = 1u64
-        for i in arg.start+1..arg.end {
-            if depth == 0 { fail error_at(first, "expected one token tree") }
-            if closer(p.tokens[i].text) != "" { depth += 1 }
-            if closing(p.tokens[i].text) { depth -= 1 }
+priv fn Parser.macro_matches(mut p: Parser, arm: MacroArm, end: u64, parent: u64,
+                             ids: Vec<u64>, mut args: Vec<MacroArg>) -> bool fails { Diagnostic } {
+    let first = if parent == std.u64.MAX { 0u64 } else { arm.matcher[parent].start }
+    let last = if parent == std.u64.MAX { arm.params.len() } else { arm.matcher[parent].end }
+    for g in 0..arm.matcher.len() {
+        let group = arm.matcher[g]
+        if group.parent != parent { continue }
+        if !p.match_span(arm, first, group.start, end, ids, mut args)? { return false }
+        let count = 0u64
+        loop {
+            let saved = p.pos
+            if count > 0 && group.separator != "" && !p.eat(group.separator) { break }
+            let start = p.pos
+            let mark = args.len()
+            let children = ids.clone()
+            for i in group.start..group.end {
+                if arm.params[i].kind == "exact" { continue }
+                if args.len() >= 32768 { fail p.error("macro capture limit reached") }
+                children[i] = args.len()
+                args.push(MacroArg {})
+            }
+            // A failed trial may have consumed a separator or completed
+            // inner groups. Commit its captures only on a full match.
+            if !p.macro_matches(arm, end, g, children, mut args)? {
+                args.truncate(mark)
+                p.pos = saved
+                break
+            }
+            if p.pos == start { fail p.error("macro repetition matches empty input") }
+            for i in group.start..group.end {
+                if arm.params[i].kind != "exact" { args[ids[i]].children.push(children[i]) }
+            }
+            count += 1
+            if count > 4096 { fail p.error("macro argument limit reached") }
+            if group.optional { break }
         }
-        if depth != 0 { fail error_at(first, "unclosed token tree") }
+        if group.required && count == 0 { return false }
+        first = group.end
     }
-    if param.kind == "ty" {
-        let tokens = p.tokens.slice(arg.start, arg.end)
-        tokens.push(p.tokens[p.tokens.len() - 1].clone())
-        let fragment = Parser { tokens, functions: [], records: [], enums: [], locals: [] }
-        let _ = fragment.read_type()?
-        if !fragment.at("") { fail error_at(first, "expected one type in macro argument") }
-    }
+    p.match_span(arm, first, last, end, ids, mut args)?
 }
 
 priv fn Expansion.add(mut fuel: Expansion, mut out: Vec<lex.Token>, t: lex.Token) fails { Diagnostic } {
@@ -398,7 +407,7 @@ priv fn grouping(at: lex.Token, text: str) -> lex.Token {
 }
 
 priv fn Parser.macro_piece(p: Parser, arm: MacroArm, args: Vec<MacroArg>, index: u64,
-                            repeated: u64, mut fuel: Expansion, mut out: Vec<lex.Token>) fails { Diagnostic } {
+                            ids: Vec<u64>, mut fuel: Expansion, mut out: Vec<lex.Token>) fails { Diagnostic } {
     let piece = arm.body[index]
     if piece.slot == std.u64.MAX {
         if piece.bound || piece.token.text == arm.local {
@@ -409,8 +418,7 @@ priv fn Parser.macro_piece(p: Parser, arm: MacroArm, args: Vec<MacroArg>, index:
         } else { fuel.add(mut out, piece.token)? }
         return
     }
-    let slot = if piece.slot == arm.fixed { repeated } else { piece.slot }
-    let arg = args[slot]
+    let arg = args[ids[piece.slot]]
     let at = p.tokens[arg.start]
     // An expr fragment is one operand. Without grouping, twice!(1+2)
     // could become 1 + 2 * 1 + 2 when used in multiplication.
@@ -420,28 +428,46 @@ priv fn Parser.macro_piece(p: Parser, arm: MacroArm, args: Vec<MacroArg>, index:
     if group { fuel.add(mut out, grouping(at, ")"))? }
 }
 
+priv fn Parser.expand_span(p: Parser, at: lex.Token, arm: MacroArm, args: Vec<MacroArg>,
+                           parent: u64, depth: u64, ids: Vec<u64>, mut fuel: Expansion, mut out: Vec<lex.Token>)
+                           fails { Diagnostic } {
+    let first = if parent == std.u64.MAX { 0u64 } else { arm.repeats[parent].start }
+    let last = if parent == std.u64.MAX { arm.body.len() } else { arm.repeats[parent].end }
+    for g in 0..arm.repeats.len() {
+        let group = arm.repeats[g]
+        if group.parent != parent { continue }
+        for i in first..group.start { p.macro_piece(arm, args, i, ids, mut fuel, mut out)? }
+        let count = std.u64.MAX
+        let slots: Vec<u64> = []
+        for i in group.start..group.end {
+            let slot = arm.body[i].slot
+            if slot == std.u64.MAX || arm.params[slot].depth <= depth || slots.contains(slot) { continue }
+            let n = args[ids[slot]].children.len()
+            if count != std.u64.MAX && count != n { fail error_at(at, "macro repetition counts differ") }
+            count = n
+            slots.push(slot)
+        }
+        if count == std.u64.MAX || (group.required && count == 0) || (group.optional && count > 1) {
+            fail error_at(at, "macro replacement count does not match repetition")
+        }
+        let children = ids.clone()
+        for j in 0..count {
+            if j != 0 && !group.separator.is_empty() { fuel.add(mut out, punctuation(at, group.separator))? }
+            for slot in slots { children[slot] = args[ids[slot]].children[j] }
+            p.expand_span(at, arm, args, g, depth+1, children, mut fuel, mut out)?
+        }
+        first = group.end
+    }
+    for i in first..last { p.macro_piece(arm, args, i, ids, mut fuel, mut out)? }
+}
+
 priv fn Parser.substitute(p: Parser, at: lex.Token, arm: MacroArm, args: Vec<MacroArg>,
                            braced: bool, mut fuel: Expansion) -> Vec<lex.Token> fails { Diagnostic } {
-    for i in 0..args.len() {
-        let slot = std.num.min(i, arm.fixed)
-        p.check_capture(args[i], arm.params[slot])?
-    }
     let out: Vec<lex.Token> = []
     let block = braced || arm.body[arm.body.len()-1].token.text == ";"
     if !arm.item { fuel.add(mut out, punctuation(at, if block { "{" } else { "(" }))? }
-    let offset = 0u64
-    for group in arm.repeats {
-        for i in offset..group.start { p.macro_piece(arm, args, i, 0, mut fuel, mut out)? }
-        if group.required && args.len() == arm.fixed { fail error_at(at, "empty '+' repetition in replacement") }
-        for j in arm.fixed..args.len() {
-            if j != arm.fixed && !group.separator.is_empty() {
-                fuel.add(mut out, punctuation(at, group.separator))?
-            }
-            for i in group.start..group.end { p.macro_piece(arm, args, i, j, mut fuel, mut out)? }
-        }
-        offset = group.end
-    }
-    for i in offset..arm.body.len() { p.macro_piece(arm, args, i, 0, mut fuel, mut out)? }
+    let ids = [i for i in 0..arm.params.len()]
+    p.expand_span(at, arm, args, std.u64.MAX, 0, ids, mut fuel, mut out)?
     if !arm.item { fuel.add(mut out, punctuation(at, if block { "}" } else { ")" }))? }
     out.push(p.tokens[p.tokens.len() - 1].clone())
     out
@@ -451,29 +477,34 @@ priv fn Parser.expand_call(mut p: Parser, at: lex.Token, definition: MacroDef, t
                             mut fuel: Expansion) -> Vec<lex.Token> fails { Diagnostic } {
     if fuel.calls == 0 { fail error_at(at, "macro invocation limit reached") }
     fuel.calls -= 1
+    let standalone = top || p.pos == 1 || p.tokens[p.pos-2].text == "{" ||
+        p.tokens[p.pos-2].text == ";" || p.tokens[p.pos-2].text == "}"
     p.expect("!")?
     let braced = p.at("{")
-    let trees = definition.arms[0].trees
-    for arm in definition.arms {
-        if arm.trees != trees { fail error_at(at, "mixed token tree and separated matchers are unsupported") }
-    }
-    let args = if trees { p.tree_arguments()? } else { p.macro_arguments()? }
-    let comma = p.tokens[p.pos-2].text == ","
+    let start = p.pos+1
+    let end = p.macro_group()?
     let found: Option<u64> = .None
+    let args: Vec<MacroArg> = []
     for i in 0..definition.arms.len() {
-        if p.macro_matches(definition.arms[i], args, comma) {
+        p.pos = start
+        let ids = [slot for slot in 0..definition.arms[i].params.len()]
+        let captures = [MacroArg {} for _ in ids]
+        if p.macro_matches(definition.arms[i], end, std.u64.MAX, ids, mut captures)? && p.pos == end {
             if found.is_some() { fail error_at(at, "macro arms with overlapping arities are unsupported") }
             found = .Some(i)
+            args = move captures
         }
     }
+    p.pos = end+1
     let .Some(i) = found else { fail error_at(at, "no matching arm for '${at.text}!'") }
     let arm = definition.arms[i]
-    for j in 0..args.len() {
-        let param = arm.params[std.num.min(j, arm.fixed)]
-        if param.prefix != "" && param.kind != "exact" { args[j].start += 1 }
+    if arm.body.is_empty() {
+        if !standalone { fail error_at(at, "empty macro in expression position") }
+        if !braced { p.expect(";")? }
+        return [p.tokens[p.tokens.len()-1].clone()]
     }
-    if top != arm.item { fail error_at(at, "macro expansion in the wrong context") }
-    if top && !braced { p.expect(";")? }
+    if top && !arm.item { fail error_at(at, "macro expansion in the wrong context") }
+    if arm.item && !braced { p.expect(";")? }
     p.substitute(at, arm, args, braced, mut fuel)?
 }
 

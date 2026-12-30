@@ -65,6 +65,11 @@ priv fn scan_locals(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64, b
                     while owner < j && ts[owner].text != ">" { owner += 1 }
                     owner += 1
                 }
+                // Both inherent impls and trait impls may introduce
+                // parameters before the name of the local type.
+                if kind == "impl" && owner+2 < j && ts[owner+1].text == "for" {
+                    owner += 2
+                }
                 let generic = kind == "impl" && owner < j && ts[owner+1].text == "<" && ts[j-1].text == ">"
                 if kind == "impl" && !trait_impl && !display && !generic && k+2 != j {
                     fail error_at(ts[k], "expected a simple local impl target")

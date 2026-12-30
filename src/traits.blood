@@ -5,6 +5,7 @@ struct Requirement {
     name: str,
     params: Vec<Binding>,
     result: str,
+    result_lifetime: str = "",
     fallback: Option<u64> = .None,
     early: u64 = 0,
     sized_only: bool = false,
@@ -21,10 +22,12 @@ struct Interface {
     requirements: Vec<Binding>,
     lifetimes: Vec<str>,
     parents: Vec<str>,
+    parent_lifetimes: Vec<Vec<str>> = [],
     methods: Vec<Requirement>,
 }
 
 struct TraitImpl {
+    owner_lifetimes: Vec<str> = [],
     name: str,
     owner: str,
     generic: Vec<Binding>,
@@ -69,8 +72,10 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
     let generic = p.type_parameters(true)?
     let lifetimes = p.declared_lifetimes(head)
     let parents: Vec<str> = []
+    let parent_lifetimes: Vec<Vec<str>> = []
     if p.eat(":") {
         while true {
+            parent_lifetimes.push(p.type_lifetimes(p.pos))
             parents.push(p.bound_name()?)
             if !p.eat("+") { break }
         }
@@ -140,6 +145,9 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
         p.anonymous_bounds(mut params, mut local)
         let arrow = p.pos
         let result = if p.eat("->") { p.read_type()? } else { "()" }
+        let result_lifetime = if arrow+2 < p.pos && p.tokens[arrow+1].text == "&" && explicit_lifetime(p.tokens[arrow+2]) {
+            p.tokens[arrow+2].text.clone()
+        } else { "" }
         let opaque_result = p.opaque_result(arrow, p.pos)
         let opaque_static = opaque_result && p.opaque_static(arrow, p.pos)
         let sized_only = false
@@ -164,6 +172,14 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
             sized_only = bounds[bounds.len()-1].code.split("+").contains("Sized")
             for i in 0..local.len() { local[i] = bounds[i].clone() }
         }
+        let method_lifetimes = p.declared_lifetimes(start+1)
+        for k in start+1..p.pos {
+            let t = p.tokens[k]
+            if !explicit_lifetime(t) || t.text == "'static" || t.late != 0 { continue }
+            if !lifetimes.contains(t.text) && !method_lifetimes.contains(t.text) {
+                fail error_at(t, "undeclared lifetime ${t.text}")
+            }
+        }
         if asynchronous && !p.at(";") { fail p.error("async default bodies are unsupported") }
         let fallback: Option<u64> = .None
         if !p.eat(";") {
@@ -175,11 +191,11 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
             fallback = .Some(p.trait_signature()?)
             p.impl_types.clear()
         }
-        methods.push(Requirement { generic: local, name: key, params, result, fallback, asynchronous, sized_only, early, opaque_result, opaque_static })
+        methods.push(Requirement { generic: local, name: key, params, result, result_lifetime, fallback, asynchronous, sized_only, early, opaque_result, opaque_static })
     }
     p.owner = ""
     p.check_default_receivers(methods)?
-    p.traits.push(Interface { name, generic, associated, requirements, lifetimes, parents, methods, unsafe_trait })
+    p.traits.push(Interface { name, generic, associated, requirements, lifetimes, parents, parent_lifetimes, methods, unsafe_trait })
 }
 
 priv fn Parser.impl_associated(mut p: Parser, expected: Vec<str>, free: Vec<str>) fails { Diagnostic } {
@@ -290,6 +306,13 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
             // Method parameters are bound by position. Their local spelling
             // may differ in the implementation, and its bounds may be weaker.
             p.check_method_regions(method, actual)?
+            // A trait type parameter is fixed for the whole impl. Borrowing
+            // self afresh cannot supply the lifetime of that type parameter.
+            if actual.regions.output.starts_with("#input") && tracked_reference(actual.result) {
+                for param in item.generic {
+                    if method.result == param.name { fail p.error("trait result cannot borrow the receiver for a fresh lifetime") }
+                }
+            }
             let offset = p.impl_types.len()
             if actual.generic.len() != offset + method.generic.len() { fail p.error("trait method generic arity mismatch") }
             let names = mapping.clone()
@@ -333,7 +356,7 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
     }
     for index in methods { p.functions[index].regions.owner_args = owner_regions.clone() }
     p.trait_impls.push(TraitImpl { name: name.clone(), owner: owner.clone(),
-        generic: p.impl_types.clone(), associated: p.associated_types.clone(), methods, regions })
+        generic: p.impl_types.clone(), associated: p.associated_types.clone(), methods, regions, owner_lifetimes: owner_regions.clone() })
     p.implements.push(key)
     p.owner = ""
     p.impl_types.clear()

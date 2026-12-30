@@ -58,6 +58,8 @@ fn Parser.builtin_bound(p: Parser, ty: str, bound: str) -> bool {
     if bound.starts_with("Into<") || bound.starts_with("From<") {
         return p.conversion_bound(ty, bound)
     }
+    if (bound == "AsRef<str>" || bound == "AsRef<[u8]>") && (ty == "String" || ty == "&str") { return true }
+    if bound == "AsRef<[u8]>" && element(pointee(ty)) == "u8" { return true }
     if bound == "AsRef<Path>" && (ty == "String" || ty == "&str" || ty == "Path" || ty == "PathBuf") { return true }
     if p.implements.contains("$ty:$bound") { return true }
     if bound == "Copy" && (ty == "&str" || (is_ref(ty) && !ty.starts_with("&mut "))) { return true }
@@ -80,11 +82,15 @@ fn Parser.builtin_bound(p: Parser, ty: str, bound: str) -> bool {
 
 fn Parser.check_bounds(p: Parser, arg: Binding, at: lex.Token) fails { Diagnostic } {
     if arg.ty == "" { fail error_at(at, "cannot infer type parameter '${arg.name}'") }
-    p.validate_type(arg.ty)?
+    if !(arg.relaxed_size && arg.ty == "str") { p.validate_type(arg.ty)? }
     if !arg.relaxed_size && !sized_type(arg.ty) {
         fail error_at(at, "type argument '${arg.ty}' must be Sized")
     }
     if arg.code == "" { return }
+    if arg.ty.starts_with("dyn ") {
+        let (path, _) = object_bounds(arg.ty[4..].clone())
+        p.object_context(path, [], true)?
+    }
     for constraint in arg.code.split("+") {
         let ty = arg.ty.clone()
         let bound = constraint.clone()

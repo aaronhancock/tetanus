@@ -62,14 +62,6 @@ fn Parser.drop_call(p: Parser, ty: str, code: str, at: lex.Token) -> str fails {
     body
 }
 
-fn Parser.explicit_drop(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
-    p.expect("(")?
-    let value = p.expression(0, "")?
-    p.expect(")")?
-    if !p.needs_drop(value.ty) { return expr("tt_drop(move ${value.code})", "()") }
-    p.drop_owned(value, at)?
-}
-
 fn Parser.drop_owned(mut p: Parser, value: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
     let i = for n in 0..p.locals.len() { if p.locals[n].code == value.code { break n } }
         else { fail error_at(at, "drop requires an owned local") }

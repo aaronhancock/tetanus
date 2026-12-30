@@ -10,6 +10,26 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Test each distinction without specializing the unused generic bodies.
 PAIRS = {
+    "all_return_bounds": (
+        "fn f<T:Copy>(x:T)->impl Clone+Copy {x}",
+        "fn f<T:Clone>(x:T)->impl Clone+Copy {x}",
+        "does not implement",
+    ),
+    "borrow_outlives": (
+        "fn f<'a,'b>(x:&'a u32)->impl Sized+'b where 'a:'b {x}",
+        "fn f<'a,'b>(x:&'a u32)->impl Sized+'b {x}",
+        "does not outlive",
+    ),
+    "static_borrow": (
+        "fn f<'a:'static>(x:&'a u32)->impl Sized+'static {x}",
+        "fn f<'a>(x:&'a u32)->impl Sized+'static {x}",
+        "does not outlive",
+    ),
+    "unsized_ref": (
+        "fn f<T:?Sized>(_:impl AsRef<T>){} fn g(){f::<str>(String::new());}",
+        "fn f<T:?Sized>(_:impl AsRef<T>){} fn g(){f::<str>(1u8);}",
+        "unsatisfied bound",
+    ),
     "static_argument": (
         "fn f(x:impl Copy+'static){} fn g(){let n=7;f(n);}",
         "fn f(x:impl Copy+'static){} fn g(){let n=7;f(&n);}",
@@ -103,6 +123,11 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "combined_bounds": """
+        use std::fmt::{Display, Debug};
+        fn hide(v:impl Clone+Display+Debug)->impl Debug+Display {v}
+        fn main(){let x=hide(32); println!("{} {:?}",x,x);}
+    """,
     "distinct_inputs": """
         use std::fmt::Debug;
         fn show(x:impl Debug, y:impl Debug) {println!("{:?} {:?}",x,y);}

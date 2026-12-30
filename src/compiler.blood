@@ -23,6 +23,7 @@ struct Binding {
     lifetime: str = "",
     type_lifetimes: Vec<str> = [],
     roots: Vec<str> = [],
+    field_borrows: Vec<(u64, str)> = [],
     loan_end: u64 = 0,
     ref_pattern: bool = false,
     pattern_index: u64 = std.u64.MAX,
@@ -54,6 +55,9 @@ struct Function {
 }
 
 struct Record {
+    // Union members of the same type share one lowered storage location.
+    // Retain the complete declaration for visibility and layout checks.
+    union_members: Vec<Binding> = [],
     lifetimes: Vec<str> = [],
     name: str,
     variant_name: str = "",
@@ -236,7 +240,7 @@ fn Parser.local(p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic 
                 }
             }
             return Expr { code: b.code.clone(), ty: b.ty.clone(), writable, shared_owner: b.shared_owner.clone(), roots: b.roots.clone(),
-                          static_slot: b.static_slot.clone(), slice_origin: b.slice_origin.clone(), slice_span: b.slice_span.clone() }
+                          field_borrows: b.field_borrows.clone(), static_slot: b.static_slot.clone(), slice_origin: b.slice_origin.clone(), slice_span: b.slice_span.clone() }
         }
     }
     for b in p.constants {
@@ -295,6 +299,7 @@ fn Parser.signature(mut p: Parser) fails { Diagnostic } {
     let source_name = p.ident()?
     let name = if p.owner == "" { source_name.clone() } else { "${type_name(p.owner)}::$source_name" }
     if source_name == "_" || p.function(name).is_some() { fail p.error("invalid or duplicate function '$name'") }
+    for c in p.constants { if c.name == name { fail p.error("duplicate item '$name'") } }
     let lifetime_start = p.pos
     let generic = p.impl_types.clone()
     for arg in p.generic_params()? {
@@ -315,9 +320,7 @@ fn Parser.signature(mut p: Parser) fails { Diagnostic } {
         for i in 0..params.len() { if params[i].ty == t.name { params[i].static_bound = true } }
     }
     let regions = p.function_regions(lifetime_start, arguments, arrow, params, result)?
-    if is_ref(result) && !shared_slice(result) && (result.starts_with("&mut ") || (generic.is_empty() && !copy_scalar(pointee(result)))) {
-        fail p.error("only shared references to scalar values may be returned")
-    }
+    if result.starts_with("&mut ") { fail p.error("only shared references may be returned") }
     if name == "main" && ((result != "()" && !result.starts_with("Result<(), ")) || !params.is_empty() || !generic.is_empty()) {
         fail p.error("main must have no parameters and return ()")
     }
@@ -390,7 +393,7 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
         if !unit {
             while !p.eat(")") {
                 if p.at("#") && !p.attributes()?.is_empty() { fail p.error("unsupported field attribute") }
-                let private_scope = if p.eat("pub") { "" } else { p.tokens[p.pos].scope.clone() }
+                let private_scope = p.member_scope()?
                 let lifetime = p.field_lifetime()
                 let type_lifetimes = p.type_lifetimes(p.pos)
                 let ty = p.field_type(lifetimes, variant)?
@@ -409,7 +412,7 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
     let fields: Vec<Binding> = []
     while !p.eat("}") {
         if p.at("#") && !p.attributes()?.is_empty() { fail p.error("unsupported field attribute") }
-        let private_scope = if p.eat("pub") { "" } else { p.tokens[p.pos].scope.clone() }
+        let private_scope = p.member_scope()?
         let field = p.ident()?
         for prev in fields {
             if prev.name == field { fail p.error("duplicate field '$field'") }
@@ -418,7 +421,7 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
         let lifetime = p.field_lifetime()
         let type_lifetimes = p.type_lifetimes(p.pos)
         let ty = p.field_type(lifetimes, variant)?
-        if is_ref(ty) && !copy_scalar(pointee(ty)) { fail p.error("non-scalar borrowed fields are unsupported") }
+        if ty.starts_with("&mut ") && !copy_scalar(pointee(ty)) { fail p.error("non-scalar borrowed fields are unsupported") }
         fields.push(Binding { name: field.clone(), code: "f_$field", ty, private_scope, lifetime, type_lifetimes })
         if !p.eat(",") { p.expect("}")?; break }
     }
@@ -448,6 +451,21 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
             p.extern_block(derives)?
         }
         else if p.eat("struct") { p.structure(derives)? }
+        else if p.eat("union") {
+            let at = p.tokens[p.pos].clone()
+            for d in derives {
+                if d != "Copy" && d != "Clone" && d != "repr(C)" { fail error_at(at, "unsupported union derive") }
+            }
+            if derives.contains("Copy") != derives.contains("Clone") {
+                fail error_at(at, "union derives require both Copy and Clone")
+            }
+            p.structure(derives)?
+            let n = p.records.len()-1
+            if p.records[n].fields.is_empty() || p.records[n].tuple || !p.records[n].generic.is_empty() ||
+                !p.records[n].lifetimes.is_empty() { fail error_at(at, "expected a nonempty, concrete union") }
+            p.records[n].union_members = p.records[n].fields.clone()
+            p.records[n].fields.truncate(1)
+        }
         else if p.eat("use") {
             if p.at("crate") || (p.tokens[p.pos].kind == "id" && p.peek() != "std" && p.peek() != "core" && p.tokens[p.pos+1].text == "::") {
                 imports.push(p.pos)
@@ -468,7 +486,7 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
             p.pos += 2
             p.mutable_static()?
         }
-        else if p.eat("const") || p.eat("static") { p.constant()? }
+        else if p.eat("const") || p.eat("static") { p.constant("")? }
         else if p.eat("type") { p.alias()? }
         else if p.eat("enum") { p.enumeration(derives)? }
         else { fail p.error("expected a function, struct, or enum, found '${p.peek()}'") }
@@ -506,6 +524,9 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     if callable_type(sig.result) { return "" }
     p.pos = sig.start
     p.edition2024 = p.tokens[sig.start].edition2024
+    // With the default lint levels the body of an unsafe function
+    // establishes an unsafe context. Each new body starts independently.
+    p.unsafe_depth = if sig.unsafe_fn { 1 } else { 0 }
     p.const_context = sig.const_fn
     p.result = sig.result.clone()
     p.regions = sig.regions.clone()
@@ -532,7 +553,6 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     p.split_origin = p.split_parameter(sig, p.tokens[sig.start])?
     p.validate_type(sig.result)?
     if pointer_wrapper(sig) { return p.validate_pointer_wrapper(sig)? }
-    if is_ref(sig.result) && !shared_slice(sig.result) && !copy_scalar(pointee(sig.result)) { fail p.error("unsupported return borrow") }
     let args: Vec<str> = []
     if p.cell_mode && sig.name != "main" { args.push("heap: TtHeap") }
     for b in sig.params {
@@ -654,11 +674,16 @@ fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool) -> str fails {
         }
     }
     out.push(p.foreign_code()?)
+    p.check_parent_lifetimes()?
     out.push(p.trait_objects()?)
     out.push(p.definitions)
     out.push(p.static_definitions())
     out.push(p.enum_code()?)
     for record in p.records {
+        for member in record.union_members {
+            p.validate_type(member.ty)?
+            if !p.copy_capture(member.ty) { fail p.error("union fields must be Copy") }
+        }
         let traits: Vec<str> = []
         if record.derives.contains("repr(C)") { out.push("\n@repr(C)") }
         if record.derives.contains("Copy") { traits.push("Copy") }
@@ -673,7 +698,16 @@ fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool) -> str fails {
             let placeholders = record.generic.clone()
             for i in 0..placeholders.len() { placeholders[i].ty = "()" }
             p.validate_type(substitute(field.ty, placeholders))?
-            out.push("    ${field.code}: ${blood_type(field.ty)},\n")
+            if field.lifetime == "'static" {
+                for arg in record.generic {
+                    if !arg.static_bound && pointee(field.ty) == arg.name {
+                        fail p.error("borrowed type parameter '${arg.name}' requires a static bound")
+                    }
+                }
+            }
+            let storage = if shared_slice(field.ty) { "Vec<${blood_type(element(pointee(field.ty)))}>" }
+                else { blood_type(field.ty) }
+            out.push("    ${field.code}: $storage,\n")
         }
         out.push("}\n")
     }

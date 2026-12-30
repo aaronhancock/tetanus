@@ -10,6 +10,36 @@ ROOT = Path(__file__).resolve().parents[1]
 # Every pair differs in one obligation that rustc checks even if no
 # concrete caller instantiates the function.
 PAIRS = {
+    "boxed_object_outlives": (
+        "trait A{} fn f<'a,T:A+'a>(x:T)->Box<dyn A+'a>{Box::new(x)}",
+        "trait A{} fn f<'a,T:A>(x:T)->Box<dyn A+'a>{Box::new(x)}",
+        "boxed parameter does not outlive",
+    ),
+    "boxed_static_object": (
+        "trait A{} fn f<T:A+'static>(x:T)->Box<dyn A>{Box::new(x)}",
+        "trait A{} fn f<T:A>(x:T)->Box<dyn A>{Box::new(x)}",
+        "boxed parameter does not outlive",
+    ),
+    "associated_object": (
+        "trait Read {type Item: Copy;} fn t<T:Read+?Sized>(_:&T){} fn f(x:&dyn Read<Item=u8>){t(x);}",
+        "trait Read {type Item: Copy;} fn t<T:Read+?Sized>(_:&T){} fn f(x:&dyn Read<Item=String>){t(x);}",
+        "does not satisfy",
+    ),
+    "missing_object_argument": (
+        "trait Read {type Item;} fn f(_: &dyn Read<Item=i32>){}",
+        "trait Read {type Item;} fn f(_: &dyn Read){}",
+        "missing associated type",
+    ),
+    "marker_coercion": (
+        "trait A{} fn f(_:Box<dyn A>){} fn g(x:Box<dyn A+Send>){f(x);}",
+        "trait A{} fn f(_:Box<dyn A+Send>){} fn g(x:Box<dyn A>){f(x);}",
+        "expected",
+    ),
+    "associated_equality": (
+        "trait Db {type Id;} trait Ext:Db<Id=u8>{} fn t<T:Ext+?Sized>(_:&T){} fn f(x:&dyn Ext<Id=u8>){t(x);}",
+        "trait Db {type Id;} trait Ext:Db<Id=u8>{} fn t<T:Ext+?Sized>(_:&T){} fn f(x:&dyn Ext<Id=i8>){t(x);}",
+        "conflicting associated type",
+    ),
     "projection_region": (
         "trait A{type X;} fn check<T>(){} fn f<'a,T:A>(_:&'a T){check::<&'a T::X>();}",
         "trait A{type X;} fn check<T>(){} fn f<'a,T:A>(_:&'a T::X){check::<&'a T>();}",
@@ -133,6 +163,14 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "generic_objects": """
+trait Read<T> { type Item; fn get(&self, value:T) -> Self::Item; }
+struct S;
+impl Read<i32> for S {type Item=u8; fn get(&self, n:i32)->u8 {n as u8}}
+impl Read<bool> for S {type Item=bool; fn get(&self, b:bool)->bool {!b}}
+fn go(v:&dyn Read<i32,Item=u8>)->u8 {v.get(8)}
+fn main() {let a:Box<dyn Read<bool,Item=bool>>=Box::new(S); println!("{} {}",go(&S),a.get(false));}
+""",
     "higher_ranked": """
 fn choose(f:impl for<'a> Fn(&'a u32)->&'a u32)->u32 { f(&1)+f(&10) }
 fn main(){println!("{}",choose(|x|x));}

@@ -98,6 +98,10 @@ priv fn Cursor.word(mut c: Cursor) {
     while ident_start(c.peek(0)) || std.text.is_ascii_digit(c.peek(0)) { c.bump() }
 }
 
+priv fn invalid_raw_name(name: str) -> bool {
+    name == "self" || name == "Self" || name == "crate" || name == "super" || name == "_"
+}
+
 // A leading apostrophe can introduce either a lifetime or a character.
 // Rust characters contain one Unicode scalar or one escape sequence.
 priv fn Cursor.apostrophe(mut c: Cursor, mut kind: str) -> str {
@@ -105,8 +109,10 @@ priv fn Cursor.apostrophe(mut c: Cursor, mut kind: str) -> str {
     c.bump()
     if !byte && ident_start(c.peek(0)) {
         let begin = c.pos
-        if c.eat("r#") && !ident_start(c.peek(0)) { return "expected a lifetime name" }
+        let raw = c.eat("r#")
+        if raw && !ident_start(c.peek(0)) { return "expected a lifetime name" }
         c.word()
+        if raw && invalid_raw_name(c.source[begin+2..c.pos]) { return "invalid raw lifetime" }
         if c.peek(0) != '\'' {
             kind = "lifetime"
             return ""
@@ -236,7 +242,7 @@ pub fn tokenize(source: str) -> Vec<Token> {
             c.bump()
             c.word()
             let name = source[start+2..c.pos]
-            if name == "self" || name == "Self" || name == "crate" || name == "super" || name == "_" {
+            if invalid_raw_name(name) {
                 error = "invalid raw identifier"
             } else {
                 if name.starts_with("__tt_raw_") {

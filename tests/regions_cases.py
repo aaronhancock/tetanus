@@ -85,6 +85,24 @@ CASES = {
         "fn f<'a>(s:&'a str)->Result<(),&'a str>{Err(s)}",
         "fn f<'a>(s:&str)->Result<(),&'a str>{Err(s)}",
     ),
+    "static_field": (
+        "struct View<T:'static>{x:&'static T}",
+        "struct View<T>{x:&'static T}",
+    ),
+    "projection_after_binding": (
+        "struct Ref<'a,T>{v:&'a T} fn f<'a>(x:Ref<'a,i32>,v:&mut Vec<Ref<'a,i32>>){let a=Ref{v:x.v};v.push(a);}",
+        "struct Ref<'a,T>{v:&'a T} fn f<'a>(x:Ref<i32>,v:&mut Vec<Ref<'a,i32>>){let a=Ref{v:x.v};v.push(a);}",
+    ),
+    "bound_result": (
+        "trait Get<'a>{fn get(&self)->&'a i32;}fn f<'a:'b,'b,T:Get<'a>>(v:T)->&'b i32{v.get()}",
+        "trait Get<'a>{fn get(&self)->&'a i32;}fn f<'a,'b,T:Get<'a>>(v:T)->&'b i32{v.get()}",
+    ),
+    "supertrait_regions": (
+        "trait A<'a>{}trait B<'a,'b>:A<'a>{} struct S<'a,'b>(&'a u8,&'b u8);"
+        "impl<'a,'b>A<'a> for S<'a,'b>{} impl<'x,'y>B<'x,'y> for S<'x,'y>{}",
+        "trait A<'a>{}trait B<'a,'b>:A<'a>{} struct S<'a,'b>(&'a u8,&'b u8);"
+        "impl<'a,'b>A<'b> for S<'a,'b>{} impl<'x,'y>B<'x,'y> for S<'x,'y>{}",
+    ),
     "default_method": (
         "trait T<'a>{fn use_it(&'a self);fn call(&'a self){self.use_it();}}",
         "trait T<'a>{fn use_it(&'a self);fn call(&self){self.use_it();}}",

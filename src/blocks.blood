@@ -23,9 +23,15 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     if p.at("") { fail p.error("incomplete let statement") }
     if p.eat("&") {
         let .Some(r) = p.record(p.peek()) else { fail p.error("expected borrowed record pattern") }
+        if !p.records[r].union_members.is_empty() { fail p.error("borrowed union patterns are unsupported") }
         return p.borrowed_pattern(r)?
     }
-    if (p.at("(") || p.record(p.peek()).is_some()) && p.has_ref_pattern() { return p.field_bindings()? }
+    if (p.at("(") || p.record(p.peek()).is_some()) && p.has_ref_pattern() {
+        if p.record(p.peek()) is .Some(n) && !p.records[n].union_members.is_empty() {
+            fail p.error("borrowing union pattern fields is unsupported")
+        }
+        return p.field_bindings()?
+    }
     if p.at("(") || option_variant(p.peek()) || p.record(p.peek()).is_some() || p.tokens[p.pos+1].text == "::" {
         if p.pattern_binding() is .Some(eq) { return p.let_pattern(eq)? }
     }
@@ -137,6 +143,7 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         return "// raw borrow of a scalar place"
     }
     let code = p.bind(name, value.ty, writable)
+    p.locals[p.locals.len()-1].field_borrows = value.field_borrows.clone()
     if tracked_reference(value.ty) || value.ty == "BufReader<&TcpStream>" || (!value.roots.is_empty() && (p.record(value.ty).is_some() || value.ty == "Vec<&str>")) {
         // Blood may store a copy of a slice. Keep the Rust owner read-only
         // while a named shared result is still used in this block.
@@ -323,7 +330,7 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             p.regions.require_record(value, at)?
             p.regions.require(value, p.regions.output, at)?
             out.push("return")
-            if value.code != "" { out.push(if p.result == "&str" { " (${value.code}).clone()" } else { " ${value.code}" }) }
+            if value.code != "" { out.push(" ${copy_borrow(value)}") }
             ty = "!"
             if !p.at("}") { p.expect(";")? }
         } else if p.at("break") || p.at("continue") {
@@ -374,6 +381,11 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                 }
                 if tracked_reference(value.ty) {
                     roots = borrow_roots(value)
+                    if p.depth == 1 {
+                        for field in p.regions.fields {
+                            if field.place == value.code { roots = [value.code.clone()]; break }
+                        }
+                    }
                     // In Rust 2024, temporaries created in a block's tail
                     // expression die before a use outside that block.
                     if p.edition2024 && roots.contains("#temporary") {
@@ -382,7 +394,7 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                 } else if p.record(value.ty).is_some() || value.ty == "Vec<&str>" { roots = value.roots.clone() }
                 returns_span = mutable_slice(value.ty) && value.slice_span != ""
                 if returns_span { out.push(value.slice_span) }
-                else { out.push(if hint == "&str" && value.ty == hint { "(${value.code}).clone()" } else { value.code.clone() }) }
+                else { out.push(if value.ty == hint && (p.depth == 1 || hint == "&str") { copy_borrow(value) } else { value.code.clone() }) }
             } else {
                 let semi = p.eat(";")
                 if !semi && !value.block_like { fail p.error("expected ';' or '}'") }
@@ -548,12 +560,16 @@ fn Parser.record_pattern(mut p: Parser, index: u64) -> str fails { Diagnostic } 
     while !p.eat(close) {
         if p.eat("..") { p.expect(close)?; rest = true; break }
         let writable = p.eat("mut")
-        let key = if record.tuple { "${fields.len()}" } else { p.ident()? }
+        let label = if record.tuple { "${fields.len()}" } else { p.ident()? }
+        let key = record.union_field(label, at)?
         if names.contains(key) { fail error_at(at, "duplicate field '$key'") }
-        let name = if record.tuple || p.eat(":") { p.ident()? } else { key.clone() }
+        let name = if record.tuple || p.eat(":") { p.ident()? } else { label.clone() }
+        if !record.union_members.is_empty() && p.unsafe_depth == 0 && name != "_" {
+            fail error_at(at, "binding a union field requires unsafe")
+        }
         for field in record.fields {
             if field.name == key {
-                field.visible(at)?
+                if record.union_members.is_empty() { field.visible(at)? }
                 fields.push(Binding { name: name.clone(), code: field.code.clone(), ty: field.ty.clone(), writable })
                 break
             }
@@ -562,6 +578,7 @@ fn Parser.record_pattern(mut p: Parser, index: u64) -> str fails { Diagnostic } 
         if fields.len() != names.len() { fail error_at(at, "unknown struct field") }
         if !p.eat(",") { p.expect(close)?; break }
     }
+    if !record.union_members.is_empty() && rest { fail error_at(at, "union patterns require one field") }
     if !rest && fields.len() != record.fields.len() { fail error_at(at, "incomplete struct pattern") }
     p.expect("=")?
     let value = p.expression(0, record.name)?

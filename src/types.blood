@@ -74,6 +74,8 @@ fn blood_type(ty: str) -> str {
     if ty.starts_with("Box<[") && !ty.contains(";") {
         return "Box<Vec<${blood_type(element(type_args(ty)[0]))}>>"
     }
+    if ty == "#Layout" { return "(u64, u64)" }
+    if ty == "#LayoutError" { return "()" }
     if ty == "#Itoa" { return "TtItoa" }
     if ty == "#JsonError" { return "std.json.Bad" }
     if ty == "#TryRecvError" { return "std.sync.TryRecvError" }
@@ -85,7 +87,7 @@ fn blood_type(ty: str) -> str {
     if ty == "()" || ty == "bool" { return ty.clone() }
     if ty == "String" || ty == "&str" || ty == "Formatter" { return "str" }
     if ty.starts_with("#Callable") { return "Tt${ty[1..]}" }
-    if ty.starts_with("dyn ") { return "Dyn_${ty[4..ty.len()]}" }
+    if ty.starts_with("dyn ") { return "Dyn_${type_name(ty[4..])}" }
     if ty == "Utf8Error" { return "(u64, u64)" }
     if integer_pointer(ty) { return "u64" }
     if split_result(ty) { return "(TtSpan, TtSpan)" }
@@ -214,7 +216,32 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
         let _ = p.take()?
         let name = p.ident()?
         if name == "Fn" || name == "FnMut" || name == "FnOnce" { return p.box_signature(name)? }
-        return "dyn $name"
+        let path = name.clone()
+        if p.at("<") {
+            p.pos -= 1
+            let bound = p.associated_bound()?
+            path = p.object_path(bound)
+            if type_args(path).is_empty() { path = name.clone() }
+        }
+        let markers: Vec<str> = []
+        let lifetime = false
+        while p.eat("+") {
+            if p.tokens[p.pos].kind == "lifetime" {
+                if lifetime { fail p.error("more than one trait object lifetime") }
+                lifetime = true
+                let _ = p.take()?
+                continue
+            }
+            if !p.at("Send") && !p.at("Sync") && !p.at("Unpin") { fail p.error("expected auto trait") }
+            let marker = p.ident()?
+            if !markers.contains(marker) { markers.push(marker) }
+        }
+        if !markers.is_empty() {
+            let args = type_args(path)
+            for marker in ["Send", "Sync", "Unpin"] { if markers.contains(marker) { args.push("#Auto$marker") } }
+            path = compound(name, args)
+        }
+        return "dyn $path"
     }
     if p.eat("dyn") {
         if p.eat("error") { p.expect("::")? }
@@ -296,7 +323,7 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
 
 fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
     if ty.starts_with("#Hidden") { return p.validate_type(type_args(ty)[0])? }
-    if ty == "#Itoa" || ty == "#JsonError" || ty == "#TryRecvError" { return }
+    if ty == "#Layout" || ty == "#LayoutError" || ty == "#Itoa" || ty == "#JsonError" || ty == "#TryRecvError" { return }
     if ty.starts_with("#SmallVec<") || oneshot(ty) { return p.validate_type(type_args(ty)[0])? }
     if integer_pointer(ty) { return }
     if ty == "!" || ty == "#Error" || ty == "Utf8Error" || ty.starts_with("#Const<") { return }
@@ -307,7 +334,13 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
         for arg in p.boxes[n].args { p.validate_type(arg)? }
         return
     }
-    if ty.starts_with("dyn ") && p.trait_index(ty[4..ty.len()]).is_some() { return }
+    if ty.starts_with("dyn ") && p.trait_index(type_name(ty[4..])).is_some() {
+        // Generic field placeholders stand for arbitrary types. Their
+        // predicates are proven on the original field in check_declarations.
+        let (path, _) = object_bounds(ty[4..].clone())
+        p.object_context(path, [], false)?
+        return
+    }
     if hash_name(type_name(ty)) { return p.validate_hash(ty)? }
     if cell_type(ty) {
         if type_args(ty).len() != 1 { fail p.error("expected one type argument") }

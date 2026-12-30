@@ -3,6 +3,15 @@ namespace tetanus
 // Match inference holes only when the surrounding type constructors agree.
 fn inferred_type(expected: str, actual: str) -> bool {
     if expected == actual || expected == "_" { return true }
+    // A coercion can drop markers on a trait object, but cannot
+    // manufacture a Send/Sync promise or change the principal trait.
+    if actual.contains("#Auto") && expected.starts_with("Box<dyn ") && actual.starts_with("Box<dyn ") {
+        let (want, required) = object_bounds(type_args(expected)[0][4..].clone())
+        let (have, supplied) = object_bounds(type_args(actual)[0][4..].clone())
+        if want != have { return false }
+        for bound in required { if !supplied.contains(bound) { return false } }
+        return true
+    }
     if expected.starts_with("&[") && !expected.contains(";") && is_ref(actual) {
         let inner = element(pointee(actual))
         return inner != "" && element(pointee(expected)) == inner && !actual.starts_with("&mut ")
@@ -82,10 +91,22 @@ fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>) fails { Diagnost
     }
 }
 
+fn Record.union_field(record: Record, name: str, at: lex.Token) -> str fails { Diagnostic } {
+    if record.union_members.is_empty() { return name.clone() }
+    for member in record.union_members {
+        if member.name == name {
+            member.visible(at)?
+            if member.ty != record.fields[0].ty { fail error_at(at, "union field requires a different storage type") }
+            return record.fields[0].name.clone()
+        }
+    }
+    fail error_at(at, "unknown union field '$name'")
+}
+
 fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
     let .Some(i) = p.record(at.text) else { fail error_at(at, "unknown struct") }
     let record = p.records[i].clone()
-    for field in record.fields { field.visible(at)? }
+    if record.union_members.is_empty() { for field in record.fields { field.visible(at)? } }
     let fields: Vec<str> = []
     let seen: Vec<str> = []
     let field_borrows: Vec<(u64, str)> = []
@@ -98,6 +119,7 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
     while !record.unit && !p.eat(close) {
         let key = p.tokens[p.pos].clone()
         if !record.tuple && p.eat("..") {
+            if !record.union_members.is_empty() { fail error_at(key, "union update syntax is not allowed") }
             let source = p.ident()?
             let other = p.local(source, key)?
             require_type(key, record.name, type_name(other.ty))?
@@ -107,7 +129,8 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
             p.expect("}")?
             break
         }
-        let name = if record.tuple { "${fields.len()}" } else { p.ident()? }
+        let label = if record.tuple { "${fields.len()}" } else { p.ident()? }
+        let name = record.union_field(label, key)?
         if seen.contains(name) { fail error_at(key, "duplicate field '$name'") }
         let pattern = ""
         let lifetime = ""
@@ -116,7 +139,7 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
         }
         if pattern == "" { fail error_at(key, "unknown field '$name'") }
         let ty = substitute(pattern, params)
-        let value = if record.tuple || p.eat(":") { p.expression(0, ty)? } else { p.local(name, key)? }
+        let value = if record.tuple || p.eat(":") { p.expression(0, ty)? } else { p.local(label, key)? }
         infer(mut params, pattern, value.ty, key)?
         require_type(key, substitute(pattern, params), value.ty)?
         if lifetime != "" {
@@ -132,7 +155,9 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
                 }
             }
         }
-        let text = if value.ty == "&str" { "(${value.code}).clone()" } else { value.code.clone() }
+        // A Blood field must own its storage. Keep the Rust borrow roots
+        // above even when the physical representation is a private copy.
+        let text = if shared_slice(pattern) { "tt_vec(${value.code})" } else { copy_borrow(value) }
         if value.ty.starts_with("Sender<") || value.ty.starts_with("JoinHandle<") ||
             (value.ty.starts_with("Vec<") && p.handle_record(element(value.ty))) {
             p.transfer_local(value.code)

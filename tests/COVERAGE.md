@@ -1,6 +1,6 @@
 # Tetanus compatibility report
 
-Measured with tetanus 0.10.0 and rustc 1.94.1 (e408947bf 2026-03-25). The reference is the English Rust By Example book installed with this local Rust toolchain. This probe measures standalone examples. It cannot establish language-wide compatibility.
+Measured with tetanus 0.11.0 and rustc 1.94.1 (e408947bf 2026-03-25). The reference is the English Rust By Example book installed with this local Rust toolchain. This probe measures standalone examples. It cannot establish language-wide compatibility.
 
 | Check | Result |
 | --- | ---: |
@@ -26,7 +26,7 @@ The [additional comparisons](book-scenarios.csv) cover [system programs](book_sy
 
 The 16 compile-only examples 262–277 have x86-64 assembly gated off on this ARM64 host. Passing validation provides no evidence of assembly support. Other successes include declarations or inactive test blocks with empty main functions, including examples 106, 238 and 239.
 
-Compiler SHA-256 `2faa12f6de089b9d0330d3c603fce0acaee1a639e28a2f0f76d2d0ed2704da1b`
+Compiler SHA-256 `1b65dc83acafe42b2b7439a8036b63f6f525418eac153de53660efa0748badab`
 
 [Every compile result](book.csv) · [Runtime results and stdout digests](book-runtime.csv)
 

@@ -66,6 +66,10 @@ priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
         if kind == "extern" && keyword+4 == i && name == "crate" &&
             !(for j in begin..keyword { if ts[j].text == "macro_use" { break true } } else { false }) &&
             (ts[keyword+2].text == "std" || ts[keyword+2].text == "core" || ts[keyword+2].text == "alloc") {
+            // Unlike core, alloc is only in scope after an explicit extern.
+            if ts[keyword+2].text == "alloc" {
+                items.push(ReachItem { start: keyword, end: i, name: "*", owner: "" })
+            }
             continue
         }
         if kind == "impl" && block < end && block == keyword+2 && owner == "" {

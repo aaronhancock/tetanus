@@ -11,7 +11,7 @@ from opaque_cases import ROOT, exercise
 VALID = [
     "2 + 3 * 4", "(8 - 1) / 2", "14 % 4", "0b101 ^ 0x2", "(1 << 4u32) | 1",
     "0o20 >> 2", "{ 3 + 2 }", "const { 4 + 1 }", "true as usize", r"'\n' as usize",
-    "4u8 as usize", "usize::MAX - usize::MAX", "!usize::MAX", "usize::BITS as usize",
+    "4u8 as usize", "usize::MAX - usize::MAX", "!usize::MAX", "usize::BITS as usize", "u16::BITS as usize",
     "(usize::MAX << 2) & 15", "0usize", "1_2usize",
 ]
 INVALID = {
@@ -35,6 +35,18 @@ RUNTIME = {
             let data = &mut [0u8; {1 + 4}];
             data[0] = 9;
             println!("{} {}", data.len(), data[0]);
+        }
+    """,
+    "associated": """
+        struct Chunk;
+        impl Chunk {
+            const WIDTH: usize = 4;
+            const BYTES: usize = Self::WIDTH * 2;
+            fn bytes() -> usize { Self::BYTES }
+        }
+        fn main() {
+            let a: [u8; Chunk::BYTES] = [3; Chunk::BYTES];
+            println!("{} {} {}", Chunk::bytes(), Chunk::WIDTH, a.len());
         }
     """,
     "named_sizes": """

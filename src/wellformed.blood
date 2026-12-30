@@ -50,10 +50,20 @@ fn Parser.application_bounds(p: Parser, base: str, args: Vec<str>, generic: Vec<
 
 // Walk type constructors, retaining the declaration's own assumptions. Using
 // a concrete placeholder for a generic parameter would lose its obligations.
-priv fn Parser.declared_type(p: Parser, ty: str, env: Vec<Binding>, interface: str,
+fn Parser.declared_type(p: Parser, ty: str, env: Vec<Binding>, interface: str,
                              depth: u64) fails { Diagnostic } {
     if ty == "" || ty == "()" || ty == "&str" { return }
     if depth > 128 { fail p.error("type nesting limit exceeded") }
+    if ty.starts_with("dyn ") {
+        let path = ty[4..].clone()
+        let (plain, _) = object_bounds(path)
+        if p.trait_index(type_name(plain)).is_none() {
+            if path.contains("<") { fail p.error("unsupported generic trait object '$path'") }
+            return
+        }
+        p.object_context(plain, env, false)?
+        return p.declared_type(plain, env, interface, depth+1)?
+    }
     if is_ref(ty) { return p.declared_type(pointee(ty), env, interface, depth+1)? }
     if ty.starts_with("[") { return p.declared_type(element(ty), env, interface, depth+1)? }
     for t in env { if t.name == ty { return } }
@@ -124,6 +134,45 @@ priv fn Parser.clone_payload(p: Parser, ty: str) fails { Diagnostic } {
     for part in type_args(ty) { p.clone_payload(part)? }
 }
 
+// A boxed trait object returned by value defaults to 'static. Check
+// conversions of generic arguments even in uninstantiated bodies.
+priv fn Parser.check_box_result(p: Parser, f: Function) fails { Diagnostic } {
+    if !f.result.starts_with("Box<dyn ") || f.end <= f.start+6 { return }
+    let head = f.start
+    while head > 0 && p.tokens[head].text != "fn" { head -= 1 }
+    let lifetime = "'static"
+    for i in head+1..f.start {
+        if p.tokens[i].text == "where" { break }
+        if p.tokens[i].text == "->" { lifetime = "'static"; continue }
+        if p.tokens[i].kind == "lifetime" && p.tokens[i-1].text == "+" { lifetime = p.tokens[i].text.clone() }
+    }
+    for i in f.start+1..f.end-5 {
+        if !sequence_at(p.tokens, i, ["Box","::","new","("]) || p.tokens[i+5].text != ")" { continue }
+        for j in 0..f.params.len() {
+            let param = f.params[j]
+            if param.name != p.tokens[i+4].text { continue }
+            if is_ref(param.ty) && !f.regions.outlives(f.regions.inputs[j].1, lifetime) {
+                fail error_at(p.tokens[i], "boxed reference does not outlive $lifetime")
+            }
+            for t in f.generic {
+                if param.ty != t.name && param.ty != "Box<${t.name}>" || t.static_bound { continue }
+                let proven = false
+                for k in head+1..f.start {
+                    if p.tokens[k].text != t.name || p.tokens[k+1].text != ":" { continue }
+                    let pos = k+2
+                    while pos < f.start && p.tokens[pos].text != "," && p.tokens[pos].text != ">" {
+                        if p.tokens[pos].kind == "lifetime" && f.regions.outlives(p.tokens[pos].text, lifetime) {
+                            proven = true
+                        }
+                        pos += 1
+                    }
+                }
+                if !proven { fail error_at(p.tokens[i], "boxed parameter does not outlive $lifetime") }
+            }
+        }
+    }
+}
+
 fn Parser.check_declarations(p: Parser) fails { Diagnostic } {
     for item in p.records {
         p.declared_bounds(item.generic)?
@@ -190,9 +239,14 @@ fn Parser.check_declarations(p: Parser) fails { Diagnostic } {
             p.check_generic_operators(f)?
         }
         if f.owner == "Self" { continue }
+        p.check_box_result(f)?
         if !f.generic.is_empty() && !p.traits.is_empty() { p.generic_method_calls(f)? }
         p.declared_bounds(f.generic)?
-        for arg in f.params { p.declared_type(arg.ty, f.generic, "", 0)? }
+        for arg in f.params {
+            if arg.ty.starts_with("dyn ") { fail p.error("a by-value trait object must be Sized") }
+            p.declared_type(arg.ty, f.generic, "", 0)?
+        }
+        if f.result.starts_with("dyn ") { fail p.error("a returned trait object must be Sized") }
         p.declared_type(f.result, f.generic, "", 0)?
     }
 }

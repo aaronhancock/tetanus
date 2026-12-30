@@ -233,3 +233,47 @@ fn tt_split_span(r: TtSpan, mid: u64) -> (TtSpan, TtSpan) {
     out.push(pointer_support(code))
     out
 }
+
+// Only materialize uninitialized storage when the type has a unique,
+// inhabited zero-sized value. Never manufacture arbitrary scalar bits.
+priv fn Parser.empty_storage(p: Parser, ty: str, at: lex.Token, depth: u64) -> str fails { Diagnostic } {
+    if depth > 32 { fail error_at(at, "nested empty storage limit reached") }
+    if ty == "()" { return "()" }
+    if ty.starts_with("[") && !slice_type(ty) {
+        let item = element(ty)
+        let size = ty[item.len()+3..ty.len()-1]
+        if size == "0" { return "({ let empty: ${blood_type(ty)} = []; empty })" }
+        let value = p.empty_storage(item, at, depth+1)?
+        // A Rust unit struct need not implement Copy. Construct each
+        // element separately and bound the size of the generated literal.
+        let n = std.num.parse_u64(size) ?? std.u64.MAX
+        if n > 65536 / (value.len() + 2) { fail error_at(at, "empty storage array is too large") }
+        return "[${std.text.join(Vec.filled<str>(n, value), ", ")}]"
+    }
+    if p.record(ty) is .Some(i) && p.records[i].fields.is_empty() && p.records[i].generic.is_empty() {
+        return "${blood_type(ty)} {}"
+    }
+    fail error_at(at, "uninitialized read requires an inhabited zero-sized type")
+}
+
+fn Parser.uninit_value(mut p: Parser, at: lex.Token, hint: str, wrapped: bool) -> Expr fails { Diagnostic } {
+    if p.unsafe_depth == 0 { fail error_at(at, "reading uninitialized storage requires unsafe") }
+    let ty = hint.clone()
+    if (wrapped && p.at("<")) || (!wrapped && p.eat("::")) {
+        let args = p.type_list()?
+        if args.len() != 1 { fail error_at(at, "expected a single storage type") }
+        ty = args[0].clone()
+        if wrapped { p.expect("::")? }
+    }
+    if wrapped { p.expect("uninit")? }
+    p.expect("(")?
+    p.expect(")")?
+    if wrapped {
+        p.expect(".")?
+        p.expect("assume_init")?
+        p.expect("(")?
+        p.expect(")")?
+    }
+    p.validate_type(ty)?
+    expr(p.empty_storage(ty, at, 0)?, ty)
+}

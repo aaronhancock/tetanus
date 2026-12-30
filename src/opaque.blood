@@ -54,6 +54,20 @@ priv fn Parser.conversion_target(p: Parser, f: Function, i: u64) -> str {
 priv fn Parser.check_anonymous(p: Parser, f: Function, arg: Binding) fails { Diagnostic } {
     if arg.name == "_" { return }
     for i in f.start+1..f.end-1 {
+        if p.tokens[i].text == "let" && i+5 < f.end && p.tokens[i+1].text == "mut" &&
+            p.tokens[i+3].text == "=" && p.tokens[i+4].text == arg.name && p.tokens[i+5].text == ";" {
+            let local = p.tokens[i+2].text
+            for j in i+6..f.end-1 {
+                if p.tokens[j].text != local { continue }
+                if p.tokens[j-1].text == "let" || p.tokens[j-1].text == "mut" { break }
+                if j+3 >= f.end || p.tokens[j+1].text != "=" || p.tokens[j+3].text != ";" { continue }
+                for other in f.params {
+                    if other.anonymous != "" && other.name != arg.name && p.tokens[j+2].text == other.name {
+                        fail error_at(p.tokens[j+2], "distinct anonymous argument types")
+                    }
+                }
+            }
+        }
         if p.tokens[i].text == arg.name && i+4 < f.end && p.tokens[i+1].text == "." &&
             p.tokens[i+2].text == "into" {
             let target = p.conversion_target(f, i)
@@ -249,7 +263,6 @@ priv fn Parser.hidden_candidate(p: Parser, f: Function) -> str fails { Diagnosti
 }
 
 priv fn Parser.check_hidden(p: Parser, f: Function, ty: str) fails { Diagnostic } {
-    let bound = f.result
     if f.opaque_static {
         for t in f.generic {
             if ty == t.name && !t.static_bound {
@@ -257,6 +270,40 @@ priv fn Parser.check_hidden(p: Parser, f: Function, ty: str) fails { Diagnostic 
             }
         }
     }
+    if is_ref(ty) && f.end > f.start+2 {
+        let tail = p.tokens[f.end-2]
+        for j in 0..f.params.len() {
+            if f.params[j].name != tail.text || !is_ref(f.params[j].ty) { continue }
+            let source = f.regions.inputs[j].1
+            // A shared borrow can be shortened to an unambiguous
+            // captured region. Two incomparable choices cannot be
+            // resolved by arbitrarily picking the first one.
+            let candidates: Vec<str> = []
+            let captured = f.regions.outlives(source, "'static")
+            let start = f.start
+            while start > 0 && p.tokens[start].text != "->" { start -= 1 }
+            for k in start+1..f.start {
+                if p.tokens[k].text == "where" { break }
+                if p.tokens[k].kind != "lifetime" { continue }
+                let lifetime = p.tokens[k].text
+                if lifetime == "'_" { captured = true }
+                if f.regions.outlives(source, lifetime) { candidates.push(lifetime.clone()) }
+                if p.tokens[k-1].text == "+" && lifetime != "'_" && !f.regions.outlives(source, lifetime) {
+                    fail error_at(tail, "hidden reference does not outlive $lifetime")
+                }
+            }
+            for candidate in candidates {
+                if for other in candidates {
+                    if !f.regions.outlives(candidate, other) { break false }
+                } else { true } { captured = true }
+            }
+            if !captured && !tail.edition2024 && f.owner == "" { fail error_at(tail, "hidden type captures an unlisted lifetime") }
+        }
+    }
+    for bound in f.result.split("+") { p.hidden_bound(f, ty, bound)? }
+}
+
+priv fn Parser.hidden_bound(p: Parser, f: Function, ty: str, bound: str) fails { Diagnostic } {
     if type_name(bound) == "Deref" && is_ref(ty) && p.trait_index("Deref").is_none() {
         let (_, aliases) = trait_parts(bound)
         for alias in aliases {
@@ -294,7 +341,14 @@ fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
         if ty == "" { continue }
         p.check_hidden(f, ty)?
         let bound = f.result.clone()
+        let out_region = f.regions.output.clone()
+        if is_ref(ty) && f.end > f.start+2 {
+            for j in 0..f.params.len() {
+                if f.params[j].name == p.tokens[f.end-2].text { out_region = f.regions.inputs[j].1.clone() }
+            }
+        }
         p.functions[i].hidden = bound
+        p.functions[i].regions.output = out_region
         p.functions[i].result = ty
     }
 }

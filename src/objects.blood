@@ -1,5 +1,97 @@
 namespace tetanus
 
+// Keep the marker bounds in the static type. Dispatch only depends on
+// the principal trait, but construction must also prove each marker.
+fn object_bounds(path: str) -> (str, Vec<str>) {
+    if !path.contains("#Auto") { return (path.clone(), []) }
+    let args: Vec<str> = []
+    let markers: Vec<str> = []
+    for arg in type_args(path) {
+        if arg.starts_with("#Auto") { markers.push(arg[5..].clone()) }
+        else { args.push(arg.clone()) }
+    }
+    let name = type_name(path)
+    (if args.is_empty() { name.clone() } else { compound(name, args) }, markers)
+}
+
+// A supertrait can fix an associated type. An explicit repetition
+// of that equality has no effect on object identity or dispatch.
+fn Parser.object_path(p: Parser, path: str) -> str {
+    let (plain, aliases) = trait_parts(path)
+    if aliases.is_empty() { return path.clone() }
+    let .Some(j) = p.trait_index(type_name(plain)) else { return path.clone() }
+    let context = p.trait_context("Self", plain)
+    let args = type_args(plain)
+    for b in aliases {
+        let implied = false
+        for parent in p.traits[j].parents {
+            let (_, fields) = trait_parts(substitute(parent, context))
+            for field in fields {
+                if field.name == b.name && field.ty == b.ty { implied = true }
+            }
+        }
+        if !implied { args.push("#Assoc${b.name[6..]}<${b.ty}>") }
+    }
+    if args.is_empty() { return type_name(plain) }
+    compound(type_name(plain), args)
+}
+
+// Collect equalities from every reachable supertrait before checking
+// associated type bounds. A bound on one projection can mention another.
+fn Parser.object_context(p: Parser, path: str, env: Vec<Binding>, require_impl: bool) fails { Diagnostic } {
+    let pending: Vec<str> = [path.clone()]
+    let seen: Vec<str> = []
+    let fields: Vec<Binding> = []
+    let i = 0u64
+    while i < pending.len() {
+        let next = pending[i].clone()
+        i += 1
+        if seen.contains(next) { continue }
+        if i > 256 || next.len() > 4096 { fail p.error("trait object nesting limit reached") }
+        seen.push(next.clone())
+        let (plain, aliases) = trait_parts(next)
+        let .Some(j) = p.trait_index(type_name(plain)) else { continue }
+        let context = p.trait_context("Self", plain)
+        for t in context {
+            if t.name != "Self" && t.ty == "Self" {
+                fail p.error("supertrait with Self as a type parameter is not dyn compatible")
+            }
+        }
+        for b in aliases {
+            for other in fields {
+                if !require_impl || b.name != other.name || b.ty == other.ty { continue }
+                let at = p.tokens[0]
+                if p.concrete_type(b.ty, [], at)? != p.concrete_type(other.ty, [], at)? {
+                    fail p.error("conflicting associated type '${b.name}'")
+                }
+            }
+            fields.push(b.clone())
+        }
+        for parent in p.traits[j].parents { pending.push(substitute(parent, context)) }
+    }
+    for next in seen {
+        let (plain, _) = trait_parts(next)
+        let .Some(j) = p.trait_index(type_name(plain)) else { continue }
+        let context = p.trait_context("Self", plain)
+        for b in fields { context.push(b.clone()) }
+        for member in p.traits[j].associated {
+            let value = substitute("Self::$member", context)
+            if value == "Self::$member" { fail p.error("missing associated type '$member' on trait object") }
+            if !require_impl { continue }
+            for requirement in p.traits[j].requirements {
+                if requirement.name != "Self::$member" { continue }
+                for raw in requirement.code.split("+") {
+                    if raw == "" { continue }
+                    let bound = substitute(raw, context)
+                    if !p.prove_bound(value, bound, env, []) {
+                        fail p.error("associated type '$member' does not satisfy '$bound'")
+                    }
+                }
+            }
+        }
+    }
+}
+
 // In a single-file crate the set of concrete implementors is closed.
 // Encode a trait object as a tagged union, borrowing its payload during
 // dispatch. A Box remains the owning allocation around that union.
@@ -32,9 +124,10 @@ fn Parser.trait_objects(mut p: Parser) -> str fails { Diagnostic } {
         let variants: Vec<str> = []
         for n in 0..p.trait_impls.len() {
             let entry = p.trait_impls[n]
-            if entry.name != item.name { continue }
+            if type_name(entry.name) != item.name { continue }
             if used.contains(item.name) {
                 if !entry.generic.is_empty() { fail p.error("generic impls cannot be used as trait objects") }
+                if entry.name.contains("<") || !entry.associated.is_empty() { uninhabited = true }
                 variants.push("Case$n(${blood_type(entry.owner)})")
             }
         }
@@ -56,10 +149,15 @@ fn Parser.trait_objects(mut p: Parser) -> str fails { Diagnostic } {
 }
 
 fn Parser.object_value(p: Parser, value: Expr, name: str, at: lex.Token) -> str fails { Diagnostic } {
+    let (path, markers) = object_bounds(name)
+    p.object_context(path, [], true)?
+    for required in markers {
+        if !p.supports_bound(value.ty, required) { fail error_at(at, "trait object requires $required") }
+    }
     for i in 0..p.trait_impls.len() {
         let entry = p.trait_impls[i]
-        if entry.name == name && entry.owner == value.ty {
-            return "Dyn_$name.Case$i(${value.code})"
+        if entry.owner == value.ty && p.match_impl(i, value.ty, path, [], []).is_some() {
+            return "Dyn_${type_name(name)}.Case$i(${value.code})"
         }
     }
     fail error_at(at, "'${value.ty}' does not implement '$name'")
@@ -80,8 +178,16 @@ priv fn Parser.dynamic_signature(p: Parser, name: str, at: lex.Token) -> (str, R
         i += 1
         if visited.contains(next) { continue }
         visited.push(next.clone())
-        let .Some(j) = p.trait_index(next) else { fail error_at(at, "unknown trait '$next'") }
-        for method in p.traits[j].methods {
+        let (plain, aliases) = trait_parts(next)
+        let .Some(j) = p.trait_index(type_name(plain)) else { continue }
+        let map = p.trait_context("Self", plain)
+        for alias in aliases { map.push(alias.clone()) }
+        for original in p.traits[j].methods {
+            let method = original.clone()
+            method.result = substitute(method.result, map)
+            for n in 1..method.params.len() {
+                method.params[n].ty = substitute(method.params[n].ty, map)
+            }
             if method.name != at.text { continue }
             if method.params.is_empty() || method.params[0].name != "self" ||
                 method.params[0].ty != "&Self" || method.result.contains("Self") {
@@ -90,7 +196,7 @@ priv fn Parser.dynamic_signature(p: Parser, name: str, at: lex.Token) -> (str, R
             if found.is_some() { fail error_at(at, "ambiguous inherited method '${at.text}'") }
             found = .Some((next.clone(), method.clone()))
         }
-        for parent in p.traits[j].parents { work.push(parent.clone()) }
+        for parent in p.traits[j].parents { work.push(substitute(parent, map)) }
     }
     if found is .Some(selected) { return selected.clone() }
     fail error_at(at, "no method '${at.text}' for dyn $name")
@@ -100,7 +206,7 @@ fn Parser.dynamic_call(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails {
     let ty = pointee(recv.ty)
     let boxed = ty.starts_with("Box<")
     let inner = if boxed { type_args(ty)[0].clone() } else { ty.clone() }
-    let name = inner[4..inner.len()].clone()
+    let (name, _) = object_bounds(inner[4..].clone())
     let (interface, signature) = p.dynamic_signature(name, at)?
     let args: Vec<str> = ["payload"]
     p.expect("(")?
@@ -117,7 +223,13 @@ fn Parser.dynamic_call(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails {
     let arms: Vec<str> = []
     for i in 0..p.trait_impls.len() {
         let entry = p.trait_impls[i]
-        if entry.name != name { continue }
+        if type_name(entry.name) != type_name(name) { continue }
+        // All instantiations share the same tagged union. A mismatched
+        // variant cannot be constructed for this receiver type.
+        if p.match_impl(i, entry.owner, name, [], []).is_none() {
+            arms.push(".Case$i(_) => { assert false; tt_uninhabited<${blood_type(signature.result)}>() }")
+            continue
+        }
         let n = p.resolve_method(entry.owner, interface, at.text, at)?
         let suffix = if p.functions[n].io { "?" } else { "" }
         let target = target_fn(p.functions[n], n)

@@ -48,8 +48,10 @@ fn Parser.attributes(mut p: Parser) -> Vec<str> fails { Diagnostic } {
     result
 }
 
-fn Parser.constant(mut p: Parser) fails { Diagnostic } {
-    let name = p.ident()?
+fn Parser.constant(mut p: Parser, scope: str) fails { Diagnostic } {
+    let item_name = p.ident()?
+    let name = if p.owner == "" { item_name.clone() } else { "${p.owner}::$item_name" }
+    if p.function(name).is_some() { fail p.error("duplicate item '$name'") }
     for item in p.constants { if item.name == name { fail p.error("duplicate constant '$name'") } }
     p.expect(":")?
     let ty = p.read_type()?
@@ -60,8 +62,9 @@ fn Parser.constant(mut p: Parser) fails { Diagnostic } {
     let value = p.expression(0, ty)?
     require_type(at, ty, value.ty)?
     p.expect(";")?
-    p.constants.push(Binding { name: name.clone(), code: "C_$name", ty, const_start })
-    p.definitions.push("\nconst C_$name: ${blood_type(value.ty)} = ${value.code}\n")
+    let code = if p.owner == "" { "C_$name" } else { "AC_${p.constants.len()}_$item_name" }
+    p.constants.push(Binding { name, code: code.clone(), ty, const_start, private_scope: scope.clone() })
+    p.definitions.push("\nconst $code: ${blood_type(value.ty)} = ${value.code}\n")
 }
 
 fn Parser.alias(mut p: Parser) fails { Diagnostic } {
@@ -158,9 +161,16 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
     p.expect("{")?
     while !p.eat("}") {
         let _ = p.attributes()?
-        let visible = p.eat("pub")
-        let scope = p.tokens[p.pos].scope.clone()
+        let scope = p.member_scope()?
         let constant = trait_name == "" && p.eat("const")
+        if constant && !p.at("fn") && !p.at("unsafe") {
+            if !p.impl_types.is_empty() || p.record(owner).is_none() || owner.contains("<") {
+                fail p.error("expected a concrete record for an associated constant")
+            }
+            p.constant(scope)?
+            continue
+        }
+        let unsafe_fn = trait_name == "" && p.eat("unsafe")
         p.expect("fn")?
         if trait_name == "Debug" {
             if !p.at("fmt") { fail p.error("expected fmt method") }
@@ -186,7 +196,10 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
             }
             p.functions[index].regions.owner_args = move owner_args
         }
-        if !visible && trait_name == "" { p.functions[p.functions.len()-1].private_scope = scope }
+        if trait_name == "" {
+            p.functions[p.functions.len()-1].private_scope = scope
+            p.functions[p.functions.len()-1].unsafe_fn = unsafe_fn
+        }
         if trait_name == "Debug" { p.functions[start].source_name = "debug_fmt" }
     }
     p.owner = ""
@@ -405,7 +418,11 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
     if origin == "std" && os_module(p.peek()) { return p.os_import()? }
     if p.enum_index(origin) is .Some(i) { return p.import_variants(i)? }
     let part = p.ident()?
-    if standard && part == "ptr" && p.eat(";") { return }
+    if standard && (part == "ptr" || part == "cmp") && p.eat(";") {
+        p.imported.push(Binding { name: part, code: "", ty: "#StandardModule" })
+        return
+    }
+    if origin == "std" && part == "vec" && p.eat(";") { return }
     if standard && (part == "hint" || part == "error" || part == "char" || part == "slice" || part == "str" || part == "mem" || part == "fmt" || part == "ops" || part == "iter") && p.eat(";") { return }
     if standard && p.eat("::") {
         if origin == "std" && part == "collections" { return p.hash_import()? }
@@ -431,6 +448,21 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             let local = if p.eat("as") { p.ident()? } else { name.clone() }
             p.imported.push(Binding { name: local, ty: "#StandardFn", code: name })
             p.expect(";")?
+            return
+        }
+        if origin == "std" && ((part == "boxed" && name == "Box") || (part == "string" && name == "String") ||
+            (part == "vec" && name == "Vec")) { p.expect(";")?; return }
+        if origin == "std" && part == "alloc" && (name == "Layout" || name == "LayoutError" || name == "LayoutErr") {
+            let local = if p.eat("as") { p.ident()? } else { name.clone() }
+            p.expect(";")?
+            let ty = if name == "Layout" { "#Layout" } else { "#LayoutError" }
+            for alias in p.aliases { if alias.name == local { fail p.error("duplicate import '$local'") } }
+            p.aliases.push(Binding { name: local, code: "", ty })
+            return
+        }
+        if part == "borrow" && (name == "Borrow" || name == "BorrowMut") {
+            p.expect(";")?
+            p.imported.push(Binding { name, code: "", ty: "#BorrowTrait" })
             return
         }
         if part == "marker" && name == "PhantomData" {
@@ -464,6 +496,13 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
     fail p.error("unsupported import '$origin::$part'")
 }
 
+fn Parser.cmp_call(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
+    p.expect("::")?
+    let op = p.ident()?
+    if op != "min" && op != "max" { fail p.error("unsupported ordering function") }
+    p.ordering_call(at, op)?
+}
+
 fn Parser.ordering_call(mut p: Parser, at: lex.Token, op: str) -> Expr fails { Diagnostic } {
     p.expect("(")?
     let a = p.expression(0, "")?
@@ -489,20 +528,46 @@ fn Parser.swap_call(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
     expr("std.mem.swap(mut ${a.code}, mut ${b.code})", "()")
 }
 
-fn Parser.memory_operation(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
+fn Parser.memory_operation(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
     p.expect("::")?
     if at.text == "std" || at.text == "core" {
-        if p.eat("cmp") {
+        if p.eat("cmp") { return p.cmp_call(at)? }
+        if at.text == "std" && p.eat("alloc") {
             p.expect("::")?
-            let op = p.ident()?
-            if op != "min" && op != "max" { fail p.error("unsupported ordering function") }
-            return p.ordering_call(at, op)?
+            p.expect("Layout")?
+            p.expect("::")?
+            return p.layout_value(at)?
         }
         p.expect("mem")?
         p.expect("::")?
     }
     let name = p.ident()?
+    if name == "MaybeUninit" { p.expect("::")?; return p.uninit_value(at, hint, true)? }
+    if name == "uninitialized" { return p.uninit_value(at, hint, false)? }
     p.memory_function(at, name)?
+}
+
+// Rust Layout keeps the requested size. Only its rounded size must fit
+// in isize. This bound avoids overflow even for the largest alignment.
+fn Parser.layout_value(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
+    if p.eat("new") {
+        p.expect("::")?
+        let args = p.type_list()?
+        if args.len() != 1 { fail error_at(at, "Layout::new requires a single type") }
+        p.expect("(")?
+        p.expect(")")?
+        let size = p.rust_width(args[0], at, 0)?
+        let align = p.rust_alignment(args[0], at, 0)?
+        return expr("(${size}u64, ${align}u64)", "#Layout")
+    }
+    p.expect("from_size_align")?
+    p.expect("(")?
+    let size = p.arg_code("usize")?
+    p.expect(",")?
+    let align = p.arg_code("usize")?
+    p.finish_args()?
+    let code = "({ let layout_pair = ($size, $align); let (n, a) = layout_pair; let layout: Result<(u64, u64), ()> = if a != 0 && (a & (a - 1)) == 0 && n <= 9223372036854775808u64 - a { .Ok((n, a)) } else { .Err(()) }; layout })"
+    expr(code, "Result<#Layout, #LayoutError>")
 }
 
 // Type-only queries are also valid in a constant array length. Parse the
@@ -554,6 +619,13 @@ fn Parser.drop_value(mut p: Parser) -> Expr fails { Diagnostic } {
     p.expect("(")?
     let v = p.expression(0, "")?
     p.expect(")")?
+    if !p.copy_capture(v.ty) {
+        for owner in p.locals {
+            if owner.loan_end >= p.pos && owner.roots.contains(v.code) {
+                fail error_at(p.tokens[p.pos-1], "cannot drop a value that is still borrowed")
+            }
+        }
+    }
     if p.needs_drop(v.ty) { return p.drop_owned(v, p.tokens[p.pos-1])? }
     if v.cell_guard != "" && is_ref(v.ty) { return p.drop_guard(v)? }
     if p.cell_mode && p.cell_release(v.ty, "value", 0)? != "" { return p.cell_drop(v)? }
@@ -576,6 +648,11 @@ priv fn Parser.rust_alignment(p: Parser, ty: str, at: lex.Token, depth: u64) -> 
     if ty == "&str" || ty == "String" || ty.starts_with("Box<") || ty.starts_with("#Const<") || ty.starts_with("#AddrMut<") || is_ref(ty) { return 8 }
     if p.record(ty) is .Some(i) {
         let record = p.records[i]
+        if !record.union_members.is_empty() {
+            let align = 1u64
+            for f in record.union_members { align = std.num.max(align, p.rust_alignment(f.ty, at, depth+1)?) }
+            return align
+        }
         let alignment = 1u64
         let subst = record.types_for(ty)
         for field in record.fields {
@@ -609,6 +686,13 @@ fn Parser.rust_width(p: Parser, ty: str, at: lex.Token, depth: u64) -> u64 fails
     }
     if p.record(ty) is .Some(i) {
         let fields = p.records[i].fields
+        if !p.records[i].union_members.is_empty() {
+            let width = 0u64
+            for f in p.records[i].union_members { width = std.num.max(width, p.rust_width(f.ty, at, depth+1)?) }
+            let align = p.rust_alignment(ty, at, depth+1)?
+            if width > std.u64.MAX - (align-1) { fail error_at(at, "union size overflow") }
+            return (width + (align - 1)) / align * align
+        }
         if fields.is_empty() { return 0 }
         let subst = p.records[i].types_for(ty)
         let first = fields[0].ty

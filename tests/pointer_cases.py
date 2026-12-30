@@ -7,6 +7,67 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 VALID = {
+    "union_storage": """
+#[repr(C)]
+union Words { first: i32, second: i32 }
+fn main(){
+    let mut w = Words { second: 13 };
+    let a = unsafe { w.first };
+    w.first = 14;
+    unsafe { w.second += 3; }
+    println!("{} {} {}", a, unsafe { w.first }, std::mem::size_of::<Words>());
+}
+""",
+    "allocation_layout": """
+use std::alloc::Layout;
+fn main() {
+    let l = Layout::new::<[u64; 3]>();
+    let other = Layout::from_size_align(9, 8).unwrap();
+    println!("{} {} {} {}", l.size(), l.align(), other.size(), other.align());
+    println!("{} {} {} {}", Layout::from_size_align(1, 0).is_err(),
+        Layout::from_size_align(0, 4).is_ok(), Layout::from_size_align(7, 3).is_err(),
+        Layout::from_size_align(usize::MAX, 8).is_err());
+}
+""",
+    "address_without_load": """
+fn main() {
+    let p = std::ptr::null_mut::<i32>();
+    let addr = &raw const *p;
+    let ptr: *const i32 = core::ptr::null();
+    let local = 23i32;
+    let a = &local as *const i32;
+    let b = &raw const *a;
+    let boxed = Box::new(27);
+    let c = &*boxed as *const i32;
+    println!("{} {} {} {}", addr.is_null(), ptr.is_null(), unsafe { *b }, unsafe { *c });
+}
+""",
+    "raw_end": """
+fn main() {
+    let a = [2, 4];
+    let p = a.as_ptr();
+    let end = unsafe { p.add(2) };
+    let copy = &raw const *end;
+    println!("{} {}", copy.is_null(), unsafe { copy.offset_from(p) });
+}
+""",
+    "empty_types": """
+use core::mem::MaybeUninit as Storage;
+struct Marker;
+fn main() {
+    let a: [Marker; 3] = unsafe { Storage::uninit().assume_init() };
+    let b = unsafe { std::mem::MaybeUninit::<Marker>::uninit().assume_init() };
+    let c: [Marker; 2] = unsafe { std::mem::uninitialized() };
+    println!("{} {} {}", a.len(), std::mem::size_of_val(&b), c.len());
+}
+""",
+    "unsafe_context": """
+unsafe fn add(n: i32) -> i32 { n + 2 }
+unsafe fn first(n: i32) -> i32 { add(n) }
+struct S;
+impl S { unsafe fn call(n: i32) -> i32 { first(n) } }
+fn main() { println!("{}", unsafe { S::call(7) }); }
+""",
     "scalar": """
 fn main() {
     let mut n = 5i32;
@@ -102,6 +163,20 @@ fn main() {
 """,
 }
 INVALID = {
+    "unresolved_ptr": "let p = ptr::null::<i32>();",
+    "union_copy": "#[derive(Copy)] union U{a:i32} fn main(){}",
+    "union_clone": "#[derive(Clone)] union U{a:i32} fn main(){}",
+    "safe_call": "struct S; impl S { unsafe fn f(){} } fn main(){ S::f(); }",
+    "safe_union_read": "union U{a:u32} fn main(){ let u=U{a:1}; let _x=u.a; }",
+    "safe_union_modify": "union U{a:u32} fn main(){ let mut u=U{a:1}; u.a+=1; }",
+    "two_union_fields": "union U{a:u32,b:u32} fn main(){ let u=U{a:1,b:2}; }",
+    "union_drop_field": "union U{a:String} fn main(){ let u=U{a:String::new()}; }",
+    "bad_reborrow": "let p = std::ptr::null::<i32>(); let _a = &raw mut *p;",
+    "wrong_reborrow": "let p = 33u32; let _a = &raw const *p;",
+    "null_untyped": "let p = core::ptr::null_mut();",
+    "unsafe_reset": "unsafe fn a(){} unsafe fn b(){a();} fn c(){a();} c();",
+    "safe_assume_init": "struct A; let x: A = std::mem::MaybeUninit::uninit().assume_init();",
+    "wrong_raw_type": "let x = 23; let p = &x as *const u32; let a = x + 1i32;",
     "no_unsafe": "let a = [1u8]; let p = a.as_ptr(); let n = p.read();",
     "write_shared": "let a = [1u8]; unsafe { a.as_ptr().write(3); }",
     "wrong_item": "let mut a = [1u8]; unsafe { a.as_mut_ptr().write(3u32); }",
@@ -129,7 +204,7 @@ def check(driver, work):
 
     for name, body in {**VALID, **INVALID}.items():
         path = work / f"{name}.rs"
-        path.write_text(body if name in VALID else "fn main() {" + body + "}")
+        path.write_text(body if "fn main()" in body else "fn main() {" + body + "}")
         rust = work / "rust"
         ref = call("rustc", "--edition=2021", "-Awarnings", path, "-o", rust)
         if name in INVALID:

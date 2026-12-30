@@ -78,7 +78,7 @@ fn constraint_parts(t: Binding, raw: str, types: Vec<Binding>) -> (str, str) {
     (t.ty.clone(), substitute(raw, types))
 }
 
-priv fn Parser.trait_context(p: Parser, owner: str, bound: str) -> Vec<Binding> {
+fn Parser.trait_context(p: Parser, owner: str, bound: str) -> Vec<Binding> {
     let result: Vec<Binding> = [Binding { name: "Self", code: "", ty: owner.clone() }]
     let .Some(i) = p.trait_index(type_name(bound)) else { return result }
     let args = type_args(p.trait_path(owner, bound))
@@ -93,7 +93,7 @@ priv fn Parser.trait_context(p: Parser, owner: str, bound: str) -> Vec<Binding> 
 // Follow supertraits without inferring an arbitrary implementation from a
 // method name. Repeated nodes in a diamond are visited only once.
 fn Parser.bound_includes(p: Parser, owner: str, given: str, need: str) -> bool {
-    let work: Vec<str> = [given.clone()]
+    let work: Vec<str> = given.split("+")
     let seen: Vec<str> = []
     let i = 0u64
     while i < work.len() && i < 256 {
@@ -149,7 +149,10 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
             }
         }
     }
-    if ty.starts_with("dyn ") && p.bound_includes(ty, ty[4..], bound) { return true }
+    if ty.starts_with("dyn ") {
+        let (principal, markers) = object_bounds(ty[4..].clone())
+        if markers.contains(bound) || p.bound_includes(ty, principal, bound) { return true }
+    }
     if p.trait_index(type_name(bound)).is_none() {
         if bound == "Sized" {
             for t in assumptions { if t.name == ty && t.relaxed_size { return false } }

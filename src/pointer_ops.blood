@@ -30,9 +30,36 @@ fn pointer_hint(hint: str, value: Expr, at: lex.Token) -> str fails { Diagnostic
     value.ty.clone()
 }
 
-fn Parser.ptr_free_call(mut p: Parser) -> Expr fails { Diagnostic } {
+fn raw_reborrow(ptr: Expr, mutable: bool, at: lex.Token) -> Expr fails { Diagnostic } {
+    if !backed_ptr(ptr.ty) && !place_ptr(ptr.ty) && !integer_pointer(ptr.ty) {
+        fail error_at(at, "expected a raw pointer")
+    }
+    if mutable && !mutable_ptr(ptr.ty) && !ptr.ty.starts_with("#AddrMut<") {
+        fail error_at(at, "cannot take a mutable address through a const pointer")
+    }
+    let result = ptr.clone()
+    if !mutable {
+        let tag = if integer_pointer(ptr.ty) { "#AddrConst" } else if backed_ptr(ptr.ty) { "#BoundConst" } else { "#RawConst" }
+        result.ty = "$tag<${type_args(ptr.ty)[0]}>"
+    }
+    result
+}
+
+fn Parser.ptr_free_call(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     p.expect("::")?
     let op = p.take()?
+    if op.text == "null" || op.text == "null_mut" {
+        let item = ""
+        if p.eat("::") {
+            let args = p.type_list()?
+            if args.len() != 1 { fail error_at(op, "expected a single pointee type") }
+            item = args[0].clone()
+        } else if hint.starts_with("#Const<") || integer_pointer(hint) { item = type_args(hint)[0].clone() }
+        if !copy_scalar(item) { fail error_at(op, "expected a known scalar pointee type") }
+        p.expect("(")?
+        p.expect(")")?
+        return expr("0u64", if op.text == "null_mut" { "#AddrMut<$item>" } else { "#AddrConst<$item>" })
+    }
     p.expect("(")?
     let source = p.expression(0, "")?
     if !backed_ptr(source.ty) && !place_ptr(source.ty) {

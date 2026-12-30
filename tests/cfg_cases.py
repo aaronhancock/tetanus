@@ -141,7 +141,45 @@ fn main() {
 }
 """)
     compare(src)
+    write(src, """
+macro_rules! overflow {
+    ($a:ident * 10 + $b:ident, $limit:expr) => {
+        match $limit {
+            c => $a >= c / 10 && ($a > c / 10 || $b > c % 10),
+        }
+    };
+}
+macro_rules! rows {
+    ([$($head:ident)?] [$($tail:ident)?] $([$($e:expr),*]),*) => {
+        0 $(+ $head)? $(+ $tail)? $(+ (0 $(+ $e)*))*
+    };
+}
+macro_rules! methods {
+    ($name:ident) => { methods!($name, methods); };
+    ($name:ident, $using:ident) => { fn $name(self) -> i32 { self.$using() } };
+}
+macro_rules! helpers { ($vis:vis $($name:ident),+) => { $( $vis fn $name() -> i32 { 1 } )+ }; }
+macro_rules! items {
+    ([] $($tail:tt)*) => {};
+}
+items!([] skip);
+helpers!(pub one, digit);
+struct Count { n: i32 }
+impl Count { fn methods(self) -> i32 { self.n } methods!(read); }
+fn main() {
+    let c = Count { n: 4 }.read();
+    let d = digit();
+    println!("{} {}", overflow!(c * 10 + d, 40), overflow!(c * 10 + d, 25 * 2));
+    println!("{} {} {}", rows!([c] [] [1,2],[],[3,4,5]), rows!([] [c]), rows!([c] [d] [one()]));
+}
+""")
+    compare(src)
     for invalid in [
+        "macro_rules! discard { ($t:tt) => {} } discard!('r#self); fn main(){}",
+        "macro_rules! calc { ($n:ident * 2) => { $n * 2 } } fn main(){let n=1;calc!(n * 3);}",
+        "macro_rules! opt { ([$($x:ident)?]) => { 0 $(+ $x)? } } fn main(){let n=1;opt!([n n]);}",
+        "macro_rules! zip { ([$($x:tt)*] [$($y:tt)*]) => {0 $(+ $x * $y)*} } fn main(){zip!([1 2] [3]);}",
+        "macro_rules! bad { ($([$($x:tt)*])*) => {0 $(+ $x)*} } fn main(){bad!([1]);}",
         "fn main(){ {macro_rules! inner { () => {1} }} let x=inner!(); }",
         "macro_rules! single { ($t:tt) => { $t }; } fn main(){let x=single!(1+2);}",
         "macro_rules! all { ($($t:tt)+) => { $($t)+ }; } fn main(){all!();}",
@@ -151,6 +189,56 @@ fn main() {
         call(rust, "--edition=2021", "--emit=metadata", src, reject=b"error")
         call(driver, "check", src, reject=b"error")
     print("ok scoped macros, token trees, match bindings and module namespaces")
+
+    write(src, """
+mod outer {
+    mod inner {
+        pub(super) struct Record { pub(super) n: i32 }
+        impl Record { pub(in crate::outer) fn read(&self) -> i32 { self.n } }
+    }
+    pub fn read() -> i32 { let v = inner::Record { n: 4 }; v.read() }
+}
+fn main() { println!("{}", outer::read()); }
+""")
+    compare(src)
+    for access in ["x.read()", "x.n"]:
+        write(src, """
+mod outer {
+    pub mod inner {
+        pub struct Record { pub(super) n: i32 }
+        impl Record { pub(super) fn read(&self) -> i32 { self.n } }
+        pub fn get() -> Record { Record { n: 4 } }
+    }
+}
+fn main() { let x = outer::inner::get(); println!("{}", ACCESS); }
+""".replace("ACCESS", access))
+        call(rust, "--edition=2021", "--emit=metadata", src, reject=b"private")
+        call(driver, "check", src, reject=b"private")
+
+    write(src, """
+use core::borrow::Borrow;
+use core::borrow::BorrowMut;
+use core::cmp;
+mod vals {
+    enum Value { X, Y }
+    pub fn choose() -> i32 {
+        use self::Value::*;
+        let v = Y;
+        match v { X => 1, Y => 2 }
+    }
+}
+fn main() {
+    let text = String::from("abc");
+    let s: &str = text.borrow();
+    let nums = vec![3, 4, 5];
+    let xs: &[i32] = nums.borrow();
+    let mut n = vals::choose();
+    let r: &mut i32 = n.borrow_mut();
+    *r += xs[1];
+    println!("{} {} {}", s, n, cmp::min(usize::BITS, u16::BITS));
+}
+""")
+    compare(src)
 
     # Cross the Cargo boundary with the same cfg in a manifest, in a caller
     # and inside an imported no_std crate. Only the projected library gets
@@ -173,8 +261,15 @@ edition="2021"
     dep = work / "helper/src/lib.rs"
     write(dep, """
 #![no_std]
+extern crate alloc;
+use alloc::{vec, vec::Vec, boxed::Box, alloc::Layout};
 macro_rules! has { ($x:literal) => { cfg!(target_feature=$x) }; }
-pub fn active() -> bool { has!("FEATURE") }
+pub fn active() -> bool {
+    let values: Vec<u64> = vec![1u64, 2u64];
+    let n = Box::new(2u64);
+    let layout = Layout::new::<[i32; 3]>();
+    has!("FEATURE") && values[1] == *n && layout.size() == 12 && layout.align() == 4
+}
 """.replace("FEATURE", feature))
     write(src, """
 #[cfg(target_has_atomic="ptr")]

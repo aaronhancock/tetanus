@@ -88,8 +88,9 @@ edition = "2021"
         # ordinary translation is valid provided it agrees with Cargo.
         result = run(work, driver, "cargo", "emit", "--frozen", *flags, allow_error=True)
         if result.returncode:
-            item = b"'union'" if "--reachable" in flags else b"'extern'"
-            assert b"main.rs" in result.stderr and b"unsupported module item " + item in result.stderr, result.stderr
+            expected = (b"expected 'fn', found 'type'" if "--reachable" in flags
+                        else b"unsupported module item 'extern'")
+            assert b"main.rs" in result.stderr and expected in result.stderr, result.stderr
             assert not result.stdout, result.stdout[:220]
             print("ok", work.name, *flags, "source diagnostic", flush=True)
         else:

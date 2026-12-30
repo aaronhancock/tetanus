@@ -2,9 +2,13 @@ namespace tetanus
 
 fn Parser.opaque_type(mut p: Parser) -> str fails { Diagnostic } {
     if !p.eat("Iterator") {
-        let bound = p.bound_name()?
-        if p.at("+") && p.tokens[p.pos+1].text == "'static" { p.pos += 2 }
-        return bound
+        let bounds: Vec<str> = [p.bound_name()?]
+        while p.eat("+") {
+            if p.tokens[p.pos].kind == "lifetime" { p.pos += 1; continue }
+            if callable_type(bounds[0]) { fail p.error("unsupported additional callback bound") }
+            bounds.push(p.bound_name()?)
+        }
+        return std.text.join(bounds, "+")
     }
     p.expect("<")?
     p.expect("Item")?

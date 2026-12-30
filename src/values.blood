@@ -86,7 +86,14 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         p.expect(")")?
         return expr("Box.new(${value.code})", "Box<${value.ty}>")
     }
-    if p.function("${at.text}::$name") is .Some(i) { return p.invoke(i, at, .None, hint)? }
+    let path = "${at.text}::$name"
+    if p.function(path) is .Some(i) { return p.invoke(i, at, .None, hint)? }
+    for c in p.constants {
+        if c.name == path {
+            c.visible(at)?
+            return Expr { code: c.code.clone(), ty: c.ty.clone(), roots: ["#static"] }
+        }
+    }
     if name == "default" && at.text == "Default" && p.implements.contains("$hint:Default") {
         let .Some(i) = p.function("$hint::default") else { fail p.error("missing Default impl") }
         return p.invoke(i, at, .None, hint)?
@@ -125,6 +132,10 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         return expr("Vec.new<${blood_type(element(ty_hint))}>()", ty_hint)
     }
     if at.text == "char" && name == "MAX" { return expr("1114111u32", "char") }
+    if integer.valid(at.text) && name == "BITS" {
+        let bits = p.rust_width(at.text, at, 0)? * 8
+        return expr("${bits}u32", "u32")
+    }
     if integer.valid(at.text) && (name == "MAX" || name == "MIN") {
         return expr("std.${integer.target(at.text)}.$name", at.text)
     }
@@ -144,11 +155,22 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         }
         if p.record(ty) is .Some(r) && p.records[r].tuple && i < p.records[r].fields.len() {
             p.records[r].fields[i].visible(at)?
-            return Expr { code: "${recv.code}.f_$i", ty: substitute(p.records[r].fields[i].ty, p.records[r].types_for(ty)), writable }
+            let f = p.records[r].fields[i]
+            let code = "${recv.code}.f_$i"
+            if shared_slice(f.ty) { code = "$code.view_of()" }
+            let roots: Vec<str> = if f.lifetime == "'static" { ["#static"] } else { borrow_roots(recv) }
+            return Expr { code, ty: substitute(f.ty, p.records[r].types_for(ty)), writable, roots }
         }
         fail error_at(at, "invalid tuple field")
     }
     let name = p.ident()?
+    if ty == "#Layout" {
+        p.expect("(")?
+        p.expect(")")?
+        if name == "size" { return expr("(${recv.code}).0", "usize") }
+        if name == "align" { return expr("(${recv.code}).1", "usize") }
+        fail error_at(at, "unsupported Layout operation '$name'")
+    }
     if ty == "#Itoa" || oneshot(ty) { return p.library_member(recv, at)? }
     if ty.starts_with("#SmallVec<") {
         if name == "into_vec" {
@@ -183,6 +205,32 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         (element(ty) != "" && (name == "as_mut_ptr" || name == "as_ptr" || name == "split_at_mut" ||
             (name == "as_mut_slice" && ty.starts_with("Vec<"))))) {
         return p.slice_method(recv, at)?
+    }
+    if (name == "borrow" || name == "borrow_mut") && p.at("(") &&
+        (ty == "String" || ty.starts_with("Vec<") || copy_scalar(ty)) {
+        let exclusive = name == "borrow_mut"
+        let required = if exclusive { "BorrowMut" } else { "Borrow" }
+        let imported = for b in p.imported {
+            if b.ty == "#BorrowTrait" && b.name == required { break true }
+        } else { false }
+        if !imported { fail error_at(at, "import $required to use $name") }
+        if exclusive && !recv.writable { fail error_at(at, "cannot mutably borrow an immutable binding") }
+        if ty.starts_with("Vec<") && exclusive && mutable_slice(hint) {
+            let method = at.clone()
+            method.text = "as_mut_slice"
+            return p.slice_method(recv, method)?
+        }
+        p.expect("(")?
+        p.expect(")")?
+        if !exclusive && ty == "String" && hint == "&str" {
+            return Expr { code: recv.code.clone(), ty: "&str", roots: borrow_roots(recv) }
+        }
+        if !exclusive && ty.starts_with("Vec<") && shared_slice(hint) {
+            return Expr { code: "(${recv.code}).view_of()", ty: "&[${element(ty)}]", roots: borrow_roots(recv) }
+        }
+        if !copy_scalar(ty) { fail error_at(at, "unsupported or ambiguous $required target") }
+        if exclusive { return Expr { code: recv.code.clone(), ty: "&mut $ty", exclusive_root: recv.code.clone() } }
+        return Expr { code: recv.code.clone(), ty: "&$ty", roots: borrow_roots(recv) }
     }
     if ty.starts_with("Vec<") && name == "as_slice" {
         p.expect("(")?
@@ -223,9 +271,13 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     let writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
     if !p.eat("(") {
         if p.record(ty) is .Some(i) {
+            let field = p.records[i].union_field(name, at)?
+            if !p.records[i].union_members.is_empty() && p.unsafe_depth == 0 && !p.at("=") {
+                fail error_at(at, "reading a union field requires unsafe")
+            }
             for f in p.records[i].fields {
-                if f.name == name {
-                    f.visible(at)?
+                if f.name == field {
+                    if p.records[i].union_members.is_empty() { f.visible(at)? }
                     if p.handle_record(ty) {
                         for b in p.locals {
                             if b.code == code && b.private_scope == "#unpacked" {
@@ -234,7 +286,8 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
                         }
                     }
                     let roots: Vec<str> = if f.lifetime == "'static" { ["#static"] } else { borrow_roots(recv) }
-                    return Expr { code: "$code.f_$name", ty: substitute(f.ty, p.records[i].types_for(ty)), writable, roots }
+                    let access = if shared_slice(f.ty) { "$code.f_$field.view_of()" } else { "$code.f_$field" }
+                    return Expr { code: access, ty: substitute(f.ty, p.records[i].types_for(ty)), writable, roots }
                 }
             }
         }

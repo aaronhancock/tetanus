@@ -22,6 +22,7 @@ priv struct ModuleName {
 }
 
 priv struct ModuleTable {
+    alloc_roots: Vec<str> = [],
     dependencies: Map<str, str> = Map.new<str, str>(),
     names: Map<str, ModuleName> = Map.new<str, ModuleName>(),
     items: Vec<ModuleItem> = [],
@@ -160,6 +161,13 @@ priv fn ModuleTable.scan(mut m: ModuleTable, ts: Vec<lex.Token>, mates: Vec<u64>
             i += 1
         }
         if kind == "static" && ts[i].text == "mut" { i += 1 }
+        if kind == "extern" && sequence_at(ts, i, ["crate", "alloc", ";"]) &&
+            start == keyword && (depth == 0 || (depth == 1 && scope.starts_with("crate::__tetanus_crate_"))) {
+            if m.alloc_roots.contains(scope) { fail error_at(ts[i], "duplicate extern crate alloc") }
+            m.alloc_roots.push(scope.clone())
+            i += 3
+            continue
+        }
         let identifier = i
         if kind == "mod" {
             let child = "$scope::${ts[i].text}"
@@ -170,8 +178,8 @@ priv fn ModuleTable.scan(mut m: ModuleTable, ts: Vec<lex.Token>, mates: Vec<u64>
             m.scan(ts, mates, mut i, child, depth + 1)?
             continue
         }
-        let import = kind == "use" && ts[i].text != "std" && ts[i].text != "core"
-        if kind == "fn" || kind == "struct" || kind == "enum" || kind == "type" ||
+        let import = kind == "use" && ts[i].text != "std" && ts[i].text != "core" && ts[i].text != "alloc"
+        if kind == "fn" || kind == "struct" || kind == "union" || kind == "enum" || kind == "type" ||
             kind == "const" || kind == "static" || kind == "trait" {
             let target = if depth == 0 && ts[i].text == "main" { "main" } else { "${m.prefix}${m.names.len()}_${ts[i].text}" }
             m.register_name(ts[i], ModuleName { owner: scope.clone(), visible: visible.clone(), kind: kind.clone(), target })?
@@ -274,6 +282,28 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
         let word = t.text
         let before = if i > item.keyword { ts[i-1].text.clone() } else { "" }
         let after = ts[i+1].text
+        // Standard alloc types re-exported by std use identical lowering.
+        if item.kind == "use" && i == item.keyword+1 && word == "alloc" {
+            if after != "::" || i+2 >= item.end { fail error_at(t, "expected alloc import path") }
+            let part = ts[i+2].text
+            if part != "boxed" && part != "vec" && part != "string" && part != "alloc" && part != "collections" {
+                fail error_at(t, "unsupported alloc import '$part'")
+            }
+            let origin = t.clone()
+            origin.text = "std"
+            output.push(move origin)
+            i += 1
+            continue
+        }
+        // Paths inside a restricted field or method visibility name a
+        // module, not a value. Keep the original path for member_scope.
+        if word == "pub" && after == "(" && i+2 < item.end && visibility_start(ts[i+2].text) {
+            while i < item.end && ts[i].text != ")" { output.push(ts[i].clone()); i += 1 }
+            if i == item.end { fail error_at(t, "unterminated visibility") }
+            output.push(ts[i].clone())
+            i += 1
+            continue
+        }
         if word == "{" { bases.push(locals.len()) }
         if word == "}" && !bases.is_empty() {
             locals.truncate(bases[bases.len()-1])
@@ -284,6 +314,7 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
             let path: Vec<str> = []
             i += 1
             while i < item.end {
+                if ts[i].text == "*" && !path.is_empty() { break }
                 if ts[i].kind != "id" { fail error_at(t, "unsupported local import") }
                 path.push(ts[i].text.clone())
                 i += 1
@@ -292,6 +323,18 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
             }
             if path.is_empty() { fail error_at(t, "empty import") }
             let target = m.lookup_name(scope, path, t, 0, false)?
+            if ts[i].text == "*" {
+                if target.kind != "enum" || ts[i+1].text != ";" { fail error_at(t, "expected a local enum glob import") }
+                // Keep the import inside its block. The ordinary enum pass
+                // resolves the variants and drops the bindings at block exit.
+                let renamed = ts[i-2].clone()
+                renamed.text = target.target.clone()
+                output.push(t.clone())
+                output.push(move renamed)
+                for j in i-1..i+2 { output.push(ts[j].clone()) }
+                i += 2
+                continue
+            }
             if target.kind == "mod" { fail error_at(t, "module aliases require module scope") }
             let alias = path[path.len()-1].clone()
             if ts[i].text == "as" {
@@ -382,10 +425,24 @@ fn resolve_modules(tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic 
     m.scan(tokens, local_delimiters(tokens)?, mut cursor, "crate", 0)?
     // The extern prelude supplies core unless a module or dependency
     // shadows it. Resolve after scanning so declaration order is immaterial.
+    for root in m.alloc_roots {
+        if m.names.contains("$root::alloc") || m.dependency(root, "alloc") != "" {
+            fail error_at(tokens[0], "duplicate alloc crate binding")
+        }
+    }
     let pending = move m.items
     m.items = []
     for item in move pending {
-        if item.kind == "use" && tokens[item.keyword+1].text == "core" &&
+        if item.kind == "use" && tokens[item.keyword+1].text == "alloc" {
+            let scope = item.scope
+            let external = for root in m.alloc_roots {
+                if scope == root || (scope.starts_with("$root::") &&
+                    (root != "crate" || !scope.starts_with("crate::__tetanus_crate_"))) { break true }
+            } else { false }
+            if external && !m.names.contains("$scope::alloc") && m.dependency(scope, "alloc") == "" {
+                m.items.push(move item)
+            } else { m.read_use(tokens, scope, item.visible, item.keyword+1, item.end-1)? }
+        } else if item.kind == "use" && tokens[item.keyword+1].text == "core" &&
             (m.names.contains("${item.scope}::core") || m.dependency(item.scope, "core") != "") {
             m.read_use(tokens, item.scope, item.visible, item.keyword+1, item.end-1)?
         } else { m.items.push(move item) }
@@ -420,6 +477,21 @@ test "private module paths, invalid imports, cycles and external files are rejec
     ] {
         assert (try resolve_modules(lex.tokenize(program))).is_err()
     }
+}
+
+priv fn visibility_start(text: str) -> bool {
+    text == "crate" || text == "in" || text == "self" || text == "super"
+}
+
+fn Parser.member_scope(mut p: Parser) -> str fails { Diagnostic } {
+    let scope = p.tokens[p.pos].scope.clone()
+    if !p.eat("pub") { return scope }
+    if !p.at("(") || !visibility_start(p.tokens[p.pos+1].text) { return "" }
+    let i = p.pos + 1
+    let visible = module_visibility(p.tokens, if scope == "" { "crate" } else { scope.clone() }, mut i)?
+    p.pos = i
+    p.expect(")")?
+    visible
 }
 
 fn Binding.visible(field: Binding, at: lex.Token) fails { Diagnostic } {
