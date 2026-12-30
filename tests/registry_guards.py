@@ -84,11 +84,12 @@ edition = "2021"
         print("ok", work.name, *flags, flush=True)
 
     def source_only(work, expected, *flags):
-        # memchr still uses unsupported macros. As source coverage grows, an
+        # memchr still has unsupported items. As source coverage grows, an
         # ordinary translation is valid provided it agrees with Cargo.
         result = run(work, driver, "cargo", "emit", "--frozen", *flags, allow_error=True)
         if result.returncode:
-            assert b"main.rs" in result.stderr and b"expected a top-level macro definition" in result.stderr, result.stderr
+            item = b"'union'" if "--reachable" in flags else b"'extern'"
+            assert b"main.rs" in result.stderr and b"unsupported module item " + item in result.stderr, result.stderr
             assert not result.stdout, result.stdout[:220]
             print("ok", work.name, *flags, "source diagnostic", flush=True)
         else:

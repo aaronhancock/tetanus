@@ -99,6 +99,59 @@ fn main() { println!("{}", has!("FEATURE")); }
     env["RUSTC"] = rust
     print("ok delayed macro predicates, stringify, ordinary cfg and missing rustc")
 
+    # An inactive generic impl must end before the next live declaration.
+    # Exercise module and function namespaces with a public re-export.
+    write(src, """
+#[cfg(any())] impl<T, const N: usize> Hidden<[T; N]> { fn hidden() {} }
+pub use crate::number::number;
+mod number {
+    pub const LENGTH: usize = 2;
+    pub fn number(a: [i32; 2]) -> i32 { a[0] + a[1] }
+}
+#[macro_use] mod operations {
+    macro_rules! sum { ($($arg:tt)+) => { $crate::number([$($arg)+]) }; }
+}
+macro_rules! log { () => { #[cfg(any())] { named::log!(); } }; }
+fn main() {
+    log!();
+    let v = sum!(3, (4+5));
+    println!("{} {}", v, number::LENGTH);
+    { macro_rules! sum { ($e:tt) => { 2 * $e }; } println!("{}", sum!((1+2))); }
+    println!("{}", sum!(1, 3));
+}
+""")
+    compare(src)
+    write(src, """
+macro_rules! check {
+    ($e:expr $(,)?) => {
+        match $e {
+            core::result::Result::Ok(val) => val,
+            core::result::Result::Err(err) => return core::result::Result::Err(err),
+        }
+    };
+}
+macro_rules! double_sum { ($($n:expr),+) => { 0 $(+ $n)+ $(+ $n)+ }; }
+fn verified(r: Result<i32,i32>) -> Result<i32,i32> {
+    let val = 3;
+    let n = check!(r,);
+    Ok(double_sum!(val, n))
+}
+fn main() {
+    println!("{} {}", verified(Ok(5)).unwrap(), verified(Err(7)).unwrap_err());
+}
+""")
+    compare(src)
+    for invalid in [
+        "fn main(){ {macro_rules! inner { () => {1} }} let x=inner!(); }",
+        "macro_rules! single { ($t:tt) => { $t }; } fn main(){let x=single!(1+2);}",
+        "macro_rules! all { ($($t:tt)+) => { $($t)+ }; } fn main(){all!();}",
+        "mod part {} mod item {pub struct S;} use item::S as part; fn main(){}",
+    ]:
+        write(src, invalid)
+        call(rust, "--edition=2021", "--emit=metadata", src, reject=b"error")
+        call(driver, "check", src, reject=b"error")
+    print("ok scoped macros, token trees, match bindings and module namespaces")
+
     # Cross the Cargo boundary with the same cfg in a manifest, in a caller
     # and inside an imported no_std crate. Only the projected library gets
     # the no_std allowance.

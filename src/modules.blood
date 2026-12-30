@@ -44,7 +44,22 @@ priv fn module_ident(t: lex.Token) fails { Diagnostic } {
 priv fn ModuleTable.register_name(mut m: ModuleTable, at: lex.Token, move symbol: ModuleName) fails { Diagnostic } {
     module_ident(at)?
     let key = "${symbol.owner}::${at.text}"
-    if m.names.contains(key) { fail error_at(at, "duplicate module binding '$key'") }
+    // A module occupies the type namespace. A function with the same
+    // spelling (including a re-export of a function in that module) is a
+    // value. Resolve imports before deciding whether they really collide.
+    if m.names.lookup(key) is .Some(previous) {
+        let module = "$key#module"
+        let other = if symbol.kind == "mod" { previous.kind.clone() } else { symbol.kind.clone() }
+        if m.names.contains(module) || (symbol.kind != "mod" && previous.kind != "mod") ||
+            (other != "use" && other != "fn" && other != "const" && other != "static") {
+            fail error_at(at, "duplicate module binding '$key'")
+        }
+        if symbol.kind == "mod" {
+            m.names.insert(module, move symbol)
+            return
+        }
+        m.names.insert(module, previous.clone())
+    }
     m.names.insert(key, move symbol)
 }
 
@@ -95,7 +110,7 @@ priv fn module_visibility(ts: Vec<lex.Token>, scope: str, mut i: u64) -> str fai
 
 // Collect declarations and imports before resolving references, including
 // calls to items defined later in the same module.
-priv fn ModuleTable.scan(mut m: ModuleTable, ts: Vec<lex.Token>, mut i: u64,
+priv fn ModuleTable.scan(mut m: ModuleTable, ts: Vec<lex.Token>, mates: Vec<u64>, mut i: u64,
                           scope: str, depth: u64) fails { Diagnostic } {
     if depth > 64 { fail error_at(ts[i], "module nesting limit reached") }
     let last = ts.len() - 1
@@ -139,8 +154,9 @@ priv fn ModuleTable.scan(mut m: ModuleTable, ts: Vec<lex.Token>, mut i: u64,
         let keyword = i
         let kind = ts[i].text
         i += 1
-        if (kind == "const" || kind == "unsafe") && ts[i].text == "fn" {
-            kind = "fn"
+        if (kind == "const" && ts[i].text == "fn") ||
+            (kind == "unsafe" && (ts[i].text == "fn" || ts[i].text == "impl" || ts[i].text == "trait")) {
+            kind = ts[i].text
             i += 1
         }
         if kind == "static" && ts[i].text == "mut" { i += 1 }
@@ -151,7 +167,7 @@ priv fn ModuleTable.scan(mut m: ModuleTable, ts: Vec<lex.Token>, mut i: u64,
             i += 1
             if ts[i].text != "{" { fail error_at(ts[i], "expected inline module body; external modules are unsupported") }
             i += 1
-            m.scan(ts, mut i, child, depth + 1)?
+            m.scan(ts, mates, mut i, child, depth + 1)?
             continue
         }
         let import = kind == "use" && ts[i].text != "std" && ts[i].text != "core"
@@ -163,18 +179,17 @@ priv fn ModuleTable.scan(mut m: ModuleTable, ts: Vec<lex.Token>, mut i: u64,
             fail error_at(ts[keyword], "unsupported module item '$kind'")
         }
         let semi = kind == "const" || kind == "static" || kind == "type" || kind == "use"
-        let braces = 0u64
+        // The semicolon in [T; N] and delimiters inside arguments do
+        // not terminate the enclosing item.
         let closed = false
         while i < last {
             let token = ts[i]
-            i += 1
-            if token.text == "{" { braces += 1 }
-            if token.text == "}" {
-                if braces == 0 { fail error_at(token, "expected ';' before '}'") }
-                braces -= 1
-                if braces == 0 && !semi { closed = true; break }
-            }
-            if token.text == ";" && braces == 0 { closed = true; break }
+            if token.text == "}" { fail error_at(token, "expected ';' before '}'") }
+            if token.text == ";" { i += 1; closed = true; break }
+            if mates[i] > i {
+                i = mates[i]+1
+                if token.text == "{" && !semi { closed = true; break }
+            } else { i += 1 }
         }
         if !closed { fail error_at(ts[keyword], "unterminated module item") }
         if import {
@@ -193,7 +208,7 @@ priv fn ModuleTable.dependency(m: ModuleTable, scope: str, name: str) -> str {
 }
 
 priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: lex.Token,
-                                depth: u64) -> ModuleName fails { Diagnostic } {
+                                depth: u64, prefer_module: bool) -> ModuleName fails { Diagnostic } {
     if depth >= 48 { fail error_at(at, "cyclic or overly nested module import") }
     let current = scope.clone()
     let i = 0u64
@@ -207,6 +222,9 @@ priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: 
     }
     while i < path.len() {
         let key = "$current::${path[i]}"
+        if (prefer_module || i+1 < path.len()) && m.names.contains("$key#module") {
+            key = "$key#module"
+        }
         if i == 0 && !m.names.contains(key) {
             let external = m.dependency(current, path[i])
             if external != "" {
@@ -222,7 +240,7 @@ priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: 
             fail error_at(at, "private item '$key'")
         }
         let target = if entry.kind == "use" {
-            let resolved = m.lookup_name(entry.owner, entry.path, at, depth + 1)?
+            let resolved = m.lookup_name(entry.owner, entry.path, at, depth + 1, false)?
             let restriction = resolved.visible
             if restriction != "" && vis != restriction && !vis.starts_with("$restriction::") {
                 fail error_at(at, "cannot re-export a more private item as '$key'")
@@ -273,7 +291,7 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
                 i += 1
             }
             if path.is_empty() { fail error_at(t, "empty import") }
-            let target = m.lookup_name(scope, path, t, 0)?
+            let target = m.lookup_name(scope, path, t, 0, false)?
             if target.kind == "mod" { fail error_at(t, "module aliases require module scope") }
             let alias = path[path.len()-1].clone()
             if ts[i].text == "as" {
@@ -323,11 +341,11 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
                 path.push(ts[j].text.clone())
             }
         }
-        let target = m.lookup_name(scope, path, t, 0)?
+        let target = m.lookup_name(scope, path, t, 0, ts[j+1].text == "::" && ts[j+2].kind == "id")?
         while target.kind == "mod" && ts[j+1].text == "::" && ts[j+2].kind == "id" {
             j += 2
             path.push(ts[j].text.clone())
-            target = m.lookup_name(scope, path, t, 0)?
+            target = m.lookup_name(scope, path, t, 0, ts[j+1].text == "::" && ts[j+2].kind == "id")?
         }
         if target.kind == "mod" && item.kind == "impl" && before == "for" {
             fail error_at(t, "expected a type, found a module")
@@ -351,7 +369,7 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
 }
 
 fn resolve_modules(tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
-    let active = for t in tokens { if t.text == "mod" || t.kind == "dependency" { break true } } else { false }
+    let active = for t in tokens { if t.text == "mod" || t.text == "crate" || t.kind == "dependency" { break true } } else { false }
     if !active { return tokens.clone() }
     let m = ModuleTable {}
     // The generated prefix must be disjoint from all identifiers in the input.
@@ -361,7 +379,7 @@ fn resolve_modules(tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic 
         }
     }
     let cursor = 0u64
-    m.scan(tokens, mut cursor, "crate", 0)?
+    m.scan(tokens, local_delimiters(tokens)?, mut cursor, "crate", 0)?
     // The extern prelude supplies core unless a module or dependency
     // shadows it. Resolve after scanning so declaration order is immaterial.
     let pending = move m.items
@@ -374,7 +392,10 @@ fn resolve_modules(tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic 
     }
     for key in m.names.keys_view() {
         if m.names.lookup(key) is .Some(entry) && entry.kind == "use" {
-            let _ = m.lookup_name(entry.owner, entry.path, tokens[entry.origin], 0)?
+            let resolved = m.lookup_name(entry.owner, entry.path, tokens[entry.origin], 0, false)?
+            if m.names.contains("$key#module") && resolved.kind != "fn" && resolved.kind != "const" && resolved.kind != "static" {
+                fail error_at(tokens[entry.origin], "duplicate module binding '$key'")
+            }
         }
     }
     let output: Vec<lex.Token> = []

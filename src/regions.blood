@@ -46,6 +46,49 @@ fn tracked_reference(ty: str) -> bool {
     ty == "&str" || ty == "&String" || shared_slice(ty) || (ty.starts_with("&") && !ty.starts_with("&mut ") && copy_scalar(pointee(ty)))
 }
 
+// A higher-ranked binder introduces fresh regions only for the following
+// predicate. Keep one-based ordinals for alpha-equivalence after type
+// canonicalization, without leaking names into the enclosing function.
+fn Parser.late_parameters(mut p: Parser) -> Vec<str> fails { Diagnostic } {
+    let names: Vec<str> = []
+    if !p.eat("for") { return names }
+    p.expect("<")?
+    while true {
+        let at = p.tokens[p.pos].clone()
+        if at.kind != "lifetime" || at.text == "'_" || reserved(at.text[1..]) || names.contains(at.text) {
+            fail error_at(at, "invalid or duplicate bound lifetime")
+        }
+        names.push(at.text.clone())
+        p.tokens[p.pos].late = names.len()
+        p.pos += 1
+        if !p.eat(",") || p.at(">") { break }
+    }
+    p.expect(">")?
+    names
+}
+
+fn Parser.bind_late(mut p: Parser, names: Vec<str>, begin: u64) fails { Diagnostic } {
+    if names.is_empty() { return }
+    let inputs: Vec<str> = []
+    let result = false
+    for i in begin..p.pos {
+        if p.tokens[i].text == "->" { result = true }
+        if p.tokens[i].text == "+" { result = false }
+        if p.tokens[i].kind != "lifetime" { continue }
+        for k in 0..names.len() {
+            if names[k] != p.tokens[i].text { continue }
+            if p.tokens[i].late != 0 && p.tokens[i-1].text == "<" && p.tokens[i-2].text == "for" {
+                fail error_at(p.tokens[i], "shadowed bound lifetime")
+            }
+            if !result { inputs.push(names[k].clone()) }
+            else if !inputs.contains(names[k]) {
+                fail error_at(p.tokens[i], "callback result lifetime is not constrained by an input")
+            }
+            p.tokens[i].late = k+1
+        }
+    }
+}
+
 fn Parser.where_lifetimes(mut p: Parser) fails { Diagnostic } {
     let _ = p.take()?
     p.expect(":")?
@@ -56,38 +99,43 @@ fn Parser.where_lifetimes(mut p: Parser) fails { Diagnostic } {
     }
 }
 
+fn Parser.outlives_edges(p: Parser, mut r: Regions, start: u64, end: u64) {
+    for i in start..end {
+        let t = p.tokens[i]
+        if t.kind != "lifetime" || t.late != 0 { continue }
+        if i+1 >= end || p.tokens[i+1].text != ":" { continue }
+        let k = i+2
+        while k < end && p.tokens[k].kind == "lifetime" {
+            r.edges.push((t.text.clone(), p.tokens[k].text.clone()))
+            if k+1 >= end || p.tokens[k+1].text != "+" { break }
+            k += 2
+        }
+    }
+}
+
 fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, params: Vec<Binding>,
                            result: str) -> Regions fails { Diagnostic } {
     let r = Regions {}
     if p.pos == args+2 && generic == args { return r }
     // Impl parameters can come from an outer declaration. The enclosing
     // impl already resolves its own type arguments.
-    for i in generic..args {
-        if p.tokens[i].kind != "lifetime" || (p.tokens[i-1].text != "<" && p.tokens[i-1].text != ",") { continue }
-        let t = p.tokens[i]
-        if t.text == "'_" || t.text == "'static" || r.declared.contains(t.text) {
-            fail error_at(t, "invalid or duplicate lifetime parameter")
-        }
-        r.declared.push(t.text.clone())
-    }
+    r.declared = p.declared_lifetimes(generic)
     for i in generic..p.pos {
         let t = p.tokens[i]
         if t.kind != "lifetime" { continue }
+        if t.late != 0 {
+            if r.declared.contains(t.text) { fail error_at(t, "bound lifetime shadows a function lifetime") }
+            continue
+        }
         if t.text != "'_" && t.text != "'static" && !r.declared.contains(t.text) {
             if p.owner == "" { fail error_at(t, "undeclared lifetime ${t.text}") }
             r.declared.push(t.text.clone())
         }
-        if i+1 >= p.pos || p.tokens[i+1].text != ":" { continue }
-        let k = i+2
-        while k < p.pos && p.tokens[k].kind == "lifetime" {
-            r.edges.push((t.text.clone(), p.tokens[k].text.clone()))
-            if k+1 >= p.pos || p.tokens[k+1].text != "+" { break }
-            k += 2
-        }
     }
+    p.outlives_edges(mut r, generic, p.pos)
     // Input well-formedness is an assumption for the body.
     for i in args..arrow {
-        if p.tokens[i].text == "&" && explicit_lifetime(p.tokens[i+1]) {
+        if p.tokens[i].text == "&" && explicit_lifetime(p.tokens[i+1]) && p.tokens[i+1].late == 0 {
             for inner in p.referent_lifetimes(i+2) {
                 if inner != "'_" { r.edges.push((inner.clone(), p.tokens[i+1].text.clone())) }
             }
@@ -392,9 +440,26 @@ fn Parser.check_push_regions(p: Parser, code: str, item: str, value: Expr, at: l
 
 // Generic bodies may never be instantiated. Validate named regions on
 // simple local annotations independently of type specialization.
-fn Parser.check_generic_regions(p: Parser, r: Regions, start: u64, end: u64) fails { Diagnostic } {
+fn Parser.check_generic_regions(p: Parser, r: Regions, signature: u64, start: u64, end: u64) fails { Diagnostic } {
     if r.declared.is_empty() { return }
     for i in start..end {
+        // &'a T::Item implies T::Item: 'a. It does not in itself prove
+        // T: 'a when the body supplies an explicit &'a T type argument.
+        if i+5 < end && p.tokens[i].text == "::" && p.tokens[i+1].text == "<" &&
+            p.tokens[i+2].text == "&" && explicit_lifetime(p.tokens[i+3]) && p.tokens[i+5].text.starts_with(">") {
+            let required_lifetime = p.tokens[i+3].text
+            let owner = p.tokens[i+4].text
+            let projected = false
+            let direct = false
+            for j in signature..start {
+                if p.tokens[j].text == owner && j+2 < start && p.tokens[j+1].text == ":" &&
+                    r.outlives(p.tokens[j+2].text, required_lifetime) { direct = true }
+                if j+3 >= start || p.tokens[j].text != "&" || !r.outlives(p.tokens[j+1].text, required_lifetime) ||
+                    p.tokens[j+2].text != owner { continue }
+                if p.tokens[j+3].text == "::" { projected = true } else { direct = true }
+            }
+            if projected && !direct { fail error_at(p.tokens[i+4], "projection does not prove its owner outlives $required_lifetime") }
+        }
         if p.tokens[i].text != "let" { continue }
         let j = i+1
         if p.tokens[j].text == "mut" { j += 1 }

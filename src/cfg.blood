@@ -160,16 +160,26 @@ priv fn Parser.cfg_meta(mut p: Parser, inner: bool, mut out: Vec<lex.Token>,
 
 priv fn Parser.skip_disabled(mut p: Parser) fails { Diagnostic } {
     let start = p.pos
-    let semicolon = false
+    // A comma in impl<T, const N: usize> does not end an item, nor
+    // does its const parameter turn the impl into a constant declaration.
+    // Inspect only the header to avoid treating comparisons as generics.
+    if p.eat("pub") && p.at("(") { p.cfg_tree(0)? }
+    if p.at("unsafe") || p.at("async") { p.pos += 1 }
+    let constant = p.at("const") && p.tokens[p.pos+1].text != "fn" && p.tokens[p.pos+1].text != "{"
+    let semicolon = p.at("let") || constant || p.at("static") || p.at("type") || p.at("use")
+    let header = p.at("fn") || p.at("struct") || p.at("enum") || p.at("trait") ||
+        p.at("impl") || p.at("union") || p.at("type") || (p.at("const") && !constant)
+    let angles = 0u64
     let conditional = false
     while !p.at("") && !closing(p.peek()) {
-        if p.eat(";") || p.eat(",") { return }
-        if p.at("let") || p.at("const") || p.at("static") || p.at("type") || p.at("use") {
-            semicolon = true
+        if angles == 0 && (p.eat(";") || p.eat(",")) { return }
+        if header {
+            if p.at("<") { angles += 1 }
+            if p.at(">") && angles > 0 { angles -= 1 }
+            if p.at(">>") && angles >= 2 { angles -= 2 }
         }
-        if p.at("fn") { semicolon = false }
         if p.at("if") && !semicolon { conditional = true }
-        let block = p.at("{")
+        let block = p.at("{") && angles == 0
         p.cfg_tree(0)?
         if block && !semicolon {
             if conditional && p.eat("else") { conditional = false; continue }
@@ -177,6 +187,7 @@ priv fn Parser.skip_disabled(mut p: Parser) fails { Diagnostic } {
             return
         }
     }
+    if angles != 0 { fail p.error("unclosed generic parameters after #[cfg]") }
     if p.pos == start { fail p.error("expected a form after #[cfg]") }
 }
 
@@ -260,6 +271,8 @@ test "cfg predicates, stacked attributes, and nested cfg_attr" {
         #[cfg(not(test))]
         struct A { #[cfg(any())] missing: Unsupported, v: u8 }
         #[cfg(any())] #[ignored] fn omitted() { unknown!() }
+        #[cfg(any())] impl<T, const N: usize> A<[T; N]> { fn ignored() {} }
+        #[cfg(any())] pub(crate) fn unused<T: Trait<X, Y>, U>() {}
         fn main() { #[cfg(test)] { foo(); } cfg!(all(true, not(false),)); }
     "#))?
     let expected = lex.tokenize("#[derive(Debug)] #[allow(unused)] struct A { v: u8 } fn main() { true; }")

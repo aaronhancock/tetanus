@@ -162,10 +162,9 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
         return projected
     }
     if p.eat("fn") { return p.pointer_type()? }
-    if p.at("std") && p.tokens[p.pos+1].text == "::" && p.tokens[p.pos+2].text == "result" {
-        p.pos += 3
-        p.expect("::")?
-        if !p.at("Result") { fail p.error("expected Result") }
+    if p.at("std") || p.at("core") {
+        let root = p.take()?
+        if !p.standard_family(root.text) { p.pos -= 1 }
     }
     if p.eat("*") {
         let mutable = p.eat("mut")

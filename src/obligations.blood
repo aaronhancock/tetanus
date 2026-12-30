@@ -12,7 +12,9 @@ fn Parser.check_callback_regions(p: Parser, mut prior: Vec<(str, str)>, bound: s
     let regions: Vec<str> = []
     for j in start..p.pos {
         if p.tokens[j].text == "->" { break }
-        if p.tokens[j].kind == "lifetime" { regions.push(p.tokens[j].text.clone()) }
+        if p.tokens[j].kind != "lifetime" { continue }
+        if p.tokens[j].late == 0 { regions.push(p.tokens[j].text.clone()) }
+        else if j > start && p.tokens[j-1].text == "&" { regions.push("#${p.tokens[j].late}") }
     }
     if regions.is_empty() { return }
     let signature = std.text.join(regions, ",")

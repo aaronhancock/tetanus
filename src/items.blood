@@ -98,6 +98,7 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
     let trait_name = if p.eat("for") { first.clone() } else { "" }
     let owner_regions = p.type_lifetimes(p.pos)
     let owner = if trait_name == "" { first.clone() } else { p.read_type()? }
+    let head_end = p.pos
     // An inherent impl without a where clause must constrain every type
     // parameter in the self type. A projection in a where clause can
     // constrain another parameter and is checked separately.
@@ -133,7 +134,24 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
     } else if unchecked { fail p.error("expected a declared unsafe trait") }
     if trait_name == "Deref" && p.trait_index("Deref").is_none() { return p.deref_impl(owner)? }
     if p.trait_index(type_name(trait_name)).is_some() || type_name(trait_name) == "Add" {
-        return p.trait_impl(trait_name, owner, owner_regions)?
+        let regions = Regions { inputs: [], owner_args: p.type_lifetimes(head) }
+        p.outlives_edges(mut regions, params_start, p.pos)
+        // Only the trait and self type identify an impl. An associated
+        // type equality can also determine a lifetime via another input.
+        // Outlives bounds alone cannot select a unique associated type.
+        let free: Vec<str> = []
+        for lifetime in outer_lifetimes {
+            let known = for i in head..head_end { if p.tokens[i].text == lifetime { break true } } else { false }
+            if known { continue }
+            let equality = false
+            for i in params_start..p.pos {
+                if p.tokens[i].text == "=" { equality = true }
+                if p.tokens[i].text == "," { equality = false }
+                if equality && p.tokens[i].text == lifetime { known = true; break }
+            }
+            if !known { free.push(lifetime.clone()) }
+        }
+        return p.trait_impl(trait_name, owner, owner_regions, move regions, free)?
     }
     let start = p.functions.len()
     p.owner = owner.clone()

@@ -128,6 +128,27 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
             }
         }
     }
+    // A projection inherits the obligations from its declaring trait.
+    // Only use those obligations when the owner has a matching witness.
+    if ty.starts_with("#Projection") {
+        let parts = type_args(ty)
+        let field = "Self::${type_name(ty)[11..]}"
+        for t in assumptions {
+            if t.name != parts[0] { continue }
+            for candidate in t.code.split("+") {
+                let (plain, _) = trait_parts(candidate)
+                if parts.len() > 1 && parts[1] != plain { continue }
+                let .Some(index) = p.trait_index(type_name(plain)) else { continue }
+                let context = p.trait_context(parts[0], plain)
+                for required in p.traits[index].requirements {
+                    if required.name != field { continue }
+                    for b in required.code.split("+") {
+                        if b != "" && p.bound_includes(ty, substitute(b, context), bound) { return true }
+                    }
+                }
+            }
+        }
+    }
     if ty.starts_with("dyn ") && p.bound_includes(ty, ty[4..], bound) { return true }
     if p.trait_index(type_name(bound)).is_none() {
         if bound == "Sized" {
@@ -190,6 +211,61 @@ fn Parser.validate_impls(p: Parser) fails { Diagnostic } {
             for b in t.code.split("+") {
                 if !p.prove_bound(t.ty, substitute(b, map), entry.generic, []) {
                     fail p.error("unsatisfied trait parameter bound '${t.ty}: $b'")
+                }
+            }
+        }
+        // Check after all impls have been registered. A required bound
+        // may be supplied by a later item or another associated type.
+        let context = map.clone()
+        for b in entry.associated { context.push(b.clone()) }
+        // A borrowed field &'b Inner<'a> in an associated record
+        // requires the concrete argument for 'a to outlive that of 'b.
+        for member in entry.associated {
+            if member.type_lifetimes.is_empty() { continue }
+            let .Some(index) = p.record(member.ty) else { continue }
+            let record = p.records[index]
+            if record.lifetimes.len() != member.type_lifetimes.len() { continue }
+            for field in record.fields {
+                if field.lifetime == "" || !is_ref(field.ty) { continue }
+                for n in 0..record.lifetimes.len() {
+                    if record.lifetimes[n] != field.lifetime { continue }
+                    for j in 0..record.lifetimes.len() {
+                        if !field.type_lifetimes.contains(record.lifetimes[j]) { continue }
+                        if !entry.regions.outlives(member.type_lifetimes[j], member.type_lifetimes[n]) {
+                            fail p.error("associated record lifetime bound not satisfied")
+                        }
+                    }
+                }
+            }
+        }
+        for required in item.requirements {
+            for member in entry.associated {
+                if member.name != required.name { continue }
+                if !required.relaxed_size && !p.prove_bound(member.ty, "Sized", entry.generic, []) {
+                    fail p.error("associated type ${member.name} must be Sized")
+                }
+                for formal in required.type_lifetimes {
+                    let target = formal.clone()
+                    for n in 0..item.lifetimes.len() {
+                        if item.lifetimes[n] == formal && n < entry.regions.owner_args.len() {
+                            target = entry.regions.owner_args[n].clone()
+                        }
+                    }
+                    if member.lifetime != "" && !entry.regions.outlives(member.lifetime, target) {
+                        fail p.error("associated type does not outlive $target")
+                    }
+                    for arg in entry.generic {
+                        if target == "'static" && member.ty == arg.name && !arg.static_bound {
+                            fail p.error("associated type requires a 'static type parameter")
+                        }
+                    }
+                }
+                for raw in required.code.split("+") {
+                    if raw == "" { continue }
+                    let bound = substitute(raw, context)
+                    if !p.prove_bound(member.ty, bound, entry.generic, []) {
+                        fail p.error("associated type ${member.name} does not satisfy $bound")
+                    }
                 }
             }
         }

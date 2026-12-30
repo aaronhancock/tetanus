@@ -310,6 +310,10 @@ fn Parser.signature(mut p: Parser) fails { Diagnostic } {
     let opaque_static = opaque_result && p.opaque_static(arrow, p.pos)
     if result.contains("&") { p.check_elision(arguments, arrow, params)? }
     if p.eat("where") { p.where_bounds(mut generic)? }
+    for t in generic {
+        if !t.static_bound { continue }
+        for i in 0..params.len() { if params[i].ty == t.name { params[i].static_bound = true } }
+    }
     let regions = p.function_regions(lifetime_start, arguments, arrow, params, result)?
     if is_ref(result) && !shared_slice(result) && (result.starts_with("&mut ") || (generic.is_empty() && !copy_scalar(pointee(result)))) {
         fail p.error("only shared references to scalar values may be returned")
@@ -359,7 +363,7 @@ fn Parser.signature(mut p: Parser) fails { Diagnostic } {
         if p.at("!") && (t.text == "print" || t.text == "println" ||
             t.text == "eprint" || t.text == "eprintln" || t.text == "dbg" || t.text == "panic" || t.text == "unreachable") { io = true }
     }
-    if !generic.is_empty() { p.check_generic_regions(regions, start, p.pos)? }
+    if !generic.is_empty() { p.check_generic_regions(regions, lifetime_start, start, p.pos)? }
     if result == "&str" { p.check_return_view(start, params)? }
     let early_regions = p.method_early_regions(lifetime_start, arguments)
     p.register(Function { name, params, result, start, end: p.pos, io, calls, source_name, generic, regions, early_regions, opaque_result, opaque_static, owner: p.owner.clone() })
@@ -388,9 +392,10 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
                 if p.at("#") && !p.attributes()?.is_empty() { fail p.error("unsupported field attribute") }
                 let private_scope = if p.eat("pub") { "" } else { p.tokens[p.pos].scope.clone() }
                 let lifetime = p.field_lifetime()
+                let type_lifetimes = p.type_lifetimes(p.pos)
                 let ty = p.field_type(lifetimes, variant)?
                 let num = mut_fields.len()
-                mut_fields.push(Binding { name: "$num", code: "f_$num", ty, private_scope, lifetime })
+                mut_fields.push(Binding { name: "$num", code: "f_$num", ty, private_scope, lifetime, type_lifetimes })
                 if !p.eat(",") { p.expect(")")?; break }
             }
             if p.eat("where") { p.where_bounds(mut generic)? }
@@ -562,7 +567,13 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
         body.code = "{ let tt_background = Vec.new_linear<std.sys.Thread<()>>(); defer { for job in move tt_background { job.join() } }; ${body.code} }"
     }
     p.restore_tokens(mark)
-    for c in p.closures { if !c.used { fail error_at(p.tokens[c.start], "closure needs a direct call") } }
+    // Unused closures still need a well-typed body. Body analysis can
+    // itself discover more closures, so drain the growing list in order.
+    let n = 0u64
+    while n < p.closures.len() {
+        p.check_unused_closure(n, true)?
+        n += 1
+    }
     if split_result(body.ty) && body.slice_origin != p.split_origin {
         fail error_at(p.tokens[sig.start], "cannot return split slices without their backing input")
     }
@@ -598,6 +609,7 @@ fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool) -> str fails {
     let modules = false
     let nested = false
     let braces = 0u64
+    let after_use = false
     for t in tokens {
         if t.kind == "error" { fail error_at(t, t.text) }
         if t.text == "{" { braces += 1 }
@@ -607,7 +619,10 @@ fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool) -> str fails {
         if t.text == "cfg" || t.text == "cfg_attr" || t.text == "test" { cfg = true }
         if t.text == "macro_rules" || t.text == "stringify" { macros = true }
         if t.text == "async" || t.text == "await" || t.text == "block_on" || t.text == "poll_fn" { asynchronous = true }
-        if t.text == "mod" || t.kind == "dependency" { modules = true }
+        // Flat imports such as use crate::Enum::* belong to the enum
+        // parser. Qualified expressions also need the module resolver.
+        if t.text == "mod" || (t.text == "crate" && !after_use) || t.kind == "dependency" { modules = true }
+        after_use = t.text == "use"
         if t.text == "elided_lifetimes_in_paths" { lifetime_lint = true }
     }
     if cfg { tokens = resolve_cfg(tokens)? }

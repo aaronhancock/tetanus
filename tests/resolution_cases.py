@@ -10,6 +10,56 @@ ROOT = Path(__file__).resolve().parents[1]
 # Every pair differs in one obligation that rustc checks even if no
 # concrete caller instantiates the function.
 PAIRS = {
+    "projection_region": (
+        "trait A{type X;} fn check<T>(){} fn f<'a,T:A>(_:&'a T){check::<&'a T::X>();}",
+        "trait A{type X;} fn check<T>(){} fn f<'a,T:A>(_:&'a T::X){check::<&'a T>();}",
+        "projection does not prove",
+    ),
+    "binder_scope": (
+        "fn f<F:for<'a> Fn(&'a u8)>(_:F, x:&u8){}",
+        "fn f<F:for<'a> Fn(&'a u8)>(_:F, x:&'a u8){}",
+        "undeclared lifetime",
+    ),
+    "binder_shadow": (
+        "fn f<'a,F:for<'b> Fn(&'b u8)>(_:F, x:&'a u8){}",
+        "fn f<'a,F:for<'a> Fn(&'a u8)>(_:F, x:&'a u8){}",
+        "shadows",
+    ),
+    "binder_result": (
+        "fn f<F>(_:F) where for<'a> F:Fn(&'a u8)->&'a u8 {}",
+        "fn f<F>(_:F) where for<'a> F:Fn(u8)->&'a u8 {}",
+        "not constrained",
+    ),
+    "binder_where": (
+        "trait A<'a>{} trait B<T> where T: for<'a> A<'a> + 'static {}",
+        "trait A<'a>{} trait B<T> where T: for<'a> A<'a> + 'a {}",
+        "undeclared lifetime",
+    ),
+    "binder_static": (
+        "fn keep<T>(_:T) where for<'a> T:'a {} fn f(){keep(4u8);}",
+        "fn keep<T>(_:T) where for<'a> T:'a {} fn f(){let n=4u8; keep(&n);}",
+        "does not live long enough",
+    ),
+    "member_bound": (
+        "trait A { type Item: Copy; } impl A for () { type Item = u32; }",
+        "trait A { type Item: Copy; } impl A for () { type Item = String; }",
+        "does not satisfy",
+    ),
+    "member_region": (
+        "trait A<'a> {type X:'a;} impl<'x:'y,'y> A<'y> for &'x u32 {type X=&'x u8;}",
+        "trait A<'a> {type X:'a;} impl<'x,'y> A<'y> for &'x u32 {type X=&'x u8;}",
+        "does not outlive",
+    ),
+    "member_projection": (
+        "trait A{type X:Copy;} trait B{type Y:Copy;} impl<T:A> B for T {type Y=<T as A>::X;}",
+        "trait A{type X;} trait B{type Y:Copy;} impl<T:A> B for T {type Y=<T as A>::X;}",
+        "does not satisfy",
+    ),
+    "member_sized": (
+        "trait A{type X:?Sized;} impl A for () {type X=[u8];}",
+        "trait A{type X:Sized;} impl A for () {type X=[u8];}",
+        "must be Sized",
+    ),
     "relaxed_size": (
         "use std::mem; fn bytes<T>() {mem::size_of::<T>();}",
         "use std::mem; fn bytes<T:?Sized>() {mem::size_of::<T>();}",
@@ -83,6 +133,14 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "higher_ranked": """
+fn choose(f:impl for<'a> Fn(&'a u32)->&'a u32)->u32 { f(&1)+f(&10) }
+fn main(){println!("{}",choose(|x|x));}
+""",
+    "where_callback": """
+fn total<F>(f:F)->i32 where for<'a> F:Fn(&'a i32)->i32 {f(&1)+f(&7)}
+fn main(){println!("{}",total(|x|*x*2));}
+""",
     "forward_blanket": """
 impl<T: Size> HasSize for T {}
 trait Size {fn size(&self)->u32;}

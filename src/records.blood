@@ -36,6 +36,8 @@ fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>) fails { Diagnost
             if !p.eat(",") { break }
             continue
         }
+        let names = p.late_parameters()?
+        let subject = p.pos
         let name = p.read_type()?
         p.expect(":")?
         let i = 0u64
@@ -51,7 +53,8 @@ fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>) fails { Diagnost
         }
         while true {
             if p.tokens[p.pos].kind == "lifetime" {
-                if prefix == "" && p.at("'static") { params[i].static_bound = true }
+                if prefix == "" && (p.at("'static") || names.contains(p.peek())) { params[i].static_bound = true }
+                if !names.is_empty() && is_ref(name) { fail p.error("higher-ranked reference outlives constraint") }
                 let _ = p.take()?
                 if !p.eat("+") { break }
                 continue
@@ -64,7 +67,9 @@ fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>) fails { Diagnost
                 continue
             }
             let start = p.pos
+            if !names.is_empty() && p.at("for") { fail p.error("nested higher-ranked binder") }
             let bound = p.bound_name()?
+            p.bind_late(names, start)?
             if prefix == "" {
                 p.check_callback_regions(mut params[i].callback_bounds, bound, start)?
             }
@@ -72,6 +77,7 @@ fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>) fails { Diagnost
             params[i].code.push("$prefix$bound")
             if !p.eat("+") { break }
         }
+        p.bind_late(names, subject)?
         if !p.eat(",") { break }
     }
 }

@@ -4,6 +4,16 @@ fn option_type(ty: str) -> bool {
     ty.starts_with("Option<") || ty.starts_with("Result<")
 }
 
+// Resolve the same standard enum constructors in types, patterns and
+// expressions. Local modules have already been qualified by the resolver.
+fn Parser.standard_family(mut p: Parser, root: str) -> bool {
+    if root != "std" && root != "core" { return false }
+    if !sequence_at(p.tokens, p.pos, ["::", "result", "::", "Result"]) &&
+        !sequence_at(p.tokens, p.pos, ["::", "option", "::", "Option"]) { return false }
+    p.pos += 3
+    true
+}
+
 fn option_variant(name: str) -> bool {
     match name {
         "Option" | "Result" | "Some" | "None" | "Ok" | "Err" => true,

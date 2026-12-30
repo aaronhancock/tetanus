@@ -7,6 +7,45 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 CASES = {
+    "closure_transfer": """
+fn main() {
+    let mut n = 1;
+    let inc = || n += 2;
+    let mut next = inc;
+    next();
+    println!("{}", n);
+    let read = || n;
+    let first = read;
+    let second = read;
+    println!("{} {}", first(), second());
+}
+""",
+    "copied_state": """
+fn main() {
+    let mut n = 0;
+    let mut f = move || { n += 1; n };
+    let mut g = f;
+    println!("{} {} {}", f(), f(), g());
+}
+""",
+    "generic_callbacks": """
+fn apply<T, F: FnOnce() -> T>(f: F) -> T { return f(); }
+fn visit<T, F: FnMut(&T)>(xs: Vec<T>, mut f: F) { for x in &xs { f(x); } }
+fn main() {
+    let mut sum = 0;
+    visit(vec![2, 3], |n| sum += *n);
+    println!("{} {}", apply(|| sum * 2), apply::<bool, _>(|| false));
+}
+""",
+    "unused_callbacks": """
+fn ignore<F: FnOnce(i32) -> bool>(_: F) {}
+fn main() {
+    let mut n = 3;
+    let _never = || n += 7;
+    ignore(|k| { println!("{}", k); k == 0 });
+    println!("{}", n);
+}
+""",
     "mutable_state": """
 fn counter(mut start:i32, step:i32) -> Box<dyn FnMut(i32) -> i32> {
     Box::new(move |n| { start += step*n; start })
@@ -128,6 +167,20 @@ fn main(){
 }
 
 INVALID = {
+    "moved_copy": "fn main(){let mut n=0;let f=||n+=1;let a=f;let b=f;}",
+    "moved_method": "fn main(){let mut v=vec![1];let f=||v.push(2);let a=f;let b=f;}",
+    "moved_field": "fn main(){let mut t=(0,0);let f=||{t.0+=1;};let a=f;let b=f;}",
+    "moved_call": "fn main(){let s=String::new();let f=move||s.len();let a=f;f();}",
+    "moved_loan": "fn main(){let mut n=0;let f=||n+=1;let mut a=f;n=2;a();}",
+    "unused_unbound": "fn main(){let _never = || missing;}",
+    "unused_result": "fn ignore<F: FnOnce()->bool>(_:F){} fn main(){ignore(|| 1);}",
+    "generic_result": "fn call<T,F:FnOnce()->T>(f:F)->T{f()}fn main(){call::<i32,_>(||false);}",
+    "moved_loop": "fn main(){let v=vec![1];for _ in v{} let _never=||v;}",
+    "reusable_moves": "fn use_fn<F:Fn()>(_:F){}fn main(){let s=String::new();use_fn(||{let s=s;});}",
+    "borrowed_result": """
+fn call<T,F:FnOnce(&i32)->T>(f:F)->T{f(&4)}
+fn main(){let _=call(|v|v);}
+""",
     "moved_borrow": """
 fn run<F: FnMut()->i32>(mut f: F) -> i32 { f() }
 fn main() {

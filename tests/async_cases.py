@@ -24,6 +24,53 @@ pub mod future { pub use super::block_on; }
 """
 
 PASS = {
+    "constrained_lifetime": ("""
+trait Handler<'a> { type Packet; async fn handle(self, _: Self::Packet); }
+impl<'a> Handler<'a> for () { type Packet = &'a (); async fn handle(self, _: &'a ()) {} }
+fn main() {}
+""", ""),
+    "async_closure": ("""
+async fn double(x:i32) -> i32 { x * 2 }
+fn arg()->i32 { print!("arg "); 4 }
+fn main() {
+    let step = async |x:i32| { double(x).await + 1 };
+    let mut n = 3;
+    let mut bump = async || { n += 1; n };
+    let deferred = step(arg());
+    let lazy = bump();
+    print!("start ");
+    let first = pollster::block_on(lazy);
+    let _ = async || println!("never");
+    println!("{} {} {}", first, pollster::block_on(bump()), pollster::block_on(deferred));
+}
+""", "arg start 4 5 9\n"),
+    "pinned_recursion": ("""
+use std::fmt::Debug;
+fn main() {
+    async fn sum(n:i32)->i32 {
+        if n == 0 { 0 } else { n + Box::pin(sum(n-1)).await }
+    }
+    async fn value()->impl Debug { 4 }
+    let future = Box::pin(sum(6));
+    let _ = future;
+    let moved = future;
+    println!("{} {:?}", pollster::block_on(moved), pollster::block_on(value()));
+}
+""", "21 4\n"),
+    "stored_receiver": ("""
+struct Counter { n:i32 }
+impl Counter { async fn add(&mut self, n:i32) { self.n += n; } }
+fn inc(n:i32)->i32 { print!("arg{n} "); n }
+fn main() {
+    let mut c = Counter { n:7 };
+    let unused = c.add(inc(9));
+    drop(unused);
+    let pending = c.add(inc(3));
+    print!("drive ");
+    pollster::block_on(pending);
+    println!("{}",c.n);
+}
+""", "arg9 arg3 drive 10\n"),
     "trait_default": ("""
 trait Code { async fn code(&self) -> i32 { 203 } }
 struct A;
@@ -189,6 +236,18 @@ fn main() { println!("{}", futures::executor::block_on(count())); }
 }
 
 REJECT = {
+    "unconstrained_lifetime": ("trait Handler {type Packet; async fn handle(self, _: Self::Packet);}"
+                               "impl<'a> Handler for () {type Packet=&'a (); async fn handle(self, _: &'a ()) {}}"
+                               "fn main(){}", "unconstrained impl lifetime"),
+    "receiver_loan": ("struct A{n:i32} impl A {async fn step(&mut self){self.n+=1;}} "
+                      "fn main(){let mut a=A{n:0};let f=a.step();a.n=2;drop(f);}", "exclusively borrowed"),
+    "moved_frame": ("async fn a(){} fn main(){let f=a();let g=f;drop(f);drop(g);}", "already consumed"),
+    "unused_async_body": ("fn main(){let _ = async || { missing(); };}", "missing"),
+    "overlapping_calls": ("fn main(){let mut x=0;let mut c=async || {x+=1;};"
+                          "let a=c();let b=c();drop(a);drop(b);}", "outstanding future"),
+    "shadowed_pin": ('mod Box {pub fn pin<F>(f:F)->F{print!("pin ");f}} async fn n()->i32{1} '
+                     'fn main(){println!("{}",pollster::block_on(Box::pin(n())));}', "known future"),
+    "invalid_pin": ("async fn f(){Box::pin(4).await;} fn main(){}", "known future"),
     "default_result": ("trait T { async fn f(&self)->String {42} } fn main(){}", "expected String"),
     "dropped_type": ('async fn f<T>(x:T){} fn main(){let _=f::<u32>("bad");}', "expected u32"),
     "generic_count": ("async fn f<T>(x:T){} fn main(){let _=f::<i32,bool>(2);}", "type arguments"),
