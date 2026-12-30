@@ -4,6 +4,7 @@ import json
 from itertools import permutations
 from statistics import median
 
+from blood_stages import ROUNDS, STAGES
 import workspace
 from clone_control import control_programs
 from format_control import BASELINE as STRINGS, variants
@@ -51,13 +52,33 @@ def main():
         return json.loads((path / (name + ".json")).read_text())
     data = read("samples")
     info = data["info"]
-    if path.name == "v0.6-results" or (path / "seed-control.json").exists():
+    if path.name == "v0.7-results" or (path / "seed-control.json").exists():
         seed = read("seed-control")
         modes = ["off", "required"]
         if "previous_sha256" in seed:
-            old = json.loads((HERE / "v0.5-results/samples.json").read_text())
+            old = json.loads((HERE / "v0.6-results/samples.json").read_text())
+            base = json.loads((HERE / "v0.6-results/seed-control.json").read_text())
+            require(seed["previous_seed_mode"] == "required" and seed["previous_seed_sha256"] == base["seed_sha256"]
+                    and seed["blood_sha256"] == base["blood_sha256"], "Baseline seed or toolchain changed")
             require(seed["previous_sha256"] == old["info"]["tetanus_sha256"], "Different previous compiler")
+            profile = read("blood-stages")
+            require(profile["control"] == digest(path / "seed-control.json")
+                    and profile["script"] == digest(HERE / "blood_stages.py")
+                    and profile["rounds"] == ROUNDS and set(profile["cases"]) == set(EXPECTED),
+                    "Different Blood stage inputs")
+            for name, sides in profile["cases"].items():
+                require(set(sides) == {"previous", "current"}, f"Missing profile for {name}")
+                for rows in sides.values():
+                    require(len(rows) == ROUNDS and all(r["wall"] > 0 and r["producers"] > 0
+                            and all(r[k] >= 0 for k in (*STAGES, "scan")) for r in rows),
+                            f"Incomplete Blood profile for {name}")
             modes.append("previous")
+        require(info["seed"] == "required" and info["project_cache"] is False
+                and info["blood_sha256"] == seed["blood_sha256"], "Fresh build profile changed")
+        for case in data["cases"].values():
+            require(set(case["cold"]) == {"rust", "tetanus"} and
+                    all(len(rows) == 4 and all(row["wall_ms"] > 0 for row in rows)
+                        for rows in case["cold"].values()), "Missing cold samples")
         require(seed["tetanus_sha256"] == info["tetanus_sha256"] and seed["blood"] == info["blood"]
                 and seed["script_sha256"] == digest(HERE / "seed_control.py")
                 and seed["orders"] == [list(p) for p in permutations(modes)]
@@ -163,7 +184,7 @@ def main():
             require([r["offset"] for r in group] == expected and
                     all(r["wall_ms"] > 0 and r["binary_bytes"] > 0 for r in group),
                     "Incomplete workspace measurements")
-    print("Consistent compiler, sources and samples across the seven benchmark records")
+    print("Consistent compiler, sources and samples across the benchmark records")
     if (path / "cache-control.json").exists():
         verify_cache_pair(path / "cache-control.json", info, data)
         print("Verified the paired native cache comparison")

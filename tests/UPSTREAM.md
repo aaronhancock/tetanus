@@ -1,0 +1,92 @@
+# Upstream Rust UI comparison
+
+This [probe](upstream.py) exercises programs from the Rust compiler test suite outside the two book corpora. It uses the installed stable rustc as its reference and checks Tetanus independently. It does not invoke Tetanus's `--strict` precheck. It measures standalone source compatibility on one host. It cannot establish full Rust compatibility.
+
+## Reproduce
+
+Use rustc 1.94.1, Blood 0.0.27, Python 3.9 or later, and a built Tetanus. Download the [exact Rust source revision](https://github.com/rust-lang/rust/tree/e408947bfd200af42db322daf0fadfe7e26d3bd1/tests/ui) once. Run from the repository root.
+
+```sh
+make tetanus
+mkdir -p .toolchain/upstream07
+curl --fail --location --proto '=https' --proto-redir '=https' \
+  -o .toolchain/upstream07/rust.tar.gz \
+  https://codeload.github.com/rust-lang/rust/tar.gz/e408947bfd200af42db322daf0fadfe7e26d3bd1
+python3 tests/upstream.py --output .toolchain/upstream07/results.json
+```
+
+The probe runs offline. Use `--archive PATH` for another local copy. The output path must be new. Omit `--output` for console totals only. Use `--require-complete` to return a failure status on any disagreement or missing runtime match. A changed input corpus, compiler crash, timeout, missing tool or unrecognized diagnostic always fails the measurement. The JSON records the target triple, tool versions, compiler digest, exclusion counts and per-case results. The IDs are relative to Rust's `tests/ui/`.
+
+The [comparison snapshot](upstream-results.json) pairs the 0.6 baseline and the current candidate by test path, edition and upstream label. Each row lists compile and runtime outcomes for each build. The snapshot includes both binary digests and the hash of the selected Rust inputs. To refresh the candidate on the same host target after the probe succeeds, run `python3 -B tests/upstream_snapshot.py .toolchain/upstream07/results.json`. The script retains the baseline and refuses reports with a changed sample or measurement errors. Use `--baseline PATH` only to initialize a new comparison from an earlier raw report.
+
+Run `python3 tests/upstream_cases.py` for independent, local regression cases without the archive. They exercise nested destructor order, legal and illegal moves, async type paths, generic parameter order, borrowed record fields, immediately invoked closures and vector method arguments. These checks are separate from the 292 upstream tests.
+
+## Expanded comparison
+
+The [full filtered corpus](STANDALONE.md) checks every one of the 2,298 standalone candidates across the 15 topics. It also checks that the results for the original sample are unchanged. Only cases in the original 16-program runtime allowlist may execute. To refresh the larger report after the small snapshot, use these commands.
+
+```sh
+python3 tests/upstream.py --all-standalone --output .toolchain/upstream07/standalone.json
+python3 tests/upstream_snapshot.py --all-standalone .toolchain/upstream07/standalone.json
+```
+
+`make upstream` runs the larger probe with `--require-complete`. A compiler crash or missing tool fails even in reporting mode.
+
+## Selection and denominators
+
+- The pinned archive contains 19,763 regular Rust files under `tests/ui/`. The 15 topic directories below contain 3,990 of them, including their subdirectories. The other 15,773 are outside this comparison.
+- Apply the [source filters](upstream.py) in order. Each excluded file has one reason. The filters remove 141 auxiliary files or sources lacking an apparent main function, 786 with special attributes, 723 with other compiletest directives, 27 with external or special syntax, 9 over 4,096 characters and 6 without a recognized outcome label.
+- Of the remaining 2,298, 983 have a pass directive and 1,315 have an error annotation. Within each topic and label, take the first ten paths by ascending SHA-256 of the UTF-8 path. Only two arithmetic negatives qualify. That selects 150 labelled positives and 142 labelled negatives. The remaining 833 positives and 1,173 negatives are unsampled. No selection step uses Tetanus results. This balanced sample is not weighted to estimate a Rust ecosystem success rate.
+- The probe verifies both the topic frame and the selected sample before compiling. It hashes the concatenation of each sorted UTF-8 path, a zero byte and the binary SHA-256 of the unchanged file contents. It never extracts archive paths.
+- Compare `rustc --emit=metadata` against `tetanus check` in fresh directories. Use explicit source editions where given and Rust 2021 otherwise. Rustc's measured result determines validity. The JSON flags any discrepancy with the upstream label. A matching rejection requires both compilers to reject and does not require the same diagnostic or reason. This probe does not reproduce Rust's full compiletest environment.
+- Run only the 16 reviewed, pinned run-pass cases in `RUNTIME`. Build them independently with optimized rustc and overflow checks, and with `tetanus build`. Compare exit status, standard output and standard error. Each failed translation is counted as blocked in the denominator of 16. Success on metadata alone cannot earn runtime credit.
+
+## Tetanus 0.7 sample results
+
+The [case-by-case comparison](upstream-results.json) records the same 292 inputs for both releases. All six previous false acceptances are now rejections. Tetanus also accepts five additional valid cases and matches all 16 runtime checks, including nested vector destruction, nested closures, boxed slices, integer inference and borrows during vector operations. The sample has **104 false rejections**. The [expanded run](STANDALONE.md) also finds false acceptances outside the sample. Thirty other accepted cases are compile-only.
+
+| Topic | Valid accepted | Invalid rejected |
+| --- | ---: | ---: |
+| array-slice-vec | 3/10 | 10/10 |
+| async-await | 2/10 | 10/10 |
+| borrowck | 3/10 | 10/10 |
+| closures | 3/10 | 10/10 |
+| for-loop-while | 6/10 | 10/10 |
+| generics | 4/10 | 10/10 |
+| impl-trait | 0/10 | 10/10 |
+| lifetimes | 1/10 | 10/10 |
+| match | 6/10 | 10/10 |
+| moves | 2/10 | 10/10 |
+| numbers-arithmetic | 8/10 | 2/2 |
+| pattern | 3/10 | 10/10 |
+| regions | 1/10 | 10/10 |
+| traits | 2/10 | 10/10 |
+| unsafe | 2/10 | 10/10 |
+| **Total** | **46/150** | **142/142** |
+
+To refresh the comparison after the probe, run `python3 tests/upstream_snapshot.py .toolchain/upstream07/results.json`. Retain the baseline classifications and review any regressions.
+
+## Tetanus 0.6 baseline
+
+Measured on `aarch64-apple-darwin` with Rust 1.94.1 and Blood 0.0.27. The [0.6 compiler digest](../benchmarks/v0.6-results/samples.json) was `e029741604a0f43e635171b23aa2c96ba1495cc42683db420d15e07f9e1b8d61`. All 292 reference outcomes agreed with their labels.
+
+| Topic | Valid accepted | Invalid rejected |
+| --- | ---: | ---: |
+| array-slice-vec | 2/10 | 10/10 |
+| async-await | 2/10 | 9/10 |
+| borrowck | 1/10 | 10/10 |
+| closures | 2/10 | 10/10 |
+| for-loop-while | 6/10 | 10/10 |
+| generics | 4/10 | 9/10 |
+| impl-trait | 0/10 | 10/10 |
+| lifetimes | 1/10 | 9/10 |
+| match | 6/10 | 10/10 |
+| moves | 1/10 | 8/10 |
+| numbers-arithmetic | 8/10 | 2/2 |
+| pattern | 3/10 | 10/10 |
+| regions | 1/10 | 9/10 |
+| traits | 2/10 | 10/10 |
+| unsafe | 2/10 | 10/10 |
+| **Total** | **41/150** | **136/142** |
+
+The baseline rejected 109 valid programs and accepted 6 invalid ones. Of the 16 runtime cases, 10 matched, 5 were blocked and 1 produced different output. In `array-slice-vec/nested-vec-2.rs` the 0.6 translation omitted destructor output for values in a nested vector.

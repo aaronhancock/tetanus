@@ -2,6 +2,7 @@
 import argparse
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -50,9 +51,7 @@ fn main() { println!("{}", choice()); }
 """, True),
 }
 
-# Additional callers are kept executable as a backlog. They have exactly the
-# same Rust reference and stdout requirements as the ordinary regression set.
-PROBES = {
+APIS = {
     "itoa": ("1.0.19", """
 fn main() {
     let mut buf = dep::Buffer::new();
@@ -87,56 +86,169 @@ fn main() {
 """, False),
 }
 
+# Run the same standalone Blood executable with new data after compilation.
+# Do not change the original caller corpus when adding coverage here.
+EXTRA = {
+    "itoa": """
+use dep::Buffer as Decimal;
+use std::io;
+fn main() {
+    let mut buf = Decimal::default();
+    let mut line = String::new();
+    io::stdin().read_line(&mut line).unwrap();
+    let n = line.trim().parse::<i64>().unwrap();
+    println!("{}", buf.format(n));
+    println!("{}", buf.format(18446744073709551615u64));
+    println!("{}", buf.format(0u8));
+}
+""",
+    "memchr": """
+use dep::{memchr2, memrchr3};
+use dep::memmem::{find, rfind};
+use std::io;
+fn main() {
+    let mut text = String::new();
+    io::stdin().read_line(&mut text).unwrap();
+    let bytes = text.as_bytes();
+    println!("{}", memchr2(b'x', b'7', bytes).unwrap_or(99));
+    println!("{}", memrchr3(b'y', b'7', b'2', bytes).unwrap_or(99));
+    println!("{}", find(bytes, b"17").unwrap_or(99));
+    println!("{}", rfind(bytes, b"").unwrap());
+    println!("{}", rfind(b"aaaaa", b"aa").unwrap());
+    println!("{}", dep::memrchr(b'6', b"").is_none());
+}
+""",
+    "smallvec": """
+use dep::SmallVec;
+use std::io;
+fn main() {
+    let mut xs: SmallVec<[i64; 2]> = SmallVec::with_capacity(1);
+    let mut line = String::new();
+    io::stdin().read_line(&mut line).unwrap();
+    xs.push(4);
+    xs.push(line.trim().parse::<i64>().unwrap());
+    xs.push(6);
+    println!("{} {} {}", xs.inline_size(), xs.len(), xs[1]);
+    xs.reverse();
+    println!("{}", xs.pop().unwrap());
+    let ys = xs.into_vec();
+    println!("{} {}", ys[0], ys[1]);
+}
+""",
+    "serde_json": r"""
+use dep::{from_str, from_slice, to_string};
+use std::io;
+fn main() {
+    let mut line = String::new();
+    io::stdin().read_line(&mut line).unwrap();
+    let n = from_str::<i64>(&line).unwrap();
+    let xs = from_slice::<Vec<i32>>(b"[40,2,-1]").unwrap();
+    println!("{} {}", n, to_string(&xs).unwrap());
+    println!("{}", from_str::<Vec<i32>>("[1,]").is_err());
+    println!("{}", from_str::<bool>("false").unwrap());
+}
+""",
+    "tokio": """
+use dep::sync::oneshot::channel;
+use std::io;
+fn main() {
+    let mut line = String::new();
+    io::stdin().read_line(&mut line).unwrap();
+    let n = line.trim().parse::<i64>().unwrap();
+    let (tx, mut rx) = channel::<i64>();
+    println!("{}", rx.try_recv().is_err());
+    tx.send(n).unwrap();
+    println!("{}", rx.try_recv().unwrap());
+    println!("{}", rx.try_recv().is_err());
+    let (tx2, mut rx2) = channel::<i32>();
+    rx2.close();
+    println!("{}", tx2.send(73).unwrap_err());
+    let (tx3, mut rx3) = channel::<i32>();
+    drop(tx3);
+    println!("{}", rx3.try_recv().is_err());
+}
+""",
+}
 
-def run(args, cwd, env):
-    proc = subprocess.run(args, cwd=cwd, env=env, capture_output=True, timeout=90)
+
+def run(args, cwd, env, data=b""):
+    proc = subprocess.run(args, cwd=cwd, env=env, input=data, capture_output=True, timeout=90)
     if proc.returncode:
-        raise RuntimeError(proc.stderr.decode(errors="replace")[:900])
+        raise RuntimeError(proc.stderr.decode(errors="replace")[:1200])
     return proc.stdout
 
 
-def exercise(name, driver, root, env):
-    version, source, expand = (CASES if name in CASES else PROBES)[name]
+def exercise(name, driver, root, env, source_only, extra):
+    version, source, expand = (CASES if name in CASES else APIS)[name]
     features = ', features = ["sync"]' if name == "tokio" else ""
     work = root / name
     (work / "src").mkdir(parents=True, exist_ok=True)
-    (work / "src/main.rs").write_text(source)
+    (work / "src/main.rs").write_text(EXTRA[name] if extra else source)
     package = "caller_" + name.replace("-", "_")
     (work / "Cargo.toml").write_text(
         f'[package]\nname = "{package}"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\n'
         f'dep = {{ package = "{name}", version = "={version}"{features} }}\n[workspace]\n')
     run(["cargo", "generate-lockfile", "--offline"], work, env)
-    expected = run(["cargo", "run", "--quiet", "--offline", "--locked"], work, env)
-    args = [driver, "cargo", "run", "--locked", "--trusted", "--reachable"]
+    inputs = [b"-1717\n", b"0\n", b"42172\n"] if extra else [b""]
+    reference = ["cargo", "run", "--quiet", "--offline", "--locked"]
+    expected = [run(reference, work, env, data) for data in inputs]
+    options = ["--locked", "--trusted", "--reachable"]
     if expand:
-        args.append("--expand")
-    actual = run(args, work, env)
-    if not expected or actual != expected:
-        raise AssertionError((name, expected, actual))
-    print("ok", name, version, actual.strip(), flush=True)
+        options.append("--expand")
+    if source_only:
+        options.append("--source-only")
+    actual = run([driver, "cargo", "run", *options], work, env, inputs[0])
+    if not expected[0] or actual != expected[0]:
+        raise AssertionError((name, expected[0], actual))
+    emitted = run([driver, "cargo", "emit", *options], work, env)
+    api = name in APIS and not source_only
+    assert emitted.startswith(b"// Generated by Tetanus") and str(root).encode() not in emitted
+    assert (b"// Blood API lowering:" in emitted) == api
+    if api:
+        assert f"// Blood API lowering: {name}::".encode() in emitted
+    # A clean package receives exactly the emitted file, with no Cargo graph.
+    direct = root / ("variant-" if extra else "standalone-") / name
+    direct.mkdir(parents=True)
+    (direct / "package.blood").write_text('Package { name: "converted", entry: "converted.main" }\n')
+    (direct / "main.blood").write_bytes(emitted)
+    binary = direct / "converted"
+    run([env["BLOOD"], "build", "--offline", "-o", binary], direct, env)
+    outputs = [run([binary], direct, env, data) for data in inputs]
+    if outputs != expected:
+        raise AssertionError((name, expected, outputs))
+    method = "API" if api else "expanded" if expand else "source"
+    print("ok", name, version, method, "standalone", len(inputs), "input(s)", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--driver", type=Path, default=ROOT / "tetanus")
-    parser.add_argument("--probe-gaps", action="store_true",
-                        help="include experimental callers and fail on any remaining gap")
+    parser.add_argument("--probe-gaps", action="store_true", help="also include all five API callers")
+    parser.add_argument("--source-only", action="store_true", help="require translation without API lowering")
+    parser.add_argument("--extended", action="store_true", help="also run variants with changing stdin")
     parser.add_argument("names", nargs="*")
     args = parser.parse_args()
-    names = args.names or list(CASES)
+    names = args.names or [*CASES, *APIS]
     if args.probe_gaps:
-        names.extend(name for name in PROBES if name not in names)
-    if set(names) - CASES.keys() - PROBES.keys():
-        parser.error("unknown caller. Choices are " + ", ".join([*CASES, *PROBES]))
+        names.extend(name for name in APIS if name not in names)
+    if set(names) - CASES.keys() - APIS.keys():
+        parser.error("unknown caller. Choices are " + ", ".join([*CASES, *APIS]))
+    local = ROOT / ".toolchain/bin/blood"
+    blood = shutil.which(os.getenv("BLOOD", str(local) if local.exists() else "blood"))
+    if not blood:
+        parser.error("set BLOOD to the local compiler")
     errors = []
     with tempfile.TemporaryDirectory(prefix="tetanus-registry-") as tmp:
         root = Path(tmp)
-        env = dict(os.environ, CARGO_TARGET_DIR=str(root / "target"), CARGO_NET_OFFLINE="true")
+        env = dict(os.environ, CARGO_TARGET_DIR=str(root / "target"), CARGO_NET_OFFLINE="true",
+                   BLOOD=str(Path(blood).resolve()), BLOOD_CALLS="off", BLOOD_TOOLCHAIN="local")
         for name in names:
             try:
-                exercise(name, args.driver.resolve(), root, env)
-            except RuntimeError as error:
-                print(name, error, flush=True)
+                exercise(name, args.driver.resolve(), root, env, args.source_only, False)
+                if args.extended and name in APIS:
+                    exercise(name, args.driver.resolve(), root, env, args.source_only, True)
+            except (RuntimeError, AssertionError) as error:
+                print(name, repr(error), flush=True)
                 errors.append(name)
     if errors:
         raise SystemExit("Failed: " + ", ".join(errors))

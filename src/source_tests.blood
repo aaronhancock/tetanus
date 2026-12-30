@@ -1,13 +1,14 @@
 namespace tetanus
 
 priv fn source_tokens(path: str, features: Vec<str>) -> Vec<lex.Token>
-    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Diagnostic, std.sys.IoError } {
     let inputs: Vec<str> = []
-    load_sources(path, features, [], mut inputs)?
+    let cfg = features.clone()
+    load_sources(path, mut cfg, [], mut inputs)?
 }
 
 test "module files preserve source locations, delimiters and a single EOF" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
         std.sys.Fs.make_dir_all("lib/math/inline")?
         std.sys.Fs.make_dir_all("lib/math/other")?
         std.sys.write_text("lib/main.rs", "pub mod math; fn main() { stringify!(mod ghost;); }")?
@@ -26,7 +27,7 @@ test "module files preserve source locations, delimiters and a single EOF" {
     }
 }
 
-priv fn loader_error() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn loader_error() -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     try {
         let _ = source_tokens("main.rs", [])?
         ""
@@ -37,7 +38,7 @@ priv fn loader_error() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 test "module lookup diagnoses missing, ambiguous and circular sources" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
         std.sys.write_text("main.rs", "mod item;")?
         assert loader_error()?.contains("file not found")
         std.sys.Fs.create_dir("item")?
@@ -51,7 +52,7 @@ test "module lookup diagnoses missing, ambiguous and circular sources" {
 }
 
 test "module resolution filters features before any child file lookup" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
         std.sys.write_text("main.rs", r#"#[cfg(feature = "extra")] mod details; fn main() {}"#)?
         let off = source_tokens("main.rs", [])?
         assert off[0].text == "fn"

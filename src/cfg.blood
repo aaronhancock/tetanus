@@ -54,7 +54,7 @@ priv fn cfg_setting(key: lex.Token, value: str, assigned: bool) -> bool fails { 
     false
 }
 
-priv fn Parser.cfg_predicate(mut p: Parser, depth: u64) -> bool fails { Diagnostic } {
+priv fn Parser.cfg_predicate(mut p: Parser, depth: u64) -> bool fails { Diagnostic, NeedTarget } {
     if depth > 96 { fail p.error("configuration predicate nesting limit reached") }
     let key = p.take()?
     if key.kind != "id" { fail error_at(key, "expected a configuration predicate") }
@@ -64,8 +64,15 @@ priv fn Parser.cfg_predicate(mut p: Parser, depth: u64) -> bool fails { Diagnost
         let value = literal.decode(t.text) catch {
             literal.Invalid { message } => fail error_at(t, message)
         }
-        if key.text == "feature" { return p.features.contains(value) }
+        if key.text == "feature" { return !value.starts_with("#") && p.features.contains(value) }
         if p.features.contains("#cfg:${key.text}=${t.text}") { return true }
+        if key.text == "target_feature" || key.text == "target_has_atomic" ||
+            ((key.text == "target_env" || key.text == "target_abi") && !(std.os.target() is .MacOs)) {
+            if !p.features.contains("#native") { fail NeedTarget { key: key.clone() } }
+            let quoted = ""
+            std.text.push_quoted(mut quoted, value)
+            return p.features.contains("#native:${key.text}=$quoted")
+        }
         return cfg_setting(key, value, true)?
     }
     if !p.eat("(") {
@@ -91,7 +98,7 @@ priv fn Parser.cfg_predicate(mut p: Parser, depth: u64) -> bool fails { Diagnost
     result
 }
 
-priv fn Parser.cfg_condition(mut p: Parser) -> bool fails { Diagnostic } {
+priv fn Parser.cfg_condition(mut p: Parser) -> bool fails { Diagnostic, NeedTarget } {
     let t = p.take()?
     let end = closer(t.text)
     if end == "" { fail error_at(t, "expected a delimited configuration predicate") }
@@ -120,7 +127,7 @@ priv fn cfg_mark(origin: lex.Token, text: str) -> lex.Token {
 // cfg_attr expands to zero or more attributes. Recursively interpret nested
 // gates and preserve all other attribute contents for the regular item pass.
 priv fn Parser.cfg_meta(mut p: Parser, inner: bool, mut out: Vec<lex.Token>,
-                        depth: u64) -> bool fails { Diagnostic } {
+                        depth: u64) -> bool fails { Diagnostic, NeedTarget } {
     if depth > 64 { fail p.error("cfg_attr nesting limit reached") }
     if !p.features.contains("#test") && p.eat("test") { return false }
     if p.eat("cfg") { return p.cfg_condition()? }
@@ -173,15 +180,39 @@ priv fn Parser.skip_disabled(mut p: Parser) fails { Diagnostic } {
     if p.pos == start { fail p.error("expected a form after #[cfg]") }
 }
 
+priv struct NeedTarget { key: lex.Token }
+
+fn resolve_features(tokens: Vec<lex.Token>, features: Vec<str>) -> Vec<lex.Token> fails { Diagnostic } {
+    try { cfg_tokens(tokens, features)? } catch {
+        NeedTarget { key } => fail error_at(key, "native configuration unavailable for '${key.text}'"),
+        _ => ?,
+    }
+}
+
 fn resolve_cfg(tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
     resolve_features(tokens, [])?
 }
 
-fn resolve_features(tokens: Vec<lex.Token>, features: Vec<str>) -> Vec<lex.Token> fails { Diagnostic } {
+priv fn cfg_tokens(tokens: Vec<lex.Token>, features: Vec<str>) -> Vec<lex.Token>
+    fails { Diagnostic, NeedTarget } {
     let p = Parser { tokens: tokens.clone(), features: features.clone(), functions: [], records: [], enums: [], locals: [] }
     let out: Vec<lex.Token> = []
     let level = 0u64
     while !p.at("") {
+        // Unexpanded token trees may contain literal cfg syntax, matcher
+        // metavariables, or a stringify! argument. Only interpret the tokens
+        // which actually survive expansion.
+        if p.tokens[p.pos].kind == "id" && p.tokens[p.pos+1].text == "!" &&
+            p.peek() != "cfg" && !source_builtin(p.peek()) {
+            let start = p.pos
+            let group = if p.at("macro_rules") { start+3 } else { start+2 }
+            if group < p.tokens.len() && closer(p.tokens[group].text) != "" {
+                p.pos = group
+                p.cfg_tree(0)?
+                for j in start..p.pos { out.push(p.tokens[j].clone()) }
+                continue
+            }
+        }
         if p.at("#") && (p.tokens[p.pos+1].text == "[" || p.tokens[p.pos+1].text == "!") {
             let inner = p.tokens[p.pos+1].text == "!"
             let start = out.len()
@@ -241,4 +272,24 @@ test "malformed or unavailable cfg predicates are diagnosed" {
               "#[cfg(test)] fn bad( { ]", "cfg!(target_unknown = \"a\")"] {
         assert (try resolve_cfg(lex.tokenize(s))).is_err()
     }
+}
+
+test "configuration pass leaves matcher metasyntax and unexpanded token trees alone" {
+    let ts = lex.tokenize(r#"
+        macro_rules! m { (#[cfg(target_pointer_width = $width:literal)]) => { cfg!(target_feature = $width) } }
+        m!(#[cfg(target_pointer_width = "64")]);
+        stringify!(#[cfg(any())] ignored)
+    "#)
+    let result = resolve_cfg(ts)?
+    assert result.len() == ts.len()
+    for i in 0..ts.len() { assert ts[i].text == result[i].text }
+}
+
+test "cached native options represent both presence and absence without exposing internal features" {
+    let flags: Vec<str> = ["#native", "#native:target_feature=\"test_feature\"", "#native:target_has_atomic=\"ptr\""]
+    let ts = lex.tokenize(r##"cfg!(target_feature="test_feature") cfg!(target_feature="absent") cfg!(target_has_atomic="ptr") cfg!(feature="#native")"##)
+    let result = resolve_features(ts, flags)?
+    assert result.len() == 5
+    assert result[0].text == "true" && result[1].text == "false"
+    assert result[2].text == "true" && result[3].text == "false"
 }

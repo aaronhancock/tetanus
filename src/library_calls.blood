@@ -1,0 +1,171 @@
+namespace tetanus
+
+fn Parser.api_type(mut p: Parser, at: lex.Token) -> str fails { Diagnostic } {
+    if at.text == "itoa::Buffer" { return "#Itoa" }
+    if at.text == "smallvec::SmallVec" {
+        let args = p.type_list()?
+        if args.len() != 1 || !args[0].starts_with("[") || !args[0].contains("; ") {
+            fail error_at(at, "SmallVec requires a fixed backing array")
+        }
+        let item = element(args[0])
+        let capacity = args[0][item.len()+3..args[0].len()-1].clone()
+        return "#SmallVec<$item, $capacity>"
+    }
+    fail error_at(at, "unsupported library type '${at.text}'")
+}
+
+priv fn Parser.small_vector(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    p.expect("::")?
+    let ty = hint.clone()
+    if p.at("<") {
+        ty = p.api_type(at)?
+        p.expect("::")?
+    }
+    if !ty.starts_with("#SmallVec<") { fail error_at(at, "SmallVec needs an array type") }
+    let args = type_args(ty)
+    let item = blood_type(args[0])
+    let inline = "${args[1]}u64"
+    let call = p.ident()?
+    p.expect("(")?
+    let n = if call == "new" { inline.clone() }
+        else if call == "with_capacity" { "std.num.max($inline, ${p.arg_code("usize")?})" }
+        else { fail error_at(at, "unsupported SmallVec constructor '$call'") }
+    p.finish_args()?
+    expr("({ let slots: Vec<$item> = Vec.with_capacity($n); slots })", ty)
+}
+
+priv fn Parser.byte_argument(mut p: Parser, at: lex.Token) -> str fails { Diagnostic } {
+    let v = p.expression(0, "&[u8]")?
+    let ty = pointee(v.ty)
+    if element(ty) != "u8" { fail error_at(at, "expected byte slice") }
+    if ty == "Vec<u8>" { return "(${v.code}).view_of()" }
+    v.code
+}
+
+priv fn Parser.byte_search(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
+    p.expect("(")?
+    let seq = at.text.starts_with("memchr::memmem::")
+    let reverse = at.text.starts_with("memchr::memrchr") || at.text.ends_with("rfind")
+    let hay = ""
+    let needles = ""
+    if seq {
+        hay = p.byte_argument(at)?
+        p.expect(",")?
+        needles = p.byte_argument(at)?
+    } else {
+        let count = if at.text.ends_with("3") { 3u64 } else if at.text.ends_with("2") { 2u64 } else { 1u64 }
+        let values: Vec<str> = []
+        for _ in 0..count {
+            values.push(p.arg_code("u8")?)
+            p.expect(",")?
+        }
+        needles = "[${std.text.join(values, ", ")}]"
+        hay = p.byte_argument(at)?
+    }
+    p.finish_args()?
+    // Keep Rust's argument evaluation order, including calls with effects.
+    let name = if seq { "tt_substring" } else { "tt_find_bytes" }
+    let args = if seq { "$hay, $needles" } else { "$needles, $hay" }
+    expr("$name($args, $reverse)", "Option<usize>")
+}
+
+priv fn json_value(ty: str) -> bool {
+    let item = ty.clone()
+    while item.starts_with("Vec<") { item = element(item) }
+    item == "bool" || item == "String" || integer.valid(item)
+}
+
+priv fn Parser.json_api(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let ty = if hint.starts_with("Result<") { type_args(hint)[0].clone() } else { hint.clone() }
+    if p.eat("::") {
+        let args = p.type_list()?
+        if args.len() != 1 { fail error_at(at, "expected one JSON type argument") }
+        ty = args[0].clone()
+    }
+    p.expect("(")?
+    if at.text == "serde_json::to_string" {
+        let v = p.expression(0, "")?
+        p.finish_args()?
+        let item = pointee(v.ty)
+        if !json_value(item) && item != "&str" { fail error_at(at, "unsupported JSON value '$item'") }
+        return expr("Result.Ok<str, std.json.Bad>(std.json.encode<${blood_type(item)}>(${v.code}))", "Result<String, #JsonError>")
+    }
+    if !json_value(ty) { fail error_at(at, "specify a supported JSON target type") }
+    let decoded_type = blood_type(ty)
+    let code = if at.text == "serde_json::from_slice" {
+        "(try std.json.Cursor.new(${p.byte_argument(at)?}).decode<$decoded_type>())"
+    } else {
+        let v = p.expression(0, "&str")?
+        if !string_type(pointee(v.ty)) { fail error_at(at, "JSON text requires a string") }
+        "(try std.json.decode<$decoded_type>(${v.code}))"
+    }
+    p.finish_args()?
+    expr(code, "Result<$ty, #JsonError>")
+}
+
+priv fn oneshot(ty: str) -> bool {
+    ty.starts_with("#OneTx<") || ty.starts_with("#OneRx<")
+}
+
+priv fn Parser.open_oneshot(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let item = ""
+    if p.eat("::") {
+        let args = p.type_list()?
+        if args.len() != 1 { fail error_at(at, "oneshot needs one payload type") }
+        item = args[0].clone()
+    } else if hint.starts_with("(#OneTx<") {
+        item = type_args(type_args(hint)[0])[0].clone()
+    }
+    if item == "" || is_ref(item) { fail error_at(at, "oneshot needs an owned payload type") }
+    p.validate_type(item)?
+    p.expect("(")?
+    p.expect(")")?
+    expr("({ let ch = std.sync.Channel.new<${blood_type(item)}>(1u64); (ch.sink(), move ch) })",
+         "(#OneTx<$item>, #OneRx<$item>)")
+}
+
+fn Parser.library_call(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    if at.text == "itoa::Buffer" {
+        p.expect("::")?
+        if !p.eat("new") { p.expect("default")? }
+        p.expect("(")?
+        p.expect(")")?
+        return expr("TtItoa {}", "#Itoa")
+    }
+    if at.text == "smallvec::SmallVec" { return p.small_vector(at, hint)? }
+    if at.text.starts_with("memchr::") { return p.byte_search(at)? }
+    if at.text.starts_with("serde_json::") { return p.json_api(at, hint)? }
+    if at.text == "tokio::sync::oneshot::channel" { return p.open_oneshot(at, hint)? }
+    fail error_at(at, "unsupported library call '${at.text}'")
+}
+
+fn Parser.library_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let ty = pointee(recv.ty)
+    let name = at.text
+    p.expect("(")?
+    if ty == "#Itoa" && name == "format" {
+        let v = p.expression(0, "")?
+        if !integer.valid(v.ty) { fail error_at(at, "itoa requires an integer") }
+        p.finish_args()?
+        return Expr { code: "tt_format_integer(mut ${recv.code}, std.text.show(${v.code}))",
+                      ty: "&str", roots: [recv.code.clone()] }
+    }
+    if oneshot(ty) {
+        let item = type_args(ty)[0]
+        if ty.starts_with("#OneTx<") && name == "send" {
+            let v = p.expression(0, item)?
+            require_type(at, item, v.ty)?
+            p.finish_args()?
+            return expr("tt_send_once(${recv.code}, ${stored_value(v)})", "Result<(), $item>")
+        }
+        if ty.starts_with("#OneRx<") && name == "try_recv" {
+            p.expect(")")?
+            return expr("${recv.code}.try_recv()", "Result<$item, #TryRecvError>")
+        }
+        if ty.starts_with("#OneRx<") && name == "close" {
+            p.expect(")")?
+            return expr("${recv.code}.close()", "()")
+        }
+    }
+    fail error_at(at, "unsupported '$name' on '$ty'")
+}

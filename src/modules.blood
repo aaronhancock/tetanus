@@ -21,6 +21,7 @@ priv struct ModuleName {
 }
 
 priv struct ModuleTable {
+    dependencies: Map<str, str> = Map.new<str, str>(),
     names: Map<str, ModuleName> = Map.new<str, ModuleName>(),
     items: Vec<ModuleItem> = [],
     prefix: str = "__tt_",
@@ -104,6 +105,18 @@ priv fn ModuleTable.scan(mut m: ModuleTable, ts: Vec<lex.Token>, mut i: u64,
             return
         }
         if ts[i].text == ";" { i += 1; continue }
+        if ts[i].kind == "dependency" {
+            m.dependencies.insert("$scope::${ts[i].text}", "crate::${ts[i].scope}")
+            i += 1
+            continue
+        }
+        if ts[i].kind == "api" {
+            m.register_name(ts[i+1], ModuleName {
+                owner: scope.clone(), visible: "", kind: "api", target: ts[i].text.clone(),
+            })?
+            i += 2
+            continue
+        }
         let start = i
         while ts[i].text == "#" {
             while i < last && ts[i].text != "]" { i += 1 }
@@ -172,6 +185,12 @@ priv fn ModuleTable.scan(mut m: ModuleTable, ts: Vec<lex.Token>, mut i: u64,
     if depth != 0 { fail error_at(ts[last], "unclosed module") }
 }
 
+priv fn ModuleTable.dependency(m: ModuleTable, scope: str, name: str) -> str {
+    if m.dependencies.is_empty() { return "" }
+    let root = if scope.starts_with("crate::__tetanus_crate_") { "crate::${scope.split("::")[1]}" } else { "crate" }
+    m.dependencies.lookup("$root::$name") ?? ""
+}
+
 priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: lex.Token,
                                 depth: u64) -> ModuleName fails { Diagnostic } {
     if depth >= 48 { fail error_at(at, "cyclic or overly nested module import") }
@@ -187,6 +206,15 @@ priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: 
     }
     while i < path.len() {
         let key = "$current::${path[i]}"
+        if i == 0 && !m.names.contains(key) {
+            let external = m.dependency(current, path[i])
+            if external != "" {
+                i += 1
+                if i == path.len() { return ModuleName { owner: current.clone(), visible: "", kind: "mod", target: external.clone() } }
+                current = move external
+                continue
+            }
+        }
         let .Some(entry) = m.names.lookup(key) else { fail error_at(at, "unresolved path '$key'") }
         let vis = entry.visible
         if vis != "" && scope != vis && !scope.starts_with("$vis::") {
@@ -206,6 +234,10 @@ priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: 
         current = target.target.clone()
     }
     fail error_at(at, "expected a name after module prefix")
+}
+
+priv fn callable_name(kind: str, target: str) -> bool {
+    kind == "fn" || (kind == "api" && target != "smallvec::SmallVec" && target != "itoa::Buffer")
 }
 
 // Stop as soon as a path reaches an item. The expression/type parser still
@@ -258,9 +290,10 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
             let found = false
             while n > 0 {
                 n -= 1
-                if locals[n].name == word && (locals[n].ty != "fn" || after == "(" || after == "::") {
+                if locals[n].name == word && (!callable_name(locals[n].ty, locals[n].code) || after == "(" || after == "::") {
                     let token = t.clone()
                     token.text = locals[n].code.clone()
+                    if locals[n].ty == "api" { token.kind = "api" }
                     output.push(move token)
                     found = true
                     break
@@ -274,7 +307,7 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
         }
         let explicit = after == "::" && (word == "self" || word == "super" || word == "crate")
         let key = "$scope::$word"
-        if !explicit && !m.names.contains(key) {
+        if !explicit && !m.names.contains(key) && (after != "::" || m.dependency(scope, word) == "") {
             output.push(t.clone()); i += 1; continue
         }
         let path: Vec<str> = [word.clone()]
@@ -294,25 +327,29 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
             path.push(ts[j].text.clone())
             target = m.lookup_name(scope, path, t, 0)?
         }
+        if target.kind == "mod" && item.kind == "impl" && before == "for" {
+            fail error_at(t, "expected a type, found a module")
+        }
         let declaration = i == item.identifier && item.kind != "impl"
         let function_use = after == "(" || after == "::"
         // A variable, parameter, method or field can share a function's spelling.
         // Only a call or a declaration belongs to the function namespace here.
         let mut_binding = before == "mut" && (i < 2 || (ts[i-2].text != "&" && ts[i-2].text != "raw"))
         if j == i && !declaration && (target.kind == "mod" ||
-            (target.kind == "fn" && !function_use) || after == ":" || before == "let" || mut_binding) {
+            (callable_name(target.kind, target.target) && !function_use) || after == ":" || before == "let" || mut_binding) {
             output.push(t.clone()); i += 1; continue
         }
         if target.kind == "mod" { fail error_at(t, "expected an item in module path") }
         let token = ts[j].clone()
         token.text = target.target.clone()
+        if target.kind == "api" { token.kind = "api" }
         output.push(move token)
         i = j + 1
     }
 }
 
 fn resolve_modules(tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
-    let active = for t in tokens { if t.text == "mod" { break true } } else { false }
+    let active = for t in tokens { if t.text == "mod" || t.kind == "dependency" { break true } } else { false }
     if !active { return tokens.clone() }
     let m = ModuleTable {}
     // The generated prefix must be disjoint from all identifiers in the input.

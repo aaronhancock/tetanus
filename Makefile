@@ -3,7 +3,7 @@ export BLOOD
 export BLOOD_TOOLCHAIN := local
 export BLOOD_CALLS := off
 
-.PHONY: all seed check test compare book language registry bench optimize verify-bench
+.PHONY: all seed check test compare book language registry bench optimize verify-bench goals upstream
 all: tetanus
 
 tetanus: package.blood $(wildcard src/*.blood)
@@ -44,9 +44,13 @@ compare: check tetanus
 	python3 tests/build_inputs.py
 	python3 tests/artifacts.py
 	python3 tests/seed_cases.py
+	python3 tests/cfg_cases.py
+	python3 tests/upstream_cases.py
+	python3 benchmarks/test_targets.py
 
 registry: tetanus
-	python3 tests/registry_cases.py
+	python3 tests/registry_cases.py --extended
+	python3 tests/registry_guards.py
 
 language: tetanus
 	python3 tests/language_book.py
@@ -57,7 +61,13 @@ book: tetanus
 	python3 tests/book_runtime.py
 	python3 tests/coverage.py
 
-bench optimize verify-bench: BENCH_RESULTS ?= benchmarks/v0.6-results
+bench optimize verify-bench goals: BENCH_RESULTS ?= benchmarks/v0.7-results
+
+upstream: tetanus
+	python3 tests/upstream.py --all-standalone --require-complete
+
+goals: verify-bench
+	python3 benchmarks/targets.py "$(BENCH_RESULTS)" --require-complete
 
 bench: tetanus
 	python3 benchmarks/measure.py --results "$(BENCH_RESULTS)"
@@ -71,6 +81,10 @@ optimize: tetanus
 	python3 benchmarks/optimize.py "$(BENCH_RESULTS)"
 	python3 benchmarks/clone_control.py "$(BENCH_RESULTS)"
 	python3 benchmarks/seed_control.py "$(BENCH_RESULTS)" $(if $(PREVIOUS_DRIVER),--previous "$(PREVIOUS_DRIVER)")
+ifneq ($(PREVIOUS_DRIVER),)
+	python3 benchmarks/blood_stages.py "$(BENCH_RESULTS)" --previous "$(PREVIOUS_DRIVER)"
+	python3 benchmarks/targets.py "$(BENCH_RESULTS)" --write
+endif
 
 verify-bench:
 	python3 benchmarks/verify.py "$(BENCH_RESULTS)"

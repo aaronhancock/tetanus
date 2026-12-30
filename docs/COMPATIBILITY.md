@@ -1,0 +1,94 @@
+# How Tetanus measures Rust compatibility
+
+**Tetanus 0.7 supports a subset of stable Rust.** The first reference is rustc 1.94.1, revision `e408947bfd200af42db322daf0fadfe7e26d3bd1`, on `aarch64-apple-darwin`. A result on this host covers only the tested edition, flags, features and target. Rust 2021 is the default for the standalone probes. Other targets and editions need separate measurements.
+
+## What counts as a pass
+
+1. **Compilation.** Compare the same input with rustc and the standalone translator. A valid case must produce Blood that validates. An invalid case must be rejected. Report the two denominators separately. A timeout, compiler crash or missing tool fails the measurement. Agreement on rejection alone leaves the diagnostic and underlying reason unverified. Targeted negative tests additionally check the expected cause.
+2. **Behavior.** Build both outputs independently. For reviewed, defined-behavior programs, compare exit status, stdout, stderr and applicable side effects under equivalent profiles. Specify any normalization for unordered output, permitted scheduling differences and panic diagnostics. Keep blocked cases and untested executions visible. Never infer runtime success from validation.
+3. **Cargo and libraries.** Compare builds, feature resolution, target selection, tests and runtime outcomes under the same lockfile. Track direct source translation, trusted macro expansion and API-specific lowering separately. A Rust precheck, an external macro expansion or a matching application does not prove independent compilation of its dependencies. Track any required native libraries as well.
+4. **Completion.** Require 100% on applicable valid, invalid and behavior cases, no known in-scope disagreements and no unmeasured in-scope areas. Publish and justify exclusions. Preserve every previous regression suite. A passing sample is evidence only for that sample. Passing all the current checks would still leave work on the full upstream language, Cargo, library and ecosystem suites.
+
+## Coverage at 0.7
+
+| Corpus | Compile or integration result | Execution and limits |
+| --- | --- | --- |
+| [Rust By Example](../tests/COVERAGE.md) | 219/219 valid, 26/26 rejected | 203/219 exercised. The remaining 16 gate out x86-64 assembly here. |
+| [Rust Book](../tests/LANGUAGE.md) | 360/360 valid, 122/122 rejected | 17/17 reviewed comparisons. The other 343 valid listings lack a runtime comparison in this suite. |
+| [Expanded Rust UI](../tests/STANDALONE.md) | 194/987 valid, 1,232/1,311 rejected | 793 valid inputs still fail and 79 invalid ones are accepted. Only 16 reviewed programs ran. |
+| [Rust UI sample](../tests/UPSTREAM.md) | 46/150 valid, 142/142 rejected | 16/16 reviewed runtime cases. 104 valid programs still fail translation and 30 further accepted cases lack runtime checks. |
+| [Cargo regressions](../tests/cargo.py) | 82/82 project cases | Selected offline fixtures. The upstream Cargo suite is inventoried separately. |
+| [Registry callers](../tests/registry_cases.py) | 10/10 callers, including 5 using specific API implementations | Each emitted application also builds and runs in a fresh Blood package. Five extra callers each use three different inputs. |
+| Standard library | Targeted operations exercised by the suites above | The upstream library test directories remain unexecuted. Stable public API coverage is unknown. |
+| Wider ecosystem | Ten pinned dependencies | Whole-crate builds, the crates.io population and arbitrary build scripts remain unmeasured. |
+
+The large probe includes the small sample. It covers 2,298 of 19,763 files. Within the 3,990 files in the topic frame, 1,692 are filtered out. The other 15,773 files fall outside the selected topics. The [selection rules](../tests/UPSTREAM.md) account for exclusions. There is no aggregate Rust compatibility percentage. Book examples, compiler diagnostics and Cargo applications measure different things.
+
+### Priorities
+
+Fix the 79 [false acceptances](../tests/upstream-standalone.csv) first. Trait and `impl Trait` cases account for 34, lifetime and region cases for 24, and borrow checking for 12. The remaining nine involve closures, match checking and moves. Add paired valid and invalid regressions for each fix. Keep the reference check separate from the translator when counting agreement.
+
+Trait and `impl Trait` cases also account for 283 of the 793 false rejections. The async sample accepts 6 of 94 valid programs. The unsafe sample accepts 3 of 12. Expand runtime review as more cases compile, then cover the source-only registry failures and the suites below. A compile-only success gives no evidence about memory safety or execution.
+
+### Untested upstream suites
+
+The [source inventory](../tests/inventory.csv) pins file counts and digests. None of the following upstream suites has been run through Tetanus yet. A file count includes fixtures and helpers. It is distinct from the number of runnable tests.
+
+| Area | Files checked / Rust source files in these directories |
+| --- | ---: |
+| Rust UI tests requiring full dependencies | 0/73 |
+| Rust run-make and run-make-cargo | 0/1,206 |
+| Core, alloc and std test directories | 0/220 |
+| Cargo `tests/testsuite` | 0/951 |
+
+The Cargo directory contains 4,112 lines beginning with a `#[cargo_test]` attribute or its parameterized form. That is a source count only. Platform filters, external tools and required features still need a test-by-test inventory. Library unit tests embedded in implementation files, doctests, rustdoc behavior and custom targets are also unmeasured.
+
+To reproduce the file counts with the [Rust archive](../tests/UPSTREAM.md#reproduce) already in place, fetch the matching Cargo 1.94.1 revision and run the inventory offline.
+
+```sh
+curl --fail --location --proto '=https' --proto-redir '=https' \
+  -o .toolchain/upstream07/cargo.tar.gz \
+  https://codeload.github.com/rust-lang/cargo/tar.gz/29ea6fb6a5db279426f4cc4e17aa385f05a0cfbc
+python3 tests/inventory.py
+```
+
+## Registry results
+
+The trusted path uses Cargo for resolution and validation. The executable in each of these tests is generated from Blood. None links its Rust dependency as a native implementation. The standalone rebuild gets only the Blood package manifest and emitted source. Two callers require `cargo-expand`. Five others use the [registry integration](../src/library.blood) and [typed operations](../src/library_calls.blood) below.
+
+| Dependency | Tested Blood behavior | Limit or first source-only obstacle |
+| --- | --- | --- |
+| itoa 1.0.19 | Buffer formatting with signed and unsigned integers | Uses Blood string storage and copies the result. Direct translation stops at `core` resolution. |
+| memchr 2.8.4 | Forward, reverse and substring byte searches, missing and empty matches | Scalar search. Direct translation stops at nested macro definitions. |
+| smallvec 1.16.7 | Typed creation, append, indexing, reversal, pop and conversion | Uses a Blood vector with reserved capacity. Inline storage layout is unsupported. Direct translation cannot resolve `SmallVec`. |
+| serde_json 1.0.157 | Decode typed integers, booleans and integer vectors, encode a vector, reject malformed input | Uses Blood JSON and its error type. Custom Serde implementations and exact error details are unverified. The source path stops at macro control flow. |
+| tokio 1.55.0 with `sync` | Send, try to receive, close, handle a failed send and drop endpoints | A bounded Blood channel implements the tested one-shot operations. Async scheduling and the Tokio executor are outside this support. Source matching stops at a `tt` macro fragment. |
+
+Eligibility requires `--trusted --reachable`, the crates.io identity, a pinned version, the local Cargo registry source directory, and matching fingerprints for the manifest, build script if present and every file under `src`. The emitter labels these operations. Local modules and imports take precedence over dependency aliases. [Guard tests](../tests/registry_guards.py) cover changed vendor sources, patches, local names, Cargo rejection and opt-out behavior. Configuration queries for target CPU features and supported atomic widths can invoke `rustc --print cfg`. Projecting items from a dependency using `#![no_std]` does not establish bare-metal support.
+
+```sh
+make compare
+make book
+make language
+make registry
+python3 tests/registry_cases.py --source-only
+make upstream
+```
+
+The last two commands intentionally fail while their measured gaps remain. The source-only run still expands the two macro callers and passes five of ten. See [upstream setup](../tests/UPSTREAM.md) for the pinned archive. Inspect the [per-case results](../tests/upstream-results.json) for current disagreements.
+
+## Performance criteria
+
+These are project targets for the five pinned checked-release workloads. They are independent of correctness. Compare medians from interleaved trials on the same host, with identical Rust inputs, verified outputs and no project cache hits. A geometric mean weights each workload equally. A ratio of 1 means equal measurements.
+
+| Metric | Geometric mean limit | Per-workload limit |
+| --- | ---: | ---: |
+| Fresh compile wall time relative to 0.6 | 0.90× | — |
+| Fresh compile wall time relative to rustc | 2.50× | 3.00× |
+| Compile peak RSS relative to 0.6 | — | 1.10× |
+| Native wall time relative to Rust | 1.00× | 1.10× |
+| Native CPU time relative to Rust | 1.00× | — |
+| Native peak RSS relative to Rust | — | 1.10× |
+| Unstripped executable size relative to Rust | — | 1.00× |
+
+[Measured targets and variation](../benchmarks/v0.7-results/targets.md) and [experiment details](../benchmarks/V07.md) separate empty tool caches, fresh projects, unchanged builds and edits. `make goals` verifies the performance data and fails on a missed threshold. The comparison requires the measured 0.6 driver and its installation store. The performance check cannot certify language compatibility.

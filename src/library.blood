@@ -1,0 +1,110 @@
+namespace tetanus
+
+priv fn package_files(root: str, dir: str, depth: u64, mut hashes: Vec<str>) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if depth > 20 { return false }
+    for file in move std.sys.Fs.list("$root/$dir")? {
+        let path = "$dir/${file.name}"
+        if file.kind == .Dir {
+            if !package_files(root, path, depth+1, mut hashes)? { return false }
+        } else if file.kind == .File {
+            let data = std.sys.Fs.read_regular_bounded_nofollow("$root/$path", 8388608u64)?
+            hashes.push("$path:${std.enc.hex_32(std.hash.blake3(data))}")
+        } else { return false }
+    }
+    true
+}
+
+priv fn package_hash(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let hashes: Vec<str> = []
+    if !package_files(root, "src", 0, mut hashes)? { return "" }
+    for part in ["Cargo.toml", "build.rs"] {
+        if std.sys.Fs.exists("$root/$part")? {
+            let data = std.sys.Fs.read_regular_bounded_nofollow("$root/$part", 8388608u64)?
+            hashes.push("$part:${std.enc.hex_32(std.hash.blake3(data))}")
+        }
+    }
+    hashes.sort()
+    std.enc.hex_32(std.hash.blake3(std.text.join(hashes, "\n")))
+}
+
+// A registry API is a typed lowering, just like a standard-library call.
+// Local crates, patches and alternate registries use ordinary Rust source.
+// Pin the manifest, build script and entire src tree as well as package identity. Cargo has
+// already validated the call against the resolved dependency graph.
+priv fn registry_api(pkg: CargoPackage) -> str needs { std.sys.Fs, std.sys.Env } {
+    if pkg.source != "registry+https://github.com/rust-lang/crates.io-index" { return "" }
+    let expected = match "${pkg.name}@${pkg.version}" {
+        "itoa@1.0.19" => "47f7baaa40420222b2b6556db471972484a1189fd5cc7793b9860ebc7e93f4eb",
+        "memchr@2.8.4" => "e61b5ed7f4e8578ddb6132465821f4af58e8f59651955e5b13de81ff320d515a",
+        "smallvec@1.16.7" => "6b9bc4612f23c5d99b475241cc96d504b5b0e8172fa3b9d3c25ad104c4dac7c9",
+        "serde_json@1.0.157" => "331f614e11e59e29f88238a7115df1eb28ff2a90d0864b548f861bb2860538c9",
+        "tokio@1.55.0" => "25422566e5e18423162c8b458ce14222a96db291152b487efa01c301901cb5dc",
+        _ => return "",
+    }
+    let .Some(lib) = pkg.library() else { return "" }
+    let root = std.path.parent(pkg.manifest) ?? ""
+    let cargo = std.sys.Env.var_non_empty("CARGO_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".cargo")
+    let registry = std.path.join(cargo, "registry/src/")
+    if !root.starts_with(registry) { return "" }
+    if root == "" || lib.path != "$root/src/lib.rs" { return "" }
+    if (package_hash(root) ?? "") != expected { return "" }
+    pkg.name.clone()
+}
+
+// Only stop descending at a recognized direct dependency. A transitive
+// package shared with a source-translated crate must still be translated.
+priv fn library_plan(nodes: Vec<CrateNode>, enabled: bool) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Env } {
+    let plan = Vec.filled<str>(nodes.len(), "")
+    if !enabled { return plan }
+    let by_name = Map.new<str, u64>()
+    for i in 1..nodes.len() {
+        by_name.insert("__tetanus_crate_$i", i)
+        plan[i] = "#unused"
+    }
+    let queue: Vec<u64> = [0]
+    let next = 0u64
+    while next < queue.len() {
+        let parent = queue[next]
+        next += 1
+        for edge in nodes[parent].edges {
+            let .Some(index) = by_name.lookup(edge.code) else { continue }
+            if plan[index] != "#unused" { continue }
+            let api = if parent == 0 { registry_api(nodes[index].pkg) } else { "" }
+            if api == "" { queue.push(index) }
+            plan[index] = move api
+        }
+    }
+    plan
+}
+
+// These synthetic declarations enter the normal module table. The lexer
+// never emits their token kind, so shadowing, aliases and unrelated local
+// names cannot accidentally invoke an external operation.
+priv fn api_symbols(mut out: Vec<lex.Token>, path: str, names: str) {
+    for word in names.split(" ") {
+        out.push(lex.Token { kind: "api", text: "$path::$word", line: 1, col: 1 })
+        out.push(lex.Token { kind: "id", text: word.clone(), line: 1, col: 1 })
+    }
+}
+
+priv fn append_library(mut out: Vec<lex.Token>, module: str, api: str) {
+    append_fragment(mut out, "mod $module {")
+    if api == "itoa" { api_symbols(mut out, api, "Buffer") }
+    if api == "smallvec" { api_symbols(mut out, api, "SmallVec") }
+    if api == "serde_json" { api_symbols(mut out, api, "from_str from_slice to_string") }
+    if api == "memchr" {
+        api_symbols(mut out, api, "memchr memchr2 memchr3 memrchr memrchr2 memrchr3")
+        append_fragment(mut out, "pub mod memmem {")
+        api_symbols(mut out, "memchr::memmem", "find rfind")
+        append_fragment(mut out, "}")
+    }
+    if api == "tokio" {
+        append_fragment(mut out, "pub mod sync { pub mod oneshot {")
+        api_symbols(mut out, "tokio::sync::oneshot", "channel")
+        append_fragment(mut out, "} }")
+    }
+    append_fragment(mut out, "}")
+}
+

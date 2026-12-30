@@ -40,8 +40,8 @@ priv fn source_string(t: lex.Token, value: str) -> lex.Token {
 }
 
 fn Sources.include_macro(mut tree: Sources, ts: Vec<lex.Token>, mut i: u64, base: str,
-                         features: Vec<str>, depth: u64)
-    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+                         mut features: Vec<str>, depth: u64)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Diagnostic, std.sys.IoError } {
     let t = ts[i].clone()
     if t.text == "concat" || t.text == "env" {
         let value = source_arg(ts, mut i, tree.env, 0)?
@@ -59,7 +59,7 @@ fn Sources.include_macro(mut tree: Sources, ts: Vec<lex.Token>, mut i: u64, base
     let file = std.path.join(base, path)
     if t.text == "include" {
         let start = tree.output.len()
-        tree.load(file, std.path.parent(file) ?? ".", features, depth+1, t)?
+        tree.load(file, std.path.parent(file) ?? ".", mut features, depth+1, t)?
         if tree.output.len() == start { return }
         // Item imports belong directly in their enclosing scope. An expression
         // forms one operand, even when the included file contains an operator.
@@ -95,13 +95,14 @@ fn Sources.include_macro(mut tree: Sources, ts: Vec<lex.Token>, mut i: u64, base
 }
 
 test "include macros preserve relative origins, dollar signs and disabled inputs" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
         std.sys.Fs.make_dir_all("demo/parts")?
         std.sys.write_text("demo/main.rs", r#"#[cfg(any())] include!("bad.rs"); include!(concat!("parts/", "value.rs")); fn main() { println!("{}", value()); }"#)?
         std.sys.write_text("demo/parts/value.rs", r#"fn value() -> &'static str { include_str!("text") }"#)?
         std.sys.write_text("demo/parts/text", "a$$b\n\"")?
         let paths: Vec<str> = []
-        let tokens = load_sources("demo/main.rs", [], [], mut paths)?
+        let cfg: Vec<str> = []
+        let tokens = load_sources("demo/main.rs", mut cfg, [], mut paths)?
         assert paths.len() == 3
         let n = for t in tokens { if t.kind == "str" { break t.text.clone() } } else { "" }
         assert literal.decode(n)? == "a$$b\n\""

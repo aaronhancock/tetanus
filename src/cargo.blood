@@ -19,6 +19,7 @@ struct CargoRequest {
     trusted: bool = false,
     expanded: bool = false,
     reachable: bool = false,
+    source_only: bool = false,
     args: Vec<str> = [],
     no_run: bool = false,
     filters: TestFilters = TestFilters {},
@@ -54,6 +55,7 @@ priv fn cargo_cli(args: Vec<str>) -> CargoRequest fails { Diagnostic } {
         if k == "--locked" { c.locked = true; continue }
         if k == "--frozen" { c.frozen = true; c.locked = true; continue }
         if k == "--trusted" { c.trusted = true; continue }
+        if k == "--source-only" { c.source_only = true; continue }
         if k == "--reachable" { c.reachable = true; continue }
         if k == "--expand" { c.expanded = true; continue }
         if k == "--all-targets" || k == "--benches" || k == "--bins" || k == "--examples" || k == "--tests" {
@@ -278,7 +280,7 @@ fn cargo_driver(args: Vec<str>) -> u8
         let inputs = [node.pkg.manifest.clone() for node in graph]
         let panics: Vec<PanicTest> = []
         let code = try {
-            let mode = CargoMode { testing, release: request.release, build, expanded: request.expanded, reachable: request.reachable }
+            let mode = CargoMode { testing, release: request.release, build, expanded: request.expanded, reachable: request.reachable, library_apis: request.reachable && !request.source_only }
             let ts = cargo_tokens(graph, target, mode, request.filters, mut panics, mut inputs)?
             translate_mode(move ts, !panics.is_empty())?
         } catch {

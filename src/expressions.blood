@@ -18,8 +18,20 @@ fn precedence(op: str) -> u64 {
     }
 }
 
+// Rust provides cross-type PartialEq between Vec<T> and [T; N].
+// Borrow both operands once to avoid moving either collection.
+priv fn vector_array_eq(x: Expr, op: str, y: Expr) -> str {
+    if op != "==" && op != "!=" { return "" }
+    if !x.ty.starts_with("Vec<") || !y.ty.starts_with("[") ||
+        element(x.ty) != element(y.ty) || !copy_scalar(element(x.ty)) { return "" }
+    let negate = if op == "!=" { "!" } else { "" }
+    "${negate}std.slice.eq((${x.code}).view_of(), ${y.code})"
+}
+
 fn binary(lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
     let prec = precedence(op.text)
+    let comparison = vector_array_eq(lhs, op.text, rhs)
+    if comparison != "" { return expr(comparison, "bool") }
     if lhs.literal_num != "" && integer.valid(rhs.ty) && rhs.ty != lhs.ty && prec != 7 {
         let n = integer.parse(lhs.literal_num, rhs.ty, false) catch {
             integer.Invalid { message } => fail error_at(op, message),
@@ -125,8 +137,12 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     if p.at("loop") { return p.loop_value(hint)? }
     if p.at("match") { return p.match_expr(hint)? }
     let t = p.take()?
+    if t.kind == "api" { return p.library_call(t, hint)? }
     let name = t.text
     if name == "<" { return p.qualified_call(t, hint)? }
+    if name == "(" && (p.at("||") || p.at("|") || p.at("move")) {
+        return p.immediate_closure(t, hint)?
+    }
     if name == "(" { return p.tuple_value(hint)? }
     if scalar_token(t) { return scalar_literal(t, hint)? }
     if name == "[" { return p.collection(t, hint, false)? }
@@ -354,8 +370,10 @@ fn Parser.assertion(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
         if token.kind == "num" && integer.valid(y.ty) && x.code == number(token, "", false)?.code {
             x = number(token, y.ty, false)?
         }
-        if !inferred_type(y.ty, x.ty) { require_type(at, x.ty, y.ty)? }
-        if mutable_slice(x.ty) && mutable_slice(y.ty) {
+        let comparison = vector_array_eq(x, op, y)
+        if comparison == "" && !inferred_type(y.ty, x.ty) { require_type(at, x.ty, y.ty)? }
+        if comparison != "" { condition = comparison }
+        else if mutable_slice(x.ty) && mutable_slice(y.ty) {
             let negate = if op == "!=" { "!" } else { "" }
             condition = "${negate}std.slice.eq(${x.code}, ${y.code})"
         } else { condition = "(${x.code} $op ${y.code})" }
@@ -389,10 +407,10 @@ fn Parser.subscript(mut p: Parser, v: Expr) -> Expr fails { Diagnostic } {
     let writable = if is_ref(v.ty) { v.ty.starts_with("&mut ") } else { v.writable }
     if p.eat("]") {
         if v.slice_span != "" {
-            return Expr { code: "${v.slice_origin}[tt_index(${v.slice_span}, $first)]", ty: item, writable }
+            return Expr { code: "${v.slice_origin}[tt_index(${v.slice_span}, $first)]", ty: item, writable, indexed: true }
         }
         if text { fail error_at(at, "strings require a UTF-8 byte range") }
-        return Expr { code: "${v.code}[$first]", ty: item, writable, roots: borrow_roots(v) }
+        return Expr { code: "${v.code}[$first]", ty: item, writable, indexed: true, roots: borrow_roots(v) }
     }
     let inclusive = p.eat("..=")
     if !inclusive { p.expect("..")? }

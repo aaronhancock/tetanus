@@ -70,6 +70,12 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         p.expect("(")?
         if boxed_signature(ty_hint) is .Some(index) { return p.box_callable(index, at)? }
         let inner = if ty_hint.starts_with("Box<") { type_args(ty_hint)[0].clone() } else { "" }
+        if inner.starts_with("[") && !inner.contains(";") && p.eat("[") {
+            // An array literal coerced to Box<[T]> needs owned backing storage.
+            let values = p.collection(at, inner, true)?
+            p.finish_args()?
+            return expr("Box.new(${values.code})", "Box<$inner>")
+        }
         let value = p.expression(0, inner)?
         if inner.starts_with("dyn ") { p.expect(")")?; return p.box_object(value, inner, at)? }
         require_type(at, inner, value.ty)?
@@ -139,6 +145,26 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         fail error_at(at, "invalid tuple field")
     }
     let name = p.ident()?
+    if ty == "#Itoa" || oneshot(ty) { return p.library_member(recv, at)? }
+    if ty.starts_with("#SmallVec<") {
+        if name == "into_vec" {
+            p.expect("(")?
+            p.expect(")")?
+            return expr(recv.code, "Vec<${element(ty)}>")
+        }
+        if name == "inline_size" {
+            p.expect("(")?
+            p.expect(")")?
+            return expr("${type_args(ty)[1]}u64", "usize")
+        }
+        let allowed: Vec<str> = ["push", "pop", "clear", "len", "is_empty", "contains", "reverse", "sort",
+            "sort_unstable", "truncate", "as_slice", "first", "last", "get", "to_vec", "remove", "insert"]
+        if !allowed.contains(name) { fail error_at(at, "unsupported SmallVec operation '$name'") }
+        let vec = recv.clone()
+        vec.ty = "Vec<${element(ty)}>"
+        p.pos -= 1
+        return p.member(vec, hint)?
+    }
     if recv.cell_guard != "" && recv.ty.starts_with("&mut ") && ty.starts_with("Vec<") {
         if name == "push" || name == "pop" || name == "clear" { return p.cell_vector(recv, at)? }
     }

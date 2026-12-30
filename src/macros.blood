@@ -172,6 +172,7 @@ priv fn Parser.macro_template(mut p: Parser, mut arm: MacroArm) fails { Diagnost
     }
     let repeat_end = std.u64.MAX
     let uses_repeated = false
+    let cfg_end = 0u64
     let used = Vec.filled<bool>(arm.params.len(), false)
     for i in 0..arm.params.len() { if arm.params[i].kind == "exact" { used[i] = true } }
     while p.pos < end {
@@ -185,6 +186,14 @@ priv fn Parser.macro_template(mut p: Parser, mut arm: MacroArm) fails { Diagnost
             else if !p.eat("*") { fail p.error("expected '*' or '+' in replacement") }
             continue
         }
+        if p.at("cfg") && p.pos+2 < end && p.tokens[p.pos+1].text == "!" {
+            // Configuration keys are metadata, never free variables. Preserve
+            // parameter checks inside cfg! while accepting literal option names.
+            let at = p.pos
+            p.pos += 2
+            cfg_end = p.macro_group()?
+            p.pos = at
+        }
         let token = p.take()?
         if token.text != "$$" {
             let binding = arm.local != "" && (p.pos == start+2 || token.text == arm.local)
@@ -192,7 +201,7 @@ priv fn Parser.macro_template(mut p: Parser, mut arm: MacroArm) fails { Diagnost
             for param in arm.params {
                 if token.text == param.prefix && p.at("$$") { marker = true }
             }
-            if !binding && !marker { p.macro_literal(token, local_names)? }
+            if !binding && !marker { p.macro_literal(token, local_names || p.pos <= cfg_end)? }
             arm.body.push(MacroToken { token })
         } else if p.at("(") {
             if arm.repeat == "" || repeat_end != std.u64.MAX || arm.resume != 0 {

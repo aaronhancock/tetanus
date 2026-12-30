@@ -20,7 +20,7 @@ struct Closure {
 
 // A by-value callback parameter transfers the environment, even if its
 // bound is Fn and the receiver can be called repeatedly inside the wrapper.
-priv fn Parser.copy_capture(p: Parser, ty: str) -> bool {
+fn Parser.copy_capture(p: Parser, ty: str) -> bool {
     if is_ref(ty) { return !ty.starts_with("&mut ") }
     if ty.starts_with("[") { return p.copy_capture(element(ty)) }
     if ty.starts_with("(") || option_type(ty) {
@@ -110,6 +110,30 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
     let _ = p.bind(name, "#closure$id", writable)
     if declarations.is_empty() { return "// closure $name" }
     std.text.join(declarations, "; ")
+}
+
+// Immediately invoked closures do not escape. For nested nullary
+// closures each extra call shares the original environment and introduces
+// no new bindings. Consume one empty argument list per returned closure.
+fn Parser.immediate_closure(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let base = p.locals.len()
+    let index = p.closures.len()
+    let setup = p.capture_closure("_", true, ")")?
+    p.locals.truncate(base)
+    p.expect(")")?
+    let first = p.closures[index].start
+    let body = first
+    if p.closures[index].params.is_empty() && !p.closures[index].owned {
+        while p.tokens[body].text == "||" { body += 1 }
+    }
+    p.closures[index].start = body
+    let value = p.call_closure(index, at, hint)?
+    for _ in first..body {
+        p.expect("(")?
+        p.expect(")")?
+    }
+    if !setup.starts_with("//") { value.code = "({ $setup; ${value.code} })" }
+    value
 }
 
 fn Parser.closure_id(p: Parser, name: str) -> Option<u64> {

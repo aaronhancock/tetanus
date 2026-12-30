@@ -2,7 +2,16 @@ namespace tetanus
 
 // A region name is local to one function. Each unlabelled input gets an
 // independent name. An edge (a, b) means that a outlives b.
+struct FieldRegion {
+    owner: str,
+    place: str,
+    source: str,
+    output: str,
+}
+
 struct Regions {
+    fields: Vec<FieldRegion> = [],
+    output_args: Vec<str> = [],
     declared: Vec<str> = [],
     edges: Vec<(str, str)> = [],
     inputs: Vec<(str, str)> = [],
@@ -78,6 +87,9 @@ fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, param
         if b.lifetime != "" { lifetime = b.lifetime.clone() }
         r.inputs.push((b.code.clone(), lifetime))
     }
+    if arrow+1 < p.pos && p.tokens[arrow].text == "->" {
+        r.output_args = p.type_lifetimes(arrow+1)
+    }
     if tracked_reference(result) && arrow+2 < p.pos {
         if explicit_lifetime(p.tokens[arrow+2]) { r.output = p.tokens[arrow+2].text.clone() }
         else {
@@ -85,6 +97,61 @@ fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, param
         }
     }
     r
+}
+
+// Save leading lifetime arguments on direct type paths before canonical
+// lowering erases them. Ordinary references have their own input region.
+fn Parser.type_lifetimes(p: Parser, start: u64) -> Vec<str> {
+    let args: Vec<str> = []
+    let i = start
+    if p.tokens[i].text == "&" {
+        i += 1
+        if p.tokens[i].kind == "lifetime" { i += 1 }
+        if p.tokens[i].text == "mut" { i += 1 }
+    }
+    if p.tokens[i].kind != "id" || p.tokens[i+1].text != "<" { return args }
+    i += 2
+    while p.tokens[i].kind == "lifetime" {
+        args.push(p.tokens[i].text.clone())
+        if p.tokens[i+1].text != "," { break }
+        i += 2
+    }
+    args
+}
+
+// Resolve borrowed fields after collecting the entire crate, including
+// records declared after the function. Elided input arguments are distinct.
+fn Parser.record_regions(mut p: Parser) {
+    for b in p.locals {
+        if b.name == "self" { continue }
+        let .Some(i) = p.record(pointee(b.ty)) else { continue }
+        let record = p.records[i]
+        for f in record.fields {
+            if f.lifetime == "" || !tracked_reference(f.ty) { continue }
+            let source = "'static"
+            let output = ""
+            if f.lifetime != "'static" {
+                let j = for k in 0..record.lifetimes.len() {
+                    if record.lifetimes[k] == f.lifetime { break k }
+                } else { continue }
+                source = if j < b.type_lifetimes.len() && b.type_lifetimes[j] != "'_" {
+                    b.type_lifetimes[j].clone()
+                } else { "#${b.code}_$j" }
+                if b.ty == p.result && j < p.regions.output_args.len() {
+                    output = p.regions.output_args[j].clone()
+                }
+            }
+            p.regions.fields.push(FieldRegion { owner: b.code.clone(), place: "${b.code}.${f.code}", source, output })
+        }
+    }
+}
+
+fn Regions.require_record(r: Regions, value: Expr, at: lex.Token) fails { Diagnostic } {
+    for f in r.fields {
+        if f.owner == value.code && f.output != "" && f.output != "'_" && !r.outlives(f.source, f.output) {
+            fail error_at(at, "borrowed field does not live long enough for the return type")
+        }
+    }
 }
 
 // Even if a reference is translated to a copy, retain its owners for
@@ -108,6 +175,14 @@ fn Regions.require(r: Regions, v: Expr, lifetime: str, at: lex.Token) fails { Di
     if lifetime == "" || lifetime == "'_" || v.ty == "!" { return }
     if lifetime != "'static" && !lifetime.starts_with("#") && !r.declared.contains(lifetime) {
         fail error_at(at, "undeclared lifetime $lifetime")
+    }
+    for field in r.fields {
+        if field.place == v.code {
+            if !r.outlives(field.source, lifetime) {
+                fail error_at(at, "borrowed field does not live long enough for the required lifetime")
+            }
+            return
+        }
     }
     for root in v.roots {
         if root == "#static" { continue }

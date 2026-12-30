@@ -54,6 +54,11 @@ CASES = {
         fn head(xs:&[u8])->&[u8] { &xs[..2] }
         fn main(){let v=vec![3u8,5,7]; let h=head(&v); println!("{} {}",h[0],h[1]);}
     """,
+    "record_bounds": """
+        struct Pair<'long:'short,'short>{first:&'long i32,second:&'short i32}
+        struct Fixed<'r:'static>(&'r i32);
+        fn main(){let p=Pair{first:&4,second:&5}; println!("{} {}",p.first,p.second);}
+    """,
     "match": """
         fn route<'a>(a:&'a str,b:&'a str,n:u8)->&'a str {
             match n {0=>a,1=>b,_=>"none"}
@@ -65,6 +70,10 @@ CASES = {
 BAD_DECL = {
     "undeclared_input": "fn f(x:&'a str) {}",
     "duplicate": "fn f<'a,'a>(x:&'a str) {}",
+    "duplicate_record": "struct Bad<'r,'s,'r>{a:&'r u8,b:&'s u8}",
+    "reserved_static": "struct Bad<'static>(&'static u8);",
+    "reserved_placeholder": "struct Bad<'_>(&'_ u8);",
+    "duplicate_with_bounds": "struct Bad<'r:'s,'s,'r>{a:&'r u8,b:&'s u8}",
     "wrong_origin": "fn f<'a,'b>(x:&'a str,y:&'b str)->&'a str{y}",
     "wrong_bound": "fn f<'a,'b>(x:&'a str,y:&'b str)->&'a str where 'a:'b {y}",
     "narrow": "fn f<'a>(x:&'a str)->&'static str{x}",

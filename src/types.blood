@@ -40,6 +40,7 @@ fn compound(name: str, args: Vec<str>) -> str {
 }
 
 fn element(ty: str) -> str {
+    if ty.starts_with("#SmallVec<") { return type_args(ty)[0].clone() }
     if ty.starts_with("Vec<") { return ty[4..ty.len()-1].clone() }
     if ty.starts_with("[") {
         let end = ty.find(";") ?? ty.len() - 1
@@ -49,6 +50,15 @@ fn element(ty: str) -> str {
 }
 
 fn blood_type(ty: str) -> str {
+    if ty.starts_with("Box<[") && !ty.contains(";") {
+        return "Box<Vec<${blood_type(element(type_args(ty)[0]))}>>"
+    }
+    if ty == "#Itoa" { return "TtItoa" }
+    if ty == "#JsonError" { return "std.json.Bad" }
+    if ty == "#TryRecvError" { return "std.sync.TryRecvError" }
+    if ty.starts_with("#SmallVec<") { return "Vec<${blood_type(element(ty))}>" }
+    if ty.starts_with("#OneTx<") { return "std.sync.Sink<${blood_type(type_args(ty)[0])}>" }
+    if ty.starts_with("#OneRx<") { return "std.sync.Channel<${blood_type(type_args(ty)[0])}>" }
     if ty == "!" { return "()" }
     if ty.starts_with("#Sequence<") { return "(Vec<${blood_type(type_args(ty)[0])}>, u64, bool)" }
     if ty == "()" || ty == "bool" { return ty.clone() }
@@ -112,6 +122,10 @@ fn Parser.read_type(mut p: Parser) -> str fails { Diagnostic } {
 }
 
 fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
+    if p.tokens[p.pos].kind == "api" {
+        let at = p.take()?
+        return p.api_type(at)?
+    }
     if p.eat("<") {
         let at = p.tokens[p.pos].clone()
         let owner = p.read_type()?
@@ -251,6 +265,8 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
 }
 
 fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
+    if ty == "#Itoa" || ty == "#JsonError" || ty == "#TryRecvError" { return }
+    if ty.starts_with("#SmallVec<") || oneshot(ty) { return p.validate_type(type_args(ty)[0])? }
     if integer_pointer(ty) { return }
     if ty == "!" || ty == "#Error" || ty == "Utf8Error" || ty.starts_with("#Const<") { return }
     if ty.starts_with("#Sequence<") { return p.validate_type(type_args(ty)[0])? }
@@ -334,6 +350,9 @@ fn Parser.tuple_let(mut p: Parser) -> str fails { Diagnostic } {
     while !p.eat(")") {
         writes.push(p.eat("mut"))
         let name = p.ident()?
+        if p.record(name) is .Some(r) && p.records[r].tuple {
+            fail p.error("tuple binding cannot shadow a tuple constructor")
+        }
         if name != "_" && names.contains(name) { fail p.error("duplicate binding in tuple pattern") }
         names.push(name)
         if !p.eat(",") { p.expect(")")?; break }
@@ -342,6 +361,14 @@ fn Parser.tuple_let(mut p: Parser) -> str fails { Diagnostic } {
     p.expect("=")?
     if p.at("std") && sequence_at(p.tokens, p.pos, ["std", "::", "sync", "::", "mpsc", "::", "channel"]) {
         p.pos += 4
+    }
+    if hint == "" && names.len() == 2 && p.tokens[p.pos].kind == "api" &&
+        p.at("tokio::sync::oneshot::channel") && p.tokens[p.pos+1].text == "(" {
+        let inferred = p.channel_hint(names[0])?
+        if inferred != "" {
+            let item = type_args(type_args(inferred)[0])[0].clone()
+            hint = "(#OneTx<$item>, #OneRx<$item>)"
+        }
     }
     if hint == "" && names.len() == 2 && p.at("mpsc") && p.pos+2 < p.tokens.len() &&
         p.tokens[p.pos+2].text == "channel" { hint = p.channel_hint(names[0])? }
@@ -357,6 +384,9 @@ fn Parser.tuple_let(mut p: Parser) -> str fails { Diagnostic } {
         else { output.push(p.bind(names[i], types[i], writes[i])) }
     }
     let binding = "let ${compound("", output)} = ${stored_value(value)}"
+    if value.ty.starts_with("(#OneTx<") && names.contains("_") {
+        fail error_at(at, "bind both oneshot endpoints and explicitly drop unused handles")
+    }
     if value.ty.starts_with("(Sender<") && types.len() == 2 && types[1].starts_with("Receiver<") {
         if names.contains("_") { fail error_at(at, "channel endpoints need named bindings") }
     }

@@ -275,6 +275,7 @@ fn Parser.standard_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -
         return expr(value, "Option<&$item>")
     }
     let mutable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
+    if p.reservations.contains(code) { fail error_at(at, "cannot mutably borrow a reserved collection twice") }
     if !mutable { fail error_at(at, "'$name' requires a mutable collection") }
     if name == "sort" || name == "sort_unstable" || name == "reverse" || name == "dedup" || name == "pop" {
         p.expect(")")?
@@ -305,7 +306,12 @@ fn Parser.standard_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -
     }
     if name == "push" || name == "extend" {
         let expected = if name == "push" { item.clone() } else { ty.clone() }
+        // Reserve the mutable receiver while evaluating the argument. A
+        // shared read such as len() is legal here, a second mutation is not.
+        p.reservations.push(code.clone())
         let value = p.expression(0, expected)?
+        p.reservations.truncate(p.reservations.len()-1)
+        p.check_move(value, at)?
         if name == "extend" && value.ty.starts_with("[") {
             require_type(at, item, element(value.ty))?
             p.finish_args()?

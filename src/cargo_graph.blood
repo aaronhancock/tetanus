@@ -58,10 +58,11 @@ fn CargoPackage.library(pkg: CargoPackage) -> Option<CargoTarget> {
     .None
 }
 
-priv fn dep_active(dep: CargoDep, features: Vec<str>) -> bool fails { Diagnostic } {
+priv fn dep_active(dep: CargoDep, features: Vec<str>, mut target: Vec<str>) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Diagnostic, std.sys.IoError } {
     if dep.target != "" {
         if !dep.target.starts_with("cfg(") { fail cargo_error("unsupported dependency target '${dep.target}'") }
-        let gate = resolve_cfg(lex.tokenize("cfg!${dep.target[3..dep.target.len()]}"))?
+        let gate = host_features(lex.tokenize("cfg!${dep.target[3..dep.target.len()]}"), mut target)?
         if gate.len() != 2 { fail cargo_error("invalid dependency condition") }
         if gate[0].text != "true" { return false }
     }
@@ -167,6 +168,7 @@ fn crate_graph(packages: Vec<CargoPackage>, root: CrateNode, dev: bool, request:
     if request.locked && resolution.nodes.is_empty() { resolution = cargo_resolution(root.pkg.manifest, request)? }
     let nodes: Vec<CrateNode> = [root.clone()]
     for name in shared_features(merged, root.pkg) { nodes[0].enable(name)? }
+    let target_cfg: Vec<str> = ["#cargo"]
     let pending: Vec<u64> = [0u64]
     let cursor = 0u64
     while cursor < pending.len() {
@@ -181,7 +183,7 @@ fn crate_graph(packages: Vec<CargoPackage>, root: CrateNode, dev: bool, request:
         }
         for dep in node.pkg.deps {
             if dep.kind != "normal" && !(dep.kind == "dev" && dev && index == 0) { continue }
-            if !dep_active(dep, node.features)? { continue }
+            if !dep_active(dep, node.features, mut target_cfg)? { continue }
             if dep.path.is_empty() && resolution.nodes.is_empty() {
                 resolution = cargo_resolution(root.pkg.manifest, request)?
             }

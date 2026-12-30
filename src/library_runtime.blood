@@ -1,0 +1,56 @@
+namespace tetanus
+
+priv fn library_runtime(code: str) -> str {
+    let out = ""
+    if code.contains("TtItoa") {
+        out.push(r#"
+struct TtItoa { text: str = "" }
+
+fn tt_format_integer(mut buf: TtItoa, move text: str) -> str {
+    buf.text = move text
+    buf.text.clone()
+}
+"#)
+    }
+    if code.contains("tt_find_bytes(") {
+        out.push(r#"
+fn tt_find_bytes(bytes: [u8], hay: [u8], reverse: bool) -> Option<u64> {
+    for n in 0..hay.len() {
+        let i = if reverse { hay.len()-1-n } else { n }
+        for b in bytes { if hay[i] == b { return .Some(i) } }
+    }
+    .None
+}
+"#)
+    }
+    if code.contains("tt_substring(") {
+        out.push(r#"
+fn tt_substring(hay: [u8], needle: [u8], reverse: bool) -> Option<u64> {
+    if needle.len() > hay.len() { return .None }
+    let limit = hay.len()-needle.len()
+    for n in 0..limit+1 {
+        let i = if reverse { limit-n } else { n }
+        let same = true
+        for j in 0..needle.len() {
+            if hay[i+j] != needle[j] { same = false; break }
+        }
+        if same { return .Some(i) }
+    }
+    .None
+}
+"#)
+    }
+    if code.contains("tt_send_once(") {
+        out.push(r#"
+fn tt_send_once<T: std.Portable>(tx: std.sync.Sink<T>, move item: T) -> Result<(), T> {
+    defer tx.close()
+    match move tx.send(move item) {
+        .Ok(_) => .Ok(()),
+        .Err(.Closed { item: value }) => .Err(move value),
+        .Err(.Full { item: value }) => .Err(move value),
+    }
+}
+"#)
+    }
+    out
+}

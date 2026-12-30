@@ -11,6 +11,14 @@ fn stored_value(v: Expr) -> str {
     "move ${v.code}"
 }
 
+// An indexed place may be borrowed, assigned to or projected. Moving the
+// element out would leave an uninitialized hole, even for owned arrays.
+fn Parser.check_move(p: Parser, value: Expr, at: lex.Token) fails { Diagnostic } {
+    if value.indexed && !is_ref(value.ty) && !p.copy_capture(value.ty) {
+        fail error_at(at, "cannot move a non-Copy element out of an indexed collection")
+    }
+}
+
 fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     if p.at("") { fail p.error("incomplete let statement") }
     if p.eat("&") {
@@ -41,7 +49,12 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         let field = p.owner_field(name)
         if field.starts_with("Vec<") && p.handle_record(element(field)) { hint = field }
     }
-    if hint == "" && p.at("vec") { hint = p.vector_context(name) }
+    if hint == "" && (p.at("Box") || p.at("vec")) {
+        let inferred = p.next_context(name)
+        if (p.at("Box") && inferred.starts_with("Box<")) || (p.at("vec") && inferred.starts_with("Vec<")) {
+            hint = inferred
+        } else if p.at("vec") { hint = p.vector_context(name) }
+    }
     if hint == "" && (p.at("None") || at.kind == "num") && p.tokens[p.pos+1].text == ";" {
         hint = p.next_context(name)
     }
@@ -91,6 +104,7 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         if writable && !value.writable { fail error_at(at, "expected mutable value") }
         value.ty = if writable { "&mut ${value.ty}" } else { "&${value.ty}" }
     }
+    p.check_move(value, at)?
     if split_result(value.ty) { fail error_at(at, "bind a split result with a tuple pattern") }
     if mutable_slice(value.ty) && value.slice_span != "" { return p.bind_slice(value, name, at)? }
     if value.ty.starts_with("&mut ") { return p.exclusive_binding(name, value, at)? }
@@ -120,7 +134,7 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         return "let $code = ${value.code}"
     }
     if value.ty.starts_with("#Const<") { return "let $code: view ${blood_type(value.ty)} = ${value.code}" }
-    if p.destructors.contains(value.ty) {
+    if p.needs_drop(value.ty) {
         if p.owns_files(value.ty) {
             let clean = p.drop_slot(value.ty, code, at)?
             return "let $code: Option<${blood_type(value.ty)}> = .Some(move ${value.code}); defer { $clean }"
@@ -194,9 +208,16 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
         fail error_at(op, "unsupported compound assignment on ${lhs.ty}")
     }
     let rhs = p.expression(0, lhs.ty)?
+    p.check_move(rhs, op)?
     if op.text != "=" && integer.valid(lhs.ty) { require_type(op, lhs.ty, pointee(rhs.ty))? }
     else { require_type(op, lhs.ty, rhs.ty)? }
     if tracked_reference(lhs.ty) {
+        for field in p.regions.fields {
+            if field.place != lhs.code { continue }
+            rhs.roots = borrow_roots(rhs)
+            p.regions.require(rhs, field.source, op)?
+            break
+        }
         // Both sides of a conditional reassignment can reach the next use.
         for i in 0..p.locals.len() {
             if p.locals[i].code != lhs.code { continue }
@@ -254,7 +275,7 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             let before = p.locals.len()
             out.push(p.let_statement()?)
             for j in before..p.locals.len() {
-                if p.locals[j].ty == "TcpStream" || p.locals[j].ty.starts_with("Sender<") || p.locals[j].ty.starts_with("Receiver<") || p.locals[j].ty.starts_with("Arc<") {
+                if oneshot(p.locals[j].ty) || p.locals[j].ty == "TcpStream" || p.locals[j].ty.starts_with("Sender<") || p.locals[j].ty.starts_with("Receiver<") || p.locals[j].ty.starts_with("Arc<") {
                     handles.push((j, out.len()))
                 }
             }
@@ -264,8 +285,10 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             if split_result(value.ty) && value.slice_origin != p.split_origin {
                 fail error_at(at, "cannot return split slices without their backing input")
             }
+            p.check_move(value, at)?
             require_type(at, p.result, value.ty)?
             if tracked_reference(value.ty) { value.roots = borrow_roots(value) }
+            p.regions.require_record(value, at)?
             p.regions.require(value, p.regions.output, at)?
             out.push("return")
             if value.code != "" { out.push(if p.result == "&str" { " (${value.code}).clone()" } else { " ${value.code}" }) }
@@ -307,6 +330,8 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                 out.push(p.assign(value)?)
                 if !p.at("}") { p.expect(";")? }
             } else if p.at("}") {
+                p.check_move(value, at)?
+                if p.depth == 1 { p.regions.require_record(value, at)? }
                 if ty != "!" { ty = value.ty.clone() }
                 source = value.slice_origin.clone()
                 if tracked_reference(value.ty) { roots = borrow_roots(value) }

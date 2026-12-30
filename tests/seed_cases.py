@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 
@@ -16,7 +17,7 @@ def exercise(tmp, executable):
     driver = tmp / "bin/tetanus"
     driver.parent.mkdir()
     shutil.copy2(executable, driver)
-    seed = driver.parent / ".toolchain/tetanus-seed/v1"
+    seed = driver.parent / ".toolchain/tetanus-seed/v2"
     default = ROOT / ".toolchain/bin/blood"
     blood = shutil.which(os.getenv("BLOOD", str(default) if default.exists() else "blood"))
     assert blood, "Set BLOOD to a local Blood compiler"
@@ -53,7 +54,24 @@ def exercise(tmp, executable):
     archive = seed.read_bytes()
     stamp = seed.stat().st_mtime_ns
     assert seed.parent.stat().st_mode & 0o077 == 0
-    assert b"input_".hex().encode() not in archive
+    assert b"input_" not in archive
+    # Validate each record boundary and verify exactly which Blood data
+    # crosses from the fixed installation project into a fresh build.
+    scan = "k2-objects/scan-table.v24.release"
+    paths = set()
+    pos = 128
+    while pos < len(archive):
+        size, = struct.unpack_from("<Q", archive, pos)
+        path = archive[pos + 8:pos + 8 + size].decode()
+        assert path == scan or path.startswith(("k2/", "k2-cache/"))
+        assert "/close-cache/" not in path and not path.endswith(".lock")
+        assert path not in paths
+        paths.add(path)
+        pos += 8 + size
+        size, = struct.unpack_from("<Q", archive, pos)
+        pos += 8 + size
+    assert pos == len(archive) <= 2 * 1024 * 1024
+    assert {"k2/HEAD", "k2-cache/selected-build/HEAD"}.issubset(paths)
     with ThreadPoolExecutor(max_workers=3) as pool:
         list(pool.map(build, [1, 2, 3]))
     normal = required.copy()
@@ -67,6 +85,11 @@ def exercise(tmp, executable):
 
     cpu = "generic" if base.get("BLOOD_CPU") != "generic" else "native"
     build(5, dict(required, BLOOD_CPU=cpu), invalid=True)
+    build(5, dict(required, BLOOD_STD_STORE=str(tmp / "other-stdlib")), invalid=True)
+    # Same filename and compiler contents, different on-disk identity.
+    other_blood = tmp / "blood"
+    shutil.copy2(base["BLOOD"], other_blood)
+    build(5, dict(required, BLOOD=str(other_blood)), invalid=True)
     seed.parent.chmod(0o755)
     build(5, invalid=True)
     seed.parent.chmod(0o700)
@@ -75,8 +98,10 @@ def exercise(tmp, executable):
     seed.symlink_to(other)
     build(5, invalid=True)
     seed.unlink()
-    seed.write_bytes(archive[:-1] + b"!")
-    build(5, invalid=True)
+    for damaged in (archive[:64], archive[:-1], archive[:-1] + bytes([archive[-1] ^ 1]),
+                    bytes(2 * 1024 * 1024 + 1)):
+        seed.write_bytes(damaged)
+        build(5, invalid=True)
     build(5, base)
     persistent = tmp / "persistent"
     build(6, dict(required, TETANUS_STORE=str(persistent)))

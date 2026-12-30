@@ -16,7 +16,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", nargs="?", type=Path, default=DEFAULT_RESULTS)
     parser.add_argument("--driver", type=Path, default=DRIVER)
-    parser.add_argument("--previous", type=Path, help="include the original measured 0.5 driver")
+    parser.add_argument("--previous", type=Path, help="include the original measured 0.6 driver")
     parser.add_argument("--rounds", type=int, default=12)
     parser.add_argument("--warmups", type=int, default=2)
     args = parser.parse_args()
@@ -29,7 +29,7 @@ def main():
         parser.error(f"use a positive multiple of {len(orders)} rounds and nonnegative warmups")
     driver = args.driver.resolve()
     blood = tool("BLOOD", LOCAL if LOCAL.exists() else "blood").resolve()
-    seed = driver.parent / ".toolchain/tetanus-seed/v1"
+    seed = driver.parent / ".toolchain/tetanus-seed/v2"
     if not seed.is_file():
         raise SystemExit("No installed seed. Run make seed first.")
     data = dict(started=datetime.now(timezone.utc).isoformat(), rounds=args.rounds, orders=orders, warmups=args.warmups,
@@ -38,10 +38,16 @@ def main():
                 script_sha256=digest(Path(__file__)), seed_bytes=seed.stat().st_size,
                 seed_sha256=digest(seed), cases={})
     if previous:
-        baseline = ROOT / "benchmarks/v0.5-results/samples.json"
-        data["previous_sha256"] = digest(previous)
+        baseline = ROOT / "benchmarks/v0.6-results/samples.json"
+        original = json.loads(baseline.with_name("seed-control.json").read_text())
+        previous_seed = previous.parent / ".toolchain/tetanus-seed/v1"
+        data.update(previous_sha256=digest(previous), previous_seed_sha256=digest(previous_seed),
+                    previous_seed_mode="required")
+        if (data["previous_seed_sha256"] != original["seed_sha256"] or
+                data["blood_sha256"] != original["blood_sha256"]):
+            raise SystemExit("Use the original 0.6 seed and Blood toolchain")
         if data["previous_sha256"] != json.loads(baseline.read_text())["info"]["tetanus_sha256"]:
-            raise SystemExit("Previous compiler differs from the measured 0.5 release")
+            raise SystemExit("Previous compiler differs from the measured 0.6 release")
     with tempfile.TemporaryDirectory(prefix="tetanus-seed-control-") as directory:
         work = Path(directory)
         cache = work / "cache"
@@ -63,7 +69,7 @@ def main():
                 for mode in orders[i % len(orders)]:
                     binary.unlink(missing_ok=True)
                     toolchain = previous if mode == "previous" else driver
-                    setting = "required" if mode == "required" else "off"
+                    setting = "off" if mode == "off" else "required"
                     sample = measure([toolchain, *build], work, dict(env, TETANUS_SEED=setting))
                     measure([binary], work, env, EXPECTED[key].encode())
                     sha = digest(binary)
@@ -73,8 +79,9 @@ def main():
                         rows[mode].append(sample)
             times = [median(r["wall_ms"] for r in rows[mode]) for mode in ("off", "required")]
             print(f"{key} median build ms, empty {times[0]:.2f}, prepared {times[1]:.2f}", flush=True)
-    if previous and data["previous_sha256"] != digest(previous):
-        raise RuntimeError("Previous driver changed during comparison")
+    if previous and (data["previous_sha256"] != digest(previous) or
+                     data["previous_seed_sha256"] != digest(previous_seed)):
+        raise RuntimeError("Previous driver or seed changed during comparison")
     if digest(seed) != data["seed_sha256"] or digest(driver) != data["tetanus_sha256"]:
         raise RuntimeError("Tetanus or its seed changed during the comparison")
     data["ended"] = datetime.now(timezone.utc).isoformat()

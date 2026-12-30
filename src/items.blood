@@ -84,10 +84,23 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
     if !unchecked && p.at("Iterator") { return p.iterator_impl()? }
     if !unchecked && conversion_trait(p.peek()) { return p.conversion_impl()? }
     p.impl_types = p.generic_params()?
+    let head = p.pos
     if p.eat("ops") { p.expect("::")? }
     let first = p.read_type()?
     let trait_name = if p.eat("for") { first.clone() } else { "" }
     let owner = if trait_name == "" { first.clone() } else { p.read_type()? }
+    // An inherent impl without a where clause must constrain every type
+    // parameter in the self type. A projection in a where clause can
+    // constrain another parameter and is checked separately.
+    for i in head..p.pos {
+        if p.tokens[i].text == "_" { fail error_at(p.tokens[i], "placeholder in impl signature") }
+    }
+    if trait_name == "" && !p.at("where") {
+        for param in p.impl_types {
+            let used = for i in head..p.pos { if p.tokens[i].text == param.name { break true } } else { false }
+            if !used { fail p.error("unconstrained impl parameter") }
+        }
+    }
     if p.eat("where") {
         let bounds = p.impl_types.clone()
         p.where_bounds(mut bounds)?
@@ -234,8 +247,9 @@ fn Parser.params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
             }
             p.expect(":")?
             if p.at("&") && explicit_lifetime(p.tokens[p.pos+1]) { lifetime = p.tokens[p.pos+1].text.clone() }
+            let type_lifetimes = p.type_lifetimes(p.pos)
             let ty = p.read_type()?
-            params.push(Binding { name: arg.clone(), lifetime, code: "v${params.len()}_$arg", ty, writable })
+            params.push(Binding { name: arg.clone(), type_lifetimes, lifetime, code: "v${params.len()}_$arg", ty, writable })
         }
         if !p.eat(",") { p.expect(")")?; break }
     }
@@ -249,9 +263,17 @@ fn Parser.generic_params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
 fn Parser.type_parameters(mut p: Parser, defaults: bool) -> Vec<Binding> fails { Diagnostic } {
     let result: Vec<Binding> = []
     if !p.eat("<") { return result }
+    let lifetimes: Vec<str> = []
     while !p.eat(">") {
         if p.tokens[p.pos].kind == "lifetime" {
-            let _ = p.take()?
+            if !result.is_empty() { fail p.error("lifetime parameters must precede type parameters") }
+            // Only declarations introduce names. A bound may refer to a
+            // previous or subsequent parameter, or to 'static.
+            let param = p.take()?
+            if param.text == "'static" || param.text == "'_" || lifetimes.contains(param.text) {
+                fail error_at(param, "invalid or duplicate lifetime parameter")
+            }
+            lifetimes.push(param.text.clone())
             if p.eat(":") {
                 while true {
                     if p.tokens[p.pos].kind != "lifetime" { fail p.error("expected a lifetime bound") }
@@ -407,8 +429,12 @@ fn Parser.drop_value(mut p: Parser) -> Expr fails { Diagnostic } {
     p.expect("(")?
     let v = p.expression(0, "")?
     p.expect(")")?
+    if p.needs_drop(v.ty) { return p.drop_owned(v, p.tokens[p.pos-1])? }
     if v.cell_guard != "" && is_ref(v.ty) { return p.drop_guard(v)? }
     if p.cell_mode && p.cell_release(v.ty, "value", 0)? != "" { return p.cell_drop(v)? }
+    // Closing is observable immediately. The deferred release also covers
+    // early exits from fallible operations before the explicit drop.
+    if oneshot(v.ty) { return expr("${v.code}.close()", "()") }
     if v.ty.starts_with("Sender<") { return p.drop_sender(v)? }
     if v.ty.starts_with("&") { return expr("({ let _ = ${v.code} })", "()") }
     expr("tt_drop(move ${v.code})", "()")

@@ -16,7 +16,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-DEFAULT_RESULTS = HERE / "v0.6-results"
+DEFAULT_RESULTS = HERE / "v0.7-results"
 DRIVER = ROOT / "tetanus"
 LOCAL = ROOT / ".toolchain/bin/blood"
 SOURCES = [ROOT / "tests/pass/functions.rs", *sorted((HERE / "programs").glob("*.rs"))]
@@ -128,6 +128,19 @@ def trial(source, rust, blood, temp, env, options):
             "rust_bytes": source.stat().st_size, "rust_sha256": digest(source),
             "build": {k: [] for k in commands}, "run": {k: [] for k in bins},
             "counters": {k: [] for k in bins}}
+    # Also measure fresh tool caches separately. Each trial has its own
+    # empty XDG cache and no prior Tetanus store or native output. This
+    # does not flush the host page cache or rebuild the compiler install.
+    data["cold"] = {side: [] for side in bins}
+    for i in range(4):
+        for side in (list(bins) if i % 2 == 0 else reversed(list(bins))):
+            cache = work / f"empty-{i}-{side}"
+            cache.mkdir(mode=0o700)
+            bins[side].unlink(missing_ok=True)
+            row = measure(commands[side], work, dict(env, XDG_CACHE_HOME=str(cache)))
+            measure([bins[side]], work, env, expected)
+            data["cold"][side].append(row)
+            shutil.rmtree(cache)
     # Warm shared toolchain and object caches. Every subsequent build gets
     # a new local store, fresh output, and no rustc incremental state.
     # Tetanus may start from its installed empty-project check. Direct
@@ -188,6 +201,7 @@ def main():
                 os_version=platform.mac_ver()[0] if MAC else platform.release(),
                 python=platform.python_version(), cpu_count=os.cpu_count(),
                 rust=output(rust, "-vV"), blood=output(blood, "--version"),
+                blood_sha256=digest(blood), seed="required", project_cache=False,
                 tetanus=output(DRIVER, "--version"), tetanus_sha256=digest(DRIVER),
                 tetanus_bytes=DRIVER.stat().st_size, rust_flags=RUST_FLAGS, blood_flags=BLOOD_FLAGS,
                 source_hashes={p.name: digest(p) for p in sorted((ROOT / "src").glob("*.blood"))},
@@ -210,7 +224,7 @@ def main():
                    XDG_CACHE_HOME=str(cache))
         env.pop("TETANUS_STORE", None)
         env.pop("TETANUS_CACHE", None)
-        env.pop("TETANUS_SEED", None)
+        env["TETANUS_SEED"] = "required"
         for source in SOURCES:
             print(f"{source.stem}: starting", flush=True)
             report["cases"][source.stem] = trial(source, rust, blood, temp, env, options)

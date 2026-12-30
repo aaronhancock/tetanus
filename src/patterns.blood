@@ -154,7 +154,12 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>)
         if !is_ref(expected) || expected.starts_with("&mut ") != exclusive {
             fail p.error("reference pattern does not match $expected")
         }
-        return p.match_pattern(pointee(expected), mut checks)?
+        let first = p.locals.len()
+        let pattern = p.match_pattern(pointee(expected), mut checks)?
+        for i in first..p.locals.len() {
+            if !p.copy_capture(p.locals[i].ty) { fail p.error("cannot move a non-Copy binding out of a borrowed pattern") }
+        }
+        return pattern
     }
     let ty = pointee(expected)
     if p.at("(") {

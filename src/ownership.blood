@@ -16,19 +16,61 @@ fn Parser.destructor(mut p: Parser) fails { Diagnostic } {
     p.destructors.push(name)
 }
 
+// An owned array or vector drops elements in index order, recursively.
+// Referenced slices and borrowed collections never own their elements.
+priv fn drop_element(ty: str) -> str {
+    if ty.starts_with("Vec<") { return element(ty) }
+    if ty.starts_with("[") && ty.ends_with("]") {
+        let .Some(end) = (try ty.rfind(";")).ok() else { return "" }
+        return ty[1..end].clone()
+    }
+    ""
+}
+
+fn Parser.needs_drop(p: Parser, ty: str) -> bool {
+    if p.destructors.is_empty() { return false }
+    let inner = ty.clone()
+    while !inner.is_empty() {
+        if p.destructors.contains(inner) { return true }
+        inner = drop_element(inner)
+    }
+    false
+}
+
 fn Parser.drop_call(p: Parser, ty: str, code: str, at: lex.Token) -> str fails { Diagnostic } {
-    let .Some(i) = p.function("$ty::drop") else { fail error_at(at, "missing drop implementation") }
+    let loops: Vec<str> = []
+    let target = code.clone()
+    let inner = ty.clone()
+    while !p.destructors.contains(inner) {
+        inner = drop_element(inner)
+        if inner == "" { fail error_at(at, "missing element destructor") }
+        let idx = "drop_index_${loops.len()}"
+        loops.push("for $idx in 0u64..${target}.len() { ")
+        target.push("[$idx]")
+    }
+    if !loops.is_empty() && p.owns_files(inner) {
+        fail error_at(at, "collection elements with file resources are unsupported")
+    }
+    let .Some(i) = p.function("$inner::drop") else { fail error_at(at, "missing drop implementation") }
     let f = p.functions[i]
-    let call = "${target_fn(f, i)}(mut $code)"
-    if f.io { return "($call catch { _ => { assert false } })" }
-    call
+    let call = "${target_fn(f, i)}(mut $target)"
+    if f.io { call = "($call catch { _ => { assert false } })" }
+    if loops.is_empty() { return call }
+    let body = std.text.join(loops, "")
+    body.push(call)
+    for _ in loops { body.push(" }") }
+    body
 }
 
 fn Parser.explicit_drop(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
     p.expect("(")?
     let value = p.expression(0, "")?
     p.expect(")")?
-    if !p.destructors.contains(value.ty) { return expr("tt_drop(move ${value.code})", "()") }
+    if !p.needs_drop(value.ty) { return expr("tt_drop(move ${value.code})", "()") }
+    p.drop_owned(value, at)?
+}
+
+fn Parser.drop_owned(mut p: Parser, value: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
     let i = for n in 0..p.locals.len() { if p.locals[n].code == value.code { break n } }
         else { fail error_at(at, "drop requires an owned local") }
     let call = p.drop_call(value.ty, value.code, at)?

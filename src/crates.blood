@@ -78,10 +78,14 @@ fn expand_groups(tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } 
 }
 
 // Crate roots become disjoint private modules. Rebase explicit crate paths
-// and dependency aliases before resolving qualified names and visibility.
+// and give the module resolver a per-crate extern prelude. A local module
+// or import with the same name takes precedence at the reference site.
 priv fn append_crate(mut out: Vec<lex.Token>, ts: Vec<lex.Token>, edges: Vec<Binding>, module: str)
     fails { Diagnostic } {
     if module != "" { append_fragment(mut out, "mod $module {") }
+    for e in edges {
+        out.push(lex.Token { kind: "dependency", text: e.name.clone(), scope: e.code.clone(), line: 1, col: 1 })
+    }
     for i in 0..ts.len()-1 {
         let t = ts[i]
         if t.kind == "id" && t.text.starts_with("__tetanus_crate_") {
@@ -94,39 +98,31 @@ priv fn append_crate(mut out: Vec<lex.Token>, ts: Vec<lex.Token>, edges: Vec<Bin
             append_fragment(mut out, "crate::$module")
             continue
         }
-        if ts[i+1].text == "::" && (i == 0 || ts[i-1].text != "::") {
-            let found = for e in edges {
-                if e.name == t.text {
-                    append_fragment(mut out, "crate::${e.code}")
-                    break true
-                }
-            } else { false }
-            if found { continue }
-        }
         out.push(t.clone())
     }
     if module != "" { append_fragment(mut out, "}") }
 }
 
 priv fn crate_source(path: str, features: Vec<str>, testing: bool, release: bool, info: BuildInfo, wanted: Vec<str>, alias: str, mut inputs: Vec<str>) -> Vec<lex.Token>
-    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Diagnostic, std.sys.IoError } {
     let cfg = features.clone()
+    cfg.push("#cargo")
     if testing { cfg.push("#test") }
     if release { cfg.push("#release") }
     for v in info.cfg { cfg.push(v.clone()) }
-    let ts = load_sources(path, cfg, info.env, mut inputs)?
+    let ts = load_sources(path, mut cfg, info.env, mut inputs)?
     if alias != "" && wanted.contains(alias) { ts = reachable_items(ts, wanted)? }
     if for t in ts { if t.text == "macro_rules" || t.text == "stringify" { break true } } else { false } {
-        ts = expand_macros(ts)?
+        ts = expand_configured_macros(ts, mut cfg)?
     }
     if for t in ts { if t.text == "use" { break true } } else { false } { ts = expand_groups(ts)? }
     ts
 }
 
-struct CargoMode { testing: bool, release: bool, build: Vec<BuildInfo>, expanded: bool, reachable: bool }
+struct CargoMode { testing: bool, release: bool, build: Vec<BuildInfo>, expanded: bool, reachable: bool, library_apis: bool }
 
 fn cargo_tokens(nodes: Vec<CrateNode>, target: CargoTarget, mode: CargoMode, filters: TestFilters, mut panics: Vec<PanicTest>, mut inputs: Vec<str>) -> Vec<lex.Token>
-    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Diagnostic, std.sys.IoError } {
     let out: Vec<lex.Token> = []
     let testing = mode.testing
     let release = mode.release
@@ -149,8 +145,14 @@ fn cargo_tokens(nodes: Vec<CrateNode>, target: CargoTarget, mode: CargoMode, fil
         // A binary's own library may also refer to these dependencies.
         if !library && pkg.library() is .Some(_) { names.truncate(0) }
     }
+    let plan = library_plan(nodes, mode.library_apis)
     for i in 0..nodes.len() {
         if i == 0 && library { continue }
+        if plan[i] == "#unused" { continue }
+        if plan[i] != "" {
+            append_library(mut out, "__tetanus_crate_$i", plan[i])
+            continue
+        }
         let node = nodes[i]
         if node.pkg.library() is .Some(lib) {
             let name = "__tetanus_crate_$i"

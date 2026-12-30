@@ -16,6 +16,7 @@ struct Binding {
     ty: str,
     writable: bool = false,
     lifetime: str = "",
+    type_lifetimes: Vec<str> = [],
     roots: Vec<str> = [],
     loan_end: u64 = 0,
     shared_owner: str = "",
@@ -41,6 +42,7 @@ struct Function {
 }
 
 struct Record {
+    lifetimes: Vec<str> = [],
     name: str,
     variant_name: str = "",
     fields: Vec<Binding>,
@@ -57,6 +59,7 @@ struct Parser {
     tokens: Vec<lex.Token>,
     features: Vec<str> = [],
     split_tokens: Vec<(u64, lex.Token)> = [],
+    reservations: Vec<str> = [],
     pos: u64 = 0,
     functions: Vec<Function>,
     lookup: Map<str, u64> = Map.new<str, u64>(),
@@ -100,6 +103,7 @@ struct Parser {
 }
 
 struct Expr {
+    indexed: bool = false,
     roots: Vec<str> = [],
     static_slot: str = "",
     slice_origin: str = "",
@@ -191,7 +195,7 @@ fn Parser.local(p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic 
         if b.name == name && name != "_" {
             if b.ty == "#dropped" || b.ty == "#consumed_receiver" { fail error_at(at, "use after drop") }
             if b.cell_lock { return cell_guard_read(b) }
-            let writable = b.writable
+            let writable = b.writable && !p.reservations.contains(b.code)
             for j in i+1..p.locals.len() {
                 if p.locals[j].loan_end >= p.pos && (p.locals[j].shared_owner == b.code || p.locals[j].roots.contains(b.code)) {
                     writable = false
@@ -344,6 +348,7 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
     if unit || p.eat("(") {
         if !unit {
             while !p.eat(")") {
+                if p.at("#") && !p.attributes()?.is_empty() { fail p.error("unsupported field attribute") }
                 let private_scope = if p.eat("pub") { "" } else { p.tokens[p.pos].scope.clone() }
                 let lifetime = p.field_lifetime()
                 let ty = p.field_type(lifetimes, variant)?
@@ -353,12 +358,13 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
             }
             p.expect(";")?
         }
-        p.records.push(Record { name: name.clone(), generic, fields: mut_fields, unit, tuple: !unit, derives: derives.clone() })
+        p.records.push(Record { name: name.clone(), generic, lifetimes, fields: mut_fields, unit, tuple: !unit, derives: derives.clone() })
         return
     }
     p.expect("{")?
     let fields: Vec<Binding> = []
     while !p.eat("}") {
+        if p.at("#") && !p.attributes()?.is_empty() { fail p.error("unsupported field attribute") }
         let private_scope = if p.eat("pub") { "" } else { p.tokens[p.pos].scope.clone() }
         let field = p.ident()?
         for prev in fields {
@@ -371,7 +377,7 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
         fields.push(Binding { name: field.clone(), code: "f_$field", ty, private_scope, lifetime })
         if !p.eat(",") { p.expect("}")?; break }
     }
-    p.records.push(Record { name: name.clone(), generic, fields, derives: derives.clone() })
+    p.records.push(Record { name: name.clone(), generic, lifetimes, fields, derives: derives.clone() })
 }
 
 fn Parser.collect(mut p: Parser) fails { Diagnostic } {
@@ -449,10 +455,15 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     p.owner = sig.owner.clone()
     p.substitutions = sig.supplied.clone()
     p.locals = sig.params.clone()
+    p.record_regions()
     for arg in sig.params {
         if !arg.name.starts_with("#tuple:") { continue }
+        // The unit pattern binds no names. Splitting an empty payload
+        // would produce one empty name for a tuple with zero fields.
+        if arg.name == "#tuple:" { continue }
         let names = arg.name[7..arg.name.len()].clone().split(",")
         let parts = type_args(pointee(arg.ty))
+        if names.len() != parts.len() { fail p.error("mismatched tuple argument pattern") }
         for j in 0..names.len() {
             if names[j] == "_" { continue }
             if !copy_scalar(parts[j]) { fail p.error("tuple argument patterns need scalar elements") }
@@ -543,10 +554,13 @@ fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool) -> str fails {
         if t.text == "cfg" || t.text == "cfg_attr" || t.text == "test" { cfg = true }
         if t.text == "macro_rules" || t.text == "stringify" { macros = true }
         if t.text == "async" || t.text == "await" || t.text == "block_on" || t.text == "poll_fn" { asynchronous = true }
-        if t.text == "mod" { modules = true }
+        if t.text == "mod" || t.kind == "dependency" { modules = true }
     }
     if cfg { tokens = resolve_cfg(tokens)? }
-    if macros { tokens = expand_macros(tokens)? }
+    if macros {
+        tokens = expand_macros(tokens)?
+        if cfg { tokens = resolve_cfg(tokens)? }
+    }
     if asynchronous { tokens = lower_async(tokens)? }
     if modules { tokens = resolve_modules(expand_groups(tokens)?)? }
     if nested { tokens = lift_items(tokens)? }
@@ -559,6 +573,15 @@ fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool) -> str fails {
     let p = Parser { cell_mode, services, panic_tests, indirect, tokens, functions: [], records: [], enums: [], locals: [] }
     p.collect()?
     let out = "// Generated by Tetanus from Rust\nnamespace converted\n"
+    if modules {
+        let apis: Vec<str> = []
+        for token in p.tokens {
+            if token.kind == "api" && !apis.contains(token.text) {
+                apis.push(token.text.clone())
+                out.push("// Blood API lowering: ${token.text}\n")
+            }
+        }
+    }
     out.push(p.foreign_code()?)
     out.push(p.trait_objects()?)
     out.push(p.definitions)
@@ -609,6 +632,7 @@ fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool) -> str fails {
     if out.contains("tt_drop(") { out.push("\nfn tt_drop<T>(move value: T) {}\n") }
     if out.contains("tt_utf8(") { out.push(utf8_support()) }
     if p.cell_mode { out.push(p.cell_support(out)?) }
+    if modules { let apis = library_runtime(out); out.push(apis) }
     let system = os_support(out)
     out.push(system)
     let memory = memory_support(out)

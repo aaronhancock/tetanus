@@ -1,0 +1,68 @@
+namespace tetanus
+
+// Keep rustc out of normal translations. Only a configuration predicate
+// which needs architecture-specific details can request this query. Do not
+// send source files, user cfg names or arbitrary build flags to the compiler.
+priv fn target_flags(mut cmd: std.sys.Command) needs { std.sys.Env } {
+    let raw = std.sys.Env.var("CARGO_ENCODED_RUSTFLAGS")
+    let args = if raw is .Some(flags) { flags.split("\x1f") }
+        else { (std.sys.Env.var("RUSTFLAGS") ?? "").split(" ") }
+    let pending = false
+    for arg in args {
+        if arg == "" { continue }
+        if arg == "-C" { pending = true; continue }
+        let attached = arg.starts_with("-Ctarget-cpu=") || arg.starts_with("-Ctarget-feature=")
+        if pending && (arg.starts_with("target-cpu=") || arg.starts_with("target-feature=")) {
+            std.sys.arg(mut cmd, "-C")
+            std.sys.arg(mut cmd, arg)
+        } else if attached { std.sys.arg(mut cmd, arg) }
+        pending = false
+    }
+}
+
+priv fn query_target(key: lex.Token, mut features: Vec<str>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Diagnostic, std.sys.IoError } {
+    let name = std.sys.Env.var_non_empty("RUSTC") ?? "rustc"
+    let .Some(rust) = std.sys.which(name, .BinaryOnly) else {
+        fail error_at(key, "rustc --print cfg is required for '${key.text}'")
+    }
+    let cmd = std.sys.command(rust)
+    std.sys.arg(mut cmd, "--print")
+    std.sys.arg(mut cmd, "cfg")
+    if features.contains("#cargo") { target_flags(mut cmd) }
+    let result = std.sys.Process.run_status(cmd)?
+    if result.status != (.Code { code: 0 }) { fail error_at(key, "rustc --print cfg failed") }
+    let seen = false
+    for line in result.stdout.split("\n") {
+        let option = line.trim()
+        if option.starts_with("target_arch=") { seen = true }
+        if option.starts_with("target_feature=") || option.starts_with("target_has_atomic=") ||
+            option.starts_with("target_env=") || option.starts_with("target_abi=") {
+            features.push("#native:$option")
+        }
+    }
+    if !seen { fail error_at(key, "rustc --print cfg returned no target architecture") }
+    features.push("#native")
+}
+
+fn host_features(tokens: Vec<lex.Token>, mut features: Vec<str>) -> Vec<lex.Token>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Diagnostic, std.sys.IoError } {
+    try { cfg_tokens(tokens, features)? } catch {
+        NeedTarget { key } => {
+            query_target(key, mut features)?
+            resolve_features(tokens, features)?
+        },
+        _ => ?,
+    }
+}
+
+fn expand_configured_macros(tokens: Vec<lex.Token>, mut features: Vec<str>) -> Vec<lex.Token>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Diagnostic, std.sys.IoError } {
+    let expanded = expand_macros(tokens)?
+    for t in expanded {
+        if t.text == "cfg" || t.text == "cfg_attr" || t.text == "test" {
+            return host_features(expanded, mut features)?
+        }
+    }
+    move expanded
+}
