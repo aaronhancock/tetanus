@@ -133,12 +133,17 @@ struct CargoResolvedNode {
 
 struct CargoResolution {
     packages: Vec<CargoPackage> = [],
+    members: Vec<str> = [],
     nodes: Vec<CargoResolvedNode> = [],
 }
 
 priv fn resolved_metadata(json: str) -> CargoResolution fails { std.json.Bad } {
-    let nodes = std.json.Cursor.new(json).field("resolve")?.field("nodes")?
-    let result = CargoResolution { packages: metadata_packages(json)? }
+    let doc = std.json.Cursor.new(json)
+    let nodes = doc.field("resolve")?.field("nodes")?
+    let result = CargoResolution {
+        packages: metadata_packages(json)?,
+        members: doc.field("workspace_members")?.decode<Vec<str>>()?,
+    }
     while nodes.next_elem()? is .Some(n) {
         let links: Vec<CargoLink> = []
         let deps = n.field("deps")?

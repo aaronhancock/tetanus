@@ -26,7 +26,7 @@ The [additional comparisons](book-scenarios.csv) cover [system programs](book_sy
 
 The 16 compile-only examples 262–277 have x86-64 assembly gated off on this ARM64 host. Passing validation provides no evidence of assembly support. Other successes include declarations or inactive test blocks with empty main functions, including examples 106, 238 and 239.
 
-Compiler SHA-256 `2a23570dea770713c43abc80ed6ca9f0479db48845ce33577f5b96ffb90d05bf`
+Compiler SHA-256 `7e640c54561a3c4e258a85619d2c4539d1afcba30f13d7c3e687a4482f93d3ba`
 
 [Every compile result](book.csv) · [Runtime results and stdout digests](book-runtime.csv)
 

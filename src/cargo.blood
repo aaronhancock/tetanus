@@ -221,10 +221,21 @@ fn cargo_driver(args: Vec<str>) -> u8
     if request.expanded && request.output != "" && std.sys.Fs.exists(request.output)? {
         fail cargo_error("refusing to replace an existing -o path with --expand. Choose a new path")
     }
-    let packages = cargo_metadata(request.manifest)?
-    let jobs = cargo_jobs(request, packages)?
+    // A locked build already requires the complete graph. Select roots by
+    // opaque workspace ID from that response, never from the dependency list.
+    // Keep member-scoped features relative to the selected member's manifest.
     let resolution = CargoResolution {}
-    if jobs.is_empty() && request.locked { let _ = cargo_resolution(request.manifest, request)? }
+    let packages: Vec<CargoPackage> = []
+    if request.locked && (request.features.is_empty() || (request.packages.is_empty() && !request.workspace)) {
+        resolution = cargo_resolution(request.manifest, request)?
+        for pkg in resolution.packages {
+            if resolution.members.contains(pkg.id) { packages.push(pkg.clone()) }
+        }
+    } else { packages = cargo_metadata(request.manifest)? }
+    let jobs = cargo_jobs(request, packages)?
+    if jobs.is_empty() && request.locked && resolution.nodes.is_empty() {
+        let _ = cargo_resolution(request.manifest, request)?
+    }
     let merged = shared_workspace_features(packages, jobs, request, mut resolution)?
     // A dependency can receive features from more than one workspace member.
     // Its build script must see the same union as its translated Rust source.

@@ -49,7 +49,7 @@ manifest=examples/cargo/Cargo.toml
 ./tetanus cargo build --manifest-path "$manifest" -o thermometer
 ```
 
-Cargo commands default to offline operation. For projects using only local paths, Tetanus normally asks Cargo for workspace metadata without resolving external dependencies. An active external dependency or a lockfile flag requests full offline resolution. This can create or update `Cargo.lock` unless you use `--locked` or `--frozen`. Registry and Git sources must already be available through Cargo's cache or source replacement configuration. Cargo supplies package IDs, library names and aliases. Tetanus translates the selected Rust source, including supported dependencies, into a combined Blood program.
+Cargo commands default to offline operation. For projects using only local paths, Tetanus normally asks Cargo for workspace metadata without resolving external dependencies. An active external dependency or a lockfile flag requests full offline resolution. This can create or update `Cargo.lock` unless you use `--locked` or `--frozen`. On ordinary locked builds Tetanus reuses the full response to select workspace members by package ID. Selections with member-specific feature flags can require a separate discovery step. Registry and Git sources must already be available through Cargo's cache or source replacement configuration. Cargo supplies package IDs, library names and aliases. Tetanus translates the selected Rust source, including supported dependencies, into a combined Blood program.
 
 | Selection | Options |
 | --- | --- |

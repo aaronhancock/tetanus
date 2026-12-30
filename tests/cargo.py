@@ -492,6 +492,16 @@ def exercise(root, driver, env):
         raise AssertionError("--locked wrote a missing lockfile")
     compare("registry aliases, two versions and transitive dependencies", "run", file=cached,
             expected=b"1 2 1\n")
+    compare("locked workspace with registry dependencies", "check", "--workspace", "--locked", file=cached)
+    if driver:
+        # A locked response includes the full graph. Only the workspace package may
+        # contribute targets to --workspace, even when its dependencies have libs.
+        refused = invoke([driver, "cargo", "check", "--workspace", "--locked", "--lib",
+                          "--manifest-path", cached], root, env, reject=True)
+        if b"no matching supported Cargo target" not in refused.stderr:
+            raise AssertionError("a registry library leaked into workspace targets")
+        passed += 1
+        print("ok registry dependencies excluded from locked workspace roots", flush=True)
     original = lock.read_bytes()
     if b"registry+" not in original:
         raise AssertionError("registry fixture did not resolve registry source IDs")
