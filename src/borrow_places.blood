@@ -1,0 +1,91 @@
+namespace tetanus
+
+// A field projection can be captured separately. Indexing never splits a
+// collection into independent places, even for distinct constant indices.
+struct CaptureLoan {
+    owner: str,
+    field: str,
+    exclusive: bool,
+}
+
+priv fn Parser.capture_field(p: Parser, pos: u64) -> str {
+    if pos+2 >= p.tokens.len() || p.tokens[pos].text != "." || p.tokens[pos+2].text == "(" { return "" }
+    p.tokens[pos+1].text.clone()
+}
+
+fn Parser.capture_loan(p: Parser, owner: str, start: u64, pos: u64) -> CaptureLoan {
+    let i = pos
+    while i < p.tokens.len() {
+        if p.tokens[i].text == "." && i+1 < p.tokens.len() { i += 2; continue }
+        if p.tokens[i].text != "[" { break }
+        i += 1
+        let depth = 1u64
+        while i < p.tokens.len() && depth > 0 {
+            if p.tokens[i].text == "[" { depth += 1 }
+            if p.tokens[i].text == "]" { depth -= 1 }
+            i += 1
+        }
+    }
+    let exclusive = (i < p.tokens.len() && assignment(p.tokens[i].text)) ||
+        (pos >= start+3 && p.tokens[pos-3].text == "&" && p.tokens[pos-2].text == "mut")
+    CaptureLoan { owner: owner.clone(), field: p.capture_field(pos), exclusive }
+}
+
+fn Parser.capture_writable(p: Parser, closure: str, owner: str, at: lex.Token) -> bool fails { Diagnostic } {
+    let index = std.num.parse_u64(closure[8..]) ?? std.u64.MAX
+    if index >= p.closures.len() { return true }
+    let writable = true
+    for loan in p.closures[index].loans {
+        if owner != loan.owner { continue }
+        let field = p.capture_field(p.pos)
+        if field != "" && loan.field != "" && field != loan.field { continue }
+        if loan.exclusive { fail error_at(at, "closure holds an exclusive borrow of '${at.text}'") }
+        writable = false
+    }
+    writable
+}
+
+// IndexMut on Vec borrows its receiver before evaluating the index. Array
+// indexing is built in, and a shared Vec lookup may still read its receiver.
+fn Parser.reads_receiver(p: Parser, code: str, start: u64) -> bool {
+    for b in p.locals {
+        if b.code != code { continue }
+        for i in start..p.pos {
+            if p.tokens[i].text == b.name && p.tokens[i-1].text != "." { return true }
+        }
+    }
+    false
+}
+
+// Keep the pre-loop locals distinct from storage created per iteration.
+// A reference retained by an outer vector can overlap the next iteration's
+// exclusive borrow. A straight-line exit after the insertion has no back edge.
+fn Parser.loop_body(mut p: Parser) -> Expr fails { Diagnostic } {
+    p.loop_bases.push(p.locals.len())
+    let body = p.block("()")?
+    p.loop_bases.truncate(p.loop_bases.len()-1)
+    body
+}
+
+fn Parser.check_retained(p: Parser, container: str, value: Expr, at: lex.Token) fails { Diagnostic } {
+    if p.loop_bases.is_empty() || value.exclusive_root == "" { return }
+    let base = p.loop_bases[p.loop_bases.len()-1]
+    if base > p.locals.len() { return }
+    let persistent = false
+    let repeated = false
+    for i in 0..base {
+        if p.locals[i].code == container { persistent = true }
+        if p.locals[i].code == value.exclusive_root { repeated = true }
+    }
+    if !persistent || !repeated { return }
+    let depth = 0u64
+    for i in p.pos..p.tokens.len() {
+        let t = p.tokens[i].text
+        if t == "}" && depth == 0 { break }
+        if t == "}" { depth -= 1 }
+        if t == "{" { depth += 1 }
+        if t == "continue" { break }
+        if depth == 0 && (t == "break" || t == "return") { return }
+    }
+    fail error_at(at, "exclusive borrow retained by a collection across loop iterations")
+}

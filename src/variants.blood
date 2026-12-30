@@ -24,7 +24,10 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
         integer.valid(name) || name == "String" || name == "bool" || name == "Vec" {
         fail p.error("invalid or duplicate enum '$name'")
     }
+    let generic = p.pos
     let params = p.generic_params()?
+    if p.eat("where") { p.where_bounds(mut params)? }
+    let lifetimes = p.declared_lifetimes(generic)
     p.expect("{")?
     let variants: Vec<Binding> = []
     let multi: Vec<str> = []
@@ -39,7 +42,7 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
         if p.eat("(") {
             let fields: Vec<str> = []
             while !p.eat(")") {
-                let field = p.read_type()?
+                let field = p.field_type(lifetimes, false)?
                 if is_ref(field) && !copy_scalar(pointee(field)) { fail p.error("non-scalar borrowed variant payloads are unsupported") }
                 if type_name(field) == name { fail p.error("recursive enum '$name' needs indirection") }
                 fields.push(field)
@@ -56,6 +59,11 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
             if !params.is_empty() { fail p.error("generic enum variants require tuple or unit syntax") }
             ty = "__variant_${p.enums.len()}_$member"
             p.record_body(ty, derives)?
+            for field in p.records[p.records.len()-1].fields {
+                if field.lifetime != "" && field.lifetime != "'static" && !lifetimes.contains(field.lifetime) {
+                    fail p.error("undeclared lifetime ${field.lifetime}")
+                }
+            }
             p.records[p.records.len() - 1].variant_name = member.clone()
         }
         let tag = 0i64
@@ -367,6 +375,16 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         if !checks.is_empty() { pattern.push(" if ${std.text.join(checks, " && ")}") }
         p.expect("=>")?
         let at = p.tokens[p.pos].clone()
+        if p.at("{") {
+            p.pos += 1
+            for i in base..p.locals.len() {
+                if !p.locals[i].ref_pattern { continue }
+                let last = p.last_local_use(p.locals[i].name)
+                p.locals[i].pattern_owner = subject.code.clone()
+                p.locals[i].loan_end = last
+            }
+            p.pos -= 1
+        }
         let arm = if ty == "!" { p.match_arm(hint)? } else { p.match_arm(ty)? }
         if tracked_reference(arm.ty) { add_roots(mut roots, arm) }
         if ty == "!" { ty = arm.ty.clone() }

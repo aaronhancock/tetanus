@@ -4,6 +4,7 @@ namespace tetanus
 // from the definition site. Actuals evaluate once, in caller order.
 struct Closure {
     captures: Vec<Binding>,
+    loans: Vec<CaptureLoan> = [],
     params: Vec<Binding>,
     result: str,
     start: u64,
@@ -55,7 +56,7 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
     let start = p.pos
     let depth = 0u64
     let identifiers: Vec<str> = []
-    let exclusive: Vec<str> = []
+    let loans: Vec<CaptureLoan> = []
     while depth > 0 || (!p.at(stop) && !(stop == ")" && p.at(","))) {
         let t = p.take()?
         if t.text == "{" || t.text == "(" || t.text == "[" { depth += 1 }
@@ -69,12 +70,6 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
         }
         if t.kind == "id" && (p.pos == start+1 || p.tokens[p.pos-2].text != ".") {
             identifiers.push(t.text.clone())
-            // A closure that borrows a local mutably cannot be copied.
-            // A move closure instead owns its capture and follows its type.
-            if !owned && (assignment(p.peek()) || (p.pos >= start+3 &&
-                p.tokens[p.pos-3].text == "&" && p.tokens[p.pos-2].text == "mut")) {
-                exclusive.push(t.text.clone())
-            }
         }
         if t.kind == "str" && t.text.contains("{") {
             for b in p.locals { if t.text.contains("{${b.name}") { identifiers.push(b.name.clone()) } }
@@ -96,7 +91,19 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
         if shadow { continue }
         if b.ty == "#dropped" { fail error_at(p.tokens[start], "capture of a moved value") }
         let bound = b.clone()
-        if exclusive.contains(b.name) || (owned && !p.copy_capture(b.ty)) { copyable = false }
+        if owned && !p.copy_capture(b.ty) { copyable = false }
+        if !owned {
+            for j in start..end {
+                let token = p.tokens[j]
+                if token.text == b.name && (j == start || p.tokens[j-1].text != ".") {
+                    let loan = p.capture_loan(b.code, start, j+1)
+                    if loan.exclusive { copyable = false }
+                    loans.push(move loan)
+                } else if token.kind == "str" && token.text.contains("{${b.name}") {
+                    loans.push(CaptureLoan { owner: b.code.clone(), field: "", exclusive: false })
+                }
+            }
+        }
         if owned && name != "#boxed" {
             let code = "captured_${p.closures.len()}_${captures.len()}"
             declarations.push("let $code = ${stored_value(expr(b.code, b.ty))}")
@@ -106,8 +113,12 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
         captures.push(move bound)
     }
     let id = p.closures.len()
-    p.closures.push(Closure { captures, params, result, start, end, writable, owned, copyable })
+    p.closures.push(Closure { captures, loans, params, result, start, end, writable, owned, copyable })
     let _ = p.bind(name, "#closure$id", writable)
+    if stop == ";" && !owned {
+        let last = p.last_local_use(name)
+        p.locals[p.locals.len()-1].loan_end = last
+    }
     if declarations.is_empty() { return "// closure $name" }
     std.text.join(declarations, "; ")
 }
@@ -338,12 +349,14 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token) -> Expr fai
     let params = f.params.clone()
     let code = "({ "
     let call = std.u64.MAX
+    let borrowed: Vec<str> = []
     p.expect("(")?
     for i in 0..params.len() {
         if i > 0 { p.expect(",")? }
         if params[i].ty != bound.name {
             let value = p.expression(0, params[i].ty)?
             require_type(at, params[i].ty, value.ty)?
+            if is_ref(value.ty) { add_roots(mut borrowed, value) }
             let target = "callback_arg_${p.pos}_$i"
             params[i].code = target.clone()
             code.push("let $target = ${stored_value(value)}; ")
@@ -381,6 +394,15 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token) -> Expr fai
         if pointer && !p.closures[call].captures.is_empty() {
             fail error_at(token, "a capturing closure cannot coerce to a function pointer")
         }
+        if bound.static_bound {
+            let closure = p.closures[call]
+            for capture in closure.captures {
+                if !closure.owned || (tracked_reference(capture.ty) && capture.lifetime != "'static" &&
+                    !capture.roots.contains("#static")) {
+                    fail error_at(token, "callback with a 'static bound cannot borrow a local")
+                }
+            }
+        }
         p.constrain_callback(call, bound.code, token)?
         params[i].ty = "#closure$call"
         if type_name(bound.code) == "FnMut" && !params[i].writable { fail error_at(token, "FnMut needs a mutable parameter") }
@@ -388,6 +410,11 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token) -> Expr fai
     let _ = p.eat(",")
     p.expect(")")?
     if call == std.u64.MAX { fail error_at(at, "missing callback argument") }
+    for loan in p.closures[call].loans {
+        if loan.exclusive && borrowed.contains(loan.owner) {
+            fail error_at(at, "callback needs exclusive access to a borrowed argument")
+        }
+    }
     let writable = p.closures[call].writable
     let once = p.closures[call].once
     if once && type_name(bound.code) != "FnOnce" { fail error_at(at, "expected a reusable closure") }

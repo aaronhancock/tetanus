@@ -11,6 +11,14 @@ ITEM = "struct Item(i32); "
 LEASE = "struct Lease<'a>(&'a i32); "
 
 VALID = {
+    "phantom_clone": ("use std::marker::PhantomData; struct Data; "
+                      "#[derive(Clone)] struct Tag(PhantomData<Data>);"),
+    "async_bound": ("trait A {async fn run<'a,F:FnOnce(&'a i32)>(&'a self, f:F);}"
+                    "impl A for i32 {async fn run<'b,F:FnOnce(&'b i32)>(&'b self, f:F){f(self)}}"),
+    "local_trait": "fn go(){trait T { async fn next(&mut self) where Self: Unpin; }}",
+    "static_move": ("fn call<F:FnOnce()+'static>(f:F){f()} "
+                    "fn go(){let n=3; call(move || println!(\"{}\",n));}"),
+    "static_no_capture": "fn call<F>(f:F) where F:FnOnce()+'static {f()} fn go(){call(|| {});}",
     "used_impl": ("struct Item<T>(T); impl<T> Item<T> {}"),
     "unit_pattern": "fn unit((): (), x:i32) -> i32 { x } fn invoke() -> i32 { unit((), 17) }",
     "explicit_path": LEASE + "async fn read(x:Lease<'_>){} fn ordinary(x:Lease){}",
@@ -25,6 +33,11 @@ VALID = {
     "field_static": SLOT + "fn set<'r>(mut s:Slot<'r>, x:&'static i32){s.value=x;}",
 }
 INVALID = {
+    "static_capture": ("fn call<F:FnOnce()+'static>(f:F){f()} "
+                       "fn go(){let n=3; call(|| println!(\"{}\",n));}", "'static bound"),
+    "static_where": ("fn call<F>(f:F) where F:FnOnce()+'static {f()} "
+                     "fn go(){let n=3; call(|| println!(\"{}\",n));}", "'static bound"),
+    "non_exhaustive": ("fn go(){match 1 { x => {} } const x:i32=4;}", "non_exhaustive_match"),
     "impl_hole": ("struct Item<T>(T); impl Item<_> {}", "placeholder in impl signature"),
     "unused_impl": ("struct Item; impl<T> Item {}", "unconstrained impl parameter"),
     "impl_module": ("mod m {} trait Marker {} impl Marker for m {}", "expected a type"),
@@ -97,6 +110,11 @@ fn main() {
 
 def run(driver, work):
     runtime = {"drop_order": DROP, "inference": INFERENCE, "boxed": BOXED}
+    runtime["constant_pattern"] = """
+        fn classify(i:i32)->i32 { match i { key => 2, _ => 1 } }
+        const key:i32=4;
+        fn main() { println!("{} {}", classify(4), classify(0)); }
+    """
     for name, source in {**VALID, **{k: v[0] for k, v in INVALID.items()}, **runtime}.items():
         execute = name in runtime
         path = work / f"{name}.rs"

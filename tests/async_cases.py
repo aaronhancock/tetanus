@@ -24,6 +24,73 @@ pub mod future { pub use super::block_on; }
 """
 
 PASS = {
+    "trait_default": ("""
+trait Code { async fn code(&self) -> i32 { 203 } }
+struct A;
+impl Code for A {}
+fn main() { let a = A; println!("{}", pollster::block_on(a.code())); }
+""", "203\n"),
+    "generic": ("""
+async fn identity<T>(x:T)->T { print!("poll "); x }
+fn arg(x:u64)->u64 { print!("arg{x} "); x }
+fn main() {
+    let pending = identity(arg(7));
+    let other = identity::<u64>(8);
+    drop(identity(arg(9)));
+    print!("drive ");
+    let x = pollster::block_on(pending);
+    let y = pollster::block_on(other);
+    let z = pollster::block_on(identity::<u64>(2));
+    println!("{}", x+y+z);
+}
+""", "arg7 arg9 drive poll poll poll 17\n"),
+    "lifetimes": ("""
+async fn total<'a, 'b>(x: &'a i32, y: &'b i32) -> i32 { *x + *y }
+fn main() {
+    let a = 4;
+    let b = 8;
+    let task = total(&a, &b);
+    let _ = total(&1, &2);
+    println!("{}", pollster::block_on(task));
+}
+""", "12\n"),
+    "method": ("""
+struct Counter { n:i32 }
+impl Counter {
+    async fn make(n:i32)->Self { Self { n } }
+    async fn get(&self)->i32 { self.n }
+    async fn step(&mut self, x:i32)->i32 {
+        self.n += x;
+        self.get().await
+    }
+}
+fn main() {
+    let mut c = pollster::block_on(Counter::make(10));
+    let x = pollster::block_on(c.step(4));
+    let f = c.get();
+    println!("{} {}", x, pollster::block_on(f));
+}
+""", "14 14\n"),
+    "owned_method": ("""
+struct Item { n:i32 }
+impl Item { async fn run(self, x:i32)->i32 { print!("run "); self.n + x } }
+fn arg()->i32 { print!("arg "); 2 }
+fn main() {
+    let item = Item { n:7 };
+    let f = item.run(arg());
+    print!("start ");
+    println!("{}", pollster::block_on(f));
+}
+""", "arg start run 9\n"),
+    "trait": ("""
+trait Reader { async fn read(&self) -> i32; }
+struct Data { value: i32 }
+impl Reader for Data { async fn read(&self) -> i32 { self.value } }
+fn main() {
+    let d = Data { value: 21 };
+    println!("{}", pollster::block_on(d.read()));
+}
+""", "21\n"),
     "arguments": ("""
 use futures::executor::block_on as launch;
 async fn pair(x:i32,y:i32)->i32{print!("{x}{y} "); x + y}
@@ -122,6 +189,18 @@ fn main() { println!("{}", futures::executor::block_on(count())); }
 }
 
 REJECT = {
+    "default_result": ("trait T { async fn f(&self)->String {42} } fn main(){}", "expected String"),
+    "dropped_type": ('async fn f<T>(x:T){} fn main(){let _=f::<u32>("bad");}', "expected u32"),
+    "generic_count": ("async fn f<T>(x:T){} fn main(){let _=f::<i32,bool>(2);}", "type arguments"),
+    "recursive_method": ("struct A; impl A {async fn f(&self){self.f().await;}} fn main(){}", "recursive"),
+    "mutable_method": ("struct A; impl A {async fn f(&mut self){}} "
+                       "fn main(){let a=A; pollster::block_on(a.f());}", "mutable self"),
+    "missing_arg": ("struct A; impl A {async fn f(&self,n:i32){}} "
+                    "fn main(){let a=A; let _=a.f();}", "async arguments"),
+    "sync_impl": ("trait T{async fn f(&self);} struct A; impl T for A{fn f(&self){}} fn main(){}",
+                  "synchronous and async"),
+    "loan": ("async fn read(n:&i32)->i32{*n} "
+             "fn main(){let mut n=2; let f=read(&n); n=3; let _=pollster::block_on(f);}", "mutable"),
     "loop": ("async fn f() {} fn main() { let p = f(); loop { pollster::block_on(p); } }", "repeating"),
     "capture": ("fn main() { let a = async { 2 }; let b = async move { a.await }; }", "moving"),
     "shadow": ("use pollster::block_on; fn main() { let block_on = |x| 0; block_on(async {}); }", "ambiguous"),

@@ -39,7 +39,9 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     let lifetime = if p.at(":") && p.tokens[p.pos+1].text == "&" && p.tokens[p.pos+2].kind == "lifetime" {
         p.tokens[p.pos+2].text.clone()
     } else { "" }
+    let type_start = p.pos+1
     let hint = if p.eat(":") { p.read_type()? } else { "" }
+    if hint != "" { p.check_type_regions(p.regions, type_start, p.pos)? }
     if hint != "" && !hint.contains("_") { p.validate_type(hint)? }
     p.expect("=")?
     let at = p.tokens[p.pos].clone()
@@ -76,6 +78,9 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         hint = "#AddrConst<${type_args(hint)[0]}>"
     }
     if !(hint == "Vec<_>" && value.ty.starts_with("Vec<")) { require_type(at, hint, value.ty)? }
+    if hint != "" && p.tokens[type_start-1].text == ":" && p.record(hint).is_some() {
+        p.check_record_regions(value, p.type_lifetimes(type_start), at)?
+    }
     if lifetime != "" {
         if !tracked_reference(value.ty) { fail error_at(at, "unsupported local lifetime type") }
         value.roots = borrow_roots(value)
@@ -209,6 +214,13 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     }
     let rhs = p.expression(0, lhs.ty)?
     p.check_move(rhs, op)?
+    // The right side can be the last use of a ref binding. The write
+    // happens after that use, so check conflicts only at this point.
+    for b in p.locals {
+        if b.ref_pattern && b.pattern_owner == lhs.code && b.loan_end > p.pos {
+            fail error_at(op, "cannot assign to a value borrowed by a pattern")
+        }
+    }
     if op.text != "=" && integer.valid(lhs.ty) { require_type(op, lhs.ty, pointee(rhs.ty))? }
     else { require_type(op, lhs.ty, rhs.ty)? }
     if tracked_reference(lhs.ty) {
@@ -252,6 +264,7 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let aliases = p.aliases.len()
     let source = ""
     let returns_span = false
+    let moved_place = ""
     let roots: Vec<str> = []
     let handles: Vec<(u64, u64)> = []
     p.depth += 1
@@ -334,7 +347,14 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                 if p.depth == 1 { p.regions.require_record(value, at)? }
                 if ty != "!" { ty = value.ty.clone() }
                 source = value.slice_origin.clone()
+                if !p.copy_capture(value.ty) && !is_ref(value.ty) {
+                    for i in 0..base {
+                        let b = p.locals[i]
+                        if b.code == value.code && !b.writable { moved_place = b.code.clone(); break }
+                    }
+                }
                 if tracked_reference(value.ty) { roots = borrow_roots(value) }
+                else if p.record(value.ty).is_some() { roots = value.roots.clone() }
                 returns_span = mutable_slice(value.ty) && value.slice_span != ""
                 if returns_span { out.push(value.slice_span) }
                 else { out.push(if hint == "&str" && value.ty == hint { "(${value.code}).clone()" } else { value.code.clone() }) }
@@ -366,7 +386,7 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         return Expr { code: "tt_view($source, ($out))", ty, slice_origin: source,
                       slice_span: "($out)", block_like: true }
     }
-    Expr { code: out, ty, block_like: true, slice_origin: source, roots }
+    Expr { code: out, ty, block_like: true, slice_origin: source, roots, moved_place }
 }
 
 fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {
@@ -434,7 +454,7 @@ fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {
     }
     p.loops += 1
     p.breaks.push("()")
-    let body = p.block("()")?
+    let body = p.loop_body()?
     p.breaks.truncate(p.breaks.len()-1)
     p.loops -= 1
     require_type(start, "()", body.ty)?
@@ -468,7 +488,7 @@ fn Parser.loop_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let at = p.take()?
     p.loops += 1
     p.breaks.push(if hint == "()" { "" } else { hint.clone() })
-    let body = p.block("()")?
+    let body = p.loop_body()?
     p.loops -= 1
     require_type(at, "()", body.ty)?
     if at.kind == "poll_loop" && body.ty != "!" {

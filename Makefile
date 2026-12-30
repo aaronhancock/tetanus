@@ -3,7 +3,7 @@ export BLOOD
 export BLOOD_TOOLCHAIN := local
 export BLOOD_CALLS := off
 
-.PHONY: all seed check test compare book language registry bench optimize verify-bench goals upstream
+.PHONY: all seed check test compare book language registry bench optimize verify-bench goals upstream progress
 all: tetanus
 
 tetanus: package.blood $(wildcard src/*.blood)
@@ -46,6 +46,10 @@ compare: check tetanus
 	python3 tests/seed_cases.py
 	python3 tests/cfg_cases.py
 	python3 tests/upstream_cases.py
+	python3 tests/test_upstream.py
+	python3 tests/regions_cases.py
+	python3 tests/bounds_cases.py
+	python3 tests/borrow_cases.py
 	python3 benchmarks/test_targets.py
 
 registry: tetanus
@@ -61,7 +65,10 @@ book: tetanus
 	python3 tests/book_runtime.py
 	python3 tests/coverage.py
 
-bench optimize verify-bench goals: BENCH_RESULTS ?= benchmarks/v0.7-results
+bench optimize verify-bench goals: BENCH_RESULTS ?= benchmarks/v0.8-results
+
+progress: tetanus
+	python3 tests/upstream.py --all-standalone --no-regressions
 
 upstream: tetanus
 	python3 tests/upstream.py --all-standalone --require-complete

@@ -6,11 +6,11 @@
 
 Tetanus is an open-source Rust-to-Blood compiler written in [Blood](https://blood-lang.org/). Translate Rust programs into readable Blood source, build native executables, and explore how the two languages handle ownership, types, and errors.
 
-**Version 0.7.0 supports a subset of Rust.** On Apple Silicon, Tetanus passes Blood validation for all 219 standalone programs accepted by rustc in the pinned Rust By Example corpus. Runtime checks cover 203 of those programs. The other 16 contain x86-64 assembly excluded on this target.
+**Version 0.8.0 supports a subset of Rust.** On Apple Silicon, Tetanus passes Blood validation for all 219 standalone programs accepted by rustc in the pinned Rust By Example corpus. Runtime checks cover 203 of those programs. The other 16 contain x86-64 assembly excluded on this target.
 
 Tetanus also translates **360 of 360** valid standalone listings from *The Rust Programming Language*. Both compilers reject the other 122 listings. The [Rust Book report](tests/LANGUAGE.md) describes the 27 translations added in 0.5, the runtime checks and the limits of this comparison.
 
-The [upstream Rust compiler comparison](tests/STANDALONE.md) shows the limits of that coverage. Across 2,298 standalone cases, Tetanus accepts **194 of 987 valid programs** and rejects **1,232 of 1,311 invalid programs**. All 16 reviewed runtime cases match. The 79 false acceptances make a separate rustc check important. [Compatibility criteria and remaining gaps](docs/COMPATIBILITY.md) explain what the tests cover.
+The [upstream Rust compiler comparison](tests/STANDALONE.md) shows the limits of that coverage. Across 2,298 standalone cases, Tetanus accepts **236 of 987 valid programs** and rejects **1,284 of 1,311 invalid programs**. All 16 reviewed runtime cases match. The 27 false acceptances make a separate rustc check important. [Compatibility criteria and remaining gaps](docs/COMPATIBILITY.md) explain what the tests cover.
 
 [Rust By Example](tests/COVERAGE.md) · [Rust Book](tests/LANGUAGE.md) · [Language coverage](#language-coverage) · [Performance measurements](benchmarks/V07.md) · [MIT license](LICENSE)
 
@@ -142,20 +142,23 @@ make compare   # compare with rustc, test Cargo, language features and caches
 make book      # check the installed Rust By Example book, run reviewed examples, write report
 make language  # check Rust Book listings and run 17 reviewed comparisons
 python3 tests/network_cases.py  # exercise TCP over local loopback
-make bench     # five workloads, formatting, caches and Cargo in benchmarks/v0.7-results
+make bench     # five workloads, formatting, caches and Cargo in benchmarks/v0.8-results
 make optimize  # translation, borrowing and fresh build controls
 make verify-bench  # verify source, compiler and benchmark hashes after both runs
 make goals     # check performance thresholds with PREVIOUS_DRIVER set for make optimize
+make progress  # fail if any previously matching upstream case regresses
 make upstream  # require agreement on all 2,298 eligible UI cases (currently fails)
 ```
 
 The optional expansion tests run when `cargo-expand` is available. Use `python3 tests/build_inputs.py --require-expand` to require them. The book tests run reviewed programs that use local files, processes and threads in temporary directories. The system tests require a POSIX host with `wc` and `sleep`. The book tests use the rust-docs component from the reference rustc 1.94.1 toolchain. They pin the reviewed runtime examples by SHA-256. Use `python3 tests/book.py --output elsewhere.csv` for a compile-only probe of a different edition of the book.
 
-In the [0.7 benchmark report](benchmarks/V07.md), fresh compilation took 10.2% less time than 0.6 and 2.31× as long as rustc. The five native programs ran in 0.78× Rust’s time on the geometric mean. These small workloads use checked arithmetic on one Apple Silicon host. See the [performance targets](benchmarks/v0.7-results/targets.md) for the pass criteria, variation and results. The [upstream test instructions](tests/UPSTREAM.md) describe the additional pinned archive.
+In the [0.8 benchmark report](benchmarks/V08.md), fresh compilation took 10.2% less time than 0.6 and 2.37× as long as rustc. Across five programs, the geometric mean of median native runtimes was 0.7855× Rust’s. These small workloads use checked arithmetic on one Apple Silicon host. See the [performance targets](benchmarks/v0.8-results/targets.md) for the pass criteria, variation and results. The [upstream test instructions](tests/UPSTREAM.md) describe the additional pinned archive.
 
-The benchmarks require Python 3.9+, Rust and Blood. The macOS run includes system performance counters. See [measurement details](benchmarks/V07.md#reproduce) for other hosts.
+The benchmarks require Python 3.9+, Rust and Blood. The macOS run includes system performance counters. See [measurement details](benchmarks/V08.md#reproduce) for other hosts.
 
 ## Language coverage
+
+[New in 0.8](docs/COMPATIBILITY.md#language-changes-in-08) covers generic async functions, selected async methods, trait bounds, closure captures and checks in uncalled generic bodies. Use [the case list](tests/upstream-standalone.csv) to see where Tetanus and rustc still disagree.
 
 [New in 0.6](docs/LANGUAGE-06.md) covers named lifetime relationships, selected blanket and generic trait implementations, self-waking futures, bounded raw pointer operations and library conversions. The guide includes runnable tests and known limitations.
 
@@ -171,7 +174,7 @@ The benchmarks require Python 3.9+, Rust and Blood. The macOS run includes syste
 | Ownership | Selected `Rc`, `Weak` and `RefCell` graphs, runtime borrow checks, disjoint mutable slices, bounded raw views and single-threaded scalar mutable statics |
 | Formatting | Selected `Display` and `Debug` implementations, derived Debug, basic precision, width, alignment, positional and named arguments, print and assertion macros |
 | Macros | A subset of `macro_rules!` with multiple arms, expression arguments and repetition, plus `stringify!`, `vec!` and selected built-ins |
-| Async | Local async functions and blocks, selected `block_on` calls, ready futures, self-waking `poll_fn` closures, selected concrete `Future` implementations and single-use awaits |
+| Async | Local async functions and blocks, generic calls, selected inherent and trait methods, `block_on` calls, ready futures, self-waking `poll_fn` closures, selected concrete `Future` implementations and single-use awaits |
 
 Standalone programs need a `fn main()`. External wakeups, general unsafe code, inline assembly, complete trait resolution and the full Rust standard library remain outside the supported subset. Selected calls to Unix libm and the C integer `abs` function use checked signatures and an explicit symbol list. Tetanus guards against `abs(i32::MIN)` before crossing into C. For programs with native imports, use `tetanus build` or `tetanus run`. Rebuilding the emitted code independently requires the appropriate Blood manifest permissions, as in the [libm fixture](tests/pass/libm.package.blood).
 

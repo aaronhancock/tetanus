@@ -9,6 +9,8 @@ priv struct AsyncFunction {
     start: u64,
     body: u64,
     params: Vec<Binding>,
+    generic: Vec<Binding> = [],
+    method: bool = false,
     calls: Vec<u64> = [],
 }
 
@@ -17,6 +19,7 @@ priv struct AsyncFrame {
     poll: str,
     check: u64 = 0,
     used: bool = false,
+    block: bool = false,
 }
 
 priv struct AsyncValue {
@@ -49,7 +52,8 @@ priv struct AsyncPass {
     functions: Vec<AsyncFunction> = [],
     lookup: Map<str, u64> = Map.new<str, u64>(),
     imports: Map<u64, u64> = Map.new<u64, u64>(),
-    declarations: Map<u64, u64> = Map.new<u64, u64>(),
+    methods: Map<str, u64> = Map.new<str, u64>(),
+    sites: Map<u64, u64> = Map.new<u64, u64>(),
     aliases: Map<str, str> = Map.new<str, str>(),
     locals: Vec<AsyncFrame> = [],
     output: Vec<lex.Token> = [],
@@ -119,14 +123,25 @@ priv fn AsyncPass.collect(mut a: AsyncPass) fails { Diagnostic } {
             borrowed_types.push(a.ts[i+1].text.clone())
         }
     }
-    let scopes = 0u64
+    let scopes: Vec<str> = []
+    let header = ""
+    let synchronous: Vec<str> = []
     for i in 0..last {
         let t = a.ts[i]
         if t.kind == "id" {
             while t.text.starts_with(a.prefix) { a.prefix.push("_") }
         }
-        if t.text == "{" { scopes += 1 }
-        if t.text == "}" { scopes -= 1 }
+        // Required methods may belong to a trait local to another
+        // function. Track the enclosing item of each individual block.
+        if t.text == "impl" || t.text == "trait" { header = t.text.clone() }
+        if t.text == "{" { scopes.push(header.clone()) }
+        if t.text == "}" { scopes.truncate(scopes.len()-1) }
+        if t.text == "{" || t.text == "}" || t.text == ";" { header = "" }
+        let container = if scopes.is_empty() { "" } else { scopes[scopes.len()-1].clone() }
+        if container != "" && t.text == "fn" &&
+            (i == 0 || a.ts[i-1].text != "async") {
+            synchronous.push(a.ts[i+1].text.clone())
+        }
         if t.text == "use" && i+1 < last {
             let (kind, j) = a.builtin(i+1, last)
             if kind == "" || kind == "discard" { continue }
@@ -146,38 +161,57 @@ priv fn AsyncPass.collect(mut a: AsyncPass) fails { Diagnostic } {
             fail error_at(t, "custom destructors in async programs require explicit cancellation handling")
         }
         if t.text != "async" || a.ts[i+1].text != "fn" { continue }
-        if scopes != 0 {
-            // A required trait method has no body or future to lower. Leave
-            // its signature intact for the declaration and impl checks.
-            let j = i+2
-            while j < last && a.ts[j].text != ";" && a.ts[j].text != "{" && a.ts[j].text != "}" { j += 1 }
-            if j < last && a.ts[j].text == ";" { a.declarations.insert(i, j+1); continue }
-            fail error_at(t, "only crate-level async functions are supported")
-        }
+        let method = container != ""
+        if !method && !scopes.is_empty() { fail error_at(t, "nested async function is unsupported") }
         parser.pos = i+2
+        parser.owner = if method { "Self" } else { "" }
         let name = parser.ident()?
-        if name == "main" { fail error_at(t, "use a synchronous main with a supported block_on driver") }
-        if a.lookup.contains(name) { fail error_at(t, "duplicate async function '$name'") }
-        if !parser.at("(") { fail parser.error("async functions require concrete parameter types") }
+        if !method && name == "main" { fail error_at(t, "use a synchronous main with a supported block_on driver") }
+        if !method && a.lookup.contains(name) { fail error_at(t, "duplicate async function '$name'") }
         let mark = parser.split_tokens.len()
+        let generic = parser.generic_params()?
+        let arguments = parser.pos
         let params = parser.params()?
-        // Async free functions require lifetime arguments on type paths.
+        // Async functions require lifetime arguments on type paths.
         // An explicit placeholder ('_) is allowed, as is &T elision.
-        for j in i+4..parser.pos {
+        for j in arguments+1..parser.pos {
             if !borrowed_types.contains(a.ts[j].text) { continue }
             let next = a.ts[j+1].text
             if next != ":" && (next != "<" || a.ts[j+2].kind != "lifetime") {
                 fail error_at(a.ts[j], "implicit elided lifetime not allowed on an async parameter type path")
             }
         }
+        let result = "()"
         if parser.eat("->") {
             if parser.at("impl") { fail parser.error("returning opaque values from an async function is unsupported") }
-            let _ = parser.read_type()?
+            result = parser.read_type()?
+        }
+        if parser.eat("where") {
+            let bounds = generic.clone()
+            if method { bounds.push(Binding { name: "Self", ty: "", code: "" }) }
+            parser.where_bounds(mut bounds)?
         }
         parser.restore_tokens(mark)
-        if !parser.at("{") { fail parser.error("expected async function body") }
-        a.lookup.insert(name.clone(), a.functions.len())
-        a.functions.push(AsyncFunction { name, poll: "", start: i, body: parser.pos, params })
+        parser.owner = ""
+        let required = method && container == "trait" && parser.at(";")
+        if method && container == "trait" && !required {
+            // Even unused defaults must be checked. Allow empty bodies
+            // and scalar results whose types can be verified before Self
+            // is known. The trait pass specializes inherited methods.
+            let body = parser.pos
+            parser.expect("{")?
+            if !parser.at("}") {
+                let _ = parser.pattern_literal(result)?
+                if !parser.at("}") { fail parser.error("expected a literal async default") }
+            } else if result != "()" { fail parser.error("missing async default result") }
+            parser.pos = body
+        }
+        if !required && !parser.at("{") { fail parser.error("expected async function body") }
+        let index = a.functions.len()
+        a.sites.insert(i, index)
+        if !method { a.lookup.insert(name.clone(), index) }
+        else if !required || !a.methods.contains(name) { a.methods.insert(name.clone(), index) }
+        a.functions.push(AsyncFunction { name, poll: "", start: i, body: parser.pos, params, generic, method })
     }
     for i in 0..last {
         if a.ts[i].text != "impl" { continue }
@@ -187,7 +221,14 @@ priv fn AsyncPass.collect(mut a: AsyncPass) fails { Diagnostic } {
     for i in 0..a.functions.len() {
         let name = a.functions[i].name.clone()
         if a.aliases.contains(name) { fail error_at(a.ts[a.functions[i].start], "ambiguous async name '$name'") }
-        a.functions[i].poll = "${a.prefix}poll_$name"
+        if a.functions[i].method {
+            // Call sites only have tokens here. Leave ambiguous receiver
+            // dispatch to a future type-aware lowering pass.
+            if synchronous.contains(name) {
+                fail error_at(a.ts[a.functions[i].start], "ambiguous synchronous and async method '$name'")
+            }
+            a.functions[i].poll = "${a.prefix}method_$name"
+        } else { a.functions[i].poll = "${a.prefix}poll_$name" }
     }
 }
 
@@ -228,12 +269,32 @@ priv fn AsyncPass.future(a: AsyncPass, i: u64, limit: u64) -> Option<AsyncValue>
     }
     let (kind, open) = a.builtin(i, limit)
     let index = 0u64
-    if a.lookup.lookup(name) is .Some(f) {
+    if i+3 < limit && (a.ts[i+1].text == "." || a.ts[i+1].text == "::") &&
+        a.methods.lookup(a.ts[i+2].text) is .Some(f) {
+        kind = "method"
+        open = i+3
+        index = f
+    } else if a.lookup.lookup(name) is .Some(f) {
         kind = "call"
         open = i+1
         index = f
     }
-    if kind != "ready" && kind != "call" && kind != "poll_fn" { return .None }
+    if kind != "ready" && kind != "call" && kind != "method" && kind != "poll_fn" { return .None }
+    if (kind == "call" || kind == "method") && open+1 < limit &&
+        a.ts[open].text == "::" && a.ts[open+1].text == "<" {
+        let depth = 1u64
+        open += 2
+        while open < limit && depth > 0 {
+            if a.ts[open].text == "<" { depth += 1 }
+            if a.ts[open].text == ">" { depth -= 1 }
+            if a.ts[open].text == ">>" {
+                if depth < 2 { fail error_at(a.ts[open], "unexpected closing angle bracket") }
+                depth -= 2
+            }
+            open += 1
+        }
+        if depth != 0 { fail error_at(t, "unclosed async type arguments") }
+    }
     if open >= limit || a.ts[open].text != "(" {
         fail error_at(t, "future constructors require a direct call")
     }
@@ -241,7 +302,7 @@ priv fn AsyncPass.future(a: AsyncPass, i: u64, limit: u64) -> Option<AsyncValue>
 }
 
 priv fn AsyncPass.edge(mut a: AsyncPass, item: AsyncValue) {
-    if item.kind == "call" && a.current != std.u64.MAX {
+    if (item.kind == "call" || item.kind == "method") && a.current != std.u64.MAX {
         a.functions[a.current].calls.push(item.index)
     }
 }
@@ -270,6 +331,46 @@ priv fn AsyncPass.store_call(mut a: AsyncPass, item: AsyncValue) -> str fails { 
     let ready = item.kind == "ready"
     let count = if ready { 1u64 } else { a.functions[item.index].params.len() }
     let names: Vec<str> = []
+    let offset = 0u64
+    let callee = ""
+    let generic: Vec<Binding> = []
+    if !ready {
+        let f = a.functions[item.index].clone()
+        generic = f.generic.clone()
+        let id = item.start
+        if item.kind == "method" {
+            id += 2
+            if a.ts[item.start+1].text == "." {
+                if count == 0 || f.params[0].name != "self" {
+                    fail error_at(a.ts[id], "expected an async method with self")
+                }
+                let receiver = f.params[0].ty
+                if receiver.starts_with("&mut ") {
+                    fail error_at(a.ts[id], "mutable receivers require an immediate await")
+                }
+                let capture = "${a.prefix}recv_${item.start}"
+                let borrow = if is_ref(receiver) { "&" } else { "" }
+                a.emit(item.start, "let $capture = $borrow")
+                a.forward(item.start, item.start+1)
+                a.emit(item.start, ";")
+                callee = "$capture."
+                offset = 1
+            } else { callee = "${a.ts[item.start].text}::" }
+        }
+        callee.push(f.poll)
+        if item.open > id+1 {
+            // Resolve explicit types before capturing literals so a u64
+            // argument cannot silently fall back to the i32 default.
+            let tokens = [a.ts[j].clone() for j in id+2..item.open]
+            tokens.push(a.ts[a.ts.len()-1].clone())
+            let parser = Parser { tokens,
+                functions: [], records: [], enums: [], locals: [] }
+            let types = parser.type_list()?
+            if types.len() != generic.len() { fail error_at(a.ts[id], "wrong number of async type arguments") }
+            for j in 0..types.len() { if types[j] != "_" { generic[j].ty = types[j].clone() } }
+            callee.push("::<${std.text.join(types, ", ")}>")
+        }
+    }
     let i = item.open + 1
     let end = item.end-1
     while i < end {
@@ -277,13 +378,17 @@ priv fn AsyncPass.store_call(mut a: AsyncPass, item: AsyncValue) -> str fails { 
         while i < end && a.ts[i].text != "," {
             if a.mates[i] != 0 { i = a.mates[i]+1 } else { i += 1 }
         }
-        if i == start || names.len() >= count { fail error_at(a.ts[start], "unexpected async argument") }
+        if i == start || names.len()+offset >= count { fail error_at(a.ts[start], "unexpected async argument") }
         let name = "${a.prefix}arg_$start"
         let annotation = ""
         if !ready {
-            let ty = a.functions[item.index].params[names.len()].ty
-            if is_ref(ty) { fail error_at(a.ts[start], "borrowed arguments require an immediate await") }
-            annotation = ": $ty"
+            let ty = substitute(a.functions[item.index].params[names.len()+offset].ty, generic)
+            if ty.starts_with("&mut ") { fail error_at(a.ts[start], "mutable arguments require an immediate await") }
+            let infer_type = ty.contains("Self")
+            for param in generic {
+                if param.ty == "" && ty.contains(param.name) { infer_type = true }
+            }
+            if !infer_type { annotation = ": $ty" }
         }
         a.emit(start, "let $name$annotation =")
         a.span(start, i)?
@@ -291,9 +396,9 @@ priv fn AsyncPass.store_call(mut a: AsyncPass, item: AsyncValue) -> str fails { 
         names.push(name)
         if i < end { i += 1 }
     }
-    if names.len() != count { fail error_at(a.ts[item.start], "wrong number of async arguments") }
+    if names.len()+offset != count { fail error_at(a.ts[item.start], "wrong number of async arguments") }
     if ready { return names[0].clone() }
-    "${a.functions[item.index].poll}(${std.text.join(names, ", ")})"
+    "$callee(${std.text.join(names, ", ")})"
 }
 
 priv fn AsyncPass.store_block(mut a: AsyncPass, item: AsyncValue) -> str fails { Diagnostic } {
@@ -315,8 +420,9 @@ priv fn AsyncPass.bind(mut a: AsyncPass, item: AsyncValue, name: str) fails { Di
     let block = item.kind == "block" || item.kind == "poll_fn"
     let poll = if item.kind == "poll_fn" { a.store_poller(item)? }
         else if block { a.store_block(item)? } else { a.store_call(item)? }
-    let check = if block { a.output.len() } else { 0u64 }
-    a.locals.push(AsyncFrame { name: name.clone(), poll, check })
+    let validate = block || item.kind == "method" || item.kind == "call"
+    let check = if validate { a.output.len() } else { 0u64 }
+    a.locals.push(AsyncFrame { name: name.clone(), poll, check, block })
 }
 
 priv fn AsyncPass.consume(mut a: AsyncPass, item: AsyncValue, discard: bool) fails { Diagnostic } {
@@ -325,7 +431,7 @@ priv fn AsyncPass.consume(mut a: AsyncPass, item: AsyncValue, discard: bool) fai
         if index < a.repeat_floor {
             fail error_at(a.ts[item.start], "cannot consume a stored future in a repeating context")
         }
-        if index < a.move_floor && a.locals[index].check != 0 {
+        if index < a.move_floor && a.locals[index].block {
             fail error_at(a.ts[item.start], "moving a stored async block into another block is unsupported")
         }
         if a.locals[index].used { fail error_at(a.ts[item.start], "future already consumed") }
@@ -357,9 +463,12 @@ priv fn AsyncPass.consume(mut a: AsyncPass, item: AsyncValue, discard: bool) fai
         a.emit(item.start, ")")
         return
     }
-    if item.kind == "call" {
+    if item.kind == "call" || item.kind == "method" {
+        let id = if item.kind == "method" { item.start+2 } else { item.start }
+        a.forward(item.start, id)
         let name = a.functions[index].poll.clone()
-        a.emit(item.start, name)
+        a.emit(id, name)
+        a.forward(id+1, item.open)
         a.span(item.open, item.end)?
     } else {
         let end = item.end-1
@@ -407,16 +516,16 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
             continue
         }
         if a.imports.lookup(i) is .Some(after) { i = after; continue }
-        if a.declarations.lookup(i) is .Some(after) { a.forward(i, after); i = after; continue }
-        if name == "async" && a.ts[i+1].text == "fn" {
-            let .Some(j) = a.lookup.lookup(a.ts[i+2].text) else { fail error_at(t, "invalid async function") }
+        if a.sites.lookup(i) is .Some(j) {
             let f = a.functions[j].clone()
             a.emit(i, "fn ${f.poll}")
             a.forward(i+3, f.body+1)
+            if a.ts[f.body].text == ";" { i = f.body+1; continue }
+            let enclosing = a.current
             a.current = j
             let close = a.mates[f.body]
             a.span(f.body+1, close)?
-            a.current = std.u64.MAX
+            a.current = enclosing
             a.forward(close, close+1)
             i = close+1
             continue
@@ -515,7 +624,11 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
     }
     for j in base..a.locals.len() {
         let f = a.locals[j]
-        if f.check != 0 { a.checks.insert(f.check, "if false { let _ = ${f.poll}; }") }
+        if f.check != 0 {
+            let code = "if false { let _ = ${f.poll}; }"
+            if a.checks.lookup(f.check) is .Some(previous) { code.push(previous) }
+            a.checks.insert(f.check, code)
+        }
     }
     a.repeat_floor = prior
     a.locals.truncate(base)
@@ -562,7 +675,7 @@ fn lower_async(ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
     a.span(0, a.ts.len()-1)?
     let marks = Vec.filled<u8>(a.functions.len(), 0)
     for i in 0..a.functions.len() { a.check_cycles(i, mut marks, 0)? }
-    // Type check even unpolled blocks, without executing their bodies.
+    // Type check even unpolled futures, without executing their bodies.
     a.output.push(ts[ts.len()-1].clone())
     if a.checks.len() == 0 { return a.output }
     let out: Vec<lex.Token> = []

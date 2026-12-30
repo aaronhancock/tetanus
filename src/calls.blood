@@ -170,6 +170,7 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
     let args: Vec<str> = []
     let slice_origin = ""
     let roots: Vec<str> = []
+    let exclusive_root = ""
     if receiver is .Some(v) {
         if f.params.is_empty() || f.params[0].name != "self" { fail error_at(at, "expected a method with self") }
         let ty = f.params[0].ty
@@ -180,6 +181,9 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
         }
         if !is_ref(ty) && is_ref(v.ty) { fail error_at(at, "cannot move self from a borrow") }
         p.borrow_argument(f, 0, v, at, mut roots)?
+        if ty.starts_with("&mut ") && f.result.starts_with("&") && roots.contains(v.code) {
+            exclusive_root = v.code.clone()
+        }
         args.push("${mode_for(ty)}${v.code}")
     }
     p.expect("(")?
@@ -240,5 +244,5 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
         return expr("($code(${std.text.join(args, ", ")}) catch { _ => tt_abort<${blood_type(result)}>() })", result)
     }
     if f.regions.output == "'static" { roots = ["#static"] }
-    Expr { code: "$code(${std.text.join(args, ", ")})$suffix", ty: result.clone(), roots, slice_origin }
+    Expr { code: "$code(${std.text.join(args, ", ")})$suffix", ty: result.clone(), roots, slice_origin, exclusive_root }
 }

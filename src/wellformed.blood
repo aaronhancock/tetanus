@@ -1,0 +1,185 @@
+namespace tetanus
+
+// Empty impls have no method signature in which to check the owner.
+struct InherentHead {
+    owner: str,
+    generic: Vec<Binding>,
+}
+
+// Supertraits have already been checked for cycles. Look through them for
+// associated names even if a trait is used only in a generic declaration.
+priv fn Parser.declares_member(p: Parser, base: str, member: str) -> bool {
+    let pending: Vec<str> = [base.clone()]
+    let seen: Vec<str> = []
+    let i = 0u64
+    while i < pending.len() {
+        let name = pending[i].clone()
+        i += 1
+        if seen.contains(name) { continue }
+        seen.push(name.clone())
+        let .Some(n) = p.trait_index(name) else { continue }
+        if p.traits[n].associated.contains(member) { return true }
+        for parent in p.traits[n].parents { pending.push(type_name(parent)) }
+    }
+    false
+}
+
+fn Parser.application_bounds(p: Parser, base: str, args: Vec<str>, generic: Vec<Binding>,
+                                  env: Vec<Binding>) fails { Diagnostic } {
+    if args.len() != generic.len() { fail p.error("wrong number of type arguments for '$base'") }
+    let map = generic.clone()
+    for i in 0..args.len() { map[i].ty = args[i].clone() }
+    for param in map {
+        if param.code == "" { continue }
+        for raw in param.code.split("+") {
+            let (owner, bound) = constraint_parts(param, raw, map)
+            // Projections need the associated-type solver at specialization.
+            if owner.contains("#Projection") || owner.contains("Self::") { continue }
+            if p.trait_index(type_name(owner)).is_some() || owner == "Send" || owner == "Sync" {
+                if p.bound_includes(owner, owner, bound) { continue }
+            }
+            if !p.prove_bound(owner, bound, env, []) {
+                fail p.error("unsatisfied bound '$owner: $bound' in '$base'")
+            }
+        }
+    }
+}
+
+// Walk type constructors, retaining the declaration's own assumptions. Using
+// a concrete placeholder for a generic parameter would lose its obligations.
+priv fn Parser.declared_type(p: Parser, ty: str, env: Vec<Binding>, interface: str,
+                             depth: u64) fails { Diagnostic } {
+    if ty == "" || ty == "()" || ty == "&str" { return }
+    if depth > 128 { fail p.error("type nesting limit exceeded") }
+    if is_ref(ty) { return p.declared_type(pointee(ty), env, interface, depth+1)? }
+    if ty.starts_with("[") { return p.declared_type(element(ty), env, interface, depth+1)? }
+    for t in env { if t.name == ty { return } }
+    if ty.starts_with("Self::") && interface != "" && !p.declares_member(interface, ty[6..]) {
+        fail p.error("unknown associated type '$ty' in '$interface'")
+    }
+    let base = type_name(ty)
+    let args = type_args(ty)
+    if p.record(base) is .Some(n) {
+        p.application_bounds(base, args, p.records[n].generic, env)?
+    } else if p.enum_index(base) is .Some(n) {
+        p.application_bounds(base, args, p.enums[n].generic, env)?
+    } else if p.trait_index(base) is .Some(n) {
+        let (plain, aliases) = trait_parts(ty)
+        let filled = p.trait_path("Self", plain)
+        p.application_bounds(base, type_args(filled), p.traits[n].generic, env)?
+        for alias in aliases {
+            if !p.declares_member(base, alias.name[6..]) {
+                fail p.error("unknown associated type '${alias.name}' in '$base'")
+            }
+        }
+    } else if ty == "Vec" || ty == "Result" || ty == "Option" || ty == "Box" {
+        fail p.error("missing type argument for '$base'")
+    }
+    for arg in args { p.declared_type(arg, env, interface, depth+1)? }
+}
+
+priv fn Parser.declared_bounds(p: Parser, env: Vec<Binding>) fails { Diagnostic } {
+    for t in env {
+        if t.code == "" { continue }
+        for raw in t.code.split("+") {
+            let i = raw.find("=") ?? raw.len()
+            let bound = if i < raw.len() { raw[i+1..].clone() } else { raw.clone() }
+            p.declared_type(bound, env, "", 0)?
+            // Resolving an unqualified projection through the very bound
+            // being computed would require selecting that bound recursively.
+            if !raw.contains("=") && bound.contains("#Assoc") {
+                let (plain, aliases) = trait_parts(bound)
+                for alias in aliases {
+                    if !alias.ty.starts_with("#Projection") { continue }
+                    let args = type_args(alias.ty)
+                    if args.len() != 1 || args[0] != t.name { continue }
+                    let member = type_name(alias.ty)[11..].clone()
+                    if p.declares_member(type_name(plain), member) {
+                        fail p.error("cyclic associated type bound on '${t.name}'")
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Clone's derive adds a bound on the parameters of this item. For concrete
+// payloads, cloneability has to hold already, including inside collections.
+priv fn Parser.clone_payload(p: Parser, ty: str) fails { Diagnostic } {
+    if ty == "" || is_ref(ty) { return }
+    if ty.starts_with("[") { return p.clone_payload(element(ty))? }
+    let base = type_name(ty)
+    // The imported PhantomData marker stores no T, so cloning the
+    // marker does not require the type argument to implement Clone.
+    if base == "PhantomData" && p.record(base) is .Some(i) && p.records[i].unit &&
+        !p.records[i].generic.is_empty() { return }
+    if p.record(base).is_some() || p.enum_index(base).is_some() {
+        if !p.supports_bound(base, "Clone") && !p.supports_bound(ty, "Clone") { fail p.error("field '$ty' does not implement Clone") }
+    } else if base != "" && base != "Vec" && base != "Box" && base != "Option" && base != "Result" { return }
+    for part in type_args(ty) { p.clone_payload(part)? }
+}
+
+fn Parser.check_declarations(p: Parser) fails { Diagnostic } {
+    for item in p.records {
+        p.declared_bounds(item.generic)?
+        for field in item.fields {
+            p.declared_type(field.ty, item.generic, "", 0)?
+            if item.derives.contains("Clone") { p.clone_payload(field.ty)? }
+        }
+    }
+    for item in p.enums {
+        p.declared_bounds(item.generic)?
+        for variant in item.variants {
+            p.declared_type(variant.ty, item.generic, "", 0)?
+            if item.derives.contains("Clone") { p.clone_payload(variant.ty)? }
+        }
+    }
+    for item in p.traits {
+        if p.record(item.name).is_some() || p.enum_index(item.name).is_some() {
+            fail p.error("duplicate type name '${item.name}'")
+        }
+        let env = item.generic.clone()
+        let head = if env.is_empty() { item.name.clone() } else { compound(item.name, [t.name.clone() for t in env]) }
+        env.push(Binding { name: "Self", ty: "", code: head })
+        p.declared_bounds(item.generic)?
+        for parent in item.parents { p.declared_type(parent, env, item.name, 0)? }
+        for method in item.methods {
+            let local = env.clone()
+            for param in method.generic { local.push(param.clone()) }
+            p.declared_bounds(local)?
+            for arg in method.params { p.declared_type(arg.ty, local, item.name, 0)? }
+            p.declared_type(method.result, local, item.name, 0)?
+        }
+    }
+    for head in p.inherent_heads {
+        if p.record(head.owner).is_none() && p.enum_index(type_name(head.owner)).is_none() {
+            fail p.error("inherent impl requires a local type")
+        }
+        p.declared_bounds(head.generic)?
+        p.declared_type(head.owner, head.generic, "", 0)?
+    }
+    for entry in p.trait_impls {
+        p.declared_bounds(entry.generic)?
+        p.declared_type(entry.owner, entry.generic, "", 0)?
+        for arg in type_args(entry.name) {
+            p.declared_type(arg, entry.generic, "", 0)?
+            if type_args(arg).is_empty() && !is_ref(arg) && !arg.starts_with("[") {
+                let parameter = for t in entry.generic { if t.name == arg { break true } } else { false }
+                if !parameter { p.validate_type(arg)? }
+            }
+        }
+        for assoc in entry.associated { p.declared_type(assoc.ty, entry.generic, "", 0)? }
+    }
+    if !p.traits.is_empty() {
+        for i in 0..p.tokens.len()-1 {
+            if p.tokens[i].text == "dyn" { p.check_dyn_trait(p.tokens[i+1])? }
+        }
+    }
+    for f in p.functions {
+        if f.owner == "Self" { continue }
+        if !f.generic.is_empty() && !p.traits.is_empty() { p.generic_method_calls(f)? }
+        p.declared_bounds(f.generic)?
+        for arg in f.params { p.declared_type(arg.ty, f.generic, "", 0)? }
+        p.declared_type(f.result, f.generic, "", 0)?
+    }
+}

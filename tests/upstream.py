@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+import csv
 from hashlib import sha256
 import json
 import os
@@ -171,6 +172,27 @@ def check(name, label, source, work, driver, env):
     return row
 
 
+def regressions(previous, rows):
+    """Compare by case, so extra passes cannot hide the loss of earlier ones."""
+    indexed = {row["name"]: row for row in previous}
+    current = {row["name"]: row for row in rows}
+    if len(indexed) != len(previous) or len(current) != len(rows) or indexed.keys() != current.keys():
+        raise ValueError("The reference and current case lists must match exactly")
+    failures = []
+    for name, old in indexed.items():
+        new = current[name]
+        if old["edition"] != new["edition"] or old["label"] != new["label"]:
+            raise ValueError(f"Reference metadata changed for {name}")
+        accepted = new["compile"] in ("both_accept", "false_reject")
+        if old["rustc"] != ("accept" if accepted else "reject"):
+            raise ValueError(f"Reference compiler outcome changed for {name}")
+        if old["compile"] in ("both_accept", "both_reject") and new["compile"] != old["compile"]:
+            failures.append(f'{name} changed from {old["compile"]} to {new["compile"]}')
+        if old["runtime"] == "match" and new["runtime"] != "match":
+            failures.append(f'{name} lost its runtime match')
+    return failures
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, default=ROOT / ".toolchain/upstream07/rust.tar.gz")
@@ -181,7 +203,11 @@ def main():
                         help="check all 2,298 eligible inputs from the 15 topics, with the same 16 runtime checks")
     parser.add_argument("--require-complete", action="store_true",
                         help="also fail on compiler disagreement or an unmatched runtime case")
+    parser.add_argument("--no-regressions", action="store_true",
+                        help="require every previous standalone compile agreement and runtime match")
     args = parser.parse_args()
+    if args.no_regressions and not args.all_standalone:
+        parser.error("--no-regressions requires --all-standalone")
     if args.jobs < 1 or args.jobs > 16:
         parser.error("choose between 1 and 16 workers")
     if not args.archive.is_file():
@@ -231,6 +257,13 @@ def main():
     print("Runtime", dict(runtime))
     if errors:
         raise SystemExit(f"Measurement errors {dict(errors)}")
+    if args.no_regressions:
+        with Path(__file__).with_name("upstream-standalone.csv").open(encoding="utf-8", newline="") as source:
+            previous = list(csv.DictReader(source))
+        failures = regressions(previous, rows)
+        if failures:
+            raise SystemExit("Upstream regressions\n" + "\n".join(failures))
+        print("No previous compile agreements or runtime matches lost")
     if counts["false_accept"] or counts["false_reject"] or runtime["match"] != len(RUNTIME):
         message = "Incomplete agreement with upstream Rust"
         if args.require_complete:

@@ -313,11 +313,12 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let v = p.expression(0, inner)?
     if p.at("..") || p.at("..=") { return p.iterator_range(v, first, hint)? }
     if p.eat(")") {
-        return Expr { code: "(${v.code})", ty: v.ty.clone(), writable: v.writable, roots: v.roots.clone(),
+        return Expr { code: "(${v.code})", ty: v.ty.clone(), writable: v.writable, indexed: v.indexed, roots: v.roots.clone(),
                       entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone(),
                       cell_guard: v.cell_guard.clone(), cell_owned: v.cell_owned,
                       static_slot: v.static_slot.clone(), slice_origin: v.slice_origin.clone(), slice_span: v.slice_span.clone() }
     }
+    p.check_move(v, first)?
     if v.raw_slice && mutable_slice(v.ty) { return p.raw_pair(v, first)? }
     if mutable_slice(v.ty) && split_result(hint) {
         fail error_at(first, "use split_at_mut to establish disjoint mutable borrows")
@@ -332,6 +333,7 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     while !p.eat(")") {
         let arg = if values.len() < expected.len() { expected[values.len()].clone() } else { "" }
         let next = p.expression(0, arg)?
+        p.check_move(next, first)?
         if arg == "&str" && (next.ty == "&String" || next.ty == "&str") {
             next.ty = "&str"
             next.code = "(${next.code}).clone()"

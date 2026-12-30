@@ -6,6 +6,7 @@ fn Parser.collection(mut p: Parser, at: lex.Token, hint: str, dynamic: bool) -> 
     let values: Vec<str> = []
     while !p.eat("]") {
         let value = p.expression(0, item)?
+        p.check_move(value, at)?
         if item == "" { item = value.ty.clone() }
         require_type(at, item, value.ty)?
         values.push(value.code.clone())
@@ -134,7 +135,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         let _ = p.take()?
         let i = std.num.parse_u64(at.text) ?? std.u64.MAX
         let args = type_args(ty)
-        let writable = recv.writable || recv.ty.starts_with("&mut ")
+        let writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
         if ty.starts_with("(") && i < args.len() {
             return Expr { code: "${recv.code}.$i", ty: args[i].clone(), writable }
         }
@@ -246,6 +247,8 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         let expected = if vector { element(ty) } else { "&str" }
         let value = p.expression(0, expected)?
         if expected == "_" && vector {
+            p.check_retained(recv.code, value, at)?
+            p.check_move(value, at)?
             p.infer_vec(recv.code, value.ty, at)?
         } else { require_type(at, expected, value.ty)? }
         let _ = p.eat(",")

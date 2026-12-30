@@ -51,6 +51,7 @@ fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>) fails { Diagnost
         }
         while true {
             if p.tokens[p.pos].kind == "lifetime" {
+                if prefix == "" && p.at("'static") { params[i].static_bound = true }
                 let _ = p.take()?
                 if !p.eat("+") { break }
                 continue
@@ -70,6 +71,7 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
     for field in record.fields { field.visible(at)? }
     let fields: Vec<str> = []
     let seen: Vec<str> = []
+    let field_borrows: Vec<(u64, str)> = []
     let roots: Vec<str> = []
     let expected = if type_name(hint) == record.name { hint.clone() } else { "" }
     let params = record.types_for(expected)
@@ -104,7 +106,14 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
             if lifetime == "'static" {
                 value.roots = borrow_roots(value)
                 p.regions.require(value, lifetime, key)?
-            } else { add_roots(mut roots, value) }
+            } else {
+                add_roots(mut roots, value)
+                for j in 0..record.lifetimes.len() {
+                    if record.lifetimes[j] == lifetime {
+                        p.regions.field_sources(mut field_borrows, j, value)
+                    }
+                }
+            }
         }
         let text = if value.ty == "&str" { "(${value.code}).clone()" } else { value.code.clone() }
         if value.ty.starts_with("Sender<") || value.ty.starts_with("JoinHandle<") ||
@@ -126,5 +135,5 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
         for b in params { p.check_bounds(b, at)? }
         ty = compound(ty, [b.ty.clone() for b in params])
     }
-    Expr { code: "${blood_type(ty)} { ${std.text.join(fields, ", ")} }", ty, roots }
+    Expr { code: "${blood_type(ty)} { ${std.text.join(fields, ", ")} }", ty, roots, field_borrows }
 }

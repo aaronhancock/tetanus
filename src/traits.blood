@@ -1,10 +1,13 @@
 namespace tetanus
 
 struct Requirement {
+    generic: Vec<Binding>,
     name: str,
     params: Vec<Binding>,
     result: str,
     fallback: Option<u64> = .None,
+    early: u64 = 0,
+    sized_only: bool = false,
     asynchronous: bool = false,
 }
 
@@ -69,6 +72,7 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
     let methods: Vec<Requirement> = []
     let associated: Vec<str> = []
     while !p.eat("}") {
+        let _ = p.attributes()?
         if p.eat("type") {
             let member = p.ident()?
             if associated.contains(member) { fail p.error("duplicate associated type") }
@@ -82,11 +86,21 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
         let mark = p.split_tokens.len()
         let key = p.ident()?
         for other in methods { if key == other.name { fail p.error("duplicate trait method") } }
+        let local = p.generic_params()?
+        let early = p.method_early_regions(start+1, p.pos)
+        for t in local {
+            for prev in generic { if prev.name == t.name { fail p.error("duplicate type parameter") } }
+        }
         let params = p.params()?
         let result = if p.eat("->") { p.read_type()? } else { "()" }
-        if asynchronous && p.eat("where") {
-            let bounds: Vec<Binding> = [Binding { name: "Self", code: "", ty: "" }]
+        let sized_only = false
+        if p.eat("where") {
+            let bounds = local.clone()
+            for param in generic { bounds.push(param.clone()) }
+            bounds.push(Binding { name: "Self", code: "", ty: "" })
             p.where_bounds(mut bounds)?
+            sized_only = bounds[bounds.len()-1].code.split("+").contains("Sized")
+            for i in 0..local.len() { local[i] = bounds[i].clone() }
         }
         if asynchronous && !p.at(";") { fail p.error("async default bodies are unsupported") }
         let fallback: Option<u64> = .None
@@ -99,9 +113,10 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
             fallback = .Some(p.trait_signature()?)
             p.impl_types.clear()
         }
-        methods.push(Requirement { name: key, params, result, fallback, asynchronous })
+        methods.push(Requirement { generic: local, name: key, params, result, fallback, asynchronous, sized_only, early })
     }
     p.owner = ""
+    p.check_default_receivers(methods)?
     p.traits.push(Interface { name, generic, associated, parents, methods, unsafe_trait })
 }
 
@@ -125,14 +140,21 @@ priv fn Parser.default_method(mut p: Parser, index: u64, mapping: Vec<Binding>) 
     let id = p.functions.len()
     item.name = "default#$id"
     item.owner = p.owner.clone()
-    item.generic = p.impl_types.clone()
+    let generic = p.impl_types.clone()
+    for t in item.generic {
+        if t.name == "Self" { continue }
+        let bounds: Vec<str> = []
+        for b in t.code.split("+") { bounds.push(substitute(b, mapping)) }
+        generic.push(Binding { name: t.name.clone(), code: std.text.join(bounds, "+"), ty: "" })
+    }
+    item.generic = move generic
     item.result = substitute(item.result, mapping)
     for i in 0..item.params.len() { item.params[i].ty = substitute(item.params[i].ty, mapping) }
     p.register(move item)
     id
 }
 
-fn Parser.trait_impl(mut p: Parser, name: str, owner: str) fails { Diagnostic } {
+fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<str>) fails { Diagnostic } {
     let base = type_name(name)
     let key = "$owner:$name"
     if p.implements.contains(key) { fail p.error("duplicate impl of '$name'") }
@@ -193,11 +215,39 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str) fails { Diagnostic } 
             }
             let .Some(n) = found else { fail p.error("missing trait method '${method.name}'") }
             let actual = p.functions[n]
-            if actual.params.len() != method.params.len() || actual.result != substitute(method.result, mapping) {
+            // Method parameters are bound by position. Their local spelling
+            // may differ in the implementation, and its bounds may be weaker.
+            p.check_method_regions(method, actual)?
+            let offset = p.impl_types.len()
+            if actual.generic.len() != offset + method.generic.len() { fail p.error("trait method generic arity mismatch") }
+            let names = mapping.clone()
+            for i in 0..method.generic.len() {
+                names.push(Binding { name: method.generic[i].name.clone(), ty: actual.generic[offset+i].name.clone(), code: "" })
+            }
+            for i in 0..method.generic.len() {
+                let param = actual.generic[offset+i]
+                if param.code == "" { continue }
+                for need in param.code.split("+") {
+                    let allowed = false
+                    for raw in method.generic[i].code.split("+") {
+                        if p.bound_includes(param.name, substitute(raw, names), need) { allowed = true }
+                    }
+                    if !allowed { fail p.error("implementation adds a method bound '$need'") }
+                }
+            }
+            if actual.params.len() != method.params.len() || actual.result != substitute(method.result, names) {
                 fail p.error("wrong signature for '${method.name}'")
             }
             for j in 0..actual.params.len() {
-                if actual.params[j].ty != substitute(method.params[j].ty, mapping) ||
+                // Canonical type spelling erases lifetimes. An explicit path
+                // substituted for Self must preserve the impl's region order.
+                if pointee(method.params[j].ty) == "Self" && !owner_regions.is_empty() {
+                    let regions = actual.params[j].type_lifetimes
+                    if !regions.is_empty() && std.text.join(regions, ",") != std.text.join(owner_regions, ",") {
+                        fail p.error("trait parameter lifetime arguments do not match Self")
+                    }
+                }
+                if actual.params[j].ty != substitute(method.params[j].ty, names) ||
                     (actual.params[j].name == "self") != (method.params[j].name == "self") {
                     fail p.error("trait parameter type mismatch")
                 }

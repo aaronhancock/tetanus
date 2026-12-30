@@ -63,6 +63,7 @@ fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fa
     }
     for i in 0..args.len() { if args[i] == "_" { args[i] = "" } }
     let code = ""
+    let roots: Vec<str> = []
     if name != "None" {
         let index = if name == "Err" { 1u64 } else { 0u64 }
         p.expect("(")?
@@ -70,6 +71,7 @@ fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fa
         if args[index] == "#Error" && is_ref(value.ty) { value = p.box_error(value, at)? }
         require_type(at, args[index], value.ty)?
         if is_ref(value.ty) && !value.ty.starts_with("&RefCell<") { fail error_at(at, "borrowed payloads are unsupported") }
+        if name == "Err" && value.ty == "&str" { roots = borrow_roots(value) }
         args[index] = value.ty.clone()
         let _ = p.eat(",")
         p.expect(")")?
@@ -79,7 +81,7 @@ fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fa
     let ty = "$family<${std.text.join(args, ", ")}>"
     let types: Vec<str> = []
     for t in args { types.push(blood_type(t)) }
-    expr("$family.$name<${std.text.join(types, ", ")}>$code", ty)
+    Expr { code: "$family.$name<${std.text.join(types, ", ")}>$code", ty, roots }
 }
 
 fn Parser.propagate(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
@@ -96,6 +98,9 @@ fn Parser.propagate(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
             fail error_at(at, "cannot propagate Err from a function returning ${p.result}")
         }
         let dest = type_args(p.result)
+        if p.regions.error_region != "" && types[1] == "&str" {
+            p.regions.require(value, p.regions.error_region, at)?
+        }
         if dest[1] != types[1] {
             let err = p.convert_value(expr("err", types[1]), dest[1], "from", at)?
             let ret = "Result.Err<${blood_type(dest[0])}, ${blood_type(dest[1])}>(${stored_value(err)})"

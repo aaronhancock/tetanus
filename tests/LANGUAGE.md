@@ -1,8 +1,8 @@
-# Rust Book compatibility in Tetanus 0.7
+# Rust Book compatibility in Tetanus 0.8
 
 **All 360 valid listings translate to Blood.** The [compile probe](language_book.py) checks every Rust block with a main function in the installed English edition of *The Rust Programming Language* for rustc 1.94.1. It verifies the source hashes and editions, asks rustc to emit metadata and runs Tetanus in its default standalone mode. A pass requires the generated Blood to validate. All 122 listings rejected by rustc also fail in Tetanus. The reasons can differ.
 
-| Outcome | [0.3](language-v0.3.csv) | [0.4](language-v0.4.csv) | [0.7](language.csv) |
+| Outcome | [0.3](language-v0.3.csv) | [0.4](language-v0.4.csv) | [0.8](language.csv) |
 | --- | ---: | ---: | ---: |
 | Accepted by rustc | 360 | 360 | 360 |
 | Validated by both | 245 | 333 | 360 |

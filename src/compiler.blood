@@ -8,6 +8,7 @@ pub struct Diagnostic {
 
 struct Binding {
     cell_lock: bool = false,
+    static_bound: bool = false,
     static_slot: str = "",
     slice_origin: str = "",
     slice_span: str = "",
@@ -19,6 +20,8 @@ struct Binding {
     type_lifetimes: Vec<str> = [],
     roots: Vec<str> = [],
     loan_end: u64 = 0,
+    ref_pattern: bool = false,
+    pattern_owner: str = "",
     shared_owner: str = "",
     private_scope: str = "",
 }
@@ -30,6 +33,7 @@ struct Function {
     start: u64,
     end: u64,
     io: bool = false,
+    early_regions: u64 = 0,
     unsafe_fn: bool = false,
     const_fn: bool = false,
     regions: Regions = Regions {},
@@ -78,6 +82,7 @@ struct Parser {
     impl_types: Vec<Binding> = [],
     implements: Vec<str> = [],
     trait_impls: Vec<TraitImpl> = [],
+    inherent_heads: Vec<InherentHead> = [],
     associated_types: Vec<Binding> = [],
     traits: Vec<Interface> = [],
     breaks: Vec<str> = [],
@@ -99,11 +104,15 @@ struct Parser {
     result: str = "()",
     depth: u64 = 0,
     loops: u64 = 0,
+    loop_bases: Vec<u64> = [],
     nesting: u64 = 0,
 }
 
 struct Expr {
+    field_borrows: Vec<(u64, str)> = [],
     indexed: bool = false,
+    exclusive_root: str = "",
+    moved_place: str = "",
     roots: Vec<str> = [],
     static_slot: str = "",
     slice_origin: str = "",
@@ -199,6 +208,9 @@ fn Parser.local(p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic 
             for j in i+1..p.locals.len() {
                 if p.locals[j].loan_end >= p.pos && (p.locals[j].shared_owner == b.code || p.locals[j].roots.contains(b.code)) {
                     writable = false
+                }
+                if p.locals[j].loan_end >= p.pos && p.locals[j].ty.starts_with("#closure") {
+                    if !p.capture_writable(p.locals[j].ty, b.code, at)? { writable = false }
                 }
                 if p.locals[j].loan_end >= p.pos && p.locals[j].code == b.code {
                     fail error_at(at, "cannot use '$name' while it is exclusively borrowed")
@@ -325,8 +337,10 @@ fn Parser.signature(mut p: Parser) fails { Diagnostic } {
         if p.at("!") && (t.text == "print" || t.text == "println" ||
             t.text == "eprint" || t.text == "eprintln" || t.text == "dbg" || t.text == "panic" || t.text == "unreachable") { io = true }
     }
+    if !generic.is_empty() { p.check_generic_regions(regions, start, p.pos)? }
     if result == "&str" { p.check_return_view(start, params)? }
-    p.register(Function { name, params, result, start, end: p.pos, io, calls, source_name, generic, regions, owner: p.owner.clone() })
+    let early_regions = p.method_early_regions(lifetime_start, arguments)
+    p.register(Function { name, params, result, start, end: p.pos, io, calls, source_name, generic, regions, early_regions, owner: p.owner.clone() })
 }
 
 fn Parser.structure(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
@@ -342,6 +356,7 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
     let begin = p.pos
     let generic = p.generic_params()?
     let lifetimes = p.declared_lifetimes(begin)
+    if p.eat("where") { p.where_bounds(mut generic)? }
     let variant = name.starts_with("__variant_")
     let mut_fields: Vec<Binding> = []
     let unit = p.eat(";")
@@ -356,8 +371,10 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
                 mut_fields.push(Binding { name: "$num", code: "f_$num", ty, private_scope, lifetime })
                 if !p.eat(",") { p.expect(")")?; break }
             }
+            if p.eat("where") { p.where_bounds(mut generic)? }
             p.expect(";")?
         }
+        if mut_fields.is_empty() && !generic.is_empty() { fail p.error("unused type parameter on empty struct") }
         p.records.push(Record { name: name.clone(), generic, lifetimes, fields: mut_fields, unit, tuple: !unit, derives: derives.clone() })
         return
     }
@@ -377,6 +394,7 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
         fields.push(Binding { name: field.clone(), code: "f_$field", ty, private_scope, lifetime })
         if !p.eat(",") { p.expect("}")?; break }
     }
+    if fields.is_empty() && !generic.is_empty() { fail p.error("unused type parameter on empty struct") }
     p.records.push(Record { name: name.clone(), generic, lifetimes, fields, derives: derives.clone() })
 }
 
@@ -608,7 +626,12 @@ fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool) -> str fails {
     }
     let i = 0u64
     while i < p.functions.len() {
-        if !p.functions[i].generic.is_empty() { i += 1; continue }
+        if !p.functions[i].generic.is_empty() {
+            p.check_generic_borrows(p.functions[i])?
+            p.check_generic_exit(p.functions[i])?
+            i += 1
+            continue
+        }
         out.push("\n")
         out.push(p.lower_fn(i)?)
         i += 1

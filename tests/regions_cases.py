@@ -1,0 +1,113 @@
+"""Compare valid and invalid region constraints against rustc, including unused bodies."""
+import argparse
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+REF = "struct View<'v>{x:&'v u32}"
+PAIR = "struct Pair<'x,'y>{a:&'x i32,b:&'y i32}"
+WRITER = REF + "impl<'x> View<'x>{fn touch(&'x mut self){}}"
+
+# Each row changes the constraint that makes the first program legal.
+CASES = {
+    "reserved": (
+        "fn look<'x>(p:&'x i32){}",
+        "fn look<'let>(p:&'let i32){}",
+    ),
+    "tuple_variant": (
+        "enum V<'x>{X(&'x i32)}",
+        "enum V{X(&i32)}",
+    ),
+    "named_variant": (
+        "enum V<'x>{X{n:&'x i32}}",
+        "enum V<'x>{X{n:&'y i32}}",
+    ),
+    "vector": (
+        "fn put<'a>(v:&mut Vec<&'a i32>, x:&'a i32){v.push(x);}",
+        "fn put(v:&mut Vec<&i32>, x:&i32){v.push(x);}",
+    ),
+    "vector_record": (
+        REF + "fn put<'a,'b:'a>(mut v:Vec<View<'a>>, x:View<'b>){v.push(x);}",
+        REF + "fn put<'a,'b>(mut v:Vec<View<'a>>, x:View<'b>){v.push(x);}",
+    ),
+    "nested": (
+        "fn f<'a:'b,'b>(){let x:Option<&'b &'a u32>=None;}",
+        "fn f<'a,'b>(){let x:Option<&'b &'a u32>=None;}",
+    ),
+    "implied": (
+        "fn f<'a,'b>(p:&'b &'a u32){let x:Option<&'b &'a u32>=None;}",
+        "fn f<'a,'b>(p:&'a &'b u32){let x:Option<&'b &'a u32>=None;}",
+    ),
+    "generic": (
+        "fn f<'a:'b,'b,T>(p:T){let x:Option<&'b &'a u32>=None;}",
+        "fn f<'a,'b,T>(p:T){let x:Option<&'b &'a u32>=None;}",
+    ),
+    "covariance": (
+        PAIR + "fn f<'a:'b,'b>(x:Pair<'a,'b>){let _:Pair<'b,'b>=x;}",
+        PAIR + "fn f<'a:'b,'b>(x:Pair<'a,'b>){let _:Pair<'a,'a>=x;}",
+    ),
+    "return_record": (
+        REF + "fn f<'a>(x:&'a u32)->View<'a>{View{x:x}}",
+        REF + "fn f<'a>(x:&u32)->View<'a>{View{x:x}}",
+    ),
+    "projection": (
+        REF + "fn f<'a>(v:&View<'a>)->View<'a>{View{x:v.x}}",
+        REF + "fn f<'a,'b>(v:&View<'a>)->View<'b>{View{x:v.x}}",
+    ),
+    "indexed": (
+        "fn f<'a>(v:&mut Vec<&'a str>){v.push(v[0]);}",
+        "fn f<'a,'b>(v:&mut Vec<&'a str>,w:&Vec<&'b str>){v.push(w[0]);}",
+    ),
+    "receiver": (
+        WRITER + "fn f<'a>(x:&'a mut View<'a>){x.touch();}",
+        WRITER + "fn f(x:&mut View){x.touch();}",
+    ),
+    "branch": (
+        "trait T{fn choose<'a>(x:&'a i32,y:&'a i32)->&'a i32{if x>y{x}else{y}}}",
+        "trait T{fn choose<'a>(x:&i32,y:&'a i32)->&'a i32{if x>y{x}else{y}}}",
+    ),
+    "static_argument": (
+        "fn g<T>(x:&'static i32)->&'static i32{f(x)}fn f(x:&'static i32)->&'static i32{x}",
+        "fn g<T>(x:i32)->&'static i32{f(&x)}fn f(x:&'static i32)->&'static i32{x}",
+    ),
+    "self_return": (
+        REF + "impl<'x> View<'x>{async fn get(x:&'x u32)->Self{View{x:x}}}"
+        "async fn f(){let n=3u32;let v={View::get(&n).await};drop(v);}",
+        REF + "impl<'x> View<'x>{async fn get(x:&'x u32)->Self{View{x:x}}}"
+        "async fn f(){let v={let n=3u32;View::get(&n).await};drop(v);}",
+    ),
+    "propagate_error": (
+        "async fn f<'a>(s:&'a str)->Result<(),&'a str>{Err(s)?;Ok(())}",
+        "async fn f<'a>()->Result<(),&'a str>{let s=String::new();let a=&s[..];Err(a)?;Ok(())}",
+    ),
+    "returned_error": (
+        "fn f<'a>(s:&'a str)->Result<(),&'a str>{Err(s)}",
+        "fn f<'a>(s:&str)->Result<(),&'a str>{Err(s)}",
+    ),
+    "default_method": (
+        "trait T<'a>{fn use_it(&'a self);fn call(&'a self){self.use_it();}}",
+        "trait T<'a>{fn use_it(&'a self);fn call(&self){self.use_it();}}",
+    ),
+}
+
+
+def run(driver, work):
+    for name, pair in CASES.items():
+        for expected, source in enumerate(pair):
+            path = work / f"{name}.rs"
+            path.write_text(source + " fn main(){}")
+            for command in (["rustc", "--edition=2021", "--emit=metadata", "-Awarnings", path],
+                            [driver, "check", path]):
+                result = subprocess.run(command, cwd=work, capture_output=True, timeout=30)
+                if result.returncode != expected or b"blood trap:" in result.stderr:
+                    raise AssertionError((name, expected, command[0], result.returncode, result.stderr))
+    print(f"regions: {len(CASES)} paired acceptances and rejections match rustc")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--driver", type=Path, default=ROOT / "tetanus")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="tetanus-regions-") as tmp:
+        run(args.driver.resolve(), Path(tmp))

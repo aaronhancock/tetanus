@@ -102,6 +102,11 @@ fn Parser.bound_includes(p: Parser, owner: str, given: str, need: str) -> bool {
         seen.push(step.clone())
         let (plain, _) = trait_parts(step)
         if step == need || p.trait_path(owner, plain) == p.trait_path(owner, need) { return true }
+        if p.trait_index(step).is_none() {
+            if step == "Copy" && need == "Clone" { return true }
+            if step == "Ord" && (need == "Eq" || need == "PartialOrd" || need == "PartialEq") { return true }
+            if (step == "Eq" || step == "PartialOrd") && need == "PartialEq" { return true }
+        }
         let .Some(j) = p.trait_index(type_name(plain)) else { continue }
         let map = p.trait_context(owner, plain)
         for parent in p.traits[j].parents { work.push(substitute(parent, map)) }
@@ -113,13 +118,30 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
     if ty.len() > 4096 || bound.len() > 4096 || path.len() >= 48 { return false }
     if !assumptions.is_empty() {
         for t in assumptions {
-            if t.name != ty || t.code == "" { continue }
+            if t.code == "" { continue }
             for known in t.code.split("+") {
-                if p.bound_includes(ty, known, bound) { return true }
+                let i = known.find("=") ?? known.len()
+                if i < known.len() {
+                    if known[..i] == ty && p.bound_includes(ty, known[i+1..], bound) { return true }
+                } else if t.name == ty && p.bound_includes(ty, known, bound) { return true }
             }
         }
     }
-    if p.trait_index(type_name(bound)).is_none() { return p.builtin_bound(ty, bound) }
+    if p.trait_index(type_name(bound)).is_none() {
+        if bound == "Sized" {
+            return ty != "str" && !ty.starts_with("dyn ") && (!ty.starts_with("[") || ty.contains(";"))
+        }
+        if bound == "Send" || bound == "Sync" {
+            if copy_scalar(ty) || ty == "String" || ty == "&str" { return true }
+            if ty.starts_with("[") { return p.prove_bound(element(ty), bound, assumptions, path) }
+            let name = type_name(ty)
+            if name == "" || name == "Option" || name == "Vec" || name == "Box" || name == "Result" {
+                for t in type_args(ty) { if !p.prove_bound(t, bound, assumptions, path) { return false } }
+                return true
+            }
+        }
+        return p.builtin_bound(ty, bound)
+    }
     let key = "$ty:$bound"
     if path.contains(key) { return false }
     let next = path.clone()
@@ -154,6 +176,7 @@ priv fn Parser.visit_trait(p: Parser, i: u64, mut marks: Vec<u8>, depth: u64) fa
 fn Parser.validate_impls(p: Parser) fails { Diagnostic } {
     let marks = Vec.filled<u8>(p.traits.len(), 0)
     for i in 0..p.traits.len() { p.visit_trait(i, mut marks, 0)? }
+    p.check_declarations()?
     for i in 0..p.trait_impls.len() {
         let entry = p.trait_impls[i]
         let .Some(j) = p.trait_index(type_name(entry.name)) else { continue }

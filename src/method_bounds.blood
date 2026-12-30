@@ -1,0 +1,125 @@
+namespace tetanus
+
+// The vtable cannot provide static functions or generic methods. A method
+// restricted to sized receivers, however, is excluded from the vtable.
+fn Parser.check_dyn_trait(p: Parser, at: lex.Token) fails { Diagnostic } {
+    let .Some(i) = p.trait_index(at.text) else { return }
+    let item = p.traits[i]
+    for parent in item.parents {
+        if p.bound_includes("Self", parent, "Sized") || p.bound_includes("Self", parent, "Clone") {
+            fail error_at(at, "trait '${item.name}' requires a sized receiver")
+        }
+    }
+    for method in item.methods {
+        if method.sized_only { continue }
+        if method.params.is_empty() || method.params[0].name != "self" || !method.generic.is_empty() ||
+            method.result == "Self" {
+            fail error_at(at, "method '${method.name}' is not dyn compatible")
+        }
+    }
+}
+
+// Check direct calls that can be resolved from the declaration alone. A
+// shadowed receiver or an ambiguous method needs ordinary body inference.
+fn Parser.generic_method_calls(p: Parser, f: Function) fails { Diagnostic } {
+    let shadowed: Vec<str> = []
+    for i in f.start+1..f.end-1 {
+        if p.tokens[i].text == "let" {
+            shadowed.push(p.tokens[i+1].text.clone())
+            if p.tokens[i+1].text == "mut" && i+2 < f.end { shadowed.push(p.tokens[i+2].text.clone()) }
+        }
+        if p.tokens[i].text != "." || i+2 >= f.end { continue }
+        let explicit = p.tokens[i+2].text == "::"
+        if !explicit && p.tokens[i+2].text != "(" { continue }
+        let recv = p.tokens[i-1]
+        if shadowed.contains(recv.text) || (i > f.start+1 && p.tokens[i-2].text == ".") { continue }
+        let ty = ""
+        for arg in f.params {
+            if arg.name != recv.text { continue }
+            for t in f.generic { if t.name == pointee(arg.ty) { ty = t.name.clone() } }
+        }
+        if ty == "" && !(explicit && recv.kind == "num") { continue }
+        let at = p.tokens[i+1]
+        let matches = 0u64
+        let owner = ""
+        let params: Vec<Binding> = []
+        for item in p.traits {
+            if !item.generic.is_empty() { continue }
+            for method in item.methods {
+                if method.name != at.text || method.params.is_empty() || method.params[0].name != "self" { continue }
+                matches += 1
+                owner = item.name.clone()
+                params = method.generic.clone()
+            }
+        }
+        if matches != 1 { continue }
+        if ty != "" {
+            if !p.standard_method_bound(ty, at.text, f.generic) && !p.prove_bound(ty, owner, f.generic, []) && !p.prove_bound("&$ty", owner, f.generic, []) {
+                fail error_at(at, "no bound on '$ty' provides '${at.text}'")
+            }
+        } else {
+            let numeric = for entry in p.trait_impls {
+                if entry.name == owner && integer.valid(entry.owner) { break true }
+            } else { false }
+            if !numeric { continue }
+        }
+        if !explicit || i+6 >= f.end || p.tokens[i+3].text != "<" { continue }
+        let args: Vec<str> = []
+        let k = i+4
+        while k+1 < f.end && p.tokens[k].kind == "id" && p.tokens[k].text != "_" {
+            args.push(p.tokens[k].text.clone())
+            k += 1
+            if p.tokens[k].text != "," { break }
+            k += 1
+        }
+        if k+1 < f.end && p.tokens[k].text == ">" && p.tokens[k+1].text == "(" {
+            p.application_bounds(at.text, args, params, f.generic)?
+        }
+    }
+}
+
+// A lifetime used in a generic bound is supplied at instantiation time.
+// A name used only by references in the signature can be late-bound.
+fn Parser.method_early_regions(p: Parser, begin: u64, end: u64) -> u64 {
+    if begin >= end || p.tokens[begin].text != "<" { return 0 }
+    let i = begin+1
+    let count = 0u64
+    while i < end && p.tokens[i].kind == "lifetime" {
+        let early = p.tokens[i+1].text == ":"
+        for j in i+1..end { if p.tokens[i].text == p.tokens[j].text { early = true } }
+        if early { count += 1 }
+        if p.tokens[i+1].text != "," { break }
+        i += 2
+    }
+    count
+}
+
+fn Parser.check_method_regions(p: Parser, method: Requirement, actual: Function) fails { Diagnostic } {
+    if actual.params.len() != method.params.len() { return }
+    // Use the span parsed by signature(). Fn(...) bounds may have
+    // parentheses of their own before the method's actual parameter list.
+    if method.early != actual.early_regions {
+        fail p.error("method lifetime parameters do not match the trait declaration")
+    }
+    // An implementation cannot require two independent input borrows
+    // to share a region. Compare relationships, allowing alpha-renaming.
+    for i in 0..actual.params.len() {
+        let lifetime = actual.params[i].lifetime
+        if lifetime == "" { continue }
+        for j in 0..i {
+            if actual.params[j].lifetime != lifetime { continue }
+            if method.params[i].lifetime == "" || method.params[i].lifetime != method.params[j].lifetime {
+                fail p.error("method ties independent trait lifetimes together")
+            }
+        }
+    }
+}
+
+priv fn Parser.standard_method_bound(p: Parser, ty: str, name: str, env: Vec<Binding>) -> bool {
+    let bound = if name == "gt" || name == "lt" || name == "ge" || name == "le" || name == "partial_cmp" { "PartialOrd" }
+        else if name == "eq" || name == "ne" { "PartialEq" }
+        else if name == "cmp" || name == "min" || name == "max" { "Ord" }
+        else if name == "clone" || name == "clone_from" { "Clone" }
+        else { return false }
+    p.prove_bound(ty, bound, env, [])
+}

@@ -1,6 +1,6 @@
 # How Tetanus measures Rust compatibility
 
-**Tetanus 0.7 supports a subset of stable Rust.** The first reference is rustc 1.94.1, revision `e408947bfd200af42db322daf0fadfe7e26d3bd1`, on `aarch64-apple-darwin`. A result on this host covers only the tested edition, flags, features and target. Rust 2021 is the default for the standalone probes. Other targets and editions need separate measurements.
+**Tetanus 0.8 supports a subset of stable Rust.** The first reference is rustc 1.94.1, revision `e408947bfd200af42db322daf0fadfe7e26d3bd1`, on `aarch64-apple-darwin`. A result on this host covers only the tested edition, flags, features and target. Rust 2021 is the default for the standalone probes. Other targets and editions need separate measurements.
 
 ## What counts as a pass
 
@@ -9,14 +9,14 @@
 3. **Cargo and libraries.** Compare builds, feature resolution, target selection, tests and runtime outcomes under the same lockfile. Track direct source translation, trusted macro expansion and API-specific lowering separately. A Rust precheck, an external macro expansion or a matching application does not prove independent compilation of its dependencies. Track any required native libraries as well.
 4. **Completion.** Require 100% on applicable valid, invalid and behavior cases, no known in-scope disagreements and no unmeasured in-scope areas. Publish and justify exclusions. Preserve every previous regression suite. A passing sample is evidence only for that sample. Passing all the current checks would still leave work on the full upstream language, Cargo, library and ecosystem suites.
 
-## Coverage at 0.7
+## Coverage at 0.8
 
 | Corpus | Compile or integration result | Execution and limits |
 | --- | --- | --- |
 | [Rust By Example](../tests/COVERAGE.md) | 219/219 valid, 26/26 rejected | 203/219 exercised. The remaining 16 gate out x86-64 assembly here. |
 | [Rust Book](../tests/LANGUAGE.md) | 360/360 valid, 122/122 rejected | 17/17 reviewed comparisons. The other 343 valid listings lack a runtime comparison in this suite. |
-| [Expanded Rust UI](../tests/STANDALONE.md) | 194/987 valid, 1,232/1,311 rejected | 793 valid inputs still fail and 79 invalid ones are accepted. Only 16 reviewed programs ran. |
-| [Rust UI sample](../tests/UPSTREAM.md) | 46/150 valid, 142/142 rejected | 16/16 reviewed runtime cases. 104 valid programs still fail translation and 30 further accepted cases lack runtime checks. |
+| [Expanded Rust UI](../tests/STANDALONE.md) | 236/987 valid, 1,284/1,311 rejected | 751 valid inputs still fail and 27 invalid ones are accepted. Only 16 reviewed programs ran. |
+| [Rust UI sample](../tests/UPSTREAM.md) | 54/150 valid, 142/142 rejected | 16/16 reviewed runtime cases. 96 valid programs still fail translation and 38 further accepted cases lack runtime checks. |
 | [Cargo regressions](../tests/cargo.py) | 82/82 project cases | Selected offline fixtures. The upstream Cargo suite is inventoried separately. |
 | [Registry callers](../tests/registry_cases.py) | 10/10 callers, including 5 using specific API implementations | Each emitted application also builds and runs in a fresh Blood package. Five extra callers each use three different inputs. |
 | Standard library | Targeted operations exercised by the suites above | The upstream library test directories remain unexecuted. Stable public API coverage is unknown. |
@@ -24,11 +24,25 @@
 
 The large probe includes the small sample. It covers 2,298 of 19,763 files. Within the 3,990 files in the topic frame, 1,692 are filtered out. The other 15,773 files fall outside the selected topics. The [selection rules](../tests/UPSTREAM.md) account for exclusions. There is no aggregate Rust compatibility percentage. Book examples, compiler diagnostics and Cargo applications measure different things.
 
+## Language changes in 0.8
+
+On the same 2,298 inputs, 0.8 fixes 94 disagreements with rustc. It accepts 42 additional valid programs and rejects 52 additional invalid ones. Every compile agreement and reviewed runtime match from 0.7 is preserved. The largest gains in valid programs are in async code (6 to 23 of 94) and traits (38 to 53 of 210).
+
+The additional checks run in Tetanus without the optional rustc precheck. The links below lead to paired Rust and Tetanus tests.
+
+- [Async calls](../tests/async_cases.py) can use type parameters, explicit type arguments, shared reference arguments and simple named receivers. Captures and arguments are evaluated when the future is created. Awaiting the future runs its body. A discarded future still needs valid argument types. Mutable receiver calls require immediate execution. Trait defaults support empty bodies and literal results. Dispatch with conflicting synchronous and asynchronous method names is unsupported.
+- [Lifetimes](../tests/regions_cases.py) cover more relationships between parameters, record fields, enum payloads and returned borrows. Checks include selected uncalled generic bodies, branches and borrowed errors. A borrowed local captured by a callback can also conflict with a static lifetime requirement.
+- [Traits](../tests/bounds_cases.py) cover more declaration bounds, generic methods, associated names and object safety. Tetanus checks selected calls when it can identify the receiver and a single applicable method. Higher-ranked bounds, ambiguous calls and general opaque type inference remain open.
+- [Borrowing and moves](../tests/borrow_cases.py) now cover more closure loans, loop transfers, indexed collection elements, borrowed slice patterns and partially moved parameters. Generic checks operate on selected expression shapes. Nested projections, shadowing and arbitrary control flow still need a full analysis.
+- [Pattern checks](../tests/upstream_cases.py) distinguish a constant from a new variable binding, including when the constant appears after the match. The compiler also checks more derived Clone bounds and preserves the special case of an empty PhantomData marker.
+
+With the [pinned archive](../tests/UPSTREAM.md#reproduce) in place, run `make progress` before updating the published measurements. It checks each case against the current CSV and fails if a previous compile agreement or runtime match is lost. `make upstream` remains the stricter target for agreement on the whole selected set.
+
 ### Priorities
 
-Fix the 79 [false acceptances](../tests/upstream-standalone.csv) first. Trait and `impl Trait` cases account for 34, lifetime and region cases for 24, and borrow checking for 12. The remaining nine involve closures, match checking and moves. Add paired valid and invalid regressions for each fix. Keep the reference check separate from the translator when counting agreement.
+Fix the 27 [false acceptances](../tests/upstream-standalone.csv) first. Trait and `impl Trait` cases account for 15, lifetime and region cases for eight, borrow checking for three and closures for one. Add paired valid and invalid regressions for each fix.
 
-Trait and `impl Trait` cases also account for 283 of the 793 false rejections. The async sample accepts 6 of 94 valid programs. The unsafe sample accepts 3 of 12. Expand runtime review as more cases compile, then cover the source-only registry failures and the suites below. A compile-only success gives no evidence about memory safety or execution.
+Of the 751 false rejections, 263 involve traits or `impl Trait`. Only 3 of 12 valid unsafe examples pass. Expand runtime review as more cases compile, then cover the source-only registry failures and the suites below. A compile-only success gives no evidence about memory safety or execution.
 
 ### Untested upstream suites
 
@@ -91,4 +105,6 @@ These are project targets for the five pinned checked-release workloads. They ar
 | Native peak RSS relative to Rust | — | 1.10× |
 | Unstripped executable size relative to Rust | — | 1.00× |
 
-[Measured targets and variation](../benchmarks/v0.7-results/targets.md) and [experiment details](../benchmarks/V07.md) separate empty tool caches, fresh projects, unchanged builds and edits. `make goals` verifies the performance data and fails on a missed threshold. The comparison requires the measured 0.6 driver and its installation store. The performance check cannot certify language compatibility.
+Version 0.8 passed all seven targets on the reference host. Fresh compilation took 0.8982× the time of 0.6 and 2.3694× the time of rustc. The margin against the 0.90× target is small. Repeat on an idle host when evaluating changes.
+
+[Measured targets and variation](../benchmarks/v0.8-results/targets.md) and [experiment details](../benchmarks/V08.md) separate empty tool caches, fresh projects, unchanged builds and edits. `make goals` verifies the performance data and fails on a missed threshold. The comparison requires the measured 0.6 driver and its installation store. The performance check cannot certify language compatibility.

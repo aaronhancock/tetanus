@@ -88,6 +88,7 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
     if p.eat("ops") { p.expect("::")? }
     let first = p.read_type()?
     let trait_name = if p.eat("for") { first.clone() } else { "" }
+    let owner_regions = p.type_lifetimes(p.pos)
     let owner = if trait_name == "" { first.clone() } else { p.read_type()? }
     // An inherent impl without a where clause must constrain every type
     // parameter in the self type. A projection in a where clause can
@@ -106,12 +107,15 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
         p.where_bounds(mut bounds)?
         p.impl_types = move bounds
     }
+    if trait_name == "" {
+        p.inherent_heads.push(InherentHead { owner: owner.clone(), generic: p.impl_types.clone() })
+    }
     if p.trait_index(type_name(trait_name)) is .Some(n) {
         if p.traits[n].unsafe_trait != unchecked { fail p.error("unsafe impl must match an unsafe trait") }
     } else if unchecked { fail p.error("expected a declared unsafe trait") }
     if trait_name == "Deref" && p.trait_index("Deref").is_none() { return p.deref_impl(owner)? }
     if p.trait_index(type_name(trait_name)).is_some() || type_name(trait_name) == "Add" {
-        return p.trait_impl(trait_name, owner)?
+        return p.trait_impl(trait_name, owner, owner_regions)?
     }
     let start = p.functions.len()
     p.owner = owner.clone()
@@ -127,6 +131,14 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
             p.tokens[p.pos].text = "debug#fmt"
         }
         if constant { p.const_signature()? } else { p.signature()? }
+        if trait_name == "" {
+            let index = p.functions.len()-1
+            let owner_args = p.type_lifetimes(head)
+            if p.functions[index].regions.returns_self {
+                p.functions[index].regions.output_args = owner_args.clone()
+            }
+            p.functions[index].regions.owner_args = move owner_args
+        }
         if !visible && trait_name == "" { p.functions[p.functions.len()-1].private_scope = scope }
         if trait_name == "Debug" { p.functions[start].source_name = "debug_fmt" }
     }
@@ -270,7 +282,7 @@ fn Parser.type_parameters(mut p: Parser, defaults: bool) -> Vec<Binding> fails {
             // Only declarations introduce names. A bound may refer to a
             // previous or subsequent parameter, or to 'static.
             let param = p.take()?
-            if param.text == "'static" || param.text == "'_" || lifetimes.contains(param.text) {
+            if reserved(param.text[1..param.text.len()]) || param.text == "'_" || lifetimes.contains(param.text) {
                 fail error_at(param, "invalid or duplicate lifetime parameter")
             }
             lifetimes.push(param.text.clone())
@@ -285,9 +297,13 @@ fn Parser.type_parameters(mut p: Parser, defaults: bool) -> Vec<Binding> fails {
             let name = p.ident()?
             for prev in result { if prev.name == name { fail p.error("duplicate type parameter '$name'") } }
             let bounds: Vec<str> = []
+            let static_bound = false
             if p.eat(":") {
                 while true {
-                    if p.tokens[p.pos].kind == "lifetime" { let _ = p.take()? }
+                    if p.tokens[p.pos].kind == "lifetime" {
+                        if p.at("'static") { static_bound = true }
+                        let _ = p.take()?
+                    }
                     else { bounds.push(p.bound_name()?) }
                     if !p.eat("+") { break }
                 }
@@ -297,7 +313,7 @@ fn Parser.type_parameters(mut p: Parser, defaults: bool) -> Vec<Binding> fails {
             else if !result.is_empty() && result[result.len()-1].ty != "" {
                 fail p.error("type parameters with defaults must be trailing")
             }
-            result.push(Binding { name, code: std.text.join(bounds, "+"), ty })
+            result.push(Binding { name, code: std.text.join(bounds, "+"), ty, static_bound })
         }
         if !p.eat(",") { p.expect(">")?; break }
     }
@@ -343,7 +359,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             p.expect(";")?
             if p.record(name).is_some() { fail p.error("duplicate PhantomData") }
             let arg = Binding { name: "T", code: "", ty: "" }
-            p.records.push(Record { name, unit: true, fields: [], generic: [arg], derives: ["Copy", "PartialEq"] })
+            p.records.push(Record { name, unit: true, fields: [], generic: [arg], derives: ["Copy", "Clone", "PartialEq"] })
             return
         }
         if (part == "pin" && name == "Pin") || (part == "task" && (name == "Context" || name == "Poll")) ||

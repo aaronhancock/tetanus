@@ -133,7 +133,12 @@ fn number(t: lex.Token, hint: str, negative: bool) -> Expr fails { Diagnostic } 
 fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     if p.at("if") && p.tokens[p.pos + 1].text == "let" { return p.if_let(hint)? }
     if p.at("if") { return p.conditional(hint)? }
-    if p.at("{") { return p.block(hint)? }
+    if p.at("{") {
+        // A block expression produces a value even under an outer borrow.
+        let body = p.block(hint)?
+        if body.moved_place != "" { p.transfer_local(body.moved_place) }
+        return body
+    }
     if p.at("loop") { return p.loop_value(hint)? }
     if p.at("match") { return p.match_expr(hint)? }
     let t = p.take()?
@@ -204,7 +209,8 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             }
             return result
         }
-        let ty = if exclusive { "&mut ${v.ty}" } else { "&${v.ty}" }
+        if exclusive { return Expr { code: v.code.clone(), ty: "&mut ${v.ty}", exclusive_root: v.code.clone() } }
+        let ty = "&${v.ty}"
         if tracked_reference(ty) {
             return Expr { code: v.code.clone(), ty, roots: if v.literal_num != "" { ["#static"] } else { borrow_roots(v) } }
         }
@@ -398,6 +404,7 @@ fn Parser.subscript(mut p: Parser, v: Expr) -> Expr fails { Diagnostic } {
     let item = element(ty)
     let text = ty == "String" || ty == "&str"
     if !text && item.is_empty() { fail error_at(at, "cannot index '${v.ty}'") }
+    let start = p.pos
     let first = ""
     if !p.at("..") && !p.at("..=") {
         let index = p.expression(0, "usize")?
@@ -405,6 +412,7 @@ fn Parser.subscript(mut p: Parser, v: Expr) -> Expr fails { Diagnostic } {
         first = index.code.clone()
     }
     let writable = if is_ref(v.ty) { v.ty.starts_with("&mut ") } else { v.writable }
+    if writable && ty.starts_with("Vec<") && p.reads_receiver(v.code, start) { writable = false }
     if p.eat("]") {
         if v.slice_span != "" {
             return Expr { code: "${v.slice_origin}[tt_index(${v.slice_span}, $first)]", ty: item, writable, indexed: true }

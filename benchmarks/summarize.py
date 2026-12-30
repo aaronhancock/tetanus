@@ -11,7 +11,8 @@ DATA = json.loads((RESULTS / "samples.json").read_text())
 CASES = DATA["cases"]
 ANALYSIS = {"results": "REPORT.md", "v0.2-results": "PROGRESS.md",
             "v0.3-results": "V03.md", "v0.4-results": "V04.md",
-            "v0.5-results": "V05.md", "v0.6-results": "V06.md"}.get(RESULTS.name, "V07.md")
+            "v0.5-results": "V05.md", "v0.6-results": "V06.md",
+            "v0.7-results": "V07.md"}.get(RESULTS.name, "V08.md")
 SIDES = {"rust": "Rust", "tetanus": "Tetanus", "emit": "Emit", "blood": "Blood only"}
 LABELS = {"functions": "Startup", "collatz": "Collatz", "recursion": "Fibonacci",
           "sieve": "Sieve", "strings": "Strings"}

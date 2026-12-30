@@ -26,9 +26,11 @@ Run `python3 tests/upstream_cases.py` for independent, local regression cases wi
 The [full filtered corpus](STANDALONE.md) checks every one of the 2,298 standalone candidates across the 15 topics. It also checks that the results for the original sample are unchanged. Only cases in the original 16-program runtime allowlist may execute. To refresh the larger report after the small snapshot, use these commands.
 
 ```sh
-python3 tests/upstream.py --all-standalone --output .toolchain/upstream07/standalone.json
+python3 tests/upstream.py --all-standalone --no-regressions --output .toolchain/upstream07/standalone.json
 python3 tests/upstream_snapshot.py --all-standalone .toolchain/upstream07/standalone.json
 ```
+
+Use `make progress` to test a candidate against the checked-in CSV **before** refreshing it. A newly accepted valid program cannot offset losing an earlier compile agreement or runtime match. The check requires identical paths, editions, upstream labels and reference outcomes. It allows known disagreements to remain.
 
 `make upstream` runs the larger probe with `--require-complete`. A compiler crash or missing tool fails even in reporting mode.
 
@@ -41,30 +43,30 @@ python3 tests/upstream_snapshot.py --all-standalone .toolchain/upstream07/standa
 - Compare `rustc --emit=metadata` against `tetanus check` in fresh directories. Use explicit source editions where given and Rust 2021 otherwise. Rustc's measured result determines validity. The JSON flags any discrepancy with the upstream label. A matching rejection requires both compilers to reject and does not require the same diagnostic or reason. This probe does not reproduce Rust's full compiletest environment.
 - Run only the 16 reviewed, pinned run-pass cases in `RUNTIME`. Build them independently with optimized rustc and overflow checks, and with `tetanus build`. Compare exit status, standard output and standard error. Each failed translation is counted as blocked in the denominator of 16. Success on metadata alone cannot earn runtime credit.
 
-## Tetanus 0.7 sample results
+## Tetanus 0.8 sample results
 
-The [case-by-case comparison](upstream-results.json) records the same 292 inputs for both releases. All six previous false acceptances are now rejections. Tetanus also accepts five additional valid cases and matches all 16 runtime checks, including nested vector destruction, nested closures, boxed slices, integer inference and borrows during vector operations. The sample has **104 false rejections**. The [expanded run](STANDALONE.md) also finds false acceptances outside the sample. Thirty other accepted cases are compile-only.
+The [case comparison](upstream-results.json) records the same 292 inputs for 0.6 and 0.8. Of 150 valid programs, 54 pass validation. That is 13 more than 0.6 and eight more than 0.7. The remaining 96 valid programs still fail. All 142 invalid programs are rejected. The [expanded run](STANDALONE.md) includes invalid programs that Tetanus still accepts.
+
+All 16 reviewed runtime cases match. Execution of the other 38 accepted programs remains untested.
 
 | Topic | Valid accepted | Invalid rejected |
 | --- | ---: | ---: |
 | array-slice-vec | 3/10 | 10/10 |
-| async-await | 2/10 | 10/10 |
+| async-await | 4/10 | 10/10 |
 | borrowck | 3/10 | 10/10 |
 | closures | 3/10 | 10/10 |
 | for-loop-while | 6/10 | 10/10 |
-| generics | 4/10 | 10/10 |
-| impl-trait | 0/10 | 10/10 |
-| lifetimes | 1/10 | 10/10 |
+| generics | 5/10 | 10/10 |
+| impl-trait | 1/10 | 10/10 |
+| lifetimes | 2/10 | 10/10 |
 | match | 6/10 | 10/10 |
 | moves | 2/10 | 10/10 |
 | numbers-arithmetic | 8/10 | 2/2 |
 | pattern | 3/10 | 10/10 |
 | regions | 1/10 | 10/10 |
-| traits | 2/10 | 10/10 |
+| traits | 5/10 | 10/10 |
 | unsafe | 2/10 | 10/10 |
-| **Total** | **46/150** | **142/142** |
-
-To refresh the comparison after the probe, run `python3 tests/upstream_snapshot.py .toolchain/upstream07/results.json`. Retain the baseline classifications and review any regressions.
+| **Total** | **54/150** | **142/142** |
 
 ## Tetanus 0.6 baseline
 

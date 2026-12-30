@@ -147,7 +147,9 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>)
     if p.eat("_") { return "_" }
     if p.eat("ref") {
         let name = p.ident()?
-        return p.bind(name, "&$expected", false)
+        let code = p.bind(name, "&$expected", false)
+        p.locals[p.locals.len()-1].ref_pattern = true
+        return code
     }
     if p.eat("&") {
         let exclusive = p.eat("mut")
@@ -237,7 +239,19 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>)
             payload = b.ty.clone()
             tuple = p.multi_variant(b.code, at.text)
         }
-        if pattern == "" { return p.bind(at.text, ty, false) }
+        // A bare constant name is a value pattern even when its block
+        // declaration follows the match. A guard keeps it refutable.
+        if pattern == "" {
+            for b in p.constants {
+                if b.name != at.text { continue }
+                if b.writable { fail error_at(at, "static variable cannot be used as a pattern") }
+                require_type(at, b.ty, ty)?
+                let candidate = "constant_${p.pos}"
+                checks.push("($candidate == ${b.code})")
+                return candidate
+            }
+            return p.bind(at.text, ty, false)
+        }
     }
     if p.named_variant(payload) && p.record(payload) is .Some(r) {
         let fields = p.field_pattern(payload, r, mut checks)?
