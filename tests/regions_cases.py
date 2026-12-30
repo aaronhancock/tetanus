@@ -11,6 +11,18 @@ WRITER = REF + "impl<'x> View<'x>{fn touch(&'x mut self){}}"
 
 # Each row changes the constraint that makes the first program legal.
 CASES = {
+    "closure_binder": (
+        "fn f(x:Box<dyn for<'r> FnMut(&'r usize)>){ }",
+        "fn f(x:Box<dyn for<'r> FnMut(&'s usize)>){ }",
+    ),
+    "pointer_binder": (
+        "type Handler = for<'r> fn(&'r i32);",
+        "type Handler = for<'r,'r> fn(&'r i32);",
+    ),
+    "transitive_call": (
+        "fn take<'a:'b,'b,T:'a>(_:T){} fn f<'b>(x:&'b mut u32){take::<'_,'b,_>(x);}",
+        "fn take<'a:'b,'b,T:'a>(_:T){} fn f<'b>(){take::<'_,'b,_>(&mut 1u32);}",
+    ),
     "reserved": (
         "fn look<'x>(p:&'x i32){}",
         "fn look<'let>(p:&'let i32){}",

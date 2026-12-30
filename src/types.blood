@@ -195,6 +195,15 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
         }
         return projected
     }
+    if p.at("for") {
+        let names = p.late_parameters()?
+        let start = p.pos
+        p.expect("fn")?
+        let ty = p.pointer_type()?
+        p.bind_late(names, start)?
+        if ty.contains("#Projection") { fail p.error("higher-ranked pointer projections require coherence checking") }
+        return ty
+    }
     if p.eat("fn") { return p.pointer_type()? }
     if p.at("std") || p.at("core") {
         if sequence_at(p.tokens, p.pos+1, ["::", "marker", "::", "PhantomData"]) {
@@ -224,7 +233,13 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
         return "#Const<$inner>"
     }
     if p.eat("!") { return "!" }
-    if p.eat("impl") { return p.opaque_type()? }
+    if p.eat("impl") {
+        let bound = p.opaque_type()?
+        if p.nested_argument == "" || bound.starts_with("#Sequence<") { return bound }
+        if p.nested_bound != "" { fail p.error("multiple anonymous types in one parameter are unsupported") }
+        p.nested_bound = bound
+        return p.nested_argument.clone()
+    }
     if p.at("iter") && p.tokens[p.pos+1].text == "::" { return p.concrete_iterator_type()? }
     if p.eat("(") {
         if p.eat(")") { return "()" }
@@ -263,11 +278,17 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
     }
     if p.at("dyn") && p.tokens[p.pos + 1].text != "error" && p.tokens[p.pos + 1].text != "Error" {
         let _ = p.take()?
-        if p.at("Fn") || p.at("FnMut") || p.at("FnOnce") {
+        let names = p.late_parameters()?
+        let start = p.pos
+        let ty = if p.at("Fn") || p.at("FnMut") || p.at("FnOnce") {
             let name = p.ident()?
-            return p.box_signature(name)?
+            p.box_signature(name)?
+        } else { p.object_type()? }
+        if !names.is_empty() && ty.contains("#Projection") {
+            fail p.error("higher-ranked object projections require outlives checking")
         }
-        return p.object_type()?
+        p.bind_late(names, start)?
+        return ty
     }
     if p.eat("dyn") {
         if p.eat("error") { p.expect("::")? }
@@ -431,7 +452,7 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         v.ty = "&str"
         v.code = "(${v.code}).clone()"
     }
-    let values: Vec<str> = [v.code.clone()]
+    let values: Vec<str> = [p.by_value(v)]
     let types: Vec<str> = [v.ty.clone()]
     p.expect(",")?
     while !p.eat(")") {
@@ -442,7 +463,7 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             next.ty = "&str"
             next.code = "(${next.code}).clone()"
         }
-        values.push(next.code.clone())
+        values.push(p.by_value(next))
         types.push(next.ty.clone())
         if !p.eat(",") { p.expect(")")?; break }
     }

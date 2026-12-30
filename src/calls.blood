@@ -79,7 +79,10 @@ fn Parser.builtin_bound(p: Parser, ty: str, bound: str) -> bool {
     if bound == "AsRef<[u8]>" && element(pointee(ty)) == "u8" { return true }
     if bound == "AsRef<Path>" && (ty == "String" || ty == "&str" || ty == "Path" || ty == "PathBuf") { return true }
     if p.implements.contains("$ty:$bound") { return true }
-    if bound == "Copy" && (ty == "&str" || (is_ref(ty) && !ty.starts_with("&mut "))) { return true }
+    if bound == "Copy" || bound == "Clone" {
+        if is_ref(ty) { return !ty.starts_with("&mut ") }
+        if integer_pointer(ty) || ty.starts_with("#Const<") { return true }
+    }
     if is_ref(ty) { return p.supports_bound(pointee(ty), bound) }
     if p.record(ty) is .Some(i) && p.records[i].derives.contains(bound) { return true }
     if p.enum_index(ty) is .Some(i) && p.enums[i].derives.contains(bound) { return true }
@@ -173,7 +176,15 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
     }
     if callback_function(f) { return p.invoke_callback(f, at)? }
     let types = f.generic.clone()
+    let lifetimes: Vec<str> = []
     if p.eat("::") {
+        let j = p.pos+1
+        while j < p.tokens.len() && p.tokens[j].kind == "lifetime" {
+            lifetimes.push(p.tokens[j].text.clone())
+            j += 1
+            if j >= p.tokens.len() || p.tokens[j].text != "," { break }
+            j += 1
+        }
         let explicit = p.type_arguments(types)?
         let named = 0u64
         for t in types { if !t.name.starts_with("#Arg") { named += 1 } }
@@ -213,6 +224,14 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
             if param.ty == "" && expected.contains(param.name) { unresolved = true }
         }
         let suggestion = if unresolved { "" } else { expected.clone() }
+        if unresolved && sequence_at(p.tokens, p.pos, ["Default", "::", "default"]) {
+            let probe = types.clone()
+            p.infer_bounds(mut probe, at, [], [])?
+            suggestion = p.concrete_type(pattern, probe, at)?
+            for param in probe {
+                if param.ty == "" && suggestion.contains(param.name) { suggestion = "" }
+            }
+        }
         if unresolved && p.tokens[p.pos].kind == "num" && (p.tokens[p.pos+1].text == "," || p.tokens[p.pos+1].text == ")") {
             suggestion = p.integer_argument(types, expected, at)?
         }
@@ -227,10 +246,20 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
         if expected.starts_with("Box<dyn ") && f.params[i].type_lifetimes.contains("'static") {
             p.regions.require(value, "'static", at)?
         }
-        if f.params[i].static_bound && tracked_reference(value.ty) {
+        if is_ref(value.ty) && (f.params[i].static_bound || !lifetimes.is_empty()) {
             let arg = value.clone()
             arg.roots = borrow_roots(value)
-            p.regions.require(arg, "'static", at)?
+            if f.params[i].static_bound { p.regions.require(arg, "'static", at)? }
+            // T: 'a and 'a: 'b also require a borrowed T to live through
+            // an explicit 'b, even when 'a is inferred at this call.
+            for j in 0..lifetimes.len() {
+                if j >= f.regions.declared.len() || lifetimes[j] == "'_" { continue }
+                for label in f.params[i].type_lifetimes {
+                    if f.regions.outlives(label, f.regions.declared[j]) {
+                        p.regions.require(arg, lifetimes[j], at)?
+                    }
+                }
+            }
         }
         infer(mut types, pattern, value.ty, at)?
         let ty = p.concrete_type(pattern, types, at)?
@@ -255,7 +284,7 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
             slice_origin = value.code.clone()
         }
         p.borrow_argument(f, i, value, at, mut roots)?
-        args.push("${mode_for(ty)}${value.code}")
+        args.push("${mode_for(ty)}${p.by_value(value)}")
         if !p.eat(",") { p.expect(")")?; break }
     }
     if args.len() < f.params.len() { fail error_at(at, "too few arguments to '${at.text}'") }

@@ -9,6 +9,16 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 POSITIVE = {
+    "temporary_storage": """
+fn main() {
+    let v: &mut [i32] = &mut [1, 2, 3];
+    let x = &mut 7i32;
+    let ptr = &raw mut *x;
+    unsafe { *ptr += 1; }
+    v[2] += *x;
+    println!("{} {}", v[2], x);
+}
+""",
     "borrowed_payloads": """
 fn main() {
     let x = Some("x".to_string());

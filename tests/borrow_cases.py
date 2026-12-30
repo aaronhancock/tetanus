@@ -8,6 +8,17 @@ import tempfile
 # Each pair differs in the use of a place, the type of an owner or the
 # lifetime of a loan. Check the reason for rejection on both compilers.
 PAIRS = {
+    "nested_field_capture": (
+        "struct P{x:i32,y:i32} struct W{p:P} let mut w=W{p:P{x:1,y:2}};"
+        "let a=&mut w.p.y; let c=||w.p.FIELD; c(); *a+=1;",
+        "FIELD", "x", "y", "E0502", "exclusively borrowed field"),
+    "nested_field_alias": (
+        "struct P{x:i32,y:i32} struct W{p:P} let mut w=W{p:P{x:1,y:2}};"
+        "let a=&mut w.p.y; w.p.FIELD=3; *a+=1;",
+        "FIELD", "x", "y", "E0506", "exclusively borrowed"),
+    "temporary_mutation": (
+        "let x=1; let a=&mut VALUE; *a+=1;",
+        "VALUE", "1", "x", "E0596", "immutable binding"),
     "delayed_branch": (
         "let flag=true; let x: i32; if flag {x=4;} OTHERWISE println!(\"{}\",x);",
         "OTHERWISE", "else {x=3;}", "", "E0381", "possibly uninitialized"),

@@ -8,9 +8,18 @@ struct CaptureLoan {
     exclusive: bool,
 }
 
-priv fn Parser.capture_field(p: Parser, pos: u64) -> str {
-    if pos+2 >= p.tokens.len() || p.tokens[pos].text != "." || p.tokens[pos+2].text == "(" { return "" }
-    p.tokens[pos+1].text.clone()
+fn Parser.capture_field(p: Parser, pos: u64) -> str {
+    let i = pos
+    let path = ""
+    while i+2 < p.tokens.len() && p.tokens[i].text == "." && p.tokens[i+2].text != "(" {
+        path.push(".f_${p.tokens[i+1].text}")
+        i += 2
+    }
+    path
+}
+
+fn overlapping_fields(left: str, right: str) -> bool {
+    left == right || left.starts_with("$right.") || right.starts_with("$left.")
 }
 
 fn Parser.capture_loan(p: Parser, owner: str, start: u64, pos: u64) -> CaptureLoan {
@@ -38,7 +47,7 @@ fn Parser.capture_writable(p: Parser, closure: str, owner: str, at: lex.Token) -
     for loan in p.closures[index].loans {
         if owner != loan.owner { continue }
         let field = p.capture_field(p.pos)
-        if field != "" && loan.field != "" && field != loan.field { continue }
+        if !overlapping_fields(field, loan.field) { continue }
         if loan.exclusive { fail error_at(at, "closure holds an exclusive borrow of '${at.text}'") }
         writable = false
     }

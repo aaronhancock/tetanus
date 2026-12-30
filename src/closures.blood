@@ -30,7 +30,7 @@ fn Parser.copy_capture(p: Parser, ty: str) -> bool {
         for part in type_args(ty) { if !p.copy_capture(part) { return false } }
         return true
     }
-    if p.record(ty) is .Some(i) { return p.records[i].derives.contains("Copy") }
+    if p.record(ty).is_some() { return p.supports_bound(ty, "Copy") }
     if p.enum_index(type_name(ty)) is .Some(i) { return p.enums[i].derives.contains("Copy") }
     copy_scalar(ty) || ty == "&str"
 }
@@ -111,6 +111,19 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
                     loans.push(move loan)
                 } else if token.kind == "str" && token.text.contains("{${b.name}") {
                     loans.push(CaptureLoan { owner: b.code.clone(), field: "", exclusive: false })
+                }
+            }
+        }
+        // A field loan established before the closure must be respected
+        // when collecting captures, including captures of the whole owner.
+        for j in i+1..p.locals.len() {
+            let pending = p.locals[j]
+            if pending.loan_end < p.pos || !pending.ty.starts_with("&mut ") ||
+                !pending.code.starts_with("${b.code}.f_") { continue }
+            if owned { fail error_at(p.tokens[start], "cannot move a record with a borrowed field") }
+            for loan in loans {
+                if loan.owner == b.code && overlapping_fields(pending.code, "${b.code}${loan.field}") {
+                    fail error_at(p.tokens[start], "closure captures an exclusively borrowed field")
                 }
             }
         }

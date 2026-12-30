@@ -217,6 +217,7 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
         }
         return p.trait_impl(trait_name, owner, owner_regions, move regions, free)?
     }
+    let marker = (trait_name == "Copy" || trait_name == "Clone") && owner.contains("<")
     let start = p.functions.len()
     p.owner = owner.clone()
     p.expect("{")?
@@ -265,6 +266,7 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
         if trait_name == "Debug" { p.functions[start].source_name = "debug_fmt" }
     }
     p.owner = ""
+    let parameters = if marker { p.impl_types.clone() } else { [] }
     p.impl_types.clear()
     if trait_name == "Display" || trait_name == "Debug" {
         let method = if trait_name == "Debug" { "debug#fmt" } else { "fmt" }
@@ -277,21 +279,29 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
         p.implements.push("$owner:$trait_name")
     } else if trait_name == "Copy" || trait_name == "Clone" {
         let .Some(index) = p.record(owner) else { fail p.error("expected a local record for '$trait_name'") }
-        if !p.records[index].generic.is_empty() || p.records[index].derives.contains(trait_name) {
-            fail p.error("generic or duplicate '$trait_name' implementation")
+        if p.records[index].derives.contains(trait_name) || p.implements.contains("$owner:$trait_name") {
+            fail p.error("duplicate '$trait_name' implementation")
+        }
+        if marker {
+            for prior in p.trait_impls {
+                if prior.name == trait_name && type_name(prior.owner) == type_name(owner) {
+                    fail p.error("overlapping or specialized '$trait_name' implementation")
+                }
+            }
+            p.trait_impls.push(TraitImpl { name: trait_name.clone(), owner: owner.clone(), generic: parameters.clone(), associated: [], methods: [] })
         }
         if trait_name == "Copy" {
             if start != p.functions.len() { fail p.error("Copy has no methods") }
-            p.records[index].derives.push("Copy")
+            if !marker { p.records[index].derives.push("Copy") }
         } else {
-            let .Some(idx) = p.function("$owner::clone") else { fail p.error("missing Clone::clone") }
+            let .Some(idx) = p.function("${type_name(owner)}::clone") else { fail p.error("missing Clone::clone") }
             let f = p.functions[idx]
-            if idx != start || idx+1 != p.functions.len() || !f.generic.is_empty() ||
+            if idx != start || idx+1 != p.functions.len() || f.generic.len() != parameters.len() ||
                 f.params.len() != 1 || f.params[0].name != "self" || f.params[0].ty != "&$owner" || f.result != owner {
                 fail p.error("expected fn clone(&self) -> Self")
             }
         }
-        p.implements.push("$owner:$trait_name")
+        if !marker { p.implements.push("$owner:$trait_name") }
     } else if trait_name == "Default" {
         let .Some(idx) = p.function("$owner::default") else { fail p.error("missing default method") }
         let f = p.functions[idx]
@@ -401,14 +411,17 @@ fn Parser.params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
             let type_lifetimes = p.type_lifetimes(p.pos)
             let anonymous = p.at("impl")
             let head = p.pos
+            if !anonymous { p.nested_argument = "#Arg${params.len()}" }
             let ty = p.read_type()?
+            p.nested_argument = ""
             if anonymous {
                 for i in head+1..p.pos {
                     if p.tokens[i].text == "impl" { fail error_at(p.tokens[i], "nested anonymous arguments are unsupported") }
                 }
             }
-            let bound = if anonymous && !ty.starts_with("#Sequence<") { ty.clone() } else { "" }
-            let static_bound = anonymous && p.opaque_static(head, p.pos)
+            let bound = if anonymous && !ty.starts_with("#Sequence<") { ty.clone() } else { p.nested_bound.clone() }
+            p.nested_bound = ""
+            let static_bound = bound != "" && p.opaque_static(head, p.pos)
             params.push(Binding { name: arg.clone(), type_lifetimes, lifetime, code: "v${params.len()}_$arg", ty, writable, anonymous: bound, static_bound })
         }
         if !p.eat(",") { p.expect(")")?; break }

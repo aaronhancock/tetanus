@@ -1,5 +1,14 @@
 namespace tetanus
 
+// A conditional Copy implementation applies to the specialized Rust type.
+// Deriving Copy on the entire Blood record would also copy non-Copy instances.
+fn Parser.by_value(p: Parser, v: Expr) -> str {
+    if v.ty.contains("<") && p.record(v.ty).is_some() && p.copy_capture(v.ty) {
+        return "(${v.code}).clone()"
+    }
+    v.code.clone()
+}
+
 // Blood may infer a view for a local initialized from another local. A Rust
 // binding of an owned value transfers ownership, even if the new name is dead.
 fn stored_value(v: Expr) -> str {
@@ -271,7 +280,7 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         }
         return "let $code: view ${blood_type(value.ty)} = ${value.code}"
     }
-    if p.record(value.ty) is .Some(i) && p.records[i].derives.contains("Copy") {
+    if p.record(value.ty).is_some() && p.copy_capture(value.ty) {
         return "let $code: ${blood_type(value.ty)} = (${value.code}).clone()"
     }
     "let $code: ${blood_type(value.ty)} = ${stored_value(value)}"

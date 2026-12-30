@@ -202,7 +202,18 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
     }
     if p.trait_index(type_name(bound)).is_none() {
         if bound == "Deref" && (ty.starts_with("Box<") || is_ref(ty)) { return true }
-        if bound == "Clone" && is_ref(ty) && !ty.starts_with("&mut ") { return true }
+        if bound == "Copy" || bound == "Clone" {
+            if is_ref(ty) { return !ty.starts_with("&mut ") }
+            if ty.starts_with("[") && !slice_type(ty) {
+                return p.prove_bound(element(ty), bound, assumptions, path)
+            }
+            if option_type(ty) || ty.starts_with("(") {
+                for part in type_args(ty) {
+                    if !p.prove_bound(part, bound, assumptions, path) { return false }
+                }
+                return true
+            }
+        }
         if type_name(bound) == "ToOwned" && slice_type(ty) {
             let item = element(ty)
             if !p.prove_bound(item, "Clone", assumptions, path) { return false }
@@ -257,7 +268,7 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
                 return true
             }
         }
-        if borrow_method(bound) == "" { return p.builtin_bound(ty, bound) }
+        if borrow_method(bound) == "" && bound != "Copy" && bound != "Clone" { return p.builtin_bound(ty, bound) }
         if p.builtin_bound(ty, bound) { return true }
     }
     let key = "$ty:$bound"

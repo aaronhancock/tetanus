@@ -132,6 +132,14 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         let .Some(i) = p.function("$hint::default") else { fail p.error("missing Default impl") }
         return p.invoke(i, at, .None, hint)?
     }
+    if name == "default" && p.trait_index("Default").is_none() {
+        let ty = if owner == "Default" { hint.clone() } else { owner.clone() }
+        if ty != "" && ty != "_" && p.supports_bound(ty, "Default") {
+            p.expect("(")?
+            p.expect(")")?
+            return p.entry_default(ty, at)?
+        }
+    }
     if name == "from_str" || name == "from" || name == "try_from" {
         let origin = at.clone()
         origin.text = owner

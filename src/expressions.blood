@@ -263,7 +263,7 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                 // Taking the address of a dereferenced pointer performs no
                 // load. A null pointer or a one-past cursor is valid here.
                 let ptr = p.expression(11, "")?
-                return raw_reborrow(ptr, mutable, t)?
+                return p.raw_reborrow(ptr, mutable, t)?
             }
             let place = p.take()?
             let local = p.raw_place(place)?
@@ -281,9 +281,13 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             return expr(value.code, hint)
         }
         let array_temp = p.at("[")
+        let start = p.pos
         let v = p.expression(11, pointee(hint))?
         if v.static_slot != "" { fail error_at(t, "use a raw address to access a mutable static") }
-        if exclusive && !v.writable && !array_temp { fail error_at(t, "cannot mutably borrow an immutable binding") }
+        let record_temp = p.tokens[start+1].text == "{" && p.tokens[p.pos-1].text == "}" &&
+            p.tokens[start].text == type_name(v.ty) && p.record(v.ty).is_some()
+        let temporary = record_temp || (array_temp && v.ty.starts_with("[") && v.ty.contains(";")) || v.literal_num != ""
+        if exclusive && !v.writable && !temporary { fail error_at(t, "cannot mutably borrow an immutable binding") }
         if exclusive && v.element_index != "" && p.result.starts_with("&mut ") && !mutable_slice(p.result) {
             return Expr { code: v.code.clone(), ty: "&mut ${v.ty}", slice_origin: v.slice_origin.clone(),
                           element_index: v.element_index.clone() }
@@ -293,7 +297,7 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                           slice_span: v.slice_span.clone(), slice_parent: v.slice_parent.clone() }
         }
         if exclusive && mutable_slice(hint) && element(v.ty) != "" && element(v.ty) == element(pointee(hint)) {
-            return expr(v.code, hint)
+            return Expr { code: v.code.clone(), ty: hint.clone(), temporary_storage: if temporary { v.ty.clone() } else { "" } }
         }
         if !exclusive && hint.starts_with("&") && !hint.starts_with("&mut ") {
             let result = p.deref_coercion(v, hint, t)?
@@ -304,7 +308,7 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         }
         if exclusive {
             return Expr { code: v.code.clone(), ty: "&mut ${v.ty}", exclusive_root: v.code.clone(),
-                          array_temporary: array_temp && v.ty.starts_with("[") && v.ty.contains(";") }
+                          temporary_storage: if temporary { v.ty.clone() } else { "" } }
         }
         let ty = "&${v.ty}"
         if tracked_reference(ty) {

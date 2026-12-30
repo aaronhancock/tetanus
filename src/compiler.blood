@@ -80,6 +80,8 @@ struct Parser {
     features: Vec<str> = [],
     split_tokens: Vec<(u64, lex.Token)> = [],
     reservations: Vec<str> = [],
+    nested_argument: str = "",
+    nested_bound: str = "",
     pos: u64 = 0,
     functions: Vec<Function>,
     lookup: Map<str, u64> = Map.new<str, u64>(),
@@ -135,7 +137,7 @@ struct Parser {
 }
 
 struct Expr {
-    array_temporary: bool = false,
+    temporary_storage: str = "",
     tuple_places: Vec<str> = [],
     field_borrows: Vec<(u64, str)> = [],
     borrowed_place: bool = false,
@@ -253,6 +255,11 @@ fn Parser.local(p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic 
                 }
                 if p.locals[j].loan_end >= p.pos && p.locals[j].ty.starts_with("#closure") {
                     if !p.capture_writable(p.locals[j].ty, b.code, at)? { writable = false }
+                }
+                if p.locals[j].loan_end >= p.pos && p.locals[j].ty.starts_with("&mut ") &&
+                    p.locals[j].code.starts_with("${b.code}.f_") &&
+                    overlapping_fields(p.locals[j].code, "${b.code}${p.capture_field(p.pos)}") {
+                    fail error_at(at, "cannot use '$name' while its field is exclusively borrowed")
                 }
                 if p.locals[j].loan_end >= p.pos && p.locals[j].code == b.code {
                     fail error_at(at, "cannot use '$name' while it is exclusively borrowed")
@@ -549,6 +556,24 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
         }
         for field in record.fields {
             if !p.copy_capture(field.ty) { fail p.error("Copy requires copyable fields") }
+        }
+    }
+    for rule in p.trait_impls {
+        if rule.name != "Copy" || p.trait_index("Copy").is_some() { continue }
+        let .Some(index) = p.record(rule.owner) else { continue }
+        let record = p.records[index]
+        if p.destructors.contains(record.name) || !p.prove_bound(rule.owner, "Clone", rule.generic, []) {
+            fail p.error("Copy requires Clone and forbids Drop")
+        }
+        let args = record.types_for(rule.owner)
+        for arg in args {
+            if record.derives.contains("Clone") && !p.prove_bound(arg.ty, "Clone", rule.generic, []) {
+                fail p.error("derived Clone requires Clone type arguments")
+            }
+        }
+        for field in record.fields {
+            let ty = substitute(field.ty, args)
+            if !p.prove_bound(ty, "Copy", rule.generic, []) { fail p.error("Copy requires copyable fields") }
         }
     }
     p.resolve_channel_fields()

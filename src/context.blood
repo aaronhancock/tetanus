@@ -117,11 +117,27 @@ fn Parser.next_context(p: Parser, name: str) -> str {
 // A reference to a plain local can reuse the same Blood place. Keep the
 // original name inaccessible through the last lexical use of the reborrow.
 fn Parser.exclusive_binding(mut p: Parser, name: str, v: Expr, at: lex.Token) -> str fails { Diagnostic } {
-    let found = for b in p.locals { if b.code == v.code && b.writable { break true } } else { false }
-    if !found && v.array_temporary {
-        // The initializer extends the array temporary to the local scope.
+    let found = for b in p.locals {
+        if !b.writable && !b.ty.starts_with("&mut ") { continue }
+        if b.code == v.code && b.writable { break true }
+        if !v.code.starts_with("${b.code}.f_") { continue }
+        let ty = pointee(b.ty)
+        let path = b.code.clone()
+        for field in v.code[b.code.len()+1..].clone().split(".") {
+            let .Some(index) = p.record(ty) else { break }
+            let record = p.records[index]
+            if !record.union_members.is_empty() { break }
+            let k = for j in 0..record.fields.len() {
+                if record.fields[j].code == field { break j }
+            } else { break }
+            ty = substitute(record.fields[k].ty, record.types_for(ty))
+            path.push(".$field")
+        }
+        if path == v.code { break true }
+    } else { false }
+    if !found && v.temporary_storage != "" {
         let place = p.bind(name, v.ty, false)
-        return "let $place: ${blood_type(pointee(v.ty))} = ${v.code}"
+        return "let $place: ${blood_type(v.temporary_storage)} = ${v.code}"
     }
     if !found { fail error_at(at, "exclusive bindings require a mutable local") }
     let last = p.last_local_use(name)

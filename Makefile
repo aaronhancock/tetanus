@@ -70,7 +70,7 @@ book: tetanus
 	python3 tests/book_runtime.py
 	python3 tests/coverage.py
 
-bench optimize verify-bench goals: BENCH_RESULTS ?= benchmarks/v0.14-results
+bench optimize verify-bench goals: BENCH_RESULTS ?= benchmarks/v0.15-results
 
 progress: tetanus
 	python3 tests/upstream.py --all-standalone --no-regressions

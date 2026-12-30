@@ -10,6 +10,16 @@ ROOT = Path(__file__).resolve().parents[1]
 # Every pair differs in one obligation that rustc checks even if no
 # concrete caller instantiates the function.
 PAIRS = {
+    "move_borrowed_generic": (
+        "fn get<T: Copy>(n:&T)->T{*n}",
+        "fn get<T: Clone>(n:&T)->T{*n}",
+        "without Copy",
+    ),
+    "copy_field": (
+        "#[derive(Clone)] struct W<T>(T); impl<T: Copy> Copy for W<T> {}",
+        "#[derive(Clone)] struct W<T>(T); impl<T: Clone> Copy for W<T> {}",
+        "Copy requires copyable fields",
+    ),
     "record_borrow_elision": (
         "struct R<'a>{x:&'a i32} fn make(x:&i32)->R{R{x}} fn f<'a>(n:&'a i32)->R<'a>{make(n)}",
         "struct R<'a>{x:&'a i32} fn make(x:&i32)->R{R{x}} fn f<'a>()->R<'a>{let n=1; make(&n)}",
@@ -263,6 +273,23 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "conditional_copy": """
+struct Pair<T>(T);
+impl<T: Clone> Clone for Pair<T> {fn clone(&self) -> Self {Pair(self.0.clone())}}
+impl<T: Copy> Copy for Pair<T> {}
+fn twice<T: Copy>(v:T)->(T,T){(v,v)}
+fn main(){let a=Pair(5i32); let (x,y)=twice(a); let z=a.clone(); println!("{} {} {}",x.0,y.0,z.0);}
+""",
+    "infer_default": """
+trait IntoValue<T> { fn value(&self) -> T; }
+impl IntoValue<u32> for i16 { fn value(&self) -> u32 { 42 } }
+fn choose<S: IntoValue<T>, T>(s: S, fallback: T) -> (T, T) { (s.value(), fallback) }
+fn main() {
+    let x = choose(1i16, Default::default());
+    let y: bool = Default::default();
+    println!("{} {} {}", x.0, x.1, y);
+}
+""",
     "impl_equalities": """
 trait Source {type Item;}
 impl<T> Source for T {type Item=T;}

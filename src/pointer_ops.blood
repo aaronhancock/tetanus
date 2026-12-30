@@ -30,7 +30,14 @@ fn pointer_hint(hint: str, value: Expr, at: lex.Token) -> str fails { Diagnostic
     value.ty.clone()
 }
 
-fn raw_reborrow(ptr: Expr, mutable: bool, at: lex.Token) -> Expr fails { Diagnostic } {
+fn Parser.raw_reborrow(p: Parser, ptr: Expr, mutable: bool, at: lex.Token) -> Expr fails { Diagnostic } {
+    if is_ref(ptr.ty) && copy_scalar(pointee(ptr.ty)) {
+        let named = for b in p.locals { if b.code == ptr.code { break true } } else { false }
+        if !named { fail error_at(at, "raw reborrow needs a named scalar place") }
+        if mutable && !ptr.ty.starts_with("&mut ") { fail error_at(at, "cannot take a mutable address through a shared reference") }
+        let tag = if mutable { "#RawMut" } else { "#RawConst" }
+        return Expr { ty: "$tag<${pointee(ptr.ty)}>", code: ptr.code.clone(), static_slot: ptr.static_slot.clone() }
+    }
     if !backed_ptr(ptr.ty) && !place_ptr(ptr.ty) && !integer_pointer(ptr.ty) {
         fail error_at(at, "expected a raw pointer")
     }

@@ -10,6 +10,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Test each distinction without specializing the unused generic bodies.
 PAIRS = {
+    "nested_display": (
+        "fn show(v:&Vec<impl std::fmt::Display>){} fn probe(){show(&vec![2]);}",
+        "fn show(v:&Vec<impl std::fmt::Display>){} fn probe(){show(&vec![()]);}",
+        "unsatisfied bound",
+    ),
     "precise_capture": (
         "fn f<'a,T>(x:&'a T)->impl Sized+use<'a,T>{x}",
         "fn f<'a,T>(x:&'a T)->impl Sized+use<T>{x}",
@@ -138,6 +143,12 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "nested_display": """
+fn show(v: &Vec<impl std::fmt::Display>) {
+    for item in v { println!("{}", item); }
+}
+fn main() { show(&vec![2,3]); show(&vec!["alpha","beta"]); }
+""",
     "combined_bounds": """
         use std::fmt::{Display, Debug};
         fn hide(v:impl Clone+Display+Debug)->impl Debug+Display {v}
