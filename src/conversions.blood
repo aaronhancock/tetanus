@@ -1,0 +1,177 @@
+namespace tetanus
+
+// Rust indexes conversion impls by the two types. In particular several
+// From<T> impls can contribute methods with the same name on one owner.
+struct Conversion {
+    method: str,
+    source: str,
+    target: str,
+    index: u64,
+}
+
+fn conversion_trait(name: str) -> bool {
+    name == "FromStr" || name == "From" || name == "Into" ||
+        name == "TryFrom" || name == "TryInto"
+}
+
+fn Parser.conversion_impl(mut p: Parser) fails { Diagnostic } {
+    let at = p.take()?
+    let method = match at.text {
+        "From" => "from",
+        "Into" => "into",
+        "TryFrom" => "try_from",
+        "TryInto" => "try_into",
+        _ => "from_str",
+    }
+    let other = "&str"
+    if method != "from_str" {
+        let args = p.type_list()?
+        if args.len() != 1 { fail error_at(at, "expected a single conversion type") }
+        other = args[0].clone()
+    }
+    p.expect("for")?
+    let owner = p.read_type()?
+    let receiver = method.ends_with("into")
+    let source = if receiver { owner.clone() } else { other.clone() }
+    let target = if receiver { other.clone() } else { owner.clone() }
+    for c in p.conversions {
+        if c.source == source && c.target == target &&
+            (c.method == "from_str") == (method == "from_str") {
+            fail error_at(at, "conflicting conversion from $source to $target")
+        }
+    }
+    p.owner = owner.clone()
+    p.expect("{")?
+    let expected = target.clone()
+    if method.starts_with("try_") || method == "from_str" {
+        p.expect("type")?
+        p.expect(if method == "from_str" { "Err" } else { "Error" })?
+        p.expect("=")?
+        let err = p.read_type()?
+        p.expect(";")?
+        expected = "Result<$target, $err>"
+        p.conversion_error = move err
+    }
+    p.expect("fn")?
+    if !p.at(method) { fail p.error("expected method '$method'") }
+    let index = p.functions.len()
+    // Keep the overload outside the inherent-method lookup table, but
+    // preserve its short name for call-graph propagation and codegen.
+    p.tokens[p.pos].text = "conversion#$index"
+    p.signature()?
+    p.functions[index].source_name = method.clone()
+    p.conversion_error = ""
+    p.owner = ""
+    p.expect("}")?
+    let f = p.functions[index]
+    if f.params.len() != 1 || (f.params[0].name == "self") != receiver || !f.generic.is_empty() {
+        fail error_at(at, "invalid signature for $method")
+    }
+    require_type(at, source, f.params[0].ty)?
+    require_type(at, expected, f.result)?
+    p.conversions.push(Conversion { method, source, target, index })
+}
+
+priv fn Parser.convert_call(p: Parser, index: u64, code: str) -> Expr {
+    let f = p.functions[index]
+    let suffix = if f.io { "?" } else { "" }
+    let mode = mode_for(f.params[0].ty)
+    expr("${target_fn(f, index)}($mode$code)$suffix", f.result)
+}
+
+fn Parser.convert_str(p: Parser, code: str, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    for c in p.conversions {
+        if c.method == "from_str" && c.target == ty { return p.convert_call(c.index, code) }
+    }
+    let target = ty.clone()
+    // A FromStr wrapper with one scalar field and its matching parse
+    // error supplies an unambiguous numeric hint inside a match.
+    if ty == "" && p.result.starts_with("Result<") {
+        if p.record(p.owner) is .Some(i) && p.records[i].fields.len() == 1 {
+            let inner = p.records[i].fields[0].ty
+            if (integer.valid(inner) && p.result.ends_with(", ParseIntError>")) ||
+                (is_float(inner) && p.result.ends_with(", ParseFloatError>")) {
+                target = inner.clone()
+            }
+        }
+    }
+    let kind = if integer.valid(target) { "Int" } else if is_float(target) { "Float" }
+        else if target == "bool" { "Bool" } else if target == "char" { "Char" }
+        else { fail error_at(at, "provide a supported parse target, e.g. .parse::<i32>()") }
+    let method = if target == "char" { "char" } else { blood_type(target) }
+    expr("tt_parse_$method($code)", "Result<$target, Parse${kind}Error>")
+}
+
+priv fn lossless_scalar(src: str, dest: str) -> bool {
+    if src == "bool" { return integer.valid(dest) }
+    if src == "char" { return dest == "u32" || dest == "u64" }
+    if dest == "char" { return src == "u8" }
+    if src == "f32" { return dest == "f64" }
+    if !integer.valid(src) || src.ends_with("size") { return false }
+    if dest == "f32" || dest == "f64" {
+        return src.ends_with("8") || src.ends_with("16") || (dest == "f64" && src.ends_with("32"))
+    }
+    if !integer.valid(dest) || (src.starts_with("i") && dest.starts_with("u")) { return false }
+    // Pointer-sized From impls are limited to what works on 16-bit targets.
+    if dest.ends_with("size") {
+        return src.ends_with("8") || (src.ends_with("16") && src.byte(0) == dest.byte(0))
+    }
+    let a = std.num.parse_u64(src[1..src.len()]) ?? 0u64
+    let b = std.num.parse_u64(dest[1..dest.len()]) ?? 0u64
+    a < b
+}
+
+fn Parser.convert_value(p: Parser, value: Expr, target: str, method: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    if target == "#Error" && (method == "into" || method == "from") { return p.box_error(value, at)? }
+    let fallible = method.starts_with("try_")
+    for c in p.conversions {
+        if c.target != target || c.source != value.ty || c.method == "from_str" { continue }
+        if c.method == method || (method.ends_with("into") && c.method.starts_with("try_") == fallible) {
+            return p.convert_call(c.index, value.code)
+        }
+    }
+    if !fallible {
+        if value.ty == target { return value.clone() }
+        if target == "String" && (value.ty == "&str" || value.ty == "&String") {
+            let code = if value.code.starts_with("\"") { value.code.clone() } else { "(${value.code}).clone()" }
+            return expr(code, target)
+        }
+        if lossless_scalar(value.ty, target) { return scalar_cast(value, at, target)? }
+    }
+    fail error_at(at, "no supported $method conversion from ${value.ty} to $target")
+}
+
+priv fn conversion_target(hint: str, fallible: bool) -> str {
+    if fallible && hint.starts_with("Result<") { return type_args(hint)[0].clone() }
+    hint.clone()
+}
+
+fn Parser.convert_associated(mut p: Parser, at: lex.Token, name: str, hint: str) -> Expr fails { Diagnostic } {
+    let target = at.text.clone()
+    if conversion_trait(target) { target = conversion_target(hint, name != "from") }
+    if target == "Self" { target = p.owner.clone() }
+    let source = if name == "from_str" || target == "String" { "&str" } else { "" }
+    for c in p.conversions {
+        if c.method == name && c.target == target {
+            if source != "" && source != c.source { source = ""; break }
+            source = c.source.clone()
+        }
+    }
+    p.expect("(")?
+    let value = p.expression(0, source)?
+    let _ = p.eat(",")
+    p.expect(")")?
+    if name == "from_str" {
+        require_type(at, "&str", value.ty)?
+        return p.convert_str(value.code, target, at)?
+    }
+    p.convert_value(value, target, name, at)?
+}
+
+fn Parser.convert_into(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    p.expect("(")?
+    p.expect(")")?
+    let target = conversion_target(hint, at.text == "try_into")
+    if target == "" || target == "_" { fail error_at(at, "conversion needs a target type annotation") }
+    p.convert_value(recv, target, at.text, at)?
+}

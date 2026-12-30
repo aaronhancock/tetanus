@@ -1,0 +1,320 @@
+namespace tetanus
+
+// A local closure is specialized at its direct calls. Its body sees names
+// from the definition site. Actuals evaluate once, in caller order.
+struct Closure {
+    captures: Vec<Binding>,
+    params: Vec<Binding>,
+    result: str,
+    start: u64,
+    end: u64,
+    used: bool = false,
+    writable: bool = false,
+    target: u64 = std.u64.MAX,
+    once: bool = false,
+    taken: bool = false,
+}
+
+fn Parser.closure_binding(mut p: Parser, name: str, writable: bool) -> str fails { Diagnostic } {
+    p.capture_closure(name, writable, ";")?
+}
+
+priv fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -> str fails { Diagnostic } {
+    let owned = p.eat("move")
+    let params: Vec<Binding> = []
+    if !p.eat("||") {
+        p.expect("|")?
+        while !p.eat("|") {
+            let mutable = p.eat("mut")
+            let arg = p.ident()?
+            let ty = if p.eat(":") { p.read_type()? } else { "" }
+            for b in params { if b.name == arg && arg != "_" { fail p.error("duplicate closure argument") } }
+            params.push(Binding { name: arg, code: "closure_${p.closures.len()}_${params.len()}", ty, writable: mutable })
+            if !p.eat(",") { p.expect("|")?; break }
+        }
+    }
+    let result = if p.eat("->") { p.read_type()? } else { "" }
+    if !result.is_empty() && !p.at("{") { fail p.error("typed closures require a block body") }
+    let start = p.pos
+    let depth = 0u64
+    let identifiers: Vec<str> = []
+    while depth > 0 || (!p.at(stop) && !(stop == ")" && p.at(","))) {
+        let t = p.take()?
+        if t.text == "{" || t.text == "(" || t.text == "[" { depth += 1 }
+        if t.text == "}" || t.text == ")" || t.text == "]" {
+            if depth == 0 { fail error_at(t, "missing ';' after closure") }
+            depth -= 1
+        }
+        if t.text == "return" || t.text == "?" || t.text == "break" || t.text == "continue" {
+            fail error_at(t, "control transfer in a stored closure is unsupported")
+        }
+        if t.kind == "id" { identifiers.push(t.text.clone()) }
+        if t.kind == "str" && t.text.contains("{") {
+            for b in p.locals { if t.text.contains("{${b.name}") { identifiers.push(b.name.clone()) } }
+        }
+    }
+    let end = p.pos
+    if stop == ";" { p.expect(";")? }
+    let captures: Vec<Binding> = []
+    let declarations: Vec<str> = []
+    for b in p.locals {
+        if !identifiers.contains(b.name) { continue }
+        let shadow = for param in params { if param.name == b.name { break true } } else { false }
+        if shadow { continue }
+        let bound = b.clone()
+        if owned {
+            let code = "captured_${p.closures.len()}_${captures.len()}"
+            declarations.push("let $code = ${stored_value(expr(b.code, b.ty))}")
+            bound.code = code
+        }
+        if stop == "}" && !owned { fail p.error("returned closures must capture by move") }
+        captures.push(move bound)
+    }
+    let id = p.closures.len()
+    p.closures.push(Closure { captures, params, result, start, end, writable })
+    let _ = p.bind(name, "#closure$id", writable)
+    if declarations.is_empty() { return "// closure $name" }
+    std.text.join(declarations, "; ")
+}
+
+fn Parser.closure_id(p: Parser, name: str) -> Option<u64> {
+    let i = p.locals.len()
+    while i > 0 {
+        i -= 1
+        let b = p.locals[i]
+        if b.name != name { continue }
+        if !b.ty.starts_with("#closure") { return .None }
+        return try std.num.parse_u64(b.ty[8..b.ty.len()])
+    }
+    .None
+}
+
+fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let f = p.closures[index].clone()
+    if f.taken { fail error_at(at, "closure has already been consumed") }
+    if f.once { p.closures[index].taken = true }
+    if f.target != std.u64.MAX {
+        p.closures[index].used = true
+        return p.invoke(f.target, at, .None, hint)?
+    }
+    let locals = f.captures.clone()
+    if !f.writable { for i in 0..locals.len() { locals[i].writable = false } }
+    let code = "({ "
+    p.expect("(")?
+    for i in 0..f.params.len() {
+        let param = f.params[i].clone()
+        if i > 0 { p.expect(",")? }
+        let v = p.expression(0, param.ty)?
+        require_type(at, param.ty, v.ty)?
+        if is_ref(v.ty) && v.ty.starts_with("&mut ") { fail error_at(at, "unsupported mutable closure argument") }
+        param.ty = v.ty.clone()
+        p.closures[index].params[i].ty = v.ty.clone()
+        code.push("let ${param.code} = ${v.code}; ")
+        locals.push(move param)
+    }
+    let _ = p.eat(",")
+    p.expect(")")?
+    p.inline_closure(index, move locals, move code, at, hint)?
+}
+
+fn Parser.inline_closure(mut p: Parser, index: u64, move locals: Vec<Binding>, move code: str, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let f = p.closures[index].clone()
+    let resume = p.pos
+    let saved = p.locals.clone()
+    p.locals = move locals
+    p.pos = f.start
+    let mark = p.split_tokens.len()
+    let value = p.expression(0, if f.result == "" { hint.clone() } else { f.result.clone() })?
+    p.restore_tokens(mark)
+    if p.pos != f.end { fail p.error("unexpected tokens in closure") }
+    require_type(at, f.result, value.ty)?
+    p.closures[index].result = value.ty.clone()
+    p.closures[index].used = true
+    p.locals = move saved
+    p.pos = resume
+    code.push("${value.code} })")
+    expr(code, value.ty)
+}
+
+// The final element of each callable signature is its result, including ().
+fn callable_type(ty: str) -> bool {
+    ty.starts_with("Fn<") || ty.starts_with("FnMut<") || ty.starts_with("FnOnce<")
+}
+
+fn Parser.bound_name(mut p: Parser) -> str fails { Diagnostic } {
+    if !p.at("Fn") && !p.at("FnMut") && !p.at("FnOnce") { return p.read_type()? }
+    let name = p.ident()?
+    p.expect("(")?
+    let types: Vec<str> = []
+    while !p.eat(")") {
+        types.push(p.read_type()?)
+        if !p.eat(",") { p.expect(")")?; break }
+    }
+    types.push(if p.eat("->") { p.read_type()? } else { "()" })
+    compound(name, types)
+}
+
+fn callback_function(f: Function) -> bool {
+    for b in f.generic { if callable_type(b.code) { return true } }
+    false
+}
+
+priv fn Parser.constrain_callback(mut p: Parser, index: u64, signature: str, at: lex.Token) fails { Diagnostic } {
+    let types = type_args(signature)
+    if types.len() != p.closures[index].params.len()+1 { fail error_at(at, "callback argument count mismatch") }
+    for i in 0..types.len()-1 {
+        require_type(at, p.closures[index].params[i].ty, types[i])?
+        p.closures[index].params[i].ty = types[i].clone()
+    }
+    let result = types[types.len()-1]
+    require_type(at, p.closures[index].result, result)?
+    p.closures[index].result = result.clone()
+}
+
+// Specialize a callback wrapper at the call site. No runtime code pointer is
+// needed: calls through the parameter resolve to a known function or closure.
+fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token) -> Expr fails { Diagnostic } {
+    if f.generic.len() != 1 || f.owner != "" { fail error_at(at, "expected one callback parameter type") }
+    for i in f.start..f.end {
+        if p.tokens[i].text == "return" || p.tokens[i].text == "?" {
+            fail error_at(p.tokens[i], "early return in inlined callback wrapper is unsupported")
+        }
+    }
+    let bound = f.generic[0]
+    let params = f.params.clone()
+    let code = "({ "
+    let call = std.u64.MAX
+    p.expect("(")?
+    for i in 0..params.len() {
+        if i > 0 { p.expect(",")? }
+        if params[i].ty != bound.name {
+            let value = p.expression(0, params[i].ty)?
+            require_type(at, params[i].ty, value.ty)?
+            let target = "callback_arg_${p.pos}_$i"
+            params[i].code = target.clone()
+            code.push("let $target = ${stored_value(value)}; ")
+            continue
+        }
+        if call != std.u64.MAX { fail error_at(at, "expected a single callback argument") }
+        let token = p.tokens[p.pos].clone()
+        if p.at("|") || p.at("||") || p.at("move") {
+            let base = p.locals.len()
+            call = p.closures.len()
+            let declarations = p.capture_closure("_", false, ")")?
+            p.locals.truncate(base)
+            if !declarations.starts_with("//") { code.push("$declarations; ") }
+        } else if p.closure_id(token.text) is .Some(j) {
+            let _ = p.take()?
+            call = j
+        } else if p.function(token.text) is .Some(j) {
+            let _ = p.take()?
+            let function = p.functions[j]
+            if !function.generic.is_empty() { fail error_at(token, "expected concrete callback") }
+            call = p.closures.len()
+            p.closures.push(Closure { captures: [], params: function.params.clone(), result: function.result.clone(),
+                                      start: function.start, end: function.end, target: j })
+        } else { fail error_at(token, "expected a closure or function") }
+        p.constrain_callback(call, bound.code, token)?
+        params[i].ty = "#closure$call"
+        if type_name(bound.code) == "FnMut" && !params[i].writable { fail error_at(token, "FnMut needs a mutable parameter") }
+    }
+    let _ = p.eat(",")
+    p.expect(")")?
+    if call == std.u64.MAX { fail error_at(at, "missing callback argument") }
+    let writable = p.closures[call].writable
+    let once = p.closures[call].once
+    if once && type_name(bound.code) != "FnOnce" { fail error_at(at, "expected a reusable closure") }
+    p.closures[call].writable = type_name(bound.code) != "Fn"
+    p.closures[call].once = type_name(bound.code) == "FnOnce"
+    let resume = p.pos
+    let locals = p.locals.clone()
+    p.locals = move params
+    p.pos = f.start
+    let mark = p.split_tokens.len()
+    let body = p.block(f.result)?
+    p.restore_tokens(mark)
+    require_type(at, f.result, body.ty)?
+    p.pos = resume
+    p.locals = move locals
+    p.closures[call].writable = writable
+    p.closures[call].once = once
+    if !once {
+        let copyable = true
+        for capture in p.closures[call].captures {
+            if !copy_scalar(capture.ty) && capture.ty != "&str" { copyable = false }
+        }
+        if copyable { p.closures[call].taken = false }
+    }
+    code.push("${body.code} })")
+    expr(code, f.result)
+}
+
+// A factory can run arbitrary initializers before returning a move closure.
+// Only its captured values leave the factory's lexical block.
+fn Parser.closure_factory(mut p: Parser, index: u64, name: str, writable: bool) -> str fails { Diagnostic } {
+    let f = p.functions[index].clone()
+    let at = p.take()?
+    if !f.generic.is_empty() || p.depth > 90 { fail error_at(at, "unsupported closure factory") }
+    let out = "({ "
+    p.expect("(")?
+    for i in 0..f.params.len() {
+        if i > 0 { p.expect(",")? }
+        let param = f.params[i]
+        let value = p.expression(0, param.ty)?
+        require_type(at, param.ty, value.ty)?
+        out.push("let ${param.code} = ${stored_value(value)}; ")
+    }
+    let _ = p.eat(",")
+    p.expect(")")?
+    p.expect(";")?
+    let resume = p.pos
+    let saved = p.locals.clone()
+    p.locals = f.params.clone()
+    p.pos = f.start
+    p.expect("{")?
+    p.depth += 1
+    let mark = p.split_tokens.len()
+    while p.at("let") {
+        if p.tokens[p.pos+2].text == "=" && p.tokens[p.pos+3].text == "move" { break }
+        p.pos += 1
+        out.push("${p.let_statement()?}; ")
+    }
+    let named = p.eat("let")
+    let binding = if named { p.ident()? } else { "_" }
+    if named { p.expect("=")? }
+    if !p.at("move") { fail p.error("expected a returned move closure") }
+    let closure = p.closures.len()
+    let declarations = p.capture_closure(binding, writable, if named { ";" } else { "}" })?
+    if named { p.expect(binding)? }
+    p.expect("}")?
+    p.restore_tokens(mark)
+    p.constrain_callback(closure, f.result, at)?
+    let kind = type_name(f.result)
+    if kind == "FnMut" && !writable { fail error_at(at, "FnMut binding requires mut") }
+    p.closures[closure].once = kind == "FnOnce"
+    p.closures[closure].writable = kind != "Fn"
+    let env = "factory_$closure"
+    let fields: Vec<str> = []
+    for i in 0..p.closures[closure].captures.len() {
+        fields.push("move ${p.closures[closure].captures[i].code}")
+        p.closures[closure].captures[i].code = "$env.$i"
+    }
+    if !fields.is_empty() { out.push("$declarations; ") }
+    out.push("${compound("", fields)} })")
+    p.pos = resume
+    p.depth -= 1
+    p.locals = move saved
+    let _ = p.bind(name, "#closure$closure", writable)
+    "let $env = $out"
+}
+
+test "callbacks check argument types, result types and FnOnce consumption" {
+    for source in [
+        "fn run<F: Fn(bool)>(f: F) { f(true) } fn main() { run(|x: i32| {}); }",
+        "fn run<F: Fn()>(f: F) { f() } fn main() { run(|| 1); }",
+        "fn run<F: FnOnce()>(f: F) { f(); f(); } fn main() { run(|| {}); }",
+        "fn make() -> impl FnOnce() { move || {} } fn main() { let f = make(); f(); f(); }",
+    ] {
+        assert (try translate(source)).is_err()
+    }
+}

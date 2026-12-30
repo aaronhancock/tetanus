@@ -1,0 +1,323 @@
+namespace tetanus
+
+// Blood may infer a view for a local initialized from another local. A Rust
+// binding of an owned value transfers ownership, even if the new name is dead.
+fn stored_value(v: Expr) -> str {
+    if v.ty == "&str" || v.ty.starts_with("&[u8;") { return "(${v.code}).clone()" }
+    if copy_scalar(v.ty) || v.ty.starts_with("[") {
+        return v.code.clone()
+    }
+    "move ${v.code}"
+}
+
+fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
+    if p.at("") { fail p.error("incomplete let statement") }
+    if p.eat("&") {
+        let .Some(r) = p.record(p.peek()) else { fail p.error("expected borrowed record pattern") }
+        return p.borrowed_pattern(r)?
+    }
+    if (p.at("(") || p.record(p.peek()).is_some()) && p.has_ref_pattern() { return p.field_bindings()? }
+    if p.at("(") || option_variant(p.peek()) || p.record(p.peek()).is_some() || p.tokens[p.pos+1].text == "::" {
+        if p.pattern_binding() is .Some(eq) { return p.let_pattern(eq)? }
+    }
+    if p.at("(") { return p.tuple_let()? }
+    if p.record(p.peek()) is .Some(i) && (p.tokens[p.pos+1].text == "{" || p.tokens[p.pos+1].text == "(") {
+        return p.record_pattern(i)?
+    }
+    let by_ref = p.eat("ref")
+    let writable = p.eat("mut")
+    let name = p.ident()?
+    if p.at(":") && p.tokens[p.pos+1].text == "&" && p.tokens[p.pos+2].kind == "lifetime" &&
+        !(p.tokens[p.pos+2].text == "'static" && p.tokens[p.pos+3].text == "str") {
+        fail p.error("explicit lifetime on a local borrow requires region checking")
+    }
+    let hint = if p.eat(":") { p.read_type()? } else { "" }
+    if hint != "" && !hint.contains("_") { p.validate_type(hint)? }
+    p.expect("=")?
+    let at = p.tokens[p.pos].clone()
+    if p.at("|") || p.at("||") || p.at("move") { return p.closure_binding(name, writable)? }
+    if p.function(p.peek()) is .Some(i) && callable_type(p.functions[i].result) { return p.closure_factory(i, name, writable)? }
+    if hint == "" && p.at("vec") { hint = p.vector_context(name) }
+    if hint == "" && (p.at("None") || at.kind == "num") && p.tokens[p.pos+1].text == ";" {
+        hint = p.next_context(name)
+    }
+    let value = p.expression(0, hint)?
+    if p.at("..") { value = p.stored_range(value, at)? }
+    if !(hint == "Vec<_>" && value.ty.starts_with("Vec<")) { require_type(at, hint, value.ty)? }
+    p.expect(";")?
+    if name == "_" { return "let _ = ${value.code}" }
+    if by_ref {
+        if writable && !value.writable { fail error_at(at, "expected mutable value") }
+        value.ty = if writable { "&mut ${value.ty}" } else { "&${value.ty}" }
+    }
+    if value.ty.starts_with("&mut ") { return p.exclusive_binding(name, value, at)? }
+    let code = p.bind(name, value.ty, writable)
+    if value.ty.starts_with("#Ptr<") { return "let $code = ${value.code}" }
+    if value.ty.starts_with("#Const<") { return "let $code: view ${blood_type(value.ty)} = ${value.code}" }
+    if p.destructors.contains(value.ty) {
+        if p.owns_files(value.ty) {
+            let clean = p.drop_slot(value.ty, code, at)?
+            return "let $code: Option<${blood_type(value.ty)}> = .Some(move ${value.code}); defer { $clean }"
+        }
+        let call = p.drop_call(value.ty, code, at)?
+        return "let $code = move ${value.code}; let live_$code = true; defer { if live_$code { $call } }"
+    }
+    if value.ty == "File" && p.transfers_file(name) { return "let $code = move ${value.code}" }
+    if os_cleanup(value.ty) != "" {
+        return "let $code: ${blood_type(value.ty)} = ${stored_value(value)}; defer ${os_cleanup(value.ty)}(move $code)"
+    }
+    if iterator_type(value.ty) { return iterator_binding(code, value) }
+    if value.ty == "Vec<_>" && value.code == "Vec.new()" && p.services.contains("Threads") {
+        return "let $code = Vec.new_linear()"
+    }
+    if value.ty == "Vec<_>" || unknown_hash(value.ty) { return "let $code = ${value.code}" }
+    if value.ty == "&Path" { return "let $code: str = ${value.code}" }
+    if value.ty == "&&str" { return "let $code: str = (${value.code}).clone()" }
+    if is_ref(value.ty) && !value.ty.starts_with("&[u8;") {
+        if value.ty.starts_with("&[") { return "let $code = ${value.code}" }
+        return "let $code: view ${blood_type(value.ty)} = ${value.code}"
+    }
+    if p.record(value.ty) is .Some(i) && p.records[i].derives.contains("Copy") {
+        return "let $code: ${blood_type(value.ty)} = (${value.code}).clone()"
+    }
+    "let $code: ${blood_type(value.ty)} = ${stored_value(value)}"
+}
+
+fn assignment(op: str) -> bool {
+    match op {
+        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" => true,
+        _ => false,
+    }
+}
+
+fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
+    let op = p.take()?
+    if !lhs.writable { fail error_at(op, "assignment requires a mutable binding or field") }
+    if op.text != "=" && !integer.valid(lhs.ty) && !is_float(lhs.ty) {
+        fail error_at(op, "unsupported compound assignment on ${lhs.ty}")
+    }
+    let rhs = p.expression(0, lhs.ty)?
+    if op.text != "=" && integer.valid(lhs.ty) { require_type(op, lhs.ty, pointee(rhs.ty))? }
+    else { require_type(op, lhs.ty, rhs.ty)? }
+    if lhs.box_place != "" {
+        if op.text != "=" { fail error_at(op, "compound assignment through a box is unsupported") }
+        return "${lhs.box_place}.set(${stored_value(rhs)})"
+    }
+    "${lhs.code} ${op.text} ${stored_value(rhs)}"
+}
+
+fn Parser.block(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
+    p.expect("{")?
+    if p.depth >= 96 { fail p.error("block nesting limit reached") }
+    let base = p.locals.len()
+    let imports = p.imported.len()
+    p.depth += 1
+    let pad = p.indent()
+    let out = "{\n"
+    let ty = "()"
+    while !p.at("}") {
+        if p.eat(";") { continue }
+        if p.at("#") { let _ = p.attributes()?; continue }
+        if p.eat("use") { p.import_item()?; continue }
+        let at = p.tokens[p.pos].clone()
+        if at.kind == "eof" { fail p.error("expected '}'") }
+        out.push(pad)
+        if p.eat("let") {
+            out.push(p.let_statement()?)
+        } else if p.eat("return") {
+            let value = if p.at(";") || p.at("}") { expr("", "()") }
+                else { p.expression(0, p.result.clone())? }
+            require_type(at, p.result, value.ty)?
+            out.push("return")
+            if value.code != "" { out.push(if p.result == "&str" { " (${value.code}).clone()" } else { " ${value.code}" }) }
+            ty = "!"
+            if !p.at("}") { p.expect(";")? }
+        } else if p.at("break") || p.at("continue") {
+            if p.loops == 0 { fail p.error("'${at.text}' outside a loop") }
+            let kind = p.take()?
+            if p.tokens[p.pos].kind == "lifetime" {
+                out.push(p.label_jump(kind)?)
+            } else { out.push(kind.text) }
+            if kind.text == "break" && !p.breaks.is_empty() {
+                let index = p.breaks.len() - 1
+                let v = if p.at(";") || p.at("}") { expr("", "()") }
+                    else { p.expression(0, "")? }
+                require_type(kind, p.breaks[index], v.ty)?
+                p.breaks[index] = v.ty.clone()
+                if v.code != "" { out.push(" ${v.code}") }
+            }
+            ty = "!"
+            if !p.at("}") { p.expect(";")? }
+        } else if at.kind == "lifetime" || p.at("while") || p.at("for") || p.at("loop") {
+            out.push(p.labelled_loop()?)
+        } else {
+            let value = p.expression(0, hint)?
+            if value.ty == "JoinHandle<()>" && p.at(";") {
+                value = expr("tt_background.push_linear(move ${value.code})", "()")
+            }
+            if assignment(p.peek()) {
+                out.push(p.assign(value)?)
+                if !p.at("}") { p.expect(";")? }
+            } else if p.at("}") {
+                if ty != "!" { ty = value.ty.clone() }
+                out.push(if hint == "&str" && value.ty == hint { "(${value.code}).clone()" } else { value.code.clone() })
+            } else {
+                let semi = p.eat(";")
+                if !semi && !value.block_like { fail p.error("expected ';' or '}'") }
+                if !semi && value.ty != "()" && value.ty != "!" {
+                    fail error_at(at, "expected a unit-valued statement")
+                }
+                if value.ty == "!" { ty = "!" }
+                else if value.ty != "()" { out.push("let _ = ") }
+                out.push(value.code)
+            }
+        }
+        out.push("\n")
+    }
+    p.expect("}")?
+    for i in base..p.locals.len() {
+        if p.locals[i].ty == "Vec<_>" || unknown_hash(p.locals[i].ty) { fail p.error("could not infer collection type") }
+    }
+    p.locals.truncate(base)
+    p.imported.truncate(imports)
+    p.depth -= 1
+    out.push("${p.indent()}}")
+    Expr { code: out, ty, block_like: true }
+}
+
+fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {
+    let start = p.take()?
+    if start.text == "for" && p.at("(") { return p.enumerated_loop(start)? }
+    if start.text == "while" && p.at("let") { return p.while_let(start)? }
+    let base = p.locals.len()
+    let header = "while true"
+    if start.text == "while" {
+        let guard = p.expression(0, "bool")?
+        require_type(start, "bool", guard.ty)?
+        header = "while ${guard.code}"
+    } else if start.text == "for" {
+        let deref = p.eat("&")
+        let writable = p.eat("mut")
+        let name = p.ident()?
+        p.expect("in")?
+        let first_token = p.tokens[p.pos].clone()
+        let first = p.expression(0, "")?
+        if p.at("..") && p.tokens[p.pos+1].text == "{" { return p.open_range_loop(name, first, first_token)? }
+        if first.ty.starts_with("#UserIter<") { return p.user_iter_loop(name, first, start)? }
+        if p.at("..") || p.at("..=") {
+            let op = p.take()?
+            if !integer.valid(first.ty) { fail error_at(start, "range must use integers") }
+            let end = p.expression(0, first.ty)?
+            // A leading unsuffixed literal takes its type from the upper
+            // bound in Rust, notably in the common 0..items.len() idiom.
+            if first.ty != end.ty && first_token.kind == "num" {
+                let inferred = number(first_token, end.ty, false)?
+                let original = number(first_token, "", false)?
+                if original.code == first.code { first = inferred }
+            }
+            require_type(start, first.ty, end.ty)?
+            let index = p.bind(name, first.ty, writable)
+            header = "for $index in ${first.code}${op.text}${end.code}"
+        } else {
+            let item = element(pointee(first.ty))
+            let borrowed = is_ref(first.ty)
+            if deref && !borrowed { fail error_at(start, "reference pattern requires borrowed items") }
+            if item.is_empty() { fail error_at(start, "expected an integer range or a collection") }
+            let exclusive = first.ty.starts_with("&mut ")
+            let bound = if exclusive && !deref { "&mut $item" }
+                else if borrowed && !deref { "&$item" } else { item.clone() }
+            let index = p.bind(name, bound, writable)
+            let mode = if exclusive { "mut " } else if first.ty.starts_with("Vec<") { "move " } else { "" }
+            header = "for $index in $mode${first.code}"
+        }
+    }
+    p.loops += 1
+    p.breaks.push("()")
+    let body = p.block("()")?
+    p.breaks.truncate(p.breaks.len()-1)
+    p.loops -= 1
+    require_type(start, "()", body.ty)?
+    p.locals.truncate(base)
+    "$header ${body.code}"
+}
+
+fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
+    let at = p.take()?
+    let cond = p.expression(0, "bool")?
+    require_type(at, "bool", cond.ty)?
+    let yes = p.block(hint)?
+    let code = "if ${cond.code} ${yes.code}"
+    let ty = "()"
+    if p.eat("else") {
+        let expected = if hint == "" && yes.ty != "!" { yes.ty.clone() } else { hint.clone() }
+        let other = if p.at("if") { p.expression(0, expected)? } else { p.block(expected)? }
+        if yes.ty != "!" { require_type(at, yes.ty, other.ty)? }
+        ty = if yes.ty == "!" { other.ty.clone() } else { yes.ty.clone() }
+        code.push(" else ${other.code}")
+    } else {
+        require_type(at, "()", yes.ty)?
+    }
+    Expr { code, ty, block_like: true }
+}
+
+fn Parser.loop_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
+    let at = p.take()?
+    p.loops += 1
+    p.breaks.push(if hint == "()" { "" } else { hint.clone() })
+    let body = p.block("()")?
+    p.loops -= 1
+    require_type(at, "()", body.ty)?
+    let result = p.breaks.pop() ?? ""
+    if result == "" { fail error_at(at, "expected a loop with a break value") }
+    Expr { code: "loop ${body.code}", ty: result, block_like: true }
+}
+
+fn Parser.infer_vec(mut p: Parser, code: str, ty: str, at: lex.Token) fails { Diagnostic } {
+    for i in 0..p.locals.len() {
+        if p.locals[i].code == code && p.locals[i].ty == "Vec<_>" {
+            p.locals[i].ty = "Vec<$ty>"
+            return
+        }
+    }
+    fail error_at(at, "could not infer vector element type")
+}
+
+fn Parser.record_pattern(mut p: Parser, index: u64) -> str fails { Diagnostic } {
+    let at = p.take()?
+    let record = p.records[index].clone()
+    let close = if record.tuple { ")" } else { "}" }
+    p.expect(if record.tuple { "(" } else { "{" })?
+    let fields: Vec<Binding> = []
+    let names: Vec<str> = []
+    let rest = false
+    while !p.eat(close) {
+        if p.eat("..") { p.expect(close)?; rest = true; break }
+        let writable = p.eat("mut")
+        let key = if record.tuple { "${fields.len()}" } else { p.ident()? }
+        if names.contains(key) { fail error_at(at, "duplicate field '$key'") }
+        let name = if record.tuple || p.eat(":") { p.ident()? } else { key.clone() }
+        for field in record.fields {
+            if field.name == key {
+                field.visible(at)?
+                fields.push(Binding { name: name.clone(), code: field.code.clone(), ty: field.ty.clone(), writable })
+                break
+            }
+        }
+        names.push(key)
+        if fields.len() != names.len() { fail error_at(at, "unknown struct field") }
+        if !p.eat(",") { p.expect(close)?; break }
+    }
+    if !rest && fields.len() != record.fields.len() { fail error_at(at, "incomplete struct pattern") }
+    p.expect("=")?
+    let value = p.expression(0, record.name)?
+    require_type(at, record.name, type_name(value.ty))?
+    let subst = record.types_for(value.ty)
+    p.expect(";")?
+    let bindings: Vec<str> = []
+    for f in fields {
+        let target = if f.name == "_" { "_" } else { p.bind(f.name, substitute(f.ty, subst), f.writable) }
+        bindings.push("${f.code}: $target")
+    }
+    if rest { bindings.push("..") }
+    "let Rs_${record.name} { ${std.text.join(bindings, ", ")} } = ${value.code}"
+}

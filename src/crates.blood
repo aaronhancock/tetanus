@@ -1,0 +1,150 @@
+namespace tetanus
+
+priv fn append_fragment(mut out: Vec<lex.Token>, code: str) {
+    for t in move lex.tokenize(code) {
+        if t.kind != "eof" { out.push(move t) }
+    }
+}
+
+// Lower grouped local imports to the same simple paths the module table
+// understands. Keep the source positions of the original imported names.
+priv fn use_tree(ts: Vec<lex.Token>, mut i: u64, prefix: Vec<lex.Token>, lead: Vec<lex.Token>,
+                 mut out: Vec<lex.Token>, depth: u64) fails { Diagnostic } {
+    if depth >= 64 { fail error_at(ts[i], "import nesting limit reached") }
+    let path = prefix.clone()
+    loop {
+        if ts[i].text == "{" {
+            i += 1
+            while ts[i].text != "}" {
+                use_tree(ts, mut i, path, lead, mut out, depth+1)?
+                if ts[i].text != "," { break }
+                i += 1
+            }
+            if ts[i].text != "}" { fail error_at(ts[i], "expected closing import brace") }
+            i += 1
+            return
+        }
+        if ts[i].kind != "id" && ts[i].text != "*" { fail error_at(ts[i], "expected import name") }
+        if ts[i].text == "self" && !path.is_empty() {
+            path.truncate(path.len()-1)
+            i += 1
+            break
+        }
+        path.push(ts[i].clone())
+        i += 1
+        if ts[i].text != "::" { break }
+        path.push(ts[i].clone())
+        i += 1
+    }
+    if ts[i].text == "as" {
+        path.push(ts[i].clone())
+        i += 1
+        if ts[i].kind != "id" { fail error_at(ts[i], "expected import alias") }
+        path.push(ts[i].clone())
+        i += 1
+    }
+    for t in lead { out.push(t.clone()) }
+    for t in move path { out.push(move t) }
+    append_fragment(mut out, ";")
+}
+
+fn expand_groups(tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
+    let i = 0u64
+    let out: Vec<lex.Token> = []
+    while i+1 < tokens.len() {
+        let t = tokens[i]
+        if t.text == "use" && tokens[i+1].text != "std" {
+            let j = i+1
+            while j < tokens.len() && tokens[j].text != ";" && tokens[j].text != "{" { j += 1 }
+            if j < tokens.len() && tokens[j].text == "{" {
+                let lead: Vec<lex.Token> = []
+                if i > 0 && tokens[i-1].text == "pub" && !out.is_empty() {
+                    lead.push(tokens[i-1].clone())
+                    out.truncate(out.len()-1)
+                }
+                lead.push(t.clone())
+                i += 1
+                use_tree(tokens, mut i, [], lead, mut out, 0)?
+                if tokens[i].text != ";" { fail error_at(tokens[i], "expected ';' after grouped import") }
+                i += 1
+                continue
+            }
+        }
+        out.push(t.clone())
+        i += 1
+    }
+    out.push(tokens[i].clone())
+    out
+}
+
+// Crate roots become disjoint private modules. Rebase explicit crate paths
+// and dependency aliases before resolving qualified names and visibility.
+priv fn append_crate(mut out: Vec<lex.Token>, ts: Vec<lex.Token>, edges: Vec<Binding>, module: str)
+    fails { Diagnostic } {
+    if module != "" { append_fragment(mut out, "mod $module {") }
+    for i in 0..ts.len()-1 {
+        let t = ts[i]
+        if t.kind == "id" && t.text.starts_with("__tetanus_crate_") {
+            fail error_at(t, "name conflicts with an internal crate module")
+        }
+        if t.text == "crate" && module != "" {
+            if i > 1 && ts[i-2].text == "pub" && ts[i-1].text == "(" && ts[i+1].text == ")" {
+                append_fragment(mut out, "in")
+            }
+            append_fragment(mut out, "crate::$module")
+            continue
+        }
+        if ts[i+1].text == "::" && (i == 0 || ts[i-1].text != "::") {
+            let found = for e in edges {
+                if e.name == t.text {
+                    append_fragment(mut out, "crate::${e.code}")
+                    break true
+                }
+            } else { false }
+            if found { continue }
+        }
+        out.push(t.clone())
+    }
+    if module != "" { append_fragment(mut out, "}") }
+}
+
+priv fn crate_source(path: str, features: Vec<str>, testing: bool, release: bool, mut inputs: Vec<str>) -> Vec<lex.Token>
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let cfg = features.clone()
+    if testing { cfg.push("#test") }
+    if release { cfg.push("#release") }
+    let ts = load_sources(path, cfg, mut inputs)?
+    if for t in ts { if t.text == "macro_rules" || t.text == "stringify" { break true } } else { false } {
+        ts = expand_macros(ts)?
+    }
+    if for t in ts { if t.text == "use" { break true } } else { false } { ts = expand_groups(ts)? }
+    if testing { return test_tokens(ts)? }
+    ts
+}
+
+@derive(Copy)
+struct CargoMode { testing: bool, release: bool }
+
+fn cargo_tokens(nodes: Vec<CrateNode>, target: CargoTarget, mode: CargoMode, mut inputs: Vec<str>) -> Vec<lex.Token>
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let out: Vec<lex.Token> = []
+    let testing = mode.testing
+    let release = mode.release
+    let edges = nodes[0].edges.clone()
+    let library = target.kind == "lib" || target.kind == "rlib"
+    for i in 0..nodes.len() {
+        if i == 0 && library { continue }
+        let node = nodes[i]
+        if node.pkg.library() is .Some(lib) {
+            let name = "__tetanus_crate_$i"
+            let ts = crate_source(lib.path, node.features, false, release, mut inputs)?
+            append_crate(mut out, ts, node.edges, name)?
+            if i == 0 { edges.push(Binding { name: lib.name.clone(), code: name, ty: "" }) }
+        }
+    }
+    let ts = crate_source(target.path, nodes[0].features, testing, release, mut inputs)?
+    append_crate(mut out, ts, edges, "")?
+    if library && !testing { append_fragment(mut out, "fn main() {}") }
+    out.push(ts[ts.len()-1].clone())
+    out
+}

@@ -1,0 +1,182 @@
+namespace tetanus
+
+// Collect every declaration in a block before resolving any of its calls.
+// All ranges are half open and refer to the original token stream.
+priv struct LocalItem {
+    start: u64,
+    keyword: u64,
+    end: u64,
+    scope: u64,
+    limit: u64,
+    kind: str,
+    name: str,
+}
+
+priv fn local_delimiters(ts: Vec<lex.Token>) -> Vec<u64> fails { Diagnostic } {
+    let mates = Vec.filled<u64>(ts.len(), 0)
+    let stack: Vec<u64> = []
+    for i in 0..ts.len() {
+        if closer(ts[i].text) != "" { stack.push(i) }
+        if closing(ts[i].text) {
+            if stack.is_empty() { fail error_at(ts[i], "unexpected closing delimiter") }
+            let open = stack[stack.len()-1]
+            stack.truncate(stack.len()-1)
+            if closer(ts[open].text) != ts[i].text { fail error_at(ts[i], "mismatched delimiter") }
+            mates[open] = i
+        }
+    }
+    if !stack.is_empty() { fail error_at(ts[stack[stack.len()-1]], "unclosed delimiter") }
+    mates
+}
+
+priv fn scan_locals(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64, block: bool,
+                    depth: u64, mut items: Vec<LocalItem>) fails { Diagnostic } {
+    if depth > 128 { fail error_at(ts[start], "local item nesting limit reached") }
+    let i = start
+    while i < end {
+        let k = i
+        while k + 1 < end && ts[k].text == "#" && ts[k+1].text == "[" { k = mates[k+1] + 1 }
+        if k < end && ts[k].text == "pub" { k += 1 }
+        let kind = ts[k].text
+        if (kind == "fn" && ts[k+1].kind == "id") || kind == "struct" ||
+            kind == "enum" || kind == "trait" || kind == "impl" {
+            let j = k + 1
+            while j < end && ts[j].text != "{" && ts[j].text != ";" {
+                if mates[j] != 0 { j = mates[j] + 1 } else { j += 1 }
+            }
+            if j == end { fail error_at(ts[k], "incomplete item declaration") }
+            let body = ts[j].text == "{"
+            let after = if body { mates[j] + 1 } else { j + 1 }
+            if block {
+                if i != start && ts[i-1].text != ";" && ts[i-1].text != "}" {
+                    fail error_at(ts[i], "expected a statement boundary before local item")
+                }
+                if items.len() >= 512 { fail error_at(ts[k], "too many local items") }
+                let trait_impl = kind == "impl" && k+4 == j && ts[k+2].text == "for"
+                let display = kind == "impl" && k+6 == j && ts[k+1].text == "fmt" &&
+                    ts[k+2].text == "::" && ts[k+3].text == "Display" && ts[k+4].text == "for"
+                let owner = k+1
+                if kind == "impl" && ts[owner].text == "<" {
+                    while owner < j && ts[owner].text != ">" { owner += 1 }
+                    owner += 1
+                }
+                let generic = kind == "impl" && owner < j && ts[owner+1].text == "<" && ts[j-1].text == ">"
+                if kind == "impl" && !trait_impl && !display && !generic && k+2 != j {
+                    fail error_at(ts[k], "expected a simple local impl target")
+                }
+                let n = if generic { owner } else if display { k+5 } else if trait_impl { k+3 } else { k+1 }
+                module_ident(ts[n])?
+                items.push(LocalItem { start: i, keyword: k, end: after, scope: start, limit: end,
+                                       kind: kind.clone(), name: ts[n].text.clone() })
+            }
+            // Functions in an impl or trait are methods, not free local items.
+            if body && (kind == "fn" || kind == "impl" || kind == "trait") {
+                scan_locals(ts, mates, j+1, mates[j], kind == "fn", depth+1, mut items)?
+            }
+            i = after
+        } else if mates[i] != 0 {
+            if block && ts[i].text == "{" && ts[i-1].text != "!" {
+                scan_locals(ts, mates, i+1, mates[i], true, depth+1, mut items)?
+            }
+            i = mates[i]+1
+        } else { i += 1 }
+    }
+}
+
+priv fn local_names(ts: Vec<lex.Token>, items: Vec<LocalItem>, mut output: Vec<lex.Token>) fails { Diagnostic } {
+    let prefix = "__tt_local_"
+    for t in ts {
+        if t.kind == "id" { while t.text.starts_with(prefix) { prefix.push("_") } }
+    }
+    for item in items {
+        let name = item.name
+        let at = ts[item.keyword+1]
+        let owner = false
+        for other in items {
+            if other.scope != item.scope || other.name != name || other.start == item.start { continue }
+            if item.kind != "impl" && other.kind != "impl" { fail error_at(at, "duplicate local item '$name'") }
+            if other.kind == "struct" || other.kind == "enum" { owner = true }
+        }
+        if item.kind == "impl" {
+            if !owner { fail error_at(at, "local impl requires a type declared in the same block") }
+        } else if item.kind == "fn" {
+            // Outer blocks are visited first. A narrower scope with a function
+            // of the same name replaces only references inside that scope.
+            let target = "$prefix${item.keyword}_$name"
+            output[item.keyword+1].text = target.clone()
+            for j in item.scope..item.limit {
+                if ts[j].text != name { continue }
+                let before = ts[j-1].text
+                let after = ts[j+1].text
+                if before == "." || before == "::" || before == "fn" || after == "!" { continue }
+                if after != "(" && after != "::" {
+                    fail error_at(ts[j], "unsupported non-call use of local function '$name'")
+                }
+                output[j].text = target.clone()
+            }
+        } else {
+            // Keep source type names for derived Debug. Reject a possible
+            // collision or scope escape instead of exposing the new item.
+            if copy_scalar(name) || name == "String" || name == "Vec" || name == "Box" ||
+                name == "Option" || name == "Result" || name == "str" {
+                fail error_at(at, "local type conflicts with a built-in type")
+            }
+            for j in 0..ts.len() {
+                if (j < item.scope || j >= item.limit) && ts[j].text == name {
+                    fail error_at(ts[j], "local type '$name' also occurs outside its block")
+                }
+            }
+        }
+    }
+}
+
+fn lift_items(tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
+    let mates = local_delimiters(tokens)?
+    let items: Vec<LocalItem> = []
+    let last = tokens.len()-1
+    scan_locals(tokens, mates, 0, last, false, 0, mut items)?
+    let resolved = tokens.clone()
+    if items.is_empty() { return resolved }
+    local_names(tokens, items, mut resolved)?
+    // Each token belongs to its innermost enclosing item. Keep original
+    // spans and put impls after the traits they may refer to.
+    let owner = Vec.filled<u64>(last, 0)
+    for item in items {
+        for i in item.start..item.end { owner[i] = item.keyword }
+    }
+    let output: Vec<lex.Token> = []
+    for i in 0..last {
+        if owner[i] == 0 { output.push(resolved[i].clone()) }
+    }
+    for implementations in [false, true] {
+        for item in items {
+            if (item.kind == "impl") != implementations { continue }
+            for i in item.start..item.end {
+                if owner[i] == item.keyword { output.push(resolved[i].clone()) }
+            }
+        }
+    }
+    output.push(tokens[last].clone())
+    output
+}
+
+test "local item scopes reject collisions and escaped names" {
+    for source in [
+        "fn main() { fn f() {} fn f() {} }",
+        "fn main() { fn f() {} let f = 3; f(); }",
+        "fn main() { struct S; } fn other() { let s = S; }",
+        "struct S; fn main() { impl S {} }",
+    ] {
+        assert (try lift_items(lex.tokenize(source))).is_err()
+    }
+}
+
+test "local functions cannot capture a binding or escape a block" {
+    for source in [
+        "fn main() { let n = 5; fn f() -> i32 { n } f(); }",
+        "fn main() { { fn f() {} f(); } f(); }",
+        "fn main() { fn f() {} } fn other() { f(); }",
+    ] {
+        assert (try translate(source)).is_err()
+    }
+}

@@ -1,0 +1,376 @@
+namespace tetanus
+
+struct Enumeration {
+    name: str,
+    variants: Vec<Binding>,
+    derives: Vec<str> = [],
+    multi: Vec<str> = [],
+    tags: Vec<i64> = [],
+}
+
+fn Parser.enum_index(p: Parser, name: str) -> Option<u64> {
+    for i in 0..p.enums.len() {
+        if p.enums[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+// Collect variants before resolving their payload types. An empty type denotes
+// a unit variant, which is distinct from a variant with one () payload.
+fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
+    let name = p.ident()?
+    if name == "_" || p.enum_index(name).is_some() || p.record(name).is_some() ||
+        integer.valid(name) || name == "String" || name == "bool" || name == "Vec" {
+        fail p.error("invalid or duplicate enum '$name'")
+    }
+    let params = p.generic_params()?
+    if !params.is_empty() { fail p.error("generic user enums are unsupported") }
+    p.expect("{")?
+    let variants: Vec<Binding> = []
+    let multi: Vec<str> = []
+    let tags: Vec<i64> = []
+    while !p.eat("}") {
+        let member = p.ident()?
+        if member == "_" { fail p.error("expected an enum variant name") }
+        for previous in variants {
+            if previous.name == member { fail p.error("duplicate variant '$name::$member'") }
+        }
+        let ty = ""
+        if p.eat("(") {
+            let fields: Vec<str> = []
+            while !p.eat(")") {
+                let field = p.read_type()?
+                if is_ref(field) && !copy_scalar(pointee(field)) { fail p.error("non-scalar borrowed variant payloads are unsupported") }
+                if field == name { fail p.error("recursive enum '$name' needs indirection") }
+                fields.push(field)
+                if !p.eat(",") { p.expect(")")?; break }
+            }
+            if fields.is_empty() { fail p.error("empty variant payload list") }
+            if fields.len() == 1 { ty = fields[0].clone() }
+            else {
+                ty = compound("", fields)
+                multi.push(member.clone())
+            }
+        }
+        if p.at("{") && ty == "" {
+            ty = "__variant_${p.enums.len()}_$member"
+            p.record_body(ty, derives)?
+            p.records[p.records.len() - 1].variant_name = member.clone()
+        }
+        let tag = 0i64
+        if p.eat("=") {
+            if ty != "" { fail p.error("explicit tags require fieldless variants") }
+            let negative = p.eat("-")
+            let token = p.take()?
+            let lit = number(token, "i64", negative)?
+            require_type(token, "i64", lit.ty)?
+            tag = std.num.parse_i64(lit.code.replace("i64", "")) catch { _ => fail error_at(token, "invalid discriminant") }
+        } else if !tags.is_empty() {
+            if tags[tags.len()-1] == std.i64.MAX { fail p.error("overflowing enum discriminant") }
+            tag = tags[tags.len()-1]+1
+        }
+        if tags.contains(tag) { fail p.error("duplicate enum discriminant") }
+        tags.push(tag)
+        variants.push(Binding { name: member.clone(), code: "V_$member", ty })
+        if !p.eat(",") { p.expect("}")?; break }
+    }
+    p.enums.push(Enumeration { name, variants, multi, tags, derives: derives.clone() })
+}
+
+fn Parser.enum_code(p: Parser) -> str fails { Diagnostic } {
+    let out = ""
+    for item in p.enums {
+        if item.variants.is_empty() { out.push("\nstruct Rs_${item.name} {}\n"); continue }
+        let traits: Vec<str> = []
+        if item.derives.contains("Copy") { traits.push("Copy") }
+        if item.derives.contains("PartialEq") { traits.push("Eq") }
+        if !traits.is_empty() { out.push("\n@derive(${std.text.join(traits, ", ")})") }
+        out.push("\nenum Rs_${item.name} {\n")
+        for member in item.variants {
+            out.push("    ${member.code}")
+            if member.ty != "" {
+                p.validate_type(member.ty)?
+                out.push("(${blood_type(member.ty)})")
+            }
+            out.push(",\n")
+        }
+        out.push("}\n")
+    }
+    out
+}
+
+// Both construction and destructuring consume the same qualified path.
+fn Parser.enum_member(mut p: Parser, at: lex.Token) -> Binding fails { Diagnostic } {
+    let .Some(index) = p.enum_index(at.text) else {
+        fail error_at(at, "unknown enum '${at.text}'")
+    }
+    p.expect("::")?
+    let name = p.ident()?
+    for member in p.enums[index].variants {
+        if member.name == name { return member.clone() }
+    }
+    fail error_at(at, "unknown variant '${at.text}::$name'")
+}
+
+fn Parser.multi_variant(p: Parser, owner: str, name: str) -> bool {
+    let .Some(i) = p.enum_index(owner) else { return false }
+    p.enums[i].multi.contains(name)
+}
+
+fn Parser.variant(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
+    let member = p.enum_member(at)?
+    p.variant_value(at, member)?
+}
+
+fn Parser.variant_value(mut p: Parser, at: lex.Token, member: Binding) -> Expr fails { Diagnostic } {
+    let code = "Rs_${at.text}.${member.code}"
+    if p.named_variant(member.ty) {
+        let token = lex.Token { kind: "id", text: member.ty.clone(), line: at.line, col: at.col }
+        let value = p.construct(token, member.ty)?
+        code.push("(${value.code})")
+    } else if p.multi_variant(at.text, member.name) {
+        p.expect("(")?
+        let fields: Vec<str> = []
+        for ty in type_args(member.ty) {
+            if !fields.is_empty() { p.expect(",")? }
+            let value = p.expression(0, ty)?
+            require_type(at, ty, value.ty)?
+            fields.push(stored_value(value))
+        }
+        let _ = p.eat(",")
+        p.expect(")")?
+        code.push("(${compound("", fields)})")
+    } else if member.ty != "" {
+        p.expect("(")?
+        let value = p.expression(0, member.ty)?
+        require_type(at, member.ty, value.ty)?
+        let _ = p.eat(",")
+        p.expect(")")?
+        code.push("(${value.code})")
+    } else if p.at("(") {
+        fail p.error("unit variant '${member.name}' takes no arguments")
+    }
+    Expr { code, ty: at.text.clone() }
+}
+
+// 'if let' and 'while let' put the pattern before its subject. Parse the
+// subject first so bindings acquire their types and never leak into the RHS.
+priv fn Parser.let_guard(mut p: Parser) -> str fails { Diagnostic } {
+    p.expect("let")?
+    let begin = p.pos
+    while !p.at("=") {
+        if p.at("{") || p.at("}") || p.at(";") { fail p.error("expected '=' in let condition") }
+        let _ = p.take()?
+    }
+    p.pos += 1
+    let subject = p.expression(0, "")?
+    let end = p.pos
+    p.pos = begin
+    let checks: Vec<str> = []
+    let pattern = p.match_pattern(subject.ty, mut checks)?
+    p.expect("=")?
+    p.pos = end
+    let result = "(${subject.code}) is $pattern"
+    for condition in checks { result.push(" && $condition") }
+    result
+}
+
+fn Parser.if_let(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
+    let at = p.take()?
+    let base = p.locals.len()
+    let cond = p.let_guard()?
+    let yes = p.block(hint)?
+    p.locals.truncate(base)
+    let code = "if $cond ${yes.code}"
+    let ty = "()"
+    if p.eat("else") {
+        let expected = if hint == "" && yes.ty != "!" { yes.ty.clone() } else { hint.clone() }
+        let other = if p.at("if") { p.expression(0, expected)? } else { p.block(expected)? }
+        if yes.ty != "!" { require_type(at, yes.ty, other.ty)? }
+        ty = if yes.ty == "!" { other.ty.clone() } else { yes.ty.clone() }
+        code.push(" else ${other.code}")
+    } else {
+        require_type(at, "()", yes.ty)?
+    }
+    Expr { code, ty, block_like: true }
+}
+
+fn Parser.while_let(mut p: Parser, at: lex.Token) -> str fails { Diagnostic } {
+    let base = p.locals.len()
+    let cond = p.let_guard()?
+    p.loops += 1
+    let body = p.block("()")?
+    p.loops -= 1
+    p.locals.truncate(base)
+    require_type(at, "()", body.ty)?
+    "while $cond ${body.code}"
+}
+
+fn Parser.match_arm(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
+    if p.at("for") || p.at("while") { return Expr { code: p.loop_statement()?, ty: "()", block_like: true } }
+    if p.at("return") {
+        let at = p.take()?
+        if p.at(",") || p.at("}") {
+            require_type(at, p.result, "()")?
+            return expr("return", "!")
+        }
+        let value = p.expression(0, p.result.clone())?
+        require_type(at, p.result, value.ty)?
+        return expr("return ${value.code}", "!")
+    }
+    if p.at("break") || p.at("continue") {
+        if p.loops == 0 { fail p.error("loop control outside a loop") }
+        return expr(p.take()?.text, "!")
+    }
+    p.expression(0, hint)?
+}
+
+fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
+    p.expect("match")?
+    let subject = p.expression(0, p.parse_match_hint(hint))?
+    p.expect("{")?
+    if subject.ty.starts_with("[") && subject.ty.contains("; ") && p.at("[") { return p.array_match(subject, hint)? }
+    if p.at("}") { fail p.error("expected at least one match arm") }
+    if p.eat("ref") {
+        let exclusive = p.eat("mut")
+        if exclusive && !subject.writable { fail p.error("ref mut requires a mutable value") }
+        let name = p.ident()?
+        p.expect("=>")?
+        let ty = if exclusive { "&mut ${subject.ty}" } else { "&${subject.ty}" }
+        let code = "matched_${p.pos}"
+        let binding = if exclusive { subject.code.clone() } else { code.clone() }
+        if exclusive && (!binding.starts_with("v") || binding.contains("[")) {
+            fail p.error("expected a plain local in ref mut match")
+        }
+        p.locals.push(Binding { name, code: binding, ty })
+        let arm = p.match_arm(hint)?
+        p.locals.truncate(p.locals.len()-1)
+        let _ = p.eat(",")
+        p.expect("}")?
+        let init = if exclusive { "" } else { "let $code = ${subject.code}; " }
+        return Expr { code: "({ $init${arm.code} })", ty: arm.ty.clone(), block_like: true }
+    }
+    if p.depth >= 96 { fail p.error("block nesting limit reached") }
+    p.depth += 1
+    let pad = p.indent()
+    let base = p.locals.len()
+    let code = ""
+    let ty = "!"
+    let consume = false
+    while !p.eat("}") {
+        let checks: Vec<str> = []
+        let pattern = p.match_pattern(subject.ty, mut checks)?
+        for i in base..p.locals.len() {
+            let b = p.locals[i]
+            if !copy_scalar(b.ty) && !b.ty.starts_with("&") { consume = true }
+            for j in base..i {
+                if p.locals[j].name == b.name { fail p.error("duplicate pattern binding '${b.name}'") }
+            }
+        }
+        if p.eat("if") {
+            let start = p.tokens[p.pos].clone()
+            let guard = p.expression(0, "bool")?
+            require_type(start, "bool", guard.ty)?
+            checks.push("(${guard.code})")
+        }
+        if !checks.is_empty() { pattern.push(" if ${std.text.join(checks, " && ")}") }
+        p.expect("=>")?
+        let at = p.tokens[p.pos].clone()
+        let arm = if ty == "!" { p.match_arm(hint)? } else { p.match_arm(ty)? }
+        if ty == "!" { ty = arm.ty.clone() }
+        else { require_type(at, ty, arm.ty)? }
+        if subject.ty == "Result<File, IoError>" && pattern == ".Ok(_)" {
+            pattern = ".Ok(discard_file)"
+            arm.code = "{ std.sys.Fs.close_quiet(move discard_file); ${arm.code} }"
+        }
+    code.push("$pad$pattern => ${arm.code},\n")
+        p.locals.truncate(base)
+        if !p.eat(",") && !p.at("}") && !arm.block_like {
+            fail p.error("expected ',' between match arms")
+        }
+    }
+    p.depth -= 1
+    let mode = if consume && !is_ref(subject.ty) { "move " } else { "" }
+    code = "match $mode(${subject.code}) {\n$code${p.indent()}}"
+    Expr { code, ty, block_like: true }
+}
+
+
+test "enum constructors and nested match arms" {
+    let code = translate(r#"
+        enum Signal { Stop, Number(i32), Ready(bool) }
+        fn score(s: Signal) -> i32 {
+            match s {
+                Signal::Stop => 0,
+                Signal::Number(n) => { let x = n + 1; x }
+                Signal::Ready(b) => match b { true => 2, false => 3 },
+            }
+        }
+        fn main() {
+            let n = score(Signal::Number(5));
+            let x = match n { -1 => 0, 6 => 1, _ => 2 };
+        }
+    "#)?
+    assert code.contains("enum Rs_Signal")
+    assert code.contains("Rs_Signal.V_Number(5i32)")
+    assert code.contains("true => 2i32")
+    assert code.contains("-1i32 => 0i32")
+}
+
+test "variants validate payloads and keep bindings local to an arm" {
+    let invalid = [
+        "let s = Signal::Unknown;",
+        "let s = Signal::Stop(1);",
+        "let s = Signal::Number(true);",
+        "let s = match true { true => 1, false => false };",
+        "let s = match Signal::Stop { Signal::Number(n) => n, Signal::Stop => n };",
+    ]
+    for body in invalid {
+        let result = try translate("enum Signal { Stop, Number(i32) } fn main() { $body }")
+        assert result is .Err
+    }
+}
+
+fn Parser.named_variant(p: Parser, ty: str) -> bool {
+    if !ty.starts_with("__variant_") { return false }
+    let .Some(i) = p.record(ty) else { return false }
+    !p.records[i].variant_name.is_empty()
+}
+
+fn Parser.enum_number(p: Parser, v: Expr, i: u64, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    let e = p.enums[i]
+    let arms: Vec<str> = []
+    for j in 0..e.variants.len() {
+        let m = e.variants[j]
+        if m.ty != "" { fail error_at(at, "numeric casts require a fieldless enum") }
+        arms.push(".${m.code} => ${e.tags[j]}i64")
+    }
+    let code = "(match ${v.code} { ${std.text.join(arms, ", ")} })"
+    if integer.target(ty) == "i64" { return expr(code, ty) }
+    expr("$code.to_${integer.target(ty)}()", ty)
+}
+
+fn Parser.import_variants(mut p: Parser, i: u64) fails { Diagnostic } {
+    let grouped = p.eat("{")
+    let all = p.eat("*")
+    let names: Vec<str> = []
+    if !all {
+        while true {
+            let name = p.ident()?
+            if names.contains(name) { fail p.error("duplicate import '$name'") }
+            names.push(name)
+            if !grouped || !p.eat(",") || p.at("}") { break }
+        }
+    }
+    if grouped { p.expect("}")? }
+    p.expect(";")?
+    let count = 0u64
+    let e = p.enums[i].clone()
+    for v in e.variants {
+        if !all && !names.contains(v.name) { continue }
+        for b in p.imported { if b.name == v.name { fail p.error("conflicting import '${v.name}'") } }
+        p.imported.push(Binding { name: v.name.clone(), code: e.name.clone(), ty: v.ty.clone() })
+        count += 1
+    }
+    if !all && count != names.len() { fail p.error("unknown imported variant") }
+}

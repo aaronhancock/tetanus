@@ -1,0 +1,479 @@
+namespace tetanus
+
+pub struct Diagnostic {
+    pub line: u64,
+    pub col: u64,
+    pub message: str,
+}
+
+struct Binding {
+    name: str,
+    code: str,
+    ty: str,
+    writable: bool = false,
+    loan_end: u64 = 0,
+    private_scope: str = "",
+}
+
+struct Function {
+    name: str,
+    params: Vec<Binding>,
+    result: str,
+    start: u64,
+    end: u64,
+    io: bool = false,
+    calls: Vec<str>,
+    owner: str = "",
+    generic: Vec<Binding> = [],
+    supplied: Vec<Binding> = [],
+    source_name: str = "",
+    private_scope: str = "",
+}
+
+struct Record {
+    name: str,
+    variant_name: str = "",
+    fields: Vec<Binding>,
+    tuple: bool = false,
+    unit: bool = false,
+    generic: Vec<Binding> = [],
+    derives: Vec<str> = [],
+}
+
+struct Parser {
+    tokens: Vec<lex.Token>,
+    features: Vec<str> = [],
+    split_tokens: Vec<(u64, lex.Token)> = [],
+    pos: u64 = 0,
+    functions: Vec<Function>,
+    lookup: Map<str, u64> = Map.new<str, u64>(),
+    foreign: Vec<ForeignFn> = [],
+    services: str = "",
+    definitions: str = "",
+    conversions: Vec<Conversion> = [],
+    conversion_error: str = "",
+    iterator_item: str = "",
+    aliases: Vec<Binding> = [],
+    imported: Vec<Binding> = [],
+    constants: Vec<Binding> = [],
+    substitutions: Vec<Binding> = [],
+    owner: str = "",
+    instances: u64 = 0,
+    impl_types: Vec<Binding> = [],
+    implements: Vec<str> = [],
+    trait_impls: Vec<TraitImpl> = [],
+    associated_types: Vec<Binding> = [],
+    traits: Vec<Interface> = [],
+    breaks: Vec<str> = [],
+    unsafe_depth: u64 = 0,
+    labels: Vec<Binding> = [],
+    destructors: Vec<str> = [],
+    records: Vec<Record>,
+    enums: Vec<Enumeration>,
+    locals: Vec<Binding>,
+    closures: Vec<Closure> = [],
+    result: str = "()",
+    depth: u64 = 0,
+    loops: u64 = 0,
+    nesting: u64 = 0,
+}
+
+struct Expr {
+    code: str,
+    ty: str,
+    writable: bool = false,
+    block_like: bool = false,
+    box_place: str = "",
+    literal_num: str = "",
+}
+
+fn expr(code: str, ty: str) -> Expr {
+    Expr { code: code.clone(), ty: ty.clone() }
+}
+
+fn error_at(t: lex.Token, message: str) -> Diagnostic {
+    Diagnostic { line: t.line, col: t.col, message: message.clone() }
+}
+
+fn Parser.error(p: Parser, message: str) -> Diagnostic {
+    error_at(p.tokens[p.pos], message)
+}
+
+fn Parser.at(p: Parser, text: str) -> bool { p.tokens[p.pos].text == text }
+fn Parser.peek(p: Parser) -> str { p.tokens[p.pos].text.clone() }
+
+fn Parser.take(mut p: Parser) -> lex.Token fails { Diagnostic } {
+    let t = p.tokens[p.pos].clone()
+    if t.kind == "eof" { fail p.error("unexpected end of input") }
+    p.pos += 1
+    t
+}
+
+fn Parser.eat(mut p: Parser, text: str) -> bool {
+    if p.at(text) && text != "" {
+        p.pos += 1
+        return true
+    }
+    false
+}
+
+fn Parser.expect(mut p: Parser, text: str) fails { Diagnostic } {
+    if !p.eat(text) {
+        let got = if p.at("") { "end of input" } else { "'${p.peek()}'" }
+        fail p.error("expected '$text', found $got")
+    }
+}
+
+fn Parser.ident(mut p: Parser) -> str fails { Diagnostic } {
+    let t = p.take()?
+    if t.kind != "id" || reserved(t.text) {
+        fail error_at(t, "expected an identifier, found '${t.text}'")
+    }
+    t.text
+}
+
+fn reserved(s: str) -> bool {
+    match s {
+        "as" | "break" | "const" | "continue" | "crate" | "else" | "enum" |
+        "extern" | "false" | "fn" | "for" | "if" | "impl" | "in" | "let" |
+        "loop" | "match" | "mod" | "move" | "mut" | "pub" | "ref" | "return" |
+        "self" | "Self" | "static" | "struct" | "super" | "trait" | "true" |
+        "type" | "unsafe" | "use" | "where" | "while" | "async" | "await" |
+        "dyn" | "abstract" | "become" | "box" | "do" | "final" | "macro" |
+        "override" | "priv" | "typeof" | "unsized" | "virtual" | "yield" | "try" => true,
+        _ => false,
+    }
+}
+
+fn Parser.indent(p: Parser) -> str {
+    let out = ""
+    for _ in 0..p.depth { out.push("    ") }
+    out
+}
+
+fn Parser.local(p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    let i = p.locals.len()
+    while i > 0 {
+        i -= 1
+        let b = p.locals[i]
+        if b.name == name && name != "_" {
+            if b.ty == "#dropped" { fail error_at(at, "use after drop") }
+            for j in i+1..p.locals.len() {
+                if p.locals[j].loan_end >= p.pos && p.locals[j].code == b.code {
+                    fail error_at(at, "cannot use '$name' while it is exclusively borrowed")
+                }
+            }
+            return Expr { code: b.code.clone(), ty: b.ty.clone(), writable: b.writable }
+        }
+    }
+    for b in p.constants {
+        if b.name == name { return expr(b.code, b.ty) }
+    }
+    fail error_at(at, "unknown binding '$name'")
+}
+
+fn Parser.bind(mut p: Parser, name: str, ty: str, writable: bool) -> str {
+    let code = "v${p.locals.len()}_$name"
+    p.locals.push(Binding { name: name.clone(), code: code.clone(), ty: ty.clone(), writable })
+    code
+}
+
+fn Parser.function(p: Parser, name: str) -> Option<u64> {
+    p.lookup.lookup(name)
+}
+
+fn Parser.record(p: Parser, name: str) -> Option<u64> {
+    let base = type_name(name)
+    for i in 0..p.records.len() {
+        if p.records[i].name == base { return .Some(i) }
+    }
+    .None
+}
+
+fn require_type(at: lex.Token, expected: str, actual: str) fails { Diagnostic } {
+    if expected == "&Path" && actual == "&&Path" { return }
+    if actual != "!" && expected != "" && expected != actual && !inferred_type(expected, actual) {
+        fail error_at(at, "expected $expected, found $actual")
+    }
+}
+
+fn is_ref(ty: str) -> bool { ty.starts_with("&") && ty != "&str" }
+
+// Rust string slices are Copy. Pass them by shared borrow and clone into
+// owned Blood storage only at a boundary where they need to outlive a borrow.
+fn mode_for(ty: str) -> str {
+    if ty.starts_with("&mut ") { return "mut " }
+    if ty.starts_with("&") { return "" }
+    "move "
+}
+
+fn pointee(ty: str) -> str {
+    if ty.starts_with("&mut ") { return ty[5..ty.len()].clone() }
+    if is_ref(ty) { return ty[1..ty.len()].clone() }
+    ty.clone()
+}
+
+// Collect signatures before lowering bodies so calls may be forward or recursive.
+fn Parser.signature(mut p: Parser) fails { Diagnostic } {
+    let source_name = p.ident()?
+    let name = if p.owner == "" { source_name.clone() } else { "${type_name(p.owner)}::$source_name" }
+    if source_name == "_" || p.function(name).is_some() { fail p.error("invalid or duplicate function '$name'") }
+    let generic = p.impl_types.clone()
+    for arg in p.generic_params()? {
+        for existing in generic { if existing.name == arg.name { fail p.error("duplicate type parameter") } }
+        generic.push(arg.clone())
+    }
+    let params = p.params()?
+    let result = if p.eat("->") { p.read_type()? } else { "()" }
+    if p.eat("where") { p.where_bounds(mut generic)? }
+    if is_ref(result) && (result.starts_with("&mut ") || (generic.is_empty() && !copy_scalar(pointee(result)))) {
+        fail p.error("only shared references to scalar values may be returned")
+    }
+    if name == "main" && ((result != "()" && !result.starts_with("Result<(), ")) || !params.is_empty() || !generic.is_empty()) {
+        fail p.error("main must have no parameters and return ()")
+    }
+    let start = p.pos
+    p.expect("{")?
+    let balance = 1u64
+    let io = false
+    let calls: Vec<str> = []
+    while balance > 0 {
+        let t = p.take()?
+        if t.text == "{" { balance += 1 }
+        if t.text == "}" { balance -= 1 }
+        if t.text == "+" { calls.push("add") }
+        if t.kind == "id" && (p.at("(") || p.at("::") ||
+            ((p.at(")") || p.at(",")) && (p.tokens[p.pos-2].text == "(" || p.tokens[p.pos-2].text == ","))) {
+            calls.push(t.text.clone())
+        }
+        if p.at("(") || p.at("::") {
+            if t.text == "parse" { calls.push("from_str") }
+            if t.text == "into" { calls.push("from") }
+            if t.text == "try_into" { calls.push("try_from") }
+        }
+        if p.at("!") && (t.text == "assert" || t.text == "assert_eq" || t.text == "assert_ne") {
+            let need = if t.text == "assert" { 1u64 } else { 2u64 }
+            let commas = 0u64
+            let level = 0u64
+            for k in p.pos+1..p.tokens.len()-1 {
+                let word = p.tokens[k].text
+                if closer(word) != "" { level += 1 }
+                if closing(word) {
+                    if level <= 1 { break }
+                    level -= 1
+                }
+                if level == 1 && word == "," {
+                    commas += 1
+                    if commas >= need && p.tokens[k+1].kind == "str" { io = true; break }
+                }
+            }
+        }
+        if p.at("!") && (t.text == "print" || t.text == "println" ||
+            t.text == "eprint" || t.text == "eprintln" || t.text == "panic" || t.text == "unreachable") { io = true }
+    }
+    p.register(Function { name, params, result, start, end: p.pos, io, calls, source_name, generic, owner: p.owner.clone() })
+}
+
+fn Parser.structure(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
+    let name = p.ident()?
+    p.record_body(name, derives)?
+}
+
+fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagnostic } {
+    if p.record(name).is_some() || p.enum_index(name).is_some() || integer.valid(name) ||
+        name == "_" || name == "String" || name == "Vec" || name == "bool" {
+        fail p.error("invalid or duplicate struct '$name'")
+    }
+    let generic = p.generic_params()?
+    let mut_fields: Vec<Binding> = []
+    let unit = p.eat(";")
+    if unit || p.eat("(") {
+        if !unit {
+            while !p.eat(")") {
+                let private_scope = if p.eat("pub") { "" } else { p.tokens[p.pos].scope.clone() }
+                let ty = p.read_type()?
+                let num = mut_fields.len()
+                mut_fields.push(Binding { name: "$num", code: "f_$num", ty, private_scope })
+                if !p.eat(",") { p.expect(")")?; break }
+            }
+            p.expect(";")?
+        }
+        p.records.push(Record { name: name.clone(), generic, fields: mut_fields, unit, tuple: !unit, derives: derives.clone() })
+        return
+    }
+    p.expect("{")?
+    let fields: Vec<Binding> = []
+    while !p.eat("}") {
+        let private_scope = if p.eat("pub") { "" } else { p.tokens[p.pos].scope.clone() }
+        let field = p.ident()?
+        for prev in fields {
+            if prev.name == field { fail p.error("duplicate field '$field'") }
+        }
+        p.expect(":")?
+        let ty = p.read_type()?
+        if is_ref(ty) && !copy_scalar(pointee(ty)) { fail p.error("non-scalar borrowed fields are unsupported") }
+        fields.push(Binding { name: field.clone(), code: "f_$field", ty, private_scope })
+        if !p.eat(",") { p.expect("}")?; break }
+    }
+    p.records.push(Record { name: name.clone(), generic, fields, derives: derives.clone() })
+}
+
+fn Parser.collect(mut p: Parser) fails { Diagnostic } {
+    let imports: Vec<u64> = []
+    while !p.at("") {
+        if p.eat(";") { continue }
+        let derives = p.attributes()?
+        let _ = p.eat("pub")
+        if p.eat("fn") { p.signature()? }
+        else if p.at("extern") || (p.at("unsafe") && p.tokens[p.pos+1].text == "extern") {
+            p.extern_block(derives)?
+        }
+        else if p.eat("struct") { p.structure(derives)? }
+        else if p.eat("use") {
+            if p.at("crate") || (p.tokens[p.pos].kind == "id" && p.peek() != "std" && p.tokens[p.pos+1].text == "::") {
+                imports.push(p.pos)
+                while !p.eat(";") { let _ = p.take()? }
+            } else { p.import_item()? }
+        }
+        else if p.eat("trait") { p.trait_item()? }
+        else if p.eat("impl") {
+            if p.eat("Drop") { p.destructor()? }
+            else if p.at("error") || p.at("Error") { p.error_impl()? }
+            else { p.impl_block()? }
+        }
+        else if p.eat("const") || p.eat("static") { p.constant()? }
+        else if p.eat("type") { p.alias()? }
+        else if p.eat("enum") { p.enumeration(derives)? }
+        else { fail p.error("expected a function, struct, or enum, found '${p.peek()}'") }
+    }
+    if p.function("main").is_none() { fail p.error("missing fn main()") }
+
+    let end = p.pos
+    for i in imports { p.pos = i; p.import_item()? }
+    p.pos = end
+    if !p.destructors.is_empty() {
+        for j in 0..p.functions.len() { p.functions[j].calls.push("drop") }
+    }
+    p.propagate_io()
+}
+
+fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
+    let sig = p.functions[index].clone()
+    if callable_type(sig.result) { return "" }
+    p.pos = sig.start
+    p.result = sig.result.clone()
+    p.owner = sig.owner.clone()
+    p.substitutions = sig.supplied.clone()
+    p.locals = sig.params.clone()
+    p.closures.clear()
+    p.validate_type(sig.result)?
+    if is_ref(sig.result) && !copy_scalar(pointee(sig.result)) { fail p.error("unsupported return borrow") }
+    let args: Vec<str> = []
+    for b in sig.params {
+        p.validate_type(b.ty)?
+        let mode = mode_for(b.ty)
+        args.push("$mode${b.code}: ${blood_type(b.ty)}")
+    }
+    let fallible = sig.name == "main" && sig.result != "()"
+    let name = if fallible { "fn program_main" } else if sig.name == "main" { "pub fn main" } else { "fn ${target_fn(sig, index)}" }
+    let out = "$name(${std.text.join(args, ", ")})"
+    if sig.result != "()" { out.push(" -> ${blood_type(sig.result)}") }
+    let native = !p.foreign.is_empty()
+    let entry = !fallible && sig.name == "main"
+    let services = if native && !entry { "${p.services}, TtLibm" } else { p.services.clone() }
+    if sig.io { out.push(" needs { std.sys.Stdio$services } fails { std.sys.IoError }") }
+    else if services != "" { out.push(" needs { ${services[2..services.len()]} }") }
+    let mark = p.split_tokens.len()
+    let body = p.block(sig.result)?
+    if body.code.contains("tt_background.push_linear(") {
+        if sig.name != "main" { fail p.error("unjoined threads can only be started from main") }
+        body.code = "{ let tt_background = Vec.new_linear<std.sys.Thread<()>>(); defer { for job in move tt_background { job.join() } }; ${body.code} }"
+    }
+    p.restore_tokens(mark)
+    for c in p.closures { if !c.used { fail error_at(p.tokens[c.start], "closure needs a direct call") } }
+    require_type(p.tokens[sig.end - 1], sig.result, body.ty)?
+    if native && entry { out.push(" { provide { TtLibm } ${body.code} }\n") }
+    else { out.push(" ${body.code}\n") }
+    if fallible {
+        let call = if sig.io { "program_main()?" } else { "program_main()" }
+        out.push("\npub fn main() -> u8 needs { std.sys.Stdio${p.services} } fails { std.sys.IoError } {\n")
+        if native { out.push("    provide { TtLibm } {\n") }
+        out.push("    match $call { .Ok(_) => 0, .Err(_) => { std.sys.Stdio.eprintln(\"Error\"); 1 } }\n")
+        if native { out.push("    }\n") }
+        out.push("}\n")
+    }
+    out
+}
+
+pub fn translate(source: str) -> str fails { Diagnostic } {
+    translate_tokens(lex.tokenize(source))?
+}
+
+fn translate_tokens(move tokens: Vec<lex.Token>) -> str fails { Diagnostic } {
+    let cfg = false
+    let macros = false
+    let modules = false
+    let nested = false
+    let braces = 0u64
+    for t in tokens {
+        if t.kind == "error" { fail error_at(t, t.text) }
+        if t.text == "{" { braces += 1 }
+        if t.text == "}" && braces > 0 { braces -= 1 }
+        if braces > 0 && (t.text == "fn" || t.text == "struct" || t.text == "enum" ||
+            t.text == "impl" || t.text == "trait") { nested = true }
+        if t.text == "cfg" || t.text == "cfg_attr" || t.text == "test" { cfg = true }
+        if t.text == "macro_rules" || t.text == "stringify" { macros = true }
+        if t.text == "mod" { modules = true }
+    }
+    if cfg { tokens = resolve_cfg(tokens)? }
+    if macros { tokens = expand_macros(tokens)? }
+    if modules { tokens = resolve_modules(expand_groups(tokens)?)? }
+    if nested { tokens = lift_items(tokens)? }
+    let services = os_services(tokens)
+    let p = Parser { services, tokens, functions: [], records: [], enums: [], locals: [] }
+    p.collect()?
+    let out = "// Generated by Tetanus from Rust\nnamespace converted\n"
+    out.push(p.foreign_code()?)
+    out.push(p.trait_objects()?)
+    out.push(p.definitions)
+    out.push(p.enum_code()?)
+    for record in p.records {
+        let traits: Vec<str> = []
+        if record.derives.contains("repr(C)") { out.push("\n@repr(C)") }
+        if record.derives.contains("Copy") { traits.push("Copy") }
+        if record.derives.contains("PartialEq") { traits.push("Eq") }
+        if record.derives.contains("Hash") { traits.push("Hash") }
+        if !traits.is_empty() { out.push("\n@derive(${std.text.join(traits, ", ")})") }
+        let params = ["Rs_${arg.name}" for arg in record.generic]
+        let name = if params.is_empty() { "Rs_${record.name}" } else { compound("Rs_${record.name}", params) }
+        out.push("\nstruct $name {\n")
+        for field in record.fields {
+            let placeholders = record.generic.clone()
+            for i in 0..placeholders.len() { placeholders[i].ty = "()" }
+            p.validate_type(substitute(field.ty, placeholders))?
+            out.push("    ${field.code}: ${blood_type(field.ty)},\n")
+        }
+        out.push("}\n")
+    }
+    let i = 0u64
+    while i < p.functions.len() {
+        if !p.functions[i].generic.is_empty() { i += 1; continue }
+        out.push("\n")
+        out.push(p.lower_fn(i)?)
+        i += 1
+    }
+    if out.contains("tt_panic") {
+        out.push("\nfn tt_panic<T: ?Discard>(message: str) -> T needs { std.sys.Stdio } {\n")
+        out.push("    std.sys.Stdio.eprintln(message)\n    let none: Option<T> = .None\n")
+        out.push("    let .Some(v) = move none else { assert false }\n    v\n}\n")
+    }
+    if out.contains("tt_drop(") { out.push("\nfn tt_drop<T>(move value: T) {}\n") }
+    if out.contains("tt_utf8(") { out.push(utf8_support()) }
+    let system = os_support(out)
+    out.push(system)
+    let helpers = method_support(out)
+    out.push(helpers)
+    let support = scalar_support(out)
+    out.push(support)
+    out
+}

@@ -1,0 +1,132 @@
+namespace tetanus
+
+// Only these math functions have a checked bridge. Calling an arbitrary
+// foreign symbol or relying on a user-provided ABI is not supported.
+priv const MATH_SYMBOLS: str = "sin sinf cos cosf tan tanf sqrt sqrtf exp expf log logf hypot hypotf atan2 atan2f pow powf csin csinf ccos ccosf ctan ctanf csqrt csqrtf cexp cexpf clog clogf"
+
+struct ForeignFn {
+    name: str,
+    at: lex.Token,
+    params: Vec<Binding>,
+    result: str,
+}
+
+fn Parser.extern_block(mut p: Parser, attributes: Vec<str>) fails { Diagnostic } {
+    if !attributes.contains("libm") { fail p.error("only #[link(name = \"m\")] is supported") }
+    if !(std.os.target() is .MacOs | .Linux) { fail p.error("libm requires a native Unix target") }
+    let _ = p.eat("unsafe")
+    p.expect("extern")?
+    let _ = p.eat("\"C\"")
+    p.expect("{")?
+    while !p.eat("}") {
+        let _ = p.eat("pub")
+        p.expect("fn")?
+        let at = p.tokens[p.pos].clone()
+        let name = p.ident()?
+        if !MATH_SYMBOLS.split(" ").contains(name) { fail error_at(at, "unsupported libm function '$name'") }
+        for previous in p.foreign {
+            if previous.name == name { fail error_at(at, "duplicate declaration of '$name'") }
+        }
+        let params = p.params()?
+        p.expect("->")?
+        let result = p.read_type()?
+        p.expect(";")?
+        p.foreign.push(ForeignFn { name, at, params, result })
+    }
+}
+
+priv fn Parser.math_signature(p: Parser, f: ForeignFn) -> str fails { Diagnostic } {
+    let single = f.name.ends_with("f")
+    let base = if single { f.name[0..f.name.len()-1].clone() } else { f.name.clone() }
+    let precision = if single { "f32" } else { "f64" }
+    let complex = base == "csin" || base == "ccos" || base == "ctan" || base == "csqrt" ||
+        base == "cexp" || base == "clog"
+    let arity = if base == "hypot" || base == "atan2" || base == "pow" { 2u64 } else { 1u64 }
+    if f.params.len() != arity { fail error_at(f.at, "wrong arity for '${f.name}'") }
+    if complex {
+        let .Some(i) = p.record(f.result) else { fail error_at(f.at, "expected #[repr(C)] complex type") }
+        let record = p.records[i]
+        if record.name != f.result || !record.generic.is_empty() || !record.derives.contains("repr(C)") ||
+            record.fields.len() != 2 || record.fields[0].ty != precision || record.fields[1].ty != precision {
+            fail error_at(f.at, "expected a #[repr(C)] struct containing two $precision fields")
+        }
+    } else if f.result != precision {
+        fail error_at(f.at, "libm function '${f.name}' must return $precision")
+    }
+    let params: Vec<str> = []
+    for j in 0..arity {
+        if f.params[j].ty != f.result { fail error_at(f.at, "wrong argument type for libm function") }
+        let mode = if complex { "move " } else { "" }
+        params.push("${mode}x$j: ${blood_type(f.result)}")
+    }
+    "    fn ${f.name}(${std.text.join(params, ", ")}) -> ${blood_type(f.result)} = ${literal.quote(f.name)}\n"
+}
+
+fn Parser.foreign_code(p: Parser) -> str fails { Diagnostic } {
+    if p.foreign.is_empty() { return "" }
+    let out = "\nextern service TtLibm {\n"
+    for f in p.foreign {
+        if p.function(f.name).is_some() { fail error_at(f.at, "duplicate function '${f.name}'") }
+        out.push(p.math_signature(f)?)
+    }
+    out.push("}\n")
+    out
+}
+
+fn Parser.foreign_call(mut p: Parser, index: u64, at: lex.Token) -> Expr fails { Diagnostic } {
+    if p.unsafe_depth == 0 { fail error_at(at, "calling an extern function requires an unsafe block") }
+    let f = p.foreign[index].clone()
+    let args: Vec<str> = []
+    p.expect("(")?
+    for param in f.params {
+        if !args.is_empty() { p.expect(",")? }
+        let value = p.expression(0, param.ty)?
+        require_type(at, param.ty, value.ty)?
+        let mode = if is_float(param.ty) { "" } else { "move " }
+        args.push("$mode${value.code}")
+    }
+    let _ = p.eat(",")
+    p.expect(")")?
+    expr("TtLibm.${f.name}(${std.text.join(args, ", ")})", f.result)
+}
+
+// Grant the temporary package only the exact symbols in the validated
+// service declaration. Quoted strings cannot contain raw newlines.
+fn converted_package(code: str) -> str {
+    let manifest = "Package { name: \"converted\", entry: \"converted.main\""
+    if code.contains("\nextern service TtLibm {\n") {
+        let symbols: Vec<str> = []
+        for name in MATH_SYMBOLS.split(" ") {
+            if code.contains("\n    fn $name(") { symbols.push(literal.quote(name)) }
+        }
+        manifest.push(", ffi: Ffi { symbols: [${std.text.join(symbols, ", ")}], common: Link { libs: [\"m\"] } }")
+    } else if code.contains("std.os.Libc") {
+        for line in code.split("\n") {
+            if line.starts_with("pub fn main()") && line.contains("std.os.Libc") {
+                manifest.push(", ffi: Ffi {}")
+                break
+            }
+        }
+    }
+    manifest.push(" }\n")
+    manifest
+}
+
+test "foreign imports reject unknown symbols, wrong signatures, and safe calls" {
+    for source in [
+        r##"#[link(name = "other")] extern { fn sin(x: f64) -> f64; } fn main() {}"##,
+        r##"#[link(name = "m")] extern { fn unknown(x: f64) -> f64; } fn main() {}"##,
+        r##"#[link(name = "m")] extern { fn sin(x: f32) -> f32; } fn main() {}"##,
+        r##"#[link(name = "m")] extern { fn sqrt(x: f64) -> f64; } fn main() { let y = sqrt(2.0); }"##,
+        r##"#[link(name = "m")] extern { fn csqrtf(x: C) -> C; } struct C(f32, f32); fn main() {}"##,
+    ] {
+        assert (try translate(source)).is_err()
+    }
+}
+
+test "manifest grants only actual imports" {
+    let package = converted_package("\nextern service TtLibm {\n    fn sin(x0: f64) -> f64 = \"sin\"\n}\n")
+    assert package.contains("symbols: [\"sin\"]")
+    assert !converted_package("let text = \"needs { std.os.Libc }\"").contains("Ffi")
+    assert converted_package("\npub fn main() needs { std.os.Libc } { }").contains("Ffi {}")
+}

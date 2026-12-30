@@ -1,0 +1,148 @@
+namespace tetanus
+
+struct CargoTarget {
+    name: str,
+    path: str,
+    kind: str,
+    required_features: Vec<str>,
+}
+
+struct CargoDep {
+    name: str,
+    path: str,
+    optional: bool,
+    kind: str,
+    features: Vec<str>,
+    defaults: bool,
+    target: str,
+}
+
+struct CargoFeature {
+    name: str,
+    values: Vec<str>,
+}
+
+struct CargoPackage {
+    name: str,
+    manifest: str,
+    edition: str,
+    targets: Vec<CargoTarget>,
+    deps: Vec<CargoDep>,
+    features: Vec<CargoFeature>,
+    default_member: bool,
+    default_run: str,
+}
+
+priv fn metadata_targets(mut targets: std.json.Cursor) -> Vec<CargoTarget> fails { std.json.Bad } {
+    let out: Vec<CargoTarget> = []
+    while targets.next_elem()? is .Some(t) {
+        let required: Vec<str> = []
+        if t.opt_field("required-features")? is .Some(items) {
+            required = items.decode<Vec<str>>()?
+        }
+        out.push(CargoTarget {
+            name: t.field("name")?.as_str()?,
+            path: t.field("src_path")?.as_str()?,
+            kind: t.field("kind")?.index(0)?.as_str()?,
+            required_features: required,
+        })
+    }
+    out
+}
+
+priv fn metadata_deps(mut deps: std.json.Cursor) -> Vec<CargoDep> fails { std.json.Bad } {
+    let out: Vec<CargoDep> = []
+    while deps.next_elem()? is .Some(d) {
+        let package = d.field("name")?.as_str()?
+        let name = d.str_or("rename", package)?.replace("-", "_")
+        out.push(CargoDep {
+            name,
+            path: d.str_or("path", "")?,
+            optional: d.field("optional")?.as_bool()?,
+            kind: d.str_or("kind", "normal")?,
+            features: d.field("features")?.decode<Vec<str>>()?,
+            defaults: d.field("uses_default_features")?.as_bool()?,
+            target: d.str_or("target", "")?,
+        })
+    }
+    out
+}
+
+priv fn metadata_features(mut features: std.json.Cursor) -> Vec<CargoFeature> fails { std.json.Bad } {
+    let out: Vec<CargoFeature> = []
+    while features.next_field()? is .Some(field) {
+        out.push(CargoFeature { name: field.key_str()?, values: field.value.decode<Vec<str>>()? })
+    }
+    out
+}
+
+// IDs are opaque. Compare the exact IDs Cargo provides, including its
+// treatment of workspace roots, default members and member manifests.
+priv fn metadata_packages(json: str) -> Vec<CargoPackage> fails { std.json.Bad } {
+    let doc = std.json.Cursor.new(json)
+    let defaults = if doc.opt_field("workspace_default_members")? is .Some(ids) {
+        ids.decode<Vec<str>>()?
+    } else { doc.field("workspace_members")?.decode<Vec<str>>()? }
+    let packages = doc.field("packages")?
+    let out: Vec<CargoPackage> = []
+    while packages.next_elem()? is .Some(pkg) {
+        let targets = pkg.field("targets")?
+        let deps = pkg.field("dependencies")?
+        let features = pkg.field("features")?
+        out.push(CargoPackage {
+            name: pkg.field("name")?.as_str()?,
+            manifest: pkg.field("manifest_path")?.as_str()?,
+            edition: pkg.field("edition")?.as_str()?,
+            targets: metadata_targets(mut targets)?,
+            deps: metadata_deps(mut deps)?,
+            features: metadata_features(mut features)?,
+            default_member: defaults.contains(pkg.field("id")?.as_str()?),
+            default_run: pkg.str_or("default_run", "")?,
+        })
+    }
+    out
+}
+
+fn cargo_metadata(manifest: str) -> Vec<CargoPackage>
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let .Some(cargo) = std.sys.which("cargo", .BinaryOnly) else {
+        fail Diagnostic { line: 1, col: 1, message: "cargo is required to read Cargo.toml" }
+    }
+    let cmd = std.sys.command(cargo)
+    for arg in ["metadata", "--offline", "--format-version=1", "--no-deps"] { std.sys.arg(mut cmd, arg) }
+    if manifest != "" {
+        std.sys.arg(mut cmd, "--manifest-path")
+        std.sys.arg(mut cmd, manifest)
+    }
+    let result = std.sys.Process.run_status(cmd)?
+    if result.status != (.Code { code: 0 }) {
+        fail Diagnostic { line: 1, col: 1, message: "cargo metadata failed: ${result.stderr.trim()}" }
+    }
+    metadata_packages(result.stdout) catch {
+        std.json.Bad { at, expected, .. } => fail Diagnostic {
+            line: 1, col: 1, message: "invalid cargo metadata at byte $at, expected $expected",
+        },
+    }
+}
+
+test "metadata keeps Cargo spelling for features and Rust spelling for dependency imports" {
+    let json = r#"{
+        "workspace_default_members": ["tool-id"],
+        "packages": [{
+            "id":"tool-id", "name":"a-tool", "manifest_path":"/a tool/Cargo.toml",
+            "edition":"2024", "default_run":"app",
+            "features":{"default":["cli"],"cli":["dep:my-core"]},
+            "targets":[{"name":"app","kind":["bin"],"src_path":"src/main.rs","required-features":["cli"]}],
+            "dependencies":[{"name":"core","rename":"my-core","kind":null,"optional":true,
+                "uses_default_features":false,"features":["fast"],"path":"/core","target":"cfg(unix)"}]
+        }]
+    }"#
+    let packages = metadata_packages(json)?
+    assert packages.len() == 1
+    let item = packages[0]
+    assert item.default_member && item.default_run == "app" && item.name == "a-tool"
+    assert item.targets[0].required_features[0] == "cli"
+    assert item.deps[0].name == "my_core" && item.deps[0].kind == "normal"
+    assert item.deps[0].optional && !item.deps[0].defaults && item.deps[0].target == "cfg(unix)"
+    assert item.features[1].values[0] == "dep:my-core"
+}

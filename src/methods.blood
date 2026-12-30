@@ -1,0 +1,551 @@
+namespace tetanus
+
+fn parse_error_type(ty: str) -> bool {
+    match ty {
+        "ParseIntError" | "ParseFloatError" | "ParseBoolError" | "ParseCharError" => true,
+        _ => false,
+    }
+}
+
+fn parse_error_show(code: str, ty: str) -> str {
+    "tt_show_$ty($code)"
+}
+
+fn standard_method_name(ty: str, name: str) -> bool {
+    if parse_error_type(ty) { return name == "to_string" }
+    if ty == "String" || ty == "&str" {
+        return match name {
+            "trim" | "trim_start" | "trim_end" | "trim_matches" | "is_ascii" | "eq_ignore_ascii_case" |
+            "to_ascii_uppercase" | "to_ascii_lowercase" | "to_owned" | "is_char_boundary" |
+            "chars" | "bytes" | "lines" | "split" | "split_whitespace" | "parse" |
+            "strip_prefix" | "strip_suffix" | "contains" | "starts_with" | "ends_with" |
+            "find" | "rfind" | "replace" | "repeat" => true,
+            "push" | "pop" | "insert" | "insert_str" | "remove" | "truncate" => ty == "String",
+            _ => false,
+        }
+    }
+    let vector = ty.starts_with("Vec<")
+    if !vector && !ty.starts_with("[") { return false }
+    match name {
+        "contains" | "swap" | "sort" | "sort_unstable" | "reverse" | "binary_search" |
+        "get" | "first" | "last" | "to_vec" => true,
+        "push" | "pop" | "remove" | "insert" | "swap_remove" | "reserve" |
+        "truncate" | "dedup" | "join" | "extend" => vector,
+        _ => false,
+    }
+}
+
+fn Parser.arg_code(mut p: Parser, expected: str) -> str fails { Diagnostic } {
+    let at = p.tokens[p.pos].clone()
+    let value = p.expression(0, expected)?
+    require_type(at, expected, value.ty)?
+    value.code
+}
+
+fn Parser.finish_args(mut p: Parser) fails { Diagnostic } {
+    let _ = p.eat(",")
+    p.expect(")")?
+}
+
+// Rust str::Pattern admits either a string slice or one scalar.
+priv fn Parser.needle(mut p: Parser) -> str fails { Diagnostic } {
+    let at = p.tokens[p.pos].clone()
+    let v = p.expression(0, "&str")?
+    if v.ty == "char" { return "std.text.from_scalar(${v.code})" }
+    require_type(at, "&str", v.ty)?
+    v.code
+}
+
+// Keep each error family distinct from String and ordinary numeric data.
+priv fn Parser.parse_text(mut p: Parser, code: str, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let ty = hint.clone()
+    if p.eat("::") {
+        let types = p.type_list()?
+        if types.len() != 1 { fail error_at(at, "parse needs one type argument") }
+        ty = types[0].clone()
+    } else if hint.starts_with("Result<") {
+        ty = type_args(hint)[0].clone()
+    }
+    p.expect("(")?
+    p.expect(")")?
+    p.convert_str(code, ty, at)?
+}
+
+priv fn Parser.text_items(mut p: Parser, code: str, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let name = at.text
+    let ty = if name == "chars" { "char" } else if name == "bytes" { "u8" } else { "&str" }
+    let source = match name {
+        "chars" => "tt_chars($code)",
+        "bytes" => "std.bytes.of_str($code)",
+        "lines" => "tt_lines($code)",
+        "split" => "tt_split($code, ${p.needle()?})",
+        _ => "tt_words($code)",
+    }
+    if name == "split" { p.finish_args()? } else { p.expect(")")? }
+    if p.at("{") { return expr(source, "[$ty]") }
+    if p.at(";") { return expr("($source, 0u64)", "#Iter<Vec<$ty>>") }
+    p.expect(".")?
+    let reversed = p.eat("rev")
+    if reversed {
+        p.expect("(")?
+        p.expect(")")?
+        source = "({ let seq = $source; seq.reverse(); seq })"
+        if p.at("{") { return expr(source, "[$ty]") }
+        p.expect(".")?
+    }
+    let method = p.ident()?
+    if method == "map" && ty == "&str" && p.at("(") && p.tokens[p.pos+1].text == "String" {
+        p.expect("(")?
+        p.expect("String")?
+        p.expect("::")?
+        p.expect("from")?
+        p.expect(")")?
+        p.expect(".")?
+        method = p.ident()?
+        ty = "String"
+    }
+    if method == "map" && ty == "char" {
+        p.pos -= 2
+        return p.iter_chain(source, ty, hint, false, "")?
+    }
+    if method == "collect" {
+        let target = hint.clone()
+        if p.eat("::") {
+            let types = p.type_list()?
+            if types.len() != 1 { fail error_at(at, "collect needs one type argument") }
+            target = types[0].clone()
+        }
+        p.expect("(")?
+        p.expect(")")?
+        if target == "String" && ty == "char" {
+            return expr("({ let s = \"\"; for cp in $source { s.push_scalar(cp) }; s })", "String")
+        }
+        if target != "Vec<$ty>" && target != "Vec<_>" {
+            fail error_at(at, "expected collect::<Vec<$ty>>()")
+        }
+        return expr(source, "Vec<$ty>")
+    }
+    p.expect("(")?
+    let index = if method == "nth" { p.arg_code("usize")? } else { "0u64" }
+    p.expect(")")?
+    if method == "count" {
+        if name == "chars" { return expr("std.text.char_count($code)", "usize") }
+        if name == "bytes" { return expr("($code).len()", "usize") }
+        return expr("($source).len()", "usize")
+    }
+    if method == "next" || method == "nth" { return expr("($source).get_cloned($index)", "Option<$ty>") }
+    if method == "last" || method == "next_back" {
+        return expr("({ let seq = $source; seq.try_pop() })", "Option<$ty>")
+    }
+    fail error_at(at, "unsupported text iterator method '$method'")
+}
+
+priv fn Parser.string_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let name = at.text
+    let code = recv.code
+    if name == "parse" { return p.parse_text(code, at, hint)? }
+    p.expect("(")?
+    match name {
+        "trim_matches" => {
+            let v = p.expression(0, "&[char]")?
+            p.finish_args()?
+            if v.ty == "char" { return expr("tt_trim_set($code, [${v.code}])", "&str") }
+            require_type(at, "&[char]", v.ty)?
+            return expr("tt_trim_set($code, ${v.code})", "&str")
+        }
+        "chars" | "bytes" | "lines" | "split" | "split_whitespace" => {
+            return p.text_items(code, at, hint)?
+        }
+        "is_ascii" | "to_ascii_uppercase" | "to_ascii_lowercase" | "to_owned" |
+        "trim" | "trim_start" | "trim_end" => {
+            p.expect(")")?
+            if name == "is_ascii" { return expr("std.text.is_ascii($code)", "bool") }
+            if name == "to_owned" { return expr("($code).clone()", "String") }
+            if name.starts_with("trim") {
+                let left = name != "trim_end"
+                let right = name != "trim_start"
+                return expr("tt_trim($code, $left, $right)", "&str")
+            }
+            let op = if name == "to_ascii_uppercase" { "ascii_upper_str" } else { "ascii_lower_str" }
+            return expr("std.text.$op($code)", "String")
+        }
+        "is_char_boundary" | "repeat" | "eq_ignore_ascii_case" => {
+            let expected = if name == "eq_ignore_ascii_case" { "&str" } else { "usize" }
+            let arg = p.arg_code(expected)?
+            p.finish_args()?
+            return expr("std.text.$name($code, $arg)", if name == "repeat" { "String" } else { "bool" })
+        }
+        "find" | "rfind" | "strip_prefix" | "strip_suffix" | "replace" |
+        "starts_with" | "ends_with" | "contains" => {
+            let arg = p.needle()?
+            if name == "replace" {
+                p.expect(",")?
+                let to = p.arg_code("&str")?
+                p.finish_args()?
+                return expr("tt_replace($code, $arg, $to)", "String")
+            }
+            p.finish_args()?
+            let call = "($code).$name($arg)"
+            if name == "find" || name == "rfind" { return expr("(try $call).ok()", "Option<usize>") }
+            if name.starts_with("strip_") { return expr("(try $call).ok()", "Option<&str>") }
+            return expr(call, "bool")
+        }
+        _ => {}
+    }
+    if !recv.writable && !recv.ty.starts_with("&mut ") { fail error_at(at, "'$name' requires a mutable String") }
+    if name == "pop" { p.expect(")")?; return expr("tt_pop(mut $code)", "Option<char>") }
+    if name == "push" {
+        let c = p.arg_code("char")?
+        p.finish_args()?
+        return expr("$code.push_scalar($c)", "()")
+    }
+    let index = p.arg_code("usize")?
+    if name == "insert" || name == "insert_str" {
+        p.expect(",")?
+        let text = if name == "insert" { "std.text.from_scalar(${p.arg_code("char")?})" }
+            else { p.arg_code("&str")? }
+        p.finish_args()?
+        return expr("tt_insert(mut $code, $index, $text)", "()")
+    }
+    p.finish_args()?
+    if name == "truncate" { return expr("tt_truncate(mut $code, $index)", "()") }
+    expr("tt_remove(mut $code, $index)", "char")
+}
+
+fn Parser.standard_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let ty = pointee(recv.ty)
+    if parse_error_type(ty) {
+        p.expect("(")?
+        p.expect(")")?
+        return expr(parse_error_show(recv.code, ty), "String")
+    }
+    if ty == "String" || ty == "&str" { return p.string_method(recv, at, hint)? }
+    let name = at.text
+    let code = recv.code
+    let item = element(ty)
+    let vector = ty.starts_with("Vec<")
+    p.expect("(")?
+    if name == "join" {
+        if item != "String" && item != "&str" { fail error_at(at, "join requires strings") }
+        let sep = p.arg_code("&str")?
+        p.finish_args()?
+        return expr("std.text.join($code, $sep)", "String")
+    }
+    if name == "to_vec" {
+        p.expect(")")?
+        return expr("tt_vec($code)", "Vec<$item>")
+    }
+    if name == "contains" || name == "binary_search" {
+        let value = p.arg_code("&$item")?
+        p.finish_args()?
+        if name == "contains" { return expr("tt_contains($code, $value)", "bool") }
+        return expr("tt_binary_search($code, $value)", "Result<usize, usize>")
+    }
+    if name == "get" || name == "first" || name == "last" {
+        let index = if name == "get" { p.arg_code("usize")? } else { "0u64" }
+        if name == "get" { p.finish_args()? } else { p.expect(")")? }
+        let last = name == "last"
+        let value = "tt_get($code, $index, $last)"
+        if p.at(".") && (p.tokens[p.pos+1].text == "copied" || p.tokens[p.pos+1].text == "cloned") {
+            p.pos += 1
+            if p.take()?.text == "copied" && !copy_scalar(item) && item != "&str" {
+                fail error_at(at, "copied requires a Copy item")
+            }
+            p.expect("(")?
+            p.expect(")")?
+            return expr(value, "Option<$item>")
+        }
+        return expr(value, "Option<&$item>")
+    }
+    if !recv.writable && !recv.ty.starts_with("&mut ") { fail error_at(at, "'$name' requires a mutable collection") }
+    if name == "sort" || name == "sort_unstable" || name == "reverse" || name == "dedup" || name == "pop" {
+        p.expect(")")?
+        if name == "pop" { return expr("$code.try_pop()", "Option<$item>") }
+        if vector { return expr("$code.$name()", "()") }
+        if name == "reverse" { return expr("tt_reverse(mut $code)", "()") }
+        return expr("std.slice.$name(mut $code)", "()")
+    }
+    if name == "push" || name == "extend" {
+        let expected = if name == "push" { item.clone() } else { ty.clone() }
+        let value = p.expression(0, expected)?
+        require_type(at, expected, value.ty)?
+        p.finish_args()?
+        let call = if name == "push" { "push" } else { "append_move" }
+        return expr("$code.$call(${stored_value(value)})", "()")
+    }
+    let i = p.arg_code("usize")?
+    if name == "swap" {
+        p.expect(",")?
+        let j = p.arg_code("usize")?
+        p.finish_args()?
+        if vector { return expr("$code.swap($i, $j)", "()") }
+        return expr("std.slice.swap(mut $code, $i, $j)", "()")
+    }
+    if name == "insert" {
+        p.expect(",")?
+        let value = p.expression(0, item)?
+        require_type(at, item, value.ty)?
+        p.finish_args()?
+        return expr("($code.insert($i, ${stored_value(value)}) catch { _ => { assert false } })", "()")
+    }
+    p.finish_args()?
+    if name == "truncate" || name == "reserve" { return expr("$code.$name($i)", "()") }
+    expr("($code.$name($i) catch { _ => { assert false } })", item)
+}
+
+// Only emit the helpers referenced by this translation unit.
+fn method_support(code: str) -> str {
+    let out = ""
+    if code.contains("Rs_ParseIntError") || code.contains("tt_parse_i") || code.contains("tt_parse_u") {
+        out.push(r#"
+@derive(Copy, Eq)
+enum Rs_ParseIntError { Empty, Invalid, PositiveOverflow, NegativeOverflow }
+
+fn tt_debug_ParseIntError(e: Rs_ParseIntError) -> str {
+    let kind = match e {
+        .Empty => "Empty", .Invalid => "InvalidDigit",
+        .PositiveOverflow => "PosOverflow", .NegativeOverflow => "NegOverflow",
+    }
+    "ParseIntError { kind: $kind }"
+}
+
+fn tt_show_ParseIntError(e: Rs_ParseIntError) -> str {
+    match e {
+        .Empty => "cannot parse integer from empty string",
+        .Invalid => "invalid digit found in string",
+        .PositiveOverflow => "number too large to fit in target type",
+        .NegativeOverflow => "number too small to fit in target type",
+    }
+}
+"#)
+        for ty in ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"] {
+            if !code.contains("tt_parse_$ty(") { continue }
+            out.push("\nfn tt_parse_$ty(s: str) -> Result<$ty, Rs_ParseIntError> {\n")
+            out.push("    if s.is_empty() { return .Err(.Empty) }\n")
+            out.push("    try { .Ok(std.num.parse_$ty(s)?) } catch {\n")
+            out.push("        std.Overflow {} => if s.starts_with(\"-\") { .Err(.NegativeOverflow) } else { .Err(.PositiveOverflow) },\n")
+            out.push("        _ => .Err(.Invalid),\n    }\n}\n")
+        }
+    }
+    if code.contains("Rs_ParseFloatError") || code.contains("tt_parse_f") {
+        out.push(r#"
+@derive(Copy, Eq)
+enum Rs_ParseFloatError { Empty, Invalid }
+
+fn tt_debug_ParseFloatError(e: Rs_ParseFloatError) -> str {
+    if e is .Empty { "ParseFloatError { kind: Empty }" } else { "ParseFloatError { kind: Invalid }" }
+}
+
+fn tt_show_ParseFloatError(e: Rs_ParseFloatError) -> str {
+    if e is .Empty { "cannot parse float from empty string" } else { "invalid float literal" }
+}
+"#)
+        for ty in ["f32", "f64"] {
+            if !code.contains("tt_parse_$ty(") { continue }
+            out.push("\nfn tt_parse_$ty(s: str) -> Result<$ty, Rs_ParseFloatError> {\n")
+            out.push("    if s.is_empty() { return .Err(.Empty) }\n")
+            out.push("    try { .Ok(std.num.parse_$ty(s)?) } catch { _ => .Err(.Invalid) }\n}\n")
+        }
+    }
+    if code.contains("Rs_ParseBoolError") || code.contains("tt_parse_bool") {
+        out.push(r#"
+@derive(Copy, Eq)
+enum Rs_ParseBoolError { Invalid }
+
+fn tt_debug_ParseBoolError(_e: Rs_ParseBoolError) -> str { "ParseBoolError" }
+
+fn tt_show_ParseBoolError(_e: Rs_ParseBoolError) -> str { "provided string was not `true` or `false`" }
+
+fn tt_parse_bool(s: str) -> Result<bool, Rs_ParseBoolError> {
+    try { .Ok(std.num.parse_bool(s)?) } catch { _ => .Err(.Invalid) }
+}
+"#)
+    }
+    if code.contains("Rs_ParseCharError") || code.contains("tt_parse_char") {
+        out.push(r#"
+@derive(Copy, Eq)
+enum Rs_ParseCharError { Empty, Multiple }
+
+fn tt_debug_ParseCharError(e: Rs_ParseCharError) -> str {
+    if e is .Empty { "ParseCharError { kind: EmptyString }" } else { "ParseCharError { kind: TooManyChars }" }
+}
+
+fn tt_show_ParseCharError(e: Rs_ParseCharError) -> str {
+    if e is .Empty { "cannot parse char from empty string" } else { "too many characters in string" }
+}
+
+fn tt_parse_char(s: str) -> Result<u32, Rs_ParseCharError> {
+    if s.is_empty() { return .Err(.Empty) }
+    let decoded = std.text.decode_char(s, 0)
+    if decoded.len != s.len() { return .Err(.Multiple) }
+    let c: u32 = decoded.c
+    .Ok(c)
+}
+"#)
+    }
+    if code.contains("tt_trim_set(") {
+        out.push(r#"
+fn tt_trim_set(s: str, chars: [u32]) -> str {
+    let a = 0u64
+    let b = s.len()
+    while a < b {
+        let c = std.text.decode_char(s, a)
+        let cp: u32 = c.c
+        let matched = for key in chars { if key == cp { break true } } else { false }
+        if !matched { break }
+        a += c.len
+    }
+    while b > a {
+        let i = std.text.char_start_before(s, b)
+        let cp: u32 = std.text.decode_char(s, i).c
+        let matched = for key in chars { if key == cp { break true } } else { false }
+        if !matched { break }
+        b = i
+    }
+    s[a..b].clone()
+}
+"#)
+    }
+    if code.contains("tt_trim(") {
+        out.push(r#"
+fn tt_trim(s: str, left: bool, right: bool) -> str {
+    let a = 0u64
+    let b = s.len()
+    while left && a < b {
+        let c = std.text.decode_char(s, a)
+        if !std.text.is_whitespace(c.c) { break }
+        a += c.len
+    }
+    while right && b > a {
+        let i = std.text.char_start_before(s, b)
+        if !std.text.is_whitespace(std.text.decode_char(s, i).c) { break }
+        b = i
+    }
+    s[a..b].clone()
+}
+"#)
+    }
+    if code.contains("tt_chars(") {
+        out.push(r#"
+fn tt_chars(s: str) -> Vec<u32> {
+    let values: Vec<u32> = []
+    for c in s.chars() { let cp: u32 = c; values.push(cp) }
+    values
+}
+"#)
+    }
+    if code.contains("tt_words(") {
+        out.push(r#"
+fn tt_words(s: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let start = 0u64
+    for (i, c) in s.char_indices() {
+        if std.text.is_whitespace(c) {
+            if start < i { words.push(s[start..i].clone()) }
+            start = i + std.text.decode_char(s, i).len
+        }
+    }
+    if start < s.len() { words.push(s[start..].clone()) }
+    words
+}
+"#)
+    }
+    if code.contains("tt_lines(") {
+        out.push(r#"
+fn tt_lines(s: str) -> Vec<str> {
+    let lines = s.lines()
+    if s.ends_with("\r") { lines[lines.len() - 1].push("\r") }
+    lines
+}
+"#)
+    }
+    if code.contains("tt_split(") || code.contains("tt_replace(") {
+        out.push(r#"
+fn tt_split(s: str, sep: str) -> Vec<str> {
+    if !sep.is_empty() { return s.split(sep) }
+    let parts: Vec<str> = [""]
+    for c in s.chars() { parts.push(std.text.from_scalar(c)) }
+    parts.push("")
+    parts
+}
+"#)
+    }
+    if code.contains("tt_replace(") {
+        out.push(r#"
+fn tt_replace(s: str, from: str, to: str) -> str {
+    if from.is_empty() { return std.text.join(tt_split(s, from), to) }
+    s.replace(from, to)
+}
+"#)
+    }
+    if code.contains("tt_insert(") {
+        out.push(r#"
+fn tt_insert(mut s: str, i: u64, text: str) {
+    let result = s[..i].clone()
+    result.push(text)
+    result.push(s[i..])
+    s = move result
+}
+"#)
+    }
+    if code.contains("tt_remove(") || code.contains("tt_pop(") {
+        out.push(r#"
+fn tt_remove(mut s: str, i: u64) -> u32 {
+    let c = std.text.decode_char(s, i)
+    let result = s[..i].clone()
+    result.push(s[i+c.len..])
+    s = move result
+    c.c
+}
+"#)
+    }
+    if code.contains("tt_pop(") {
+        out.push(r#"
+fn tt_pop(mut s: str) -> Option<u32> {
+    if s.is_empty() { return .None }
+    let i = std.text.char_start_before(s, s.len())
+    .Some(tt_remove(mut s, i))
+}
+"#)
+    }
+    if code.contains("tt_truncate(") {
+        out.push(r#"
+fn tt_truncate(mut s: str, i: u64) {
+    if i < s.len() { s = s[..i].clone() }
+}
+"#)
+    }
+    if code.contains("tt_vec(") {
+        out.push("\nfn tt_vec<T: std.Clone>(v: [T]) -> Vec<T> { v.to_vec() }\n")
+    }
+    if code.contains("tt_contains(") {
+        out.push("\nfn tt_contains<T: std.Eq>(v: [T], x: T) -> bool { for y in v { if x == y { return true } }; false }\n")
+    }
+    if code.contains("tt_get(") {
+        out.push(r#"
+fn tt_get<T: std.Clone>(v: [T], index: u64, last: bool) -> Option<T> {
+    if index >= v.len() { return .None }
+    let i = if last { v.len() - 1 } else { index }
+    .Some(v[i].clone())
+}
+"#)
+    }
+    if code.contains("tt_reverse(") {
+        out.push("\nfn tt_reverse<T>(mut v: [T]) { for i in 0..v.len() / 2 { std.slice.swap(mut v, i, v.len() - i - 1) } }\n")
+    }
+    if code.contains("tt_binary_search(") {
+        out.push(r#"
+fn tt_binary_search<T: std.Ord + std.Eq>(v: [T], key: T) -> Result<u64, u64> {
+    let lo = 0u64
+    let hi = v.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if v[mid] <= key { lo = mid + 1 } else { hi = mid }
+    }
+    if lo > 0 && v[lo-1] == key { return .Ok(lo-1) }
+    .Err(lo)
+}
+"#)
+    }
+    out
+}

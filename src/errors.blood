@@ -1,0 +1,64 @@
+namespace tetanus
+
+// Capture the displayed message at the point where a concrete error is
+// erased. A typed error keeps its payload for explicit source() calls.
+fn Parser.box_error(p: Parser, v: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let ty = pointee(v.ty)
+    if parse_error_type(ty) { return expr(parse_error_show(v.code, ty), "#Error") }
+    if p.implements.contains("$ty:Error") && p.implements.contains("$ty:Display") {
+        return expr(p.display_value(v.code, ty, at)?, "#Error")
+    }
+    fail error_at(at, "expected a type implementing Error and Display")
+}
+
+fn Parser.error_impl(mut p: Parser) fails { Diagnostic } {
+    if p.eat("error") { p.expect("::")? }
+    p.expect("Error")?
+    p.expect("for")?
+    let owner = p.ident()?
+    p.implements.push("$owner:Error")
+    p.expect("{")?
+    if !p.eat("}") {
+        p.expect("fn")?
+        if !p.at("source") { fail p.error("unsupported Error method") }
+        p.owner = owner.clone()
+        p.signature()?
+        p.owner = ""
+        let f = p.functions[p.functions.len()-1]
+        if f.params.len() != 1 || f.params[0].ty != "&$owner" || f.result != "Option<#Error>" {
+            fail p.error("expected source(&self) returning an optional error reference")
+        }
+        p.expect("}")?
+    }
+}
+
+fn utf8_support() -> str {
+    r#"
+fn tt_utf8(bytes: [u8]) -> Result<str, (u64, u64)> {
+    let text = std.bytes.to_str(bytes) catch {
+        std.Malformed { at } => {
+            let lead = bytes[at]
+            let width = if lead >= 194 && lead < 224 { 2u64 } else if lead >= 224 && lead < 240 { 3u64 }
+                else if lead >= 240 && lead <= 244 { 4u64 } else { 1u64 }
+            for i in 1u64..width {
+                if at+i >= bytes.len() { return .Err((at, 0u64)) }
+                let b = bytes[at+i]
+                if b < 128 || b >= 192 || (i == 1 && ((lead == 224 && b < 160) || (lead == 237 && b >= 160) ||
+                    (lead == 240 && b < 144) || (lead == 244 && b >= 144))) { return .Err((at, i)) }
+            }
+            return .Err((at, 1u64))
+        }
+    }
+    .Ok(text)
+}
+
+fn tt_utf8_message(e: (u64, u64), debug: bool) -> str {
+    if debug {
+        let len = if e.1 == 0 { "None" } else { "Some(${e.1})" }
+        return "Utf8Error { valid_up_to: ${e.0}, error_len: $len }"
+    }
+    if e.1 == 0 { return "incomplete utf-8 byte sequence from index ${e.0}" }
+    "invalid utf-8 sequence of ${e.1} bytes from index ${e.0}"
+}
+"#
+}

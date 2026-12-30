@@ -1,0 +1,115 @@
+namespace tetanus
+
+// In a single-file crate the set of concrete implementors is closed.
+// Encode a trait object as a tagged union, borrowing its payload during
+// dispatch. A Box remains the owning allocation around that union.
+fn Parser.trait_objects(p: Parser) -> str fails { Diagnostic } {
+    let out = ""
+    let used: Vec<str> = []
+    for i in 0..p.tokens.len()-1 {
+        if p.tokens[i].text == "dyn" { used.push(p.tokens[i+1].text.clone()) }
+    }
+    let uninhabited = false
+    for item in p.traits {
+        let variants: Vec<str> = []
+        for n in 0..p.trait_impls.len() {
+            let entry = p.trait_impls[n]
+            if entry.name != item.name { continue }
+            for parent in item.parents {
+                if !p.implements.contains("${entry.owner}:$parent") {
+                    fail p.error("implement $parent for ${entry.owner} before using ${item.name}")
+                }
+            }
+            if used.contains(item.name) {
+                if !entry.generic.is_empty() { fail p.error("generic impls cannot be used as trait objects") }
+                variants.push("Case$n(${blood_type(entry.owner)})")
+            }
+        }
+        if !used.contains(item.name) { continue }
+        if variants.is_empty() {
+            // No object of this interface can be constructed. Keep its
+            // signature usable from other, equally uninhabited functions.
+            out.push("\nstruct Dyn_${item.name} {}\n")
+            uninhabited = true
+        } else {
+            out.push("\nenum Dyn_${item.name} { ${std.text.join(variants, ", ")} }\n")
+        }
+    }
+    if uninhabited {
+        out.push("\nfn tt_uninhabited<T>() -> T {\n    let empty: Option<T> = .None\n")
+        out.push("    let .Some(v) = move empty else { assert false }\n    v\n}\n")
+    }
+    out
+}
+
+fn Parser.object_value(p: Parser, value: Expr, name: str, at: lex.Token) -> str fails { Diagnostic } {
+    for i in 0..p.trait_impls.len() {
+        let entry = p.trait_impls[i]
+        if entry.name == name && entry.owner == value.ty {
+            return "Dyn_$name.Case$i(${value.code})"
+        }
+    }
+    fail error_at(at, "'${value.ty}' does not implement '$name'")
+}
+
+fn Parser.box_object(p: Parser, value: Expr, inner: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    let object = p.object_value(value, inner[4..inner.len()], at)?
+    expr("Box.new($object)", "Box<$inner>")
+}
+
+priv fn Parser.dynamic_signature(p: Parser, name: str, at: lex.Token) -> (str, Requirement) fails { Diagnostic } {
+    let work: Vec<str> = [name.clone()]
+    let visited: Vec<str> = []
+    let i = 0u64
+    while i < work.len() {
+        let next = work[i].clone()
+        i += 1
+        if visited.contains(next) { continue }
+        visited.push(next.clone())
+        let .Some(j) = p.trait_index(next) else { fail error_at(at, "unknown trait '$next'") }
+        for method in p.traits[j].methods {
+            if method.name != at.text { continue }
+            if method.params.is_empty() || method.params[0].name != "self" ||
+                method.params[0].ty != "&Self" || method.result.contains("Self") {
+                fail error_at(at, "dynamic dispatch requires a shared self method with concrete result")
+            }
+            return (next.clone(), method.clone())
+        }
+        for parent in p.traits[j].parents { work.push(parent.clone()) }
+    }
+    fail error_at(at, "no method '${at.text}' for dyn $name")
+}
+
+fn Parser.dynamic_call(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let ty = pointee(recv.ty)
+    let boxed = ty.starts_with("Box<")
+    let inner = if boxed { type_args(ty)[0].clone() } else { ty.clone() }
+    let name = inner[4..inner.len()].clone()
+    let (interface, signature) = p.dynamic_signature(name, at)?
+    let args: Vec<str> = ["payload"]
+    p.expect("(")?
+    for i in 1..signature.params.len() {
+        if i > 1 { p.expect(",")? }
+        let param = signature.params[i].ty
+        if param.contains("Self") { fail error_at(at, "non-object-safe method argument") }
+        let v = p.expression(0, param)?
+        require_type(at, param, v.ty)?
+        args.push("${mode_for(param)}${v.code}")
+    }
+    if args.len() > 1 { let _ = p.eat(",") }
+    p.expect(")")?
+    let arms: Vec<str> = []
+    for i in 0..p.trait_impls.len() {
+        let entry = p.trait_impls[i]
+        if entry.name != name { continue }
+        let n = p.resolve_method(entry.owner, interface, at.text, at)?
+        let suffix = if p.functions[n].io { "?" } else { "" }
+        let target = target_fn(p.functions[n], n)
+        arms.push(".Case$i(payload) => $target(${std.text.join(args, ", ")})$suffix")
+    }
+    if arms.is_empty() {
+        return expr("tt_uninhabited<${blood_type(signature.result)}>()", signature.result)
+    }
+    let code = if boxed { "(${recv.code}).view()" } else { recv.code.clone() }
+    expr("(match $code { ${std.text.join(arms, ", ")} })", signature.result)
+}

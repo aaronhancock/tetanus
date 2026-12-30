@@ -1,0 +1,376 @@
+namespace tetanus
+
+priv struct FormatArg {
+    name: str,
+    value: Expr,
+    used: bool = false,
+}
+
+priv fn Parser.format_args(mut p: Parser) -> Vec<FormatArg> fails { Diagnostic } {
+    let args: Vec<FormatArg> = []
+    let named = false
+    while !p.eat(")") {
+        p.expect(",")?
+        if p.eat(")") { break }
+        let name = ""
+        if p.tokens[p.pos].kind == "id" && p.tokens[p.pos + 1].text == "=" {
+            named = true
+            name = p.ident()?
+            p.expect("=")?
+            for arg in args {
+                if arg.name == name { fail p.error("duplicate format argument '$name'") }
+            }
+        } else if named {
+            fail p.error("positional argument after named argument")
+        }
+        let value = p.expression(0, "")?
+        args.push(FormatArg { name, value })
+    }
+    args
+}
+
+priv fn string_type(ty: str) -> bool {
+    ty == "String" || ty == "&str"
+}
+
+priv fn index_arg(p: Parser, mut args: Vec<FormatArg>, explicit: u64, mut next: u64,
+                  text: str, at: lex.Token) -> u64 fails { Diagnostic } {
+    let index = 0u64
+    if text.is_empty() {
+        index = next
+        next += 1
+    } else if std.text.is_ascii_digit(text.byte(0)) {
+        index = std.num.parse_u64(text) ?? std.u64.MAX
+    } else {
+        while index < args.len() && args[index].name != text { index += 1 }
+        if index == args.len() {
+            let value = p.local(text, at)?
+            args.push(FormatArg { name: text.clone(), value })
+        }
+        args[index].used = true
+        return index
+    }
+    if index >= explicit { fail error_at(at, "missing format argument $index") }
+    args[index].used = true
+    index
+}
+
+priv fn count_code(p: Parser, mut args: Vec<FormatArg>, explicit: u64, mut next: u64,
+                   count: str, at: lex.Token) -> str fails { Diagnostic } {
+    if count.is_empty() { return "" }
+    if !count.ends_with("$$") && count != "*" { return "${count}u64" }
+    let name = count[..count.len()-1].clone()
+    let i = index_arg(p, mut args, explicit, mut next, name, at)?
+    if args[i].value.ty == "usize" { return "arg$i" }
+    // Unsuffixed positional integers defaulted to i32 before their use as
+    // format parameters was known. They can still supply a nonnegative count.
+    let value = args[i].value
+    if value.ty == "i32" && value.code.ends_with("i32") && !value.code.starts_with("-") {
+        return "arg$i.to_u64()"
+    }
+    fail error_at(at, "format width and precision must be usize")
+}
+
+priv fn number_text(ty: str, code: str, spec: literal.Spec, at: lex.Token) -> str fails { Diagnostic } {
+    let mode = spec.mode
+    if mode == "e" || mode == "E" {
+        let marker = literal.quote(mode)
+        if spec.precision.is_empty() { return "tt_exp(std.text.show($code), $marker)" }
+        let x = if ty == "f64" { code.clone() } else { "($code).to_f64()" }
+        return "tt_decimal($x, ${spec.precision}, $marker)"
+    }
+    if is_float(ty) {
+        if mode == "b" || mode == "o" || mode == "x" || mode == "X" {
+            fail error_at(at, "unsupported base for floating-point value")
+        }
+        if !spec.precision.is_empty() {
+            let x = if ty == "f64" { code.clone() } else { "($code).to_f64()" }
+            return "tt_decimal($x, ${spec.precision}, \"\")"
+        }
+        return scalar_show(code, ty, mode.ends_with("?"))
+    }
+    if mode == "" || mode == "?" { return "std.text.show($code)" }
+    let base: u64 = if mode == "b" { 2 } else if mode == "o" { 8 } else { 16 }
+    let upper = mode.starts_with("X")
+    let target = integer.target(ty)
+    let value = "($code)"
+    if target.starts_with("i") { value.push(".to_u${target[1..]}()") }
+    if !target.ends_with("64") { value.push(".to_u64()") }
+    "tt_radix($value, $base, $upper)"
+}
+
+priv fn padded(value: str, numeric: bool, spec: literal.Spec) -> str {
+    let prefix = if !spec.alternate { "" } else {
+        match spec.mode {
+            "b" => "0b", "o" => "0o", "x" | "X" | "x?" | "X?" => "0x", _ => "",
+        }
+    }
+    let plus = numeric && spec.plus
+    let zero = numeric && spec.zero
+    if spec.width == "" && !plus && prefix == "" { return value.clone() }
+    let width = if spec.width == "" { "0u64" } else { spec.width.clone() }
+    let align = if spec.align == "" && !numeric { "<" } else { spec.align.clone() }
+    "tt_pad($value, $width, ${literal.quote(spec.fill)}, ${literal.quote(align)}, $plus, $zero, ${literal.quote(prefix)})"
+}
+
+priv fn debug_indent(depth: u64) -> str {
+    let indent = "\n"
+    for _ in 0..depth { indent.push("    ") }
+    indent
+}
+
+// A structured debug value is built from field reads on an already evaluated
+// input. The nested formatter carries through hexadecimal and pretty modes.
+priv fn Parser.debug_value(p: Parser, code: str, ty: str, spec: literal.Spec,
+                           depth: u64, at: lex.Token) -> str fails { Diagnostic } {
+    let inner = literal.Spec { mode: spec.mode.clone(), alternate: spec.alternate }
+    let tmp = "debug$depth"
+    let pretty = spec.alternate
+    let line = if pretty { debug_indent(depth + 1) } else { "" }
+    let end = if pretty { debug_indent(depth) } else { "" }
+    let sep = if pretty { "," } else { ", " }
+    let tail = if pretty { ",$end" } else { "" }
+    let set = ty.starts_with("HashSet<")
+    let item = if set { type_args(ty)[0].clone() } else { element(ty) }
+    if !item.is_empty() {
+        let name = "item$depth"
+        let value = p.render(name, item, inner, depth + 1, at)?
+        let open = if set { "{" } else { "[" }
+        let source = if set { "($code).items_view()" } else { "($code)" }
+        let result = "({ let $tmp = ${literal.quote(open)}; let sep$depth = \"\"; for $name in $source { "
+        result.push("$tmp.push(sep$depth); $tmp.push(${literal.quote(line)}); $tmp.push($value); sep$depth = ${literal.quote(sep)} }; ")
+        if pretty { result.push("if sep$depth != \"\" { $tmp.push(${literal.quote(tail)}) }; ") }
+        let close = if set { "}" } else { "]" }
+        result.push("$tmp.push(${literal.quote(close)}); $tmp })")
+        return result
+    }
+    if option_type(ty) {
+        let args = type_args(ty)
+        let first = if ty.starts_with("Option") { "Some" } else { "Ok" }
+        let name = "payload$depth"
+        let value = p.render(name, args[0], inner, depth + 1, at)?
+        let result = "(match $code { .$first($name) => ({ let $tmp = ${literal.quote("$first($line")}; $tmp.push($value); $tmp.push(${literal.quote("$tail)")}); $tmp }), "
+        if first == "Some" { result.push(".None => \"None\", ") }
+        else {
+            let err = p.render(name, args[1], inner, depth + 1, at)?
+            result.push(".Err($name) => ({ let $tmp = ${literal.quote("Err($line")}; $tmp.push($err); $tmp.push(${literal.quote("$tail)")}); $tmp }), ")
+        }
+        result.push("})")
+        return result
+    }
+    if p.enum_index(ty) is .Some(index) {
+        let e = p.enums[index]
+        if !e.derives.contains("Debug") { fail error_at(at, "'$ty' requires #[derive(Debug)]") }
+        let result = "(match $code { "
+        let name = "payload$depth"
+        for member in e.variants {
+            let tag = "Rs_$ty.${member.code}"
+            if member.ty.is_empty() {
+                result.push("$tag => ${literal.quote(member.name)}, ")
+            } else if p.named_variant(member.ty) {
+                let value = p.render(name, member.ty, inner, depth, at)?
+                result.push("$tag($name) => $value, ")
+            } else if e.multi.contains(member.name) {
+                let value = p.render(name, member.ty, inner, depth, at)?
+                let label = literal.quote(member.name)
+                result.push("$tag($name) => ({ let $tmp = $label; $tmp.push($value); $tmp }), ")
+            } else {
+                let value = p.render(name, member.ty, inner, depth + 1, at)?
+                let prefix = literal.quote("${member.name}($line")
+                let suffix = literal.quote("$tail)")
+                result.push("$tag($name) => ({ let $tmp = $prefix; $tmp.push($value); $tmp.push($suffix); $tmp }), ")
+            }
+        }
+        result.push("})")
+        return result
+    }
+    let fields: Vec<Binding> = []
+    let open = "("
+    let close = ")"
+    let named = false
+    if ty.starts_with("(") {
+        let parts = type_args(ty)
+        for i in 0..parts.len() {
+            fields.push(Binding { name: "", code: "$i", ty: parts[i].clone() })
+        }
+        if parts.len() == 1 && !pretty { close = ",)" }
+    } else if p.record(ty) is .Some(r) {
+        let record = p.records[r]
+        if !record.derives.contains("Debug") { fail error_at(at, "'$ty' requires #[derive(Debug)]") }
+        if record.fields.is_empty() { return literal.quote(ty) }
+        named = !record.tuple
+        fields = record.fields.clone()
+        let subst = record.types_for(ty)
+        for i in 0..fields.len() { fields[i].ty = substitute(fields[i].ty, subst) }
+        let label = if record.variant_name != "" { record.variant_name.clone() } else { record.name.clone() }
+        open = if !named { "$label(" } else if pretty { "$label {" } else { "$label { " }
+        if named { close = if pretty { "}" } else { " }" } }
+    } else { fail error_at(at, "debug formatting is unsupported for '$ty'") }
+    let result = "({ let $tmp = ${literal.quote(open)}; "
+    for i in 0..fields.len() {
+        let field = fields[i]
+        let prefix = if i == 0 { line.clone() } else { "$sep$line" }
+        if named { prefix.push("${field.name}: ") }
+        let value = p.render("($code).${field.code}", field.ty, inner, depth + 1, at)?
+        result.push("$tmp.push(${literal.quote(prefix)}); $tmp.push($value); ")
+    }
+    result.push("$tmp.push(${literal.quote("$tail$close")}); $tmp })")
+    result
+}
+
+priv fn Parser.render(p: Parser, code: str, source: str, spec: literal.Spec,
+                      depth: u64, at: lex.Token) -> str fails { Diagnostic } {
+    if depth > 32 { fail error_at(at, "format nesting limit reached") }
+    let ty = pointee(source)
+    if ty == "RecvError" { return literal.quote("RecvError") }
+    if ty == "IoKind" { return code.clone() }
+    if ty == "IoError" { return "std.text.show($code)" }
+    if ty == "PathBuf" || ty == "Path" { return p.render(code, "&str", spec, depth + 1, at)? }
+    if ty.starts_with("Arc<") || ty.starts_with("Rc<") {
+        return p.render("($code).with({ v => v.clone() })", type_args(ty)[0], spec, depth + 1, at)?
+    }
+    if ty == "Utf8Error" { return "tt_utf8_message($code, ${spec.mode.ends_with("?")})" }
+    if ty == "#Error" { return "($code).clone()" }
+    if parse_error_type(ty) {
+        if spec.mode.ends_with("?") { return "tt_debug_$ty($code)" }
+        return parse_error_show(code, ty)
+    }
+    if ty.starts_with("Box<") {
+        if spec.mode != "" && !spec.mode.ends_with("?") {
+            fail error_at(at, "expected Display or Debug formatting for Box")
+        }
+        return p.render("($code).view()", type_args(ty)[0], spec, depth + 1, at)?
+    }
+    if is_float(ty) || integer.valid(ty) {
+        return padded(number_text(ty, code, spec, at)?, true, spec)
+    }
+    let debug = spec.mode.ends_with("?")
+    if spec.mode != "" && !debug { fail error_at(at, "unsupported format for '$ty'") }
+    if ty == "char" { return padded(scalar_show(code, ty, debug), false, spec) }
+    if ty == "bool" { return padded("std.text.show($code)", false, spec) }
+    if string_type(ty) {
+        if debug { return "tt_debug_string($code)" }
+        let value = if spec.precision == "" { code.clone() } else { "tt_cut($code, ${spec.precision})" }
+        return padded(value, false, spec)
+    }
+    if debug && p.implements.contains("$ty:Debug") { return padded(p.custom_debug(code, ty, at)?, false, spec) }
+    if !debug && p.implements.contains("$ty:Display") { return padded(p.display_value(code, ty, at)?, false, spec) }
+    if !debug { fail error_at(at, "use '{:?}' to format $ty") }
+    if ty == "()" { return "\"()\"" }
+    p.debug_value(code, ty, spec, depth, at)?
+}
+
+priv fn Parser.format_value(p: Parser, parts: Vec<literal.Part>, move args: Vec<FormatArg>,
+                            newline: bool, at: lex.Token) -> str fails { Diagnostic } {
+    let pad = "${p.indent()}    "
+    let explicit = args.len()
+    let next = 0u64
+    let body = ""
+    let capacity = 0u64
+    let decimal = false
+    for part in parts {
+        if part.kind == "text" {
+            capacity += part.text.len()
+            body.push("${pad}formatted.push(${literal.quote(part.text)})\n")
+            continue
+        }
+        let spec = part.options.clone()
+        spec.width = count_code(p, mut args, explicit, mut next, part.options.width, at)?
+        spec.precision = count_code(p, mut args, explicit, mut next, part.options.precision, at)?
+        let index = index_arg(p, mut args, explicit, mut next, part.text, at)?
+        let ty = pointee(args[index].value.ty)
+        // Reserve the literal bytes and the widest decimal spelling for
+        // simple integer slots. Other formats still grow on demand.
+        if spec.mode == "" && spec.width == "" && integer.valid(ty) {
+            decimal = true
+            capacity += match integer.target(ty) {
+                "u8" => 3u64, "i8" => 4u64, "u16" => 5u64, "i16" => 6u64,
+                "u32" => 10u64, "i32" => 11u64, _ => 20u64,
+            }
+        }
+        let rendered = p.render("arg$index", args[index].value.ty, spec, 0, at)?
+        body.push("${pad}formatted.push($rendered)\n")
+    }
+    if args.is_empty() {
+        let text = if parts.is_empty() { "" } else { parts[0].text.clone() }
+        if newline { text.push("\n") }
+        return literal.quote(text)
+    }
+    let out = "({\n"
+    for i in 0..args.len() {
+        if !args[i].used { fail error_at(at, "unused format argument $i") }
+        out.push("${pad}let arg$i = ${args[i].value.code}\n")
+    }
+    if decimal && capacity >= 24 && capacity <= 4096 {
+        out.push("${pad}let formatted: str = std.text.with_capacity($capacity)\n")
+    } else { out.push("${pad}let formatted: str = \"\"\n") }
+    out.push(body)
+    if newline { out.push("${pad}formatted.push(\"\\n\")\n") }
+    out.push("${pad}formatted\n${p.indent()}})")
+    out
+}
+
+fn Parser.format_macro(mut p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    p.expect("(")?
+    let dest = ""
+    if name == "write" || name == "writeln" {
+        let v = p.expression(0, "")?
+        require_type(at, "&mut Formatter", v.ty)?
+        dest = v.code.clone()
+        p.expect(",")?
+    }
+    let newline = name == "println" || name == "eprintln" || name == "writeln"
+    let value = if newline && p.eat(")") {
+        literal.quote("\n")
+    } else {
+        let t = p.take()?
+        if t.kind != "str" { fail error_at(t, "expected a format string literal") }
+        let parts = try { literal.format(literal.decode(t.text)?)? } catch {
+            literal.Invalid { message } => fail error_at(t, message)
+        }
+        p.depth += 1
+        let args = p.format_args()?
+        p.depth -= 1
+        p.format_value(parts, move args, newline, t)?
+    }
+    if dest != "" {
+        let propagate = p.eat("?")
+        return expr("$dest.push($value)", if propagate { "()" } else { "FmtResult" })
+    }
+    match name {
+        "print" | "println" => {
+            if p.services.contains("Threads") {
+                return expr("(std.sys.Stdio.write_out($value) catch { _ => { assert false } })", "()")
+            }
+            expr("std.sys.Stdio.write_out($value)?", "()")
+        },
+        "eprint" | "eprintln" => expr("std.sys.Stdio.write_err_bytes($value)?", "()"),
+        "format" => expr(value, "String"),
+        _ => fail error_at(at, "unsupported macro '$name!'"),
+    }
+}
+
+test "format rejects unavailable traits and missing count arguments" {
+    let cases = [
+        r#"struct A { x: i32 } fn main() { println!("{:?}", A { x: 1 }); }"#,
+        r#"fn main() { println!("{:x}", "text"); }"#,
+        r#"fn main() { println!("{:width$}", 2); }"#,
+        r#"fn main() { println!("{}", (1, 2)); }"#,
+        r#"fn main() { println!("{:.*}", 2); }"#,
+    ]
+    for source in cases { assert (try translate(source)).is_err() }
+}
+
+fn Parser.display_value(p: Parser, code: str, ty: str, at: lex.Token) -> str fails { Diagnostic } {
+    let .Some(i) = p.function("$ty::fmt") else { fail error_at(at, "missing Display::fmt") }
+    let f = p.functions[i]
+    if !f.generic.is_empty() || f.io { fail error_at(at, "unsupported Display method") }
+    "({ let rendered: str = \"\"; ${target_fn(f, i)}($code, mut rendered); rendered })"
+}
+
+test "decimal slots reserve a bounded initial capacity without changing formatting" {
+    let fixed = translate(r#"fn main() { let n = 7u64; println!("number: {n}"); }"#)?
+    assert fixed.contains("std.text.with_capacity(28)")
+    assert !translate(r#"fn main() { println!("{}", 3u8); }"#)?.contains("std.text.with_capacity")
+    assert !translate(r#"fn main() { println!("{:100}", 3u64); }"#)?.contains("std.text.with_capacity")
+}

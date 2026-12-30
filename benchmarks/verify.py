@@ -1,0 +1,98 @@
+"""Reject mixed compiler revisions, partial measurements and stale generated source."""
+import hashlib
+import json
+
+from clone_control import control_programs
+from format_control import BASELINE as STRINGS, variants
+from measure import DRIVER, HERE, ROOT, SOURCES, EXPECTED, digest, results_directory
+from optimize import ARCHIVE, BASELINE, CHAINS, chain_source
+
+
+def require(condition, why):
+    if not condition:
+        raise SystemExit(why)
+
+
+def main():
+    path = results_directory()
+    def read(name):
+        return json.loads((path / (name + ".json")).read_text())
+    data = read("samples")
+    info = data["info"]
+    opt = read("optimization")
+    cache = read("store")
+    control = read("clone-control")
+    extra = read("supplement")
+    sources = {p.name: digest(p) for p in sorted((ROOT / "src").glob("*.blood"))}
+    require(sources == info["source_hashes"] == opt["sources"]["current"], "Compiler sources changed")
+    require(info["package_sha256"] == digest(ROOT / "package.blood"), "Compiler manifest changed")
+    require(opt["baseline_sha256"] == digest(BASELINE) and opt["archive_sha256"] == digest(ARCHIVE),
+            "Baseline measurements or source archive changed")
+    require(opt["sources"]["original"] == json.loads(BASELINE.read_text())["info"]["source_hashes"],
+            "Baseline compiler sources differ from the original measurement")
+    require(opt["frontend_sha256"] == extra["frontend_sha256"] == digest(HERE / "frontend.blood"),
+            "Front-end timing helper changed")
+    require(digest(DRIVER) == info["tetanus_sha256"] == opt["new_driver_sha256"] == cache["driver"],
+            "Mixed compiler binaries")
+    require(digest(HERE / "measure.py") == info["driver_hash"], "Measurement script changed")
+    require(info["blood"] == control["blood"] == extra["blood"] == opt["blood"] == cache["blood"],
+            "Different Blood versions")
+    require(info["rust"] == extra["rust"] == opt["rust"], "Different Rust versions")
+    require(info["rust_flags"] == opt["rust_flags"] and info["blood_flags"] == opt["blood_flags"],
+            "Different build flags")
+    require(extra["main_sha256"] == cache["main_sha256"] == digest(path / "samples.json"),
+            "Supplement or store measurements refer to another run")
+    require(set(data["cases"]) == set(extra["cases"]) == set(EXPECTED), "Missing workloads")
+    for src in SOURCES:
+        name = src.stem
+        case = data["cases"][name]
+        require(case["rust_sha256"] == digest(src), f"Rust changed for {name}")
+        require(case["blood_sha256"] == digest(path / "generated" / (name + ".blood")),
+                f"Generated code changed for {name}")
+        require(case["stdout"] == EXPECTED[name], f"Incorrect expected output for {name}")
+        require(set(case["run"]) == {"rust", "tetanus"} and
+                set(case["build"]) == {"rust", "tetanus", "emit", "blood"}, f"Missing side for {name}")
+        for stage, count in (("run", info["runs"]), ("build", info["builds"])):
+            for side, rows in case[stage].items():
+                require(len(rows) == count and all(r["wall_ms"] > 0 for r in rows), f"Incomplete {stage} {side}")
+        for side in ("rust", "checked", "tetanus"):
+            require(len(extra["cases"][name][side]) == 18, f"Short sensitivity run for {name}")
+        require(len(extra["cases"][name]["frontend_ns_per_file"]) == 8, f"Missing translation timings for {name}")
+    require(opt["borrow_sha256"] == digest(HERE / "borrow.rs"), "Changed borrow program")
+    require(set(opt["borrow"]) == {"original", "current", "rust"} and
+            all(len(case["runs"]) == 24 for case in opt["borrow"].values()), "Incomplete borrow measurements")
+    require(control["optimization_sha256"] == digest(path / "optimization.json"),
+            "Clone control refers to another optimization run")
+    _, forced = control_programs(path, opt)
+    require(control["forced_sha256"] == hashlib.sha256(forced.encode()).hexdigest(),
+            "Changed clone control program")
+    require(control["source"] == digest(path / "borrow-current.blood"), "Changed borrow translation")
+    require(set(control["runs"]) == {"borrow", "clone"} and
+            all(len(rows) == 24 for rows in control["runs"].values()), "Incomplete clone control")
+    require(set(opt["chains"]) == set(map(str, CHAINS)), "Missing function chains")
+    for key, chain in opt["chains"].items():
+        source = chain_source(int(key)).encode()
+        require(chain["sha256"] == hashlib.sha256(source).hexdigest() and chain["bytes"] == len(source),
+                f"Changed input for {key}-function chain")
+        require(chain["batch"] == CHAINS[int(key)] and
+                all(len(chain[side]["ns_per_file"]) == 10 for side in ("original", "current")),
+                f"Incomplete samples for {key}-function chain")
+        require(chain["original"]["output_sha256"] == chain["current"]["output_sha256"],
+                f"Translation mismatch for {key}-function chain")
+    require(set(cache["cases"]) == {f"{p}-{s}" for p in ("collatz", "strings") for s in ("same", "edited")},
+            "Missing store case")
+    for case in cache["cases"].values():
+        for stage in ("check", "build"):
+            require(case[stage + "_bytes"] > 0, "Missing cache")
+            for side in ("fresh", "reuse"):
+                require(len(case[stage][side]) == 10, "Incomplete cache comparison")
+    fmt = read("format-control")
+    require(fmt["blood"] == info["blood"] and fmt["baseline"] == digest(STRINGS)
+            and fmt["new"] == data["cases"]["strings"]["blood_sha256"], "Mismatched formatting control")
+    require(fmt["runs"].keys() == variants(path).keys()
+            and all(len(r) == 24 for r in fmt["runs"].values()), "Incomplete formatting comparison")
+    print("Consistent compiler, sources and samples across the six benchmark records")
+
+
+if __name__ == "__main__":
+    main()

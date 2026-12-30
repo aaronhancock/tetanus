@@ -1,0 +1,83 @@
+namespace tetanus
+
+// Infer the type of an otherwise unconstrained literal from its first direct
+// use. Stop at the end of the block, a shadow or a more complex use.
+fn Parser.next_context(p: Parser, name: str) -> str {
+    let depth = 0u64
+    let i = p.pos + 2
+    while i < p.tokens.len() {
+        let t = p.tokens[i].text
+        if t == "}" && depth == 0 { break }
+        if t == "}" { depth -= 1 }
+        if t == "{" { depth += 1 }
+        if t == name {
+            let prev = p.tokens[i-1].text
+            if prev == "(" && p.function(p.tokens[i-2].text) is .Some(f) {
+                let sig = p.functions[f]
+                if !sig.params.is_empty() && sig.generic.is_empty() &&
+                    (p.tokens[i+1].text == "," || p.tokens[i+1].text == ")") {
+                    return sig.params[0].ty.clone()
+                }
+            }
+            if depth > 0 && (prev == "{" || prev == ",") &&
+                (p.tokens[i+1].text == "}" || p.tokens[i+1].text == ",") {
+                let j = i - 1
+                while j > p.pos && p.tokens[j].text != "{" { j -= 1 }
+                if p.record(p.tokens[j-1].text) is .Some(r) && p.records[r].generic.is_empty() {
+                    for field in p.records[r].fields {
+                        if field.name == name { return field.ty.clone() }
+                    }
+                }
+            }
+            break
+        }
+        i += 1
+    }
+    p.integer_context(name)
+}
+
+// A reference to a plain local can reuse the same Blood place. Keep the
+// original name inaccessible through the last lexical use of the reborrow.
+fn Parser.exclusive_binding(mut p: Parser, name: str, v: Expr, at: lex.Token) -> str fails { Diagnostic } {
+    let found = for b in p.locals { if b.code == v.code && b.writable { break true } } else { false }
+    if !found { fail error_at(at, "exclusive bindings require a mutable local") }
+    let last = 0u64
+    let depth = 0u64
+    for i in p.pos..p.tokens.len() {
+        let token = p.tokens[i]
+        if token.text == "}" && depth == 0 { break }
+        if token.text == "}" { depth -= 1 }
+        if token.text == "{" { depth += 1 }
+        if token.text == name || (token.kind == "str" && token.text.contains("{$name")) { last = i + 1 }
+    }
+    p.locals.push(Binding { name: name.clone(), ty: v.ty.clone(), code: v.code.clone(), loan_end: last })
+    "// &mut $name"
+}
+
+// Follow a direct local Vec -> as_ptr -> from_raw_parts constraint back
+// to unsuffixed literals. A shadow or compound receiver ends the search.
+fn Parser.vector_context(p: Parser, name: str) -> str {
+    let ptr = ""
+    let depth = 0u64
+    for i in p.pos..p.tokens.len()-1 {
+        let t = p.tokens[i].text
+        if t == "}" && depth == 0 { break }
+        if t == "}" { depth -= 1 }
+        if t == "{" { depth += 1 }
+        if t == name && i > 1 && p.tokens[i-1].text == "let" { break }
+        if t == name && i >= 3 && i+4 < p.tokens.len() && p.tokens[i-1].text == "=" &&
+            p.tokens[i-3].text == "let" && p.tokens[i+1].text == "." && p.tokens[i+2].text == "as_ptr" {
+            ptr = p.tokens[i-2].text.clone()
+        }
+        if !ptr.is_empty() && t == ptr && i >= 10 {
+            if p.tokens[i-1].text == "let" { break }
+            if p.tokens[i-1].text == "(" && p.tokens[i-2].text == "from_raw_parts" &&
+                p.tokens[i-3].text == "::" && p.tokens[i-4].text == "slice" &&
+                p.tokens[i-5].text == "=" && p.tokens[i-6].text == "]" && p.tokens[i-8].text == "[" &&
+                p.tokens[i-9].text == "&" && p.tokens[i-10].text == ":" && integer.valid(p.tokens[i-7].text) {
+                return "Vec<${p.tokens[i-7].text}>"
+            }
+        }
+    }
+    ""
+}

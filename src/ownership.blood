@@ -1,0 +1,153 @@
+namespace tetanus
+
+fn Parser.destructor(mut p: Parser) fails { Diagnostic } {
+    p.expect("for")?
+    let name = p.ident()?
+    p.expect("{")?
+    p.expect("fn")?
+    if !p.at("drop") { fail p.error("expected drop") }
+    p.owner = name.clone()
+    p.signature()?
+    p.owner = ""
+    let f = p.functions[p.functions.len()-1]
+    if f.result != "()" || f.params.len() != 1 || f.params[0].ty != "&mut $name" ||
+        f.params[0].name != "self" { fail p.error("expected drop(&mut self)") }
+    p.expect("}")?
+    p.destructors.push(name)
+}
+
+fn Parser.drop_call(p: Parser, ty: str, code: str, at: lex.Token) -> str fails { Diagnostic } {
+    let .Some(i) = p.function("$ty::drop") else { fail error_at(at, "missing drop implementation") }
+    let f = p.functions[i]
+    let call = "${target_fn(f, i)}(mut $code)"
+    if f.io { return "($call catch { _ => { assert false } })" }
+    call
+}
+
+fn Parser.explicit_drop(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
+    p.expect("(")?
+    let value = p.expression(0, "")?
+    p.expect(")")?
+    if !p.destructors.contains(value.ty) { return expr("tt_drop(move ${value.code})", "()") }
+    let i = for n in 0..p.locals.len() { if p.locals[n].code == value.code { break n } }
+        else { fail error_at(at, "drop requires an owned local") }
+    let call = p.drop_call(value.ty, value.code, at)?
+    p.locals[i].ty = "#dropped"
+    if p.owns_files(value.ty) { return expr(p.drop_slot(value.ty, "${value.code}.take()", at)?, "()") }
+    expr("({ live_${value.code} = false; $call })", "()")
+}
+
+fn Parser.has_ref_pattern(p: Parser) -> bool {
+    for i in p.pos..p.tokens.len() {
+        if p.tokens[i].text == "=" || p.tokens[i].text == ";" { break }
+        if p.tokens[i].text == "ref" { return true }
+    }
+    false
+}
+
+fn Parser.borrowed_pattern(mut p: Parser, r: u64) -> str fails { Diagnostic } {
+    let at = p.take()?
+    let record = p.records[r].clone()
+    if !record.tuple { fail error_at(at, "expected tuple struct") }
+    p.expect("(")?
+    let names: Vec<str> = []
+    while !p.eat(")") {
+        names.push(p.ident()?)
+        if !p.eat(",") { p.expect(")")?; break }
+    }
+    p.expect("=")?
+    let v = p.expression(0, "")?
+    p.expect(";")?
+    require_type(at, "&${record.name}", v.ty)?
+    if names.len() != record.fields.len() { fail error_at(at, "wrong field count") }
+    let out: Vec<str> = []
+    for i in 0..names.len() {
+        let field = record.fields[i]
+        field.visible(at)?
+        if !copy_scalar(field.ty) { fail error_at(at, "cannot move from a shared borrow") }
+        let target = p.bind(names[i], field.ty, false)
+        out.push("let $target = ${v.code}.${field.code}")
+    }
+    std.text.join(out, "; ")
+}
+
+fn Parser.field_bindings(mut p: Parser) -> str fails { Diagnostic } {
+    let at = p.take()?
+    let positional = at.text == "("
+    let close = if positional { ")" } else { "}" }
+    if !positional { p.expect("{")? }
+    let bindings: Vec<Binding> = []
+    let names: Vec<str> = []
+    while !p.eat(close) {
+        let by_ref = !positional && p.eat("ref")
+        let writable = !positional && p.eat("mut")
+        let key = if positional { "${bindings.len()}" } else { p.ident()? }
+        let name = key.clone()
+        if positional || p.eat(":") {
+            by_ref = p.eat("ref")
+            writable = p.eat("mut")
+            name = p.ident()?
+        }
+        if names.contains(key) { fail error_at(at, "duplicate field") }
+        names.push(key.clone())
+        bindings.push(Binding { name, code: key, ty: if by_ref { "&" } else { "" }, writable })
+        if !p.eat(",") { p.expect(close)?; break }
+    }
+    p.expect("=")?
+    let source = p.expression(0, "")?
+    p.expect(";")?
+    let fields: Vec<Binding> = []
+    if positional {
+        if !source.ty.starts_with("(") { fail error_at(at, "expected tuple") }
+        for ty in type_args(source.ty) {
+            let n = "${fields.len()}"
+            fields.push(Binding { name: n.clone(), code: n.clone(), ty: ty.clone() })
+        }
+    } else {
+        require_type(at, at.text, type_name(source.ty))?
+        let .Some(index) = p.record(source.ty) else { fail error_at(at, "unknown record") }
+        fields = p.records[index].fields.clone()
+    }
+    if fields.len() != bindings.len() { fail error_at(at, "wrong field count") }
+    let out: Vec<str> = []
+    for b in bindings {
+        let field = for f in fields { if f.name == b.code { break f.clone() } } else { fail error_at(at, "unknown field") }
+        field.visible(at)?
+        if b.name == "_" { continue }
+        let place = "${source.code}.${field.code}"
+        if b.ty == "&" {
+            if b.writable && !source.writable { fail error_at(at, "immutable binding") }
+            let mode = if b.writable { "&mut " } else { "&" }
+            p.locals.push(Binding { name: b.name.clone(), code: place, ty: "$mode${field.ty}" })
+        } else {
+            let target = p.bind(b.name, field.ty, b.writable)
+            out.push("let $target = ${stored_value(expr(place, field.ty))}")
+        }
+    }
+    if out.is_empty() { return "// borrowed fields" }
+    std.text.join(out, "; ")
+}
+
+// An explicit drop takes the slot immediately. The deferred path can
+// then consume the empty slot, including on a return through '?'.
+fn Parser.owns_files(p: Parser, ty: str) -> bool {
+    if p.record(ty) is .Some(i) {
+        for b in p.records[i].fields { if b.ty == "File" { return true } }
+    }
+    false
+}
+
+fn Parser.drop_slot(p: Parser, ty: str, slot: str, at: lex.Token) -> str fails { Diagnostic } {
+    let .Some(i) = p.record(ty) else { fail error_at(at, "expected record with resource fields") }
+    let call = p.drop_call(ty, "obj", at)?
+    let fields: Vec<str> = []
+    let cleanup = ""
+    for b in p.records[i].fields {
+        if b.ty == "File" {
+            fields.push(b.code.clone())
+            cleanup.push("std.sys.Fs.close_quiet(move ${b.code}); ")
+        } else { fields.push("${b.code}: _") }
+    }
+    let unpack = "let Rs_$ty { ${std.text.join(fields, ", ")} } = move obj"
+    "match move $slot { .Some(obj) => { $call; $unpack; $cleanup }, .None => {} }"
+}

@@ -1,0 +1,109 @@
+namespace tetanus
+
+// Match inference holes only when the surrounding type constructors agree.
+fn inferred_type(expected: str, actual: str) -> bool {
+    if expected == actual || expected == "_" { return true }
+    if expected.starts_with("&[") && !expected.contains(";") && is_ref(actual) {
+        let inner = element(pointee(actual))
+        return inner != "" && element(pointee(expected)) == inner && !actual.starts_with("&mut ")
+    }
+    if !expected.contains("_") || type_name(expected) != type_name(actual) { return false }
+    let parts = type_args(expected)
+    let values = type_args(actual)
+    if parts.is_empty() || parts.len() != values.len() { return false }
+    for i in 0..parts.len() {
+        if !inferred_type(parts[i], values[i]) { return false }
+    }
+    true
+}
+
+fn Record.types_for(record: Record, actual: str) -> Vec<Binding> {
+    let result = record.generic.clone()
+    if result.is_empty() { return result }
+    let types = type_args(actual)
+    if types.len() == result.len() {
+        for i in 0..types.len() {
+            if types[i] != "_" { result[i].ty = types[i].clone() }
+        }
+    }
+    result
+}
+
+fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>) fails { Diagnostic } {
+    while !p.at("{") {
+        let name = p.read_type()?
+        p.expect(":")?
+        let i = 0u64
+        while i < params.len() && params[i].name != name { i += 1 }
+        let prefix = ""
+        if i == params.len() {
+            let args = type_args(name)
+            if args.len() != 1 { fail p.error("unsupported type in where clause") }
+            i = 0
+            while i < params.len() && params[i].name != args[0] { i += 1 }
+            if i == params.len() { fail p.error("unknown type parameter in where clause") }
+            prefix = "$name="
+        }
+        while true {
+            if p.tokens[p.pos].kind == "lifetime" {
+                let _ = p.take()?
+                if !p.eat("+") { break }
+                continue
+            }
+            let bound = p.bound_name()?
+            if !params[i].code.is_empty() { params[i].code.push("+") }
+            params[i].code.push("$prefix$bound")
+            if !p.eat("+") { break }
+        }
+        if !p.eat(",") { break }
+    }
+}
+
+fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let .Some(i) = p.record(at.text) else { fail error_at(at, "unknown struct") }
+    let record = p.records[i].clone()
+    for field in record.fields { field.visible(at)? }
+    let fields: Vec<str> = []
+    let seen: Vec<str> = []
+    let expected = if type_name(hint) == record.name { hint.clone() } else { "" }
+    let params = record.types_for(expected)
+    let close = if record.tuple { ")" } else { "}" }
+    if !record.unit { p.expect(if record.tuple { "(" } else { "{" })? }
+    let update = ""
+    while !record.unit && !p.eat(close) {
+        let key = p.tokens[p.pos].clone()
+        if !record.tuple && p.eat("..") {
+            let source = p.ident()?
+            let other = p.local(source, key)?
+            require_type(key, record.name, type_name(other.ty))?
+            update = other.code.clone()
+            infer(mut params, compound(record.name, [b.name.clone() for b in params]), other.ty, key)?
+            p.expect("}")?
+            break
+        }
+        let name = if record.tuple { "${fields.len()}" } else { p.ident()? }
+        if seen.contains(name) { fail error_at(key, "duplicate field '$name'") }
+        let pattern = ""
+        for field in record.fields { if field.name == name { pattern = field.ty.clone() } }
+        if pattern == "" { fail error_at(key, "unknown field '$name'") }
+        let ty = substitute(pattern, params)
+        let value = if record.tuple || p.eat(":") { p.expression(0, ty)? } else { p.local(name, key)? }
+        infer(mut params, pattern, value.ty, key)?
+        require_type(key, substitute(pattern, params), value.ty)?
+        let text = if value.ty == "&str" { "(${value.code}).clone()" } else { value.code.clone() }
+        fields.push("f_$name: $text")
+        seen.push(name.clone())
+        if !p.eat(",") { p.expect(close)?; break }
+    }
+    for field in record.fields {
+        if seen.contains(field.name) { continue }
+        if update == "" { fail error_at(at, "missing field '${field.name}'") }
+        fields.push("${field.code}: $update.${field.code}")
+    }
+    let ty = record.name.clone()
+    if !params.is_empty() {
+        for b in params { p.check_bounds(b, at)? }
+        ty = compound(ty, [b.ty.clone() for b in params])
+    }
+    expr("${blood_type(ty)} { ${std.text.join(fields, ", ")} }", ty)
+}

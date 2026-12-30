@@ -1,0 +1,172 @@
+namespace tetanus
+
+// Keep the declaration's logical directory separate from its resolved path.
+// A symlink can change file identity without changing where Rust looks for
+// the module's children. Only ancestors participate in cycle detection.
+priv struct SourceFile {
+    path: str,
+    resolved: str,
+    id: Option<std.sys.FileId>,
+}
+
+priv struct Sources {
+    active: Vec<SourceFile> = [],
+    inputs: Vec<str> = [],
+    root: Option<str> = .None,
+    output: Vec<lex.Token> = [],
+}
+
+priv fn read_source(path: str) -> str
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.Malformed { at } => fail Diagnostic { line: 1, col: 1, message: "$path: invalid UTF-8 at byte $at" },
+        _ => ?,
+    }
+    text
+}
+
+priv fn file_tokens(path: str, features: Vec<str>, text: str) -> Vec<lex.Token> fails { Diagnostic } {
+    let tokens = lex.tokenize(text)
+    let cfg = false
+    for t in tokens {
+        if t.kind == "error" { fail error_at(t, "$path: ${t.text}") }
+        if t.text == "cfg" || t.text == "cfg_attr" || t.text == "test" { cfg = true }
+    }
+    if !cfg { return move tokens }
+    try { resolve_features(tokens, features)? } catch {
+        Diagnostic { line, col, message } => fail Diagnostic { line, col, message: "$path:$line:$col: $message" },
+    }
+}
+
+priv fn module_path(dir: str, origin: str, name: lex.Token) -> str
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let flat = std.path.join(dir, "${name.text}.rs")
+    let nested = std.path.join(dir, "${name.text}/mod.rs")
+    let a = std.sys.Fs.exists(flat)?
+    let b = std.sys.Fs.exists(nested)?
+    if a && b {
+        fail error_at(name, "$origin: ambiguous module '${name.text}': both '$flat' and '$nested' exist")
+    }
+    if !a && !b {
+        fail error_at(name, "$origin: file not found for module '${name.text}'; expected '$flat' or '$nested'")
+    }
+    if a { flat } else { nested }
+}
+
+priv fn Sources.load(mut tree: Sources, path: str, dir: str, features: Vec<str>, depth: u64, at: lex.Token)
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let resolved = std.path.resolve(path)?
+    let stat = std.sys.Fs.stat(resolved)?
+    if stat.kind != .File { fail error_at(at, "not a regular Rust source file: '$path'") }
+    let id = stat.file_id()
+    for old in tree.active {
+        if old.resolved == resolved || (id.is_some() && id == old.id) {
+            let chain = [entry.path.clone() for entry in tree.active]
+            chain.push(path.clone())
+            fail error_at(at, "module cycle: ${std.text.join(chain, " -> ")}")
+        }
+    }
+    let text = if tree.root.take() is .Some(content) { move content } else { read_source(path)? }
+    let tokens = file_tokens(path, features, text)?
+    tree.inputs.push(resolved.clone())
+    tree.active.push(SourceFile { path: path.clone(), resolved, id })
+    let i = 0u64
+    tree.scope(tokens, mut i, dir, std.path.parent(path) ?? ".", features, depth, false)?
+    tree.active.truncate(tree.active.len()-1)
+    if depth == 0 { tree.output.push(tokens[tokens.len()-1].clone()) }
+}
+
+// Descend only into module item lists. Ignore token trees such as
+// stringify!(mod missing;) and macro definitions until macro expansion.
+priv fn Sources.scope(mut tree: Sources, ts: Vec<lex.Token>, mut i: u64, dir: str, attr_dir: str,
+                      features: Vec<str>, depth: u64, inline: bool)
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if depth > 64 { fail error_at(ts[i], "module nesting limit reached") }
+    let origin = tree.active[tree.active.len()-1].path.clone()
+    let custom = ""
+    let groups: Vec<str> = []
+    let last = ts.len()-1
+    while i < last {
+        let t = ts[i]
+        if groups.is_empty() {
+            if inline && t.text == "}" { return }
+            if t.text == "#" && i + 2 < last && ts[i+1].text == "[" && ts[i+2].text == "path" {
+                if i+5 >= last || ts[i+3].text != "=" || ts[i+4].kind != "str" || ts[i+5].text != "]" {
+                    fail error_at(t, "$origin: expected #[path = \"file.rs\"]")
+                }
+                if custom != "" { fail error_at(t, "$origin: duplicate path attribute") }
+                let value = literal.decode(ts[i+4].text) catch {
+                    literal.Invalid { message } => fail error_at(t, "$origin: $message")
+                }
+                if value == "" || value.contains("\0") { fail error_at(t, "$origin: invalid module path") }
+                custom = std.path.join(attr_dir, value)
+                i += 6
+                continue
+            }
+            if custom != "" && t.text != "pub" && t.text != "mod" && t.text != "(" &&
+                t.text != "#" && t.text != "[" { fail error_at(t, "$origin: expected module after path attribute") }
+            if t.text == "mod" {
+                let name = ts[i+1]
+                if name.kind != "id" || reserved(name.text) || name.text == "_" {
+                    fail error_at(name, "$origin: expected a module name")
+                }
+                let delimiter = ts[i+2]
+                let child = std.path.join(dir, name.text)
+                tree.output.push(t.clone())
+                tree.output.push(name.clone())
+                i += 3
+                if delimiter.text == ";" {
+                    let file = if custom == "" { module_path(dir, origin, name)? } else { custom.clone() }
+                    if custom != "" && !std.sys.Fs.exists(file)? {
+                        fail error_at(name, "$origin: file not found for module '${name.text}': '$file'")
+                    }
+                    tree.output.push(lex.Token { kind: "sym", text: "{", line: delimiter.line, col: delimiter.col })
+                    if custom != "" { child = std.path.parent(file) ?? "." }
+                    tree.load(file, child, features, depth+1, name)?
+                    tree.output.push(lex.Token { kind: "sym", text: "}", line: delimiter.line, col: delimiter.col })
+                } else if delimiter.text == "{" {
+                    tree.output.push(delimiter.clone())
+                    if custom != "" { child = custom.clone() }
+                    tree.scope(ts, mut i, child, child, features, depth+1, true)?
+                    tree.output.push(ts[i].clone())
+                    i += 1
+                } else { fail error_at(delimiter, "$origin: expected ';' or '{' after module name") }
+                custom = ""
+                continue
+            }
+        }
+        let close = closer(t.text)
+        if close != "" { groups.push(close) }
+        if closing(t.text) {
+            if groups.is_empty() || groups[groups.len()-1] != t.text {
+                fail error_at(t, "$origin: unexpected '${t.text}'")
+            }
+            groups.truncate(groups.len()-1)
+        }
+        tree.output.push(t.clone())
+        i += 1
+    }
+    if inline || !groups.is_empty() { fail error_at(ts[last], "$origin: unclosed delimiter") }
+    if custom != "" { fail error_at(ts[last], "$origin: path attribute without module") }
+}
+
+fn load_sources(path: str, features: Vec<str>, mut inputs: Vec<str>) -> Vec<lex.Token>
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let sources = Sources {}
+    let at = lex.Token { kind: "eof", text: "", line: 1, col: 1 }
+    sources.load(path, std.path.parent(path) ?? ".", features, 0, at)?
+    for item in move sources.inputs { inputs.push(move item) }
+    move sources.output
+}
+
+// Keep the single-file path free of extra token copies and module I/O.
+// An identifier containing "mod" merely selects the general loader.
+fn translate_file(path: str, mut inputs: Vec<str>) -> str needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let text = read_source(path)?
+    if !text.contains("mod") { return translate(text)? }
+    let sources = Sources { root: .Some(move text) }
+    let at = lex.Token { kind: "eof", text: "", line: 1, col: 1 }
+    sources.load(path, std.path.parent(path) ?? ".", [], 0, at)?
+    inputs = move sources.inputs
+    translate_tokens(move sources.output)?
+}

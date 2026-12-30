@@ -1,0 +1,385 @@
+namespace tetanus
+
+// Service capabilities are explicit in the generated program. Keep the
+// standard library calls out of the translator's own host environment.
+fn os_services(tokens: Vec<lex.Token>) -> str {
+    let files = false
+    let env = false
+    let process = false
+    let threads = false
+    let unlink = false
+    for t in tokens {
+        if t.text == "File" || t.text == "fs" || t.text == "read_to_string" { files = true }
+        if t.text == "env" { env = true }
+        if t.text == "Command" { process = true }
+        if t.text == "thread" { threads = true }
+        if t.text == "remove_file" || t.text == "remove_dir" { unlink = true }
+    }
+    let services = ""
+    if files { services.push(", std.sys.Fs") }
+    if env { services.push(", std.sys.Env") }
+    if process { services.push(", std.sys.Process") }
+    if threads { services.push(", std.sys.Threads, std.sys.Clock") }
+    if unlink { services.push(", std.os.Libc") }
+    services
+}
+
+fn os_module(name: str) -> bool {
+    match name {
+        "fs" | "io" | "path" | "process" | "env" | "os" | "rc" | "sync" | "thread" | "time" => true,
+        _ => false,
+    }
+}
+
+fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
+    let module = p.ident()?
+    if p.eat(";") { return }
+    p.expect("::")?
+    if module == "io" && p.eat("prelude") {
+        p.expect("::")?
+        p.expect("*")?
+        p.expect(";")?
+        return
+    }
+    if module == "sync" && p.at("mpsc") && p.tokens[p.pos+1].text == "::" {
+        p.pos += 2
+        module = "mpsc"
+    }
+    let group = p.eat("{")
+    while true {
+        let t = p.take()?
+        let allowed: Vec<str> = match module {
+            "fs" => ["File", "OpenOptions", "read_to_string", "read", "write"],
+            "path" => ["Path", "PathBuf"],
+            "io" => ["Read", "Write", "BufRead", "BufReader", "Error"],
+            "process" => ["Command", "Stdio", "Child", "Output", "ExitStatus"],
+            "os" => ["unix"],
+            "rc" => ["Rc"],
+            "sync" => ["Arc", "mpsc"],
+            "mpsc" => ["Sender", "Receiver"],
+            "time" => ["Duration"],
+            _ => [],
+        }
+        if !allowed.contains(t.text) && !(group && t.text == "self") { fail error_at(t, "unsupported standard library import") }
+        if !group || !p.eat(",") || p.at("}") { break }
+    }
+    if group { p.expect("}")? }
+    p.expect(";")?
+}
+
+fn Parser.os_type_path(p: Parser) -> bool {
+    p.at("io") && p.tokens[p.pos+1].text == "::" ||
+        p.at("std") && p.pos+2 < p.tokens.len() && p.tokens[p.pos+2].text == "io"
+}
+
+fn Parser.os_read_type(mut p: Parser) -> str fails { Diagnostic } {
+    if p.eat("std") { p.expect("::")? }
+    p.expect("io")?
+    p.expect("::")?
+    if p.eat("Error") { return "IoError" }
+    let name = p.ident()?
+    let args = p.type_list()?
+    if args.len() != 1 { fail p.error("expected one type argument") }
+    if name == "Result" { return "Result<${args[0]}, IoError>" }
+    if name == "Lines" || name == "BufReader" { return compound(name, args) }
+    fail p.error("unsupported std::io type")
+}
+
+fn os_type(ty: str) -> bool {
+    match ty {
+        "Path" | "PathBuf" | "IoError" | "RecvError" | "File" | "Command" | "Output" | "ExitStatus" |
+        "PipedChild" | "IoKind" | "Child" | "Duration" | "DirEntry" | "BufReader<File>" | "Lines<BufReader<File>>" => true,
+        _ => (ty.starts_with("Arc<") || ty.starts_with("Rc<") || ty.starts_with("JoinHandle<") ||
+              ty.starts_with("Sender<") || ty.starts_with("Receiver<")) && type_args(ty).len() == 1,
+    }
+}
+
+fn os_target(ty: str) -> str {
+    match ty {
+        "Path" | "PathBuf" | "DirEntry" => "str",
+        "RecvError" => "std.sync.ChannelClosed", "IoError" => "std.sys.IoError",
+        "File" | "BufReader<File>" | "Lines<BufReader<File>>" => "std.os.Fd",
+        "Command" => "std.sys.Command",
+        "Output" => "std.sys.BytesOutput",
+        "ExitStatus" => "std.sys.Exit",
+        "IoKind" => "str", "PipedChild" | "Child" => "std.sys.IoChild",
+        "Duration" => "std.time.Duration",
+        _ => {
+            let name = match type_name(ty) {
+                "JoinHandle" => "std.sys.Thread",
+                "Sender" => "std.sync.Sink",
+                "Receiver" => "std.sync.Channel",
+                _ => "std.sync.Shared",
+            }
+            "$name<${blood_type(type_args(ty)[0])}>"
+        },
+    }
+}
+
+fn os_cleanup(ty: str) -> str {
+    if ty == "PipedChild" { return "tt_reap" }; if ty == "File" { return "std.sys.Fs.close_quiet" }
+    if ty.starts_with("Arc<") || ty.starts_with("Rc<") { return "std.sync.Shared.release" }
+    if ty.starts_with("Sender<") { return "std.sync.Sink.release" }
+    ""
+}
+
+fn Parser.os_call(p: Parser, name: str) -> bool {
+    if name == "read_to_string" && p.at("(") { return true }
+    if !p.at("::") { return false }
+    let item = p.tokens[p.pos+1].text
+    if name == "std" { return os_module(item) }
+    if name == "String" { return item == "from_utf8_lossy" }
+    match name {
+        "Path" | "PathBuf" | "File" | "OpenOptions" | "env" | "fs" | "io" | "unix" |
+        "Command" | "Rc" | "Arc" | "Duration" | "thread" | "mpsc" => true,
+        _ => false,
+    }
+}
+
+fn Parser.path_arg(mut p: Parser) -> str fails { Diagnostic } {
+    let at = p.tokens[p.pos].clone()
+    let value = p.expression(0, "&str")?
+    let ty = pointee(pointee(value.ty))
+    if ty != "String" && ty != "&str" && ty != "Path" && ty != "PathBuf" {
+        fail error_at(at, "expected a path or a string")
+    }
+    value.code
+}
+
+fn Parser.os_expression(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let base = at.text.clone()
+    if base == "std" {
+        p.expect("::")?
+        base = p.ident()?
+    }
+    if base == "unix" { p.expect("::")?; p.expect("fs")?; base = "fs" }
+    let name = "read_to_string"
+    if base == "read_to_string" { base = "fs" }
+    else {
+        p.expect("::")?
+        name = p.ident()?
+        if (os_type(name) || name == "BufReader") && p.eat("::") { base = name.clone(); name = p.ident()? }
+    }
+    p.expect("(")?
+    if base == "env" && name == "args" {
+        p.expect(")")?
+        p.expect(".")?
+        p.expect("collect")?
+        if p.eat("::") {
+            let args = p.type_list()?
+            if args.len() != 1 || (args[0] != "Vec<String>" && args[0] != "Vec<_>") { fail p.error("expected Vec<String>") }
+        }
+        p.expect("(")?
+        p.expect(")")?
+        return expr("tt_args()", "Vec<String>")
+    }
+    if base == "OpenOptions" && name == "new" { return p.open_options()? }
+    if base == "io" && name == "BufReader" {
+        fail p.error("expected BufReader::new")
+    }
+    if base == "BufReader" && name == "new" {
+        let file = p.arg_code("File")?
+        p.finish_args()?
+        return expr(file, "BufReader<File>")
+    }
+    if base == "Command" && name == "new" {
+        let program = p.path_arg()?
+        p.finish_args()?
+        return expr("std.sys.command($program)", "Command")
+    }
+    if base == "String" && name == "from_utf8_lossy" {
+        let value = p.expression(0, "")?
+        if value.ty != "&Vec<u8>" && !value.ty.starts_with("&[u8") { fail error_at(at, "expected bytes") }
+        p.finish_args()?
+        return expr("std.text.from_utf8_lossy(${value.code})", "String")
+    }
+    if base == "Path" && name == "new" || base == "PathBuf" && name == "from" {
+        let path = p.path_arg()?
+        p.finish_args()?
+        return expr("($path).clone()", if base == "Path" { "&Path" } else { "PathBuf" })
+    }
+    if base == "PathBuf" && name == "new" { p.expect(")")?; return expr("\"\"", "PathBuf") }
+    if base == "File" && (name == "open" || name == "create") {
+        let path = p.path_arg()?
+        p.finish_args()?
+        let mode = if name == "open" { "Read" } else { "Truncate" }
+        return expr("(try std.sys.Fs.open($path, .$mode))", "Result<File, IoError>")
+    }
+    if base == "fs" {
+        let path = p.path_arg()?
+        if name == "symlink" || name == "write" {
+            p.expect(",")?
+            let value = p.expression(0, "&str")?
+            if !string_type(pointee(value.ty)) && !(name == "write" && value.ty == "&[u8]") {
+                fail p.error("expected text or bytes")
+            }
+            p.finish_args()?
+            let op = if name == "write" { "tt_write" } else { "std.sys.Fs.symlink" }
+            return expr("(try $op($path, ${value.code}))", "Result<(), IoError>")
+        }
+        p.finish_args()?
+        let op = match name {
+            "read_to_string" => "tt_read_text",
+            "read" => "std.sys.Fs.read",
+            "create_dir" => "std.sys.Fs.create_dir",
+            "create_dir_all" => "std.sys.Fs.make_dir_all",
+            "remove_file" => "tt_unlink",
+            "remove_dir" => "tt_rmdir",
+            "read_dir" => "tt_list",
+            _ => fail error_at(at, "unsupported filesystem operation"),
+        }
+        let result = match name {
+            "read_to_string" => "String",
+            "read" => "Vec<u8>",
+            "read_dir" => "Vec<Result<DirEntry, IoError>>",
+            _ => "()",
+        }
+        return expr("(try $op($path))", "Result<$result, IoError>")
+    }
+    p.concurrent_call(at, base, name, hint)?
+}
+
+fn os_method(ty: str, name: str) -> bool {
+    (ty == "char" && name == "to_digit") || os_type(ty) || (string_type(ty) && name == "as_bytes") ||
+        (option_type(ty) && name == "expect")
+}
+
+fn Parser.os_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let ty = pointee(recv.ty)
+    let mutable = recv.writable || recv.ty.starts_with("&mut ")
+    let name = at.text
+    let code = recv.code
+    if ty == "Output" {
+        if name == "status" { return expr("($code).status", "ExitStatus") }
+        if name == "stdout" || name == "stderr" { return expr("($code).$name", "Vec<u8>") }
+    }
+    if ty == "Child" || ty == "PipedChild" { return p.child_member(recv, at)? }
+    p.expect("(")?
+    if ty == "BufReader<File>" && name == "lines" {
+        p.expect(")")?
+        return expr(code, "Lines<BufReader<File>>")
+    }
+    if ty == "Lines<BufReader<File>>" && name == "map_while" {
+        p.expect("Result")?
+        p.expect("::")?
+        p.expect("ok")?
+        p.finish_args()?
+        return expr("tt_valid_lines(move $code)", "Vec<String>")
+    }
+    if ty == "char" && name == "to_digit" {
+        let radix = p.arg_code("u32")?
+        p.finish_args()?
+        return expr("tt_digit($code, $radix)", "Option<u32>")
+    }
+    if ty == "Command" { return p.command_member(recv, at)? }
+    if ty == "ExitStatus" && name == "success" {
+        p.expect(")")?
+        return expr("(($code) == std.sys.Exit.Code { code: 0 })", "bool")
+    }
+    if string_type(ty) && name == "as_bytes" {
+        p.expect(")")?
+        return expr("std.bytes.of_str($code)", "&[u8]")
+    }
+    if option_type(ty) && name == "expect" {
+        let message = p.arg_code("&str")?
+        p.finish_args()?
+        let variant = if ty.starts_with("Option<") { "Some" } else { "Ok" }
+        return expr("({ let result = move ($code); let _ = $message; let .$variant(v) = move result else { assert false }; v })", type_args(ty)[0])
+    }
+    if ty == "DirEntry" && name == "path" { p.expect(")")?; return expr("($code).clone()", "PathBuf") }
+    if ty == "IoError" && (name == "to_string" || name == "kind") {
+        p.expect(")")?
+        return if name == "kind" { expr("tt_kind(($code).kind)", "IoKind") } else { expr("std.text.show($code)", "String") }
+    }
+    if ty == "Path" || ty == "PathBuf" {
+        if name == "join" || name == "push" || name == "set_file_name" {
+            let other = p.path_arg()?
+            p.finish_args()?
+            if name == "join" { return expr("std.path.join($code, $other)", "PathBuf") }
+            if ty != "PathBuf" || !mutable { fail error_at(at, "expected a mutable PathBuf") }
+            let path = if name == "push" { code.clone() } else { "(std.path.parent($code) ?? \"\")" }
+            return expr("({ $code = std.path.join($path, $other) })", "()")
+        }
+        p.expect(")")?
+        if name == "display" { return expr("($code).clone()", "String") }
+        if name == "to_str" { return expr("Option.Some<str>(($code).clone())", "Option<&str>") }
+        if name == "to_path_buf" || name == "clone" { return expr("($code).clone()", "PathBuf") }
+    }
+    if ty == "File" {
+        if !mutable { fail error_at(at, "expected a mutable File") }
+        if name == "write_all" {
+            let bytes = p.expression(0, "&[u8]")?
+            require_type(at, "&[u8]", bytes.ty)?
+            p.finish_args()?
+            return expr("(try std.sys.Fs.write_all($code, ${bytes.code}))", "Result<(), IoError>")
+        }
+        if name == "read_to_string" {
+            let dest = p.arg_code("&mut String")?
+            p.finish_args()?
+            return expr("(try tt_read_fd($code, mut $dest))", "Result<usize, IoError>")
+        }
+    }
+    p.concurrent_member(recv, at, hint)?
+}
+
+// Infer parse() from the scalar type requested by a match, or its first
+// literal Ok pattern. Leave unrelated match subjects unconstrained.
+fn Parser.parse_match_hint(p: Parser, hint: str) -> str {
+    let i = p.pos
+    while i + 6 < p.tokens.len() && p.tokens[i].text != "{" {
+        if p.tokens[i].text == "parse" && p.tokens[i+1].text == "(" && p.tokens[i+2].text == ")" &&
+            p.tokens[i+3].text == "{" && p.tokens[i+4].text == "Ok" && p.tokens[i+5].text == "(" {
+            if integer.valid(hint) { return hint.clone() }
+            if p.tokens[i+6].kind == "num" { return "i32" }
+        }
+        i += 1
+    }
+    ""
+}
+
+// A file passed by value moves into the reader or record. The Blood linear
+// checker still requires every such path to consume the descriptor once.
+fn Parser.transfers_file(p: Parser, name: str) -> bool {
+    let depth = 0u64
+    let j = p.pos
+    while j < p.tokens.len() {
+        let word = p.tokens[j].text
+        if word == "}" {
+            if depth == 0 { break }
+            depth -= 1
+        }
+        if word == "{" { depth += 1 }
+        if word == name && j >= 4 {
+            if p.tokens[j-4].text == "BufReader" && p.tokens[j-2].text == "new" { return true }
+            if p.tokens[j-1].text == "{" && p.tokens[j-2].text == "Self" { return true }
+        }
+        j += 1
+    }
+    false
+}
+
+fn Parser.open_options(mut p: Parser) -> Expr fails { Diagnostic } {
+    p.expect(")")?
+    let write = false
+    let create = false
+    let trunc = false
+    loop {
+        p.expect(".")?
+        let op = p.ident()?
+        p.expect("(")?
+        if op == "open" {
+            let path = p.path_arg()?
+            p.finish_args()?
+            if !write || !create { fail p.error("expected create and write access") }
+            let method = if trunc { "std.sys.Fs.open($path, .Truncate)" } else { "tt_create($path)" }
+            return expr("(try $method)", "Result<File, IoError>")
+        }
+        let enabled = p.eat("true")
+        if !enabled { p.expect("false")? }
+        p.expect(")")?
+        if op == "write" { write = enabled }
+        else if op == "create" { create = enabled }
+        else if op == "truncate" { trunc = enabled }
+        else { fail p.error("unsupported file open option") }
+    }
+}

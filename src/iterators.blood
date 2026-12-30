@@ -1,0 +1,468 @@
+namespace tetanus
+
+// Chains are consumed in one loop. Each map has its own local so a following
+// filter or terminal reads a value without repeating any side effects.
+priv fn iter_scalar(ty: str) -> bool {
+    integer.valid(ty) || scalar_type(ty) || ty == "bool" || ty == "&str"
+}
+
+// Keep a cursor next to either an owned collection or a shared view. A
+// short-circuiting consumer advances the cursor past the item it returned.
+fn iterator_type(ty: str) -> bool {
+    ty.starts_with("#Iter<") || ty.starts_with("#Range<") || ty.starts_with("#Sequence<")
+}
+
+fn iterator_binding(code: str, value: Expr) -> str {
+    if value.ty.starts_with("#Range<") || value.ty.starts_with("#Sequence<") {
+        return "let $code = move ${value.code}"
+    }
+    let source = type_args(value.ty)[0]
+    let mode = if is_ref(source) { "view " } else { "" }
+    "let $code: ($mode${blood_type(source)}, u64) = move ${value.code}"
+}
+
+fn Parser.resume_iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
+    if recv.ty.starts_with("#Sequence<") || recv.ty.starts_with("#Range<") {
+        return p.sequence_consumer(recv, hint)?
+    }
+    if p.eat("enumerate") {
+        p.expect("(")?
+        p.expect(")")?
+        let source = type_args(recv.ty)[0]
+        if !source.starts_with("Vec<") { fail p.error("expected an owned iterator") }
+        return expr("${recv.code}.0[${recv.code}.1..]", "#Enumerate<${element(source)}>")
+    }
+    if !recv.writable { fail p.error("consuming an iterator by mutable reference requires 'let mut'") }
+    let name = p.peek()
+    if name != "next" && name != "find" && name != "position" && name != "any" &&
+        name != "all" && name != "find_map" {
+        fail p.error("unsupported method '$name' on a stored iterator")
+    }
+    let source = type_args(recv.ty)[0]
+    let item = element(pointee(source))
+    let ty = if is_ref(source) { "&$item" } else { item.clone() }
+    p.pos -= 1
+    p.iter_chain("${recv.code}.0", ty, hint, false, "${recv.code}.1")?
+}
+
+fn Parser.iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
+    let method = p.take()?
+    let base = pointee(recv.ty)
+    if base.starts_with("HashMap<") && method.text == "iter" {
+        p.expect("(")?
+        p.expect(")")?
+        if !p.at("{") { fail error_at(method, "expected a for loop after map.iter()") }
+        return expr(recv.code, compound("#MapEntries", type_args(base)))
+    }
+    let item = element(base)
+    if item == "" { fail error_at(method, "expected an array, slice, or vector") }
+    let mutable = method.text == "iter_mut" ||
+        (method.text == "into_iter" && recv.ty.starts_with("&mut "))
+    let borrowed = method.text == "iter" || is_ref(recv.ty)
+    p.expect("(")?
+    p.expect(")")?
+    if mutable {
+        if !recv.ty.starts_with("&mut ") && (is_ref(recv.ty) || !recv.writable) {
+            fail error_at(method, "expected a mutable collection")
+        }
+        if !p.at("{") { fail error_at(method, "use a for loop to mutate iterator items") }
+        return expr(recv.code, "&mut $base")
+    }
+    if p.at("{") {
+        // A plain iterator used directly as a for loop's source.
+        return expr(recv.code, if borrowed { "&$base" } else { base.clone() })
+    }
+    if !iter_scalar(item) && !option_type(item) && !item.starts_with("JoinHandle<") { fail error_at(method, "unsupported iterator item type '$item'") }
+    let ty = if borrowed { "&$item" } else { item.clone() }
+    let consume = !borrowed && base.starts_with("Vec<")
+    if p.at(".") && p.tokens[p.pos+1].text == "enumerate" {
+        p.pos += 2
+        p.expect("(")?
+        p.expect(")")?
+        if !p.at("{") { fail p.error("expected a for loop after enumerate()") }
+        let mode = if consume { "move " } else { "" }
+        return expr("$mode${recv.code}", "#Enumerate<$ty>")
+    }
+    if consume && p.at(".") && p.tokens[p.pos+1].text == "chain" {
+        return p.chain_iterators(recv, item)?
+    }
+    if p.at(";") || (p.at(")") && consume) {
+        let source = if borrowed { "&$base" } else { base.clone() }
+        let mode = if consume { "move " } else { "" }
+        return expr("($mode${recv.code}, 0u64)", "#Iter<$source>")
+    }
+    p.iter_chain(recv.code, ty, hint, consume, "")?
+}
+
+// The prefix parser consumed '(' and the lower bound, leaving the range operator.
+fn Parser.iterator_range(mut p: Parser, lower: Expr, first: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let op = p.take()?
+    if !integer.valid(lower.ty) { fail error_at(op, "expected an integer range") }
+    if op.text == ".." && p.eat(")") {
+        return p.iter_chain("", lower.ty, hint, false, lower.code)?
+    }
+    let end = p.expression(0, lower.ty)?
+    let start = lower.clone()
+    if first.kind == "num" && start.ty != end.ty && number(first, "", false)?.code == start.code {
+        start = number(first, end.ty, false)?
+    }
+    require_type(op, start.ty, end.ty)?
+    p.expect(")")?
+    p.iter_chain("${start.code}${op.text}${end.code}", start.ty, hint, false, "")?
+}
+
+// These scalar references share the underlying loop value. Retain the Rust
+// type until the pattern has consumed each '&', including filter's extra borrow.
+priv fn Parser.iter_closure(mut p: Parser, parameter: str, code: str, expected: str) -> Expr fails { Diagnostic } {
+    p.expect("(")?
+    if p.at("Result") || p.at("Option") {
+        let family = p.take()?
+        if type_name(pointee(parameter)) != family.text { fail error_at(family, "incorrect iterator item type") }
+        p.expect("::")?
+        let method = p.take()?
+        if method.text.starts_with("is_") != is_ref(parameter) { fail error_at(method, "incorrect callback receiver type") }
+        let body = p.option_method(expr(code, parameter), method)?
+        require_type(method, expected, body.ty)?
+        return body
+    }
+    p.expect("|")?
+    let ty = parameter.clone()
+    let refs = if p.eat("&&") { 2u64 } else if p.eat("&") {
+        if p.eat("&") { 2u64 } else { 1u64 }
+    } else { 0u64 }
+    for _ in 0..refs {
+        if !is_ref(ty) { fail p.error("closure pattern expects a borrowed value") }
+        ty = pointee(ty)
+    }
+    let name = p.ident()?
+    if p.eat(":") {
+        let annotation = p.read_type()?
+        require_type(p.tokens[p.pos - 1], parameter, annotation)?
+    }
+    p.expect("|")?
+    let base = p.locals.len()
+    p.locals.push(Binding { name, code: code.clone(), ty })
+    let start = p.pos
+    let body = p.expression(0, expected)?
+    p.locals.truncate(base)
+    // No jump from an inlined closure may escape into the surrounding Rust function.
+    for i in start..p.pos {
+        let t = p.tokens[i]
+        let binding = t.text == "=" && i >= start + 2 && p.tokens[i-2].text == "let"
+        if t.text == "return" || t.text == "break" || t.text == "continue" || t.text == "?" ||
+            t.text == "mut" || (assignment(t.text) && !binding) ||
+            (t.text == "." && (p.tokens[i+1].text == "push_str" || p.tokens[i+1].text == "clear")) {
+            fail error_at(t, "iterator closures require an expression without assignment or control transfer")
+        }
+    }
+    require_type(p.tokens[start], expected, body.ty)?
+    if !iter_scalar(body.ty) && !option_type(body.ty) { fail error_at(p.tokens[start], "unsupported closure result '${body.ty}'") }
+    let _ = p.eat(",")
+    p.expect(")")?
+    body
+}
+
+// A single append to an independent vector can collect errors from map_err.
+// Don't let two adapters borrow the same captured vector in conflicting ways.
+priv fn Parser.iter_append(p: Parser, start: u64, source: str) fails { Diagnostic } {
+    let receiver = p.pos
+    for i in start + 2..p.pos {
+        if p.tokens[i].text == "push" && p.tokens[i-1].text == "." {
+            let name = p.tokens[i-2]
+            if receiver != p.pos || name.kind != "id" || p.tokens[i-3].text == "." ||
+                p.local(name.text, name)?.code == source {
+                fail error_at(name, "expected one independently captured vector for push")
+            }
+            receiver = i-2
+        }
+    }
+    if receiver == p.pos { return }
+    for i in start..p.pos {
+        if i != receiver && p.tokens[i].text == p.tokens[receiver].text {
+            fail error_at(p.tokens[i], "conflicting iterator capture")
+        }
+    }
+}
+
+priv fn Parser.iter_target(mut p: Parser, method: lex.Token, hint: str) -> str fails { Diagnostic } {
+    if p.eat("::") {
+        let args = p.type_list()?
+        if args.len() != 1 { fail error_at(method, "expected one result type") }
+        if args[0] != "_" { return args[0].clone() }
+    }
+    if hint == "" { fail error_at(method, "provide a result type for '${method.text}'") }
+    hint.clone()
+}
+
+
+fn Parser.iter_chain(mut p: Parser, source: str, initial: str, hint: str,
+                          consume: bool, cursor: str) -> Expr fails { Diagnostic } {
+    let input = "item${p.pos}"
+    let start = p.pos
+    let result = "result${p.pos}"
+    let value = input.clone()
+    let ty = initial.clone()
+    let pad = "${p.indent()}    "
+    let inner = "$pad    "
+    let steps = ""
+    let init = ""
+    let output = ""
+    let storage = ""
+    let setup = ""
+    let finish = result.clone()
+    p.depth += 2
+    while true {
+        if p.at("}") && hint.starts_with("#Sequence<") {
+            if source == "" { fail p.error("cannot materialize a returned open-ended range") }
+            let item = type_args(hint)[0]
+            require_type(p.tokens[start], item, ty)?
+            output = hint.clone()
+            storage = "Vec<$ty>"
+            init = "[]"
+            let stored = stored_value(expr(value, ty))
+            steps.push("$inner$result.push($stored)\n")
+            finish = "(move $result, 0u64, false)"
+            break
+        }
+        if !p.eat(".") { fail p.error("expected a terminal iterator method such as .count()") }
+        let method = p.take()?
+        let name = method.text
+        if name == "map" || name == "filter_map" || name == "find_map" {
+            let body = p.iter_closure(ty, value, "")?
+            value = "mapped${p.pos}"
+            ty = body.ty.clone()
+            if name == "map" {
+                steps.push("${inner}let $value = ${body.code}\n")
+                continue
+            }
+            if !ty.starts_with("Option<") { fail error_at(method, "'$name' expects an Option result") }
+            if name == "find_map" {
+                output = ty.clone()
+                init = ".None"
+                steps.push("$inner$result = ${body.code}\n${inner}if $result.is_some() { break }\n")
+                break
+            }
+            ty = type_args(ty)[0].clone()
+            steps.push("${inner}let .Some($value) = move (${body.code}) else { continue }\n")
+            continue
+        }
+        if name == "filter" || name == "take_while" {
+            let body = p.iter_closure("&$ty", value, "bool")?
+            let exit = if name == "filter" { "continue" } else { "break" }
+            steps.push("${inner}if !(${body.code}) { $exit }\n")
+            continue
+        }
+        if name == "copied" || name == "cloned" {
+            if !is_ref(ty) { fail error_at(method, "'$name' requires borrowed iterator items") }
+            ty = pointee(ty)
+            p.expect("(")?
+            p.expect(")")?
+            continue
+        }
+        if name == "position" || name == "find" || name == "next" {
+            let param = if name == "find" { "&$ty" } else { ty.clone() }
+            let body = if name == "next" {
+                p.expect("(")?
+                p.expect(")")?
+                expr("true", "bool")
+            } else { p.iter_closure(param, value, "bool")? }
+            init = ".None"
+            if name == "position" {
+                output = "Option<usize>"
+                setup = "${pad}let index_$input = 0u64\n"
+                steps.push("${inner}if ${body.code} { $result = .Some(index_$input); break }\n")
+                steps.push("${inner}index_$input += 1u64\n")
+            } else {
+                if !iter_scalar(pointee(ty)) { fail error_at(method, "'$name' expects scalar items") }
+                if is_ref(ty) && p.at(".") && (p.tokens[p.pos+1].text == "copied" || p.tokens[p.pos+1].text == "cloned") {
+                    p.pos += 2
+                    p.expect("(")?
+                    p.expect(")")?
+                    ty = pointee(ty)
+                }
+                output = "Option<$ty>"
+                let found = if pointee(ty) == "&str" { "$value.clone()" } else { value.clone() }
+                steps.push("${inner}if ${body.code} { $result = .Some($found); break }\n")
+            }
+            break
+        }
+        if name == "partition" {
+            if is_ref(ty) { fail error_at(method, "collecting references is unsupported") }
+            let body = p.iter_closure("&$ty", value, "bool")?
+            output = "(Vec<$ty>, Vec<$ty>)"
+            init = "([], [])"
+            let stored = stored_value(expr(value, ty))
+            steps.push("${inner}if ${body.code} { $result.0.push($stored) } else { $result.1.push($stored) }\n")
+            break
+        }
+        if name == "any" || name == "all" {
+            let body = p.iter_closure(ty, value, "bool")?
+            output = "bool"
+            init = if name == "any" { "false" } else { "true" }
+            steps.push("$inner$result = ${body.code}\n")
+            steps.push("${inner}if $result != $init { break }\n")
+            break
+        }
+        if name == "collect" {
+            if is_ref(ty) { fail error_at(method, "collecting references is unsupported; use .copied()") }
+            let target = p.iter_target(method, hint)?
+            if target.starts_with("HashSet<") {
+                output = "HashSet<$ty>"
+                require_type(method, target, output)?
+                p.validate_hash(output)?
+                let stored = stored_value(expr(value, ty))
+                steps.push("${inner}let _ = $result.insert($stored)\n")
+                init = "Set.new()"
+                p.expect("(")?
+                p.expect(")")?
+                break
+            }
+            if option_type(target) {
+                if type_name(target) != type_name(ty) { fail error_at(method, "iterator and collection variants must match") }
+                let payload = type_args(ty)
+                let request = type_args(target)
+                storage = "Vec<${payload[0]}>"
+                if request[0] != "Vec<_>" && request[0] != "_" { require_type(method, request[0], storage)? }
+                let vec = blood_type(storage)
+                let tag = "state_$input"
+                if ty.starts_with("Option<") {
+                    output = "Option<$storage>"
+                    setup = "${pad}let $tag = true\n"
+                    steps.push("${inner}let .Some(collected) = move $value else { $tag = false; break }\n")
+                    steps.push("$inner$result.push(move collected)\n")
+                    finish = "if $tag { Option.Some<$vec>(move $result) } else { Option.None<$vec> }"
+                } else {
+                    if request[1] != "_" { require_type(method, request[1], payload[1])? }
+                    let err = blood_type(payload[1])
+                    output = "Result<$storage, ${payload[1]}>"
+                    setup = "${pad}let $tag: Option<$err> = .None\n"
+                    steps.push("${inner}match move $value { .Ok(v) => $result.push(move v), ")
+                    steps.push(".Err(e) => { $tag = .Some(move e); break } }\n")
+                    finish = "match move $tag { .Some(e) => Result.Err<$vec, $err>(move e), .None => Result.Ok<$vec, $err>(move $result) }"
+                }
+            } else {
+                output = "Vec<$ty>"
+                if target != "Vec<_>" { require_type(method, target, output)? }
+                let stored = stored_value(expr(value, ty))
+                steps.push("$inner$result.push($stored)\n")
+            }
+            init = "[]"
+        } else if name == "sum" || name == "product" {
+            output = pointee(ty)
+            if !integer.valid(output) && !is_float(output) { fail error_at(method, "'$name' requires numbers") }
+            require_type(method, output, p.iter_target(method, if hint == "" { output.clone() } else { hint.clone() })?)?
+            if is_float(output) {
+                init = if name == "sum" { "-0.0$output" } else { "1.0$output" }
+            } else {
+                init = if name == "sum" { "0" } else { "1" }
+            }
+            let op = if name == "sum" { "+=" } else { "*=" }
+            steps.push("$inner$result $op $value\n")
+        } else if name == "count" {
+            output = "usize"
+            init = "0"
+            steps.push("$inner$result += 1\n")
+        } else {
+            fail error_at(method, "unsupported iterator method '$name'")
+        }
+        p.expect("(")?
+        p.expect(")")?
+        break
+    }
+    p.depth -= 2
+    p.iter_append(start, source)?
+    if storage.is_empty() { storage = output.clone() }
+    let out = "({\n$setup${pad}let $result: ${blood_type(storage)} = $init\n"
+    // Blood needs an owned place for consuming iteration, even for vec![...].
+    if consume { out.push("${pad}let owned_$input = move $source\n") }
+    let sequence = if consume { "move owned_$input" } else { source.clone() }
+    if source == "" {
+        out.push("${pad}let counter_$input = $cursor\n${pad}while true {\n")
+        out.push("${inner}let $input = counter_$input\n${inner}counter_$input += 1\n")
+    } else if cursor == "" {
+        out.push("${pad}for $input in $sequence {\n")
+    } else {
+        out.push("${pad}while $cursor < $source.len() {\n")
+        out.push("${inner}let $input = $source[$cursor]\n$inner$cursor += 1u64\n")
+    }
+    out.push("$steps$pad}\n$pad$finish\n${p.indent()}})")
+    expr(out, output)
+}
+
+test "iterator closure parameters and results stay in scope and type" {
+    let invalid = [
+        "let x = v.iter().map(|a, b| a + b).count();",
+        "let x = v.iter().map(|n: i32| n).count();",
+        "let x = v.iter().filter(|&&n| n).count();",
+        "let x = v.iter().filter(|&&n| n > 0).collect::<Vec<i32>>();",
+        "let x = v.iter().sum::<bool>();",
+        "let x = v.iter().map(|n| n + 1).count(); let y = n;",
+        "for x in v.iter_mut() { *x += 1; }",
+        "let x = v.iter().map(|n| { return; }).count();",
+        "let x = v.iter().filter_map(|x| *x).count();",
+        "let x = v.iter().find(|&&x| x);",
+        "let it = v.iter(); let x = it.next();",
+    ]
+    for body in invalid {
+        let output = try translate("fn main() { let v = vec![1, 2]; $body }")
+        assert output is .Err
+    }
+}
+
+
+// Store the owned items once and reset the cursor for each nonempty cycle.
+priv fn Parser.chain_iterators(mut p: Parser, first: Expr, item: str) -> Expr fails { Diagnostic } {
+    p.expect(".")?
+    p.expect("chain")?
+    p.expect("(")?
+    let other = p.expression(0, "")?
+    let at = p.tokens[p.pos]
+    p.expect(")")?
+    let rhs = if other.ty == "#Iter<Vec<$item>>" { "(${other.code}).0" } else {
+        require_type(at, "Vec<$item>", other.ty)?
+        other.code.clone()
+    }
+    let cycle = false
+    if p.at(".") && p.tokens[p.pos+1].text == "cycle" {
+        p.pos += 2
+        p.expect("(")?
+        p.expect(")")?
+        cycle = true
+    }
+    let out = "({ let joined = move ${first.code}; let tail = move $rhs; for it in move tail { joined.push(move it) }; "
+    out.push("(move joined, 0u64, $cycle) })")
+    expr(out, "#Sequence<$item>")
+}
+
+priv fn Parser.sequence_consumer(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
+    let item = type_args(recv.ty)[0]
+    let at = p.take()?
+    let value = recv.code
+    let range = recv.ty.starts_with("#Range<")
+    if at.text == "collect" && !range {
+        let target = p.iter_target(at, hint)?
+        if target != "Vec<_>" { require_type(at, "Vec<$item>", target)? }
+        p.expect("(")?
+        p.expect(")")?
+        let code = "({ let seq = move $value; assert !seq.2 || seq.0.is_empty(); seq.0.slice(seq.1, seq.0.len()) })"
+        return expr(code, "Vec<$item>")
+    }
+    if at.text != "next" || !recv.writable { fail error_at(at, "expected next() on a mutable iterator") }
+    p.expect("(")?
+    p.expect(")")?
+    let next = "({ let result: Option<${blood_type(item)}> = .None; "
+    if range {
+        next.push("if $value.0 < $value.1 { result = .Some($value.0); $value.0 += 1 }; ")
+    } else {
+        next.push("if $value.2 && $value.1 == $value.0.len() { $value.1 = 0 }; ")
+        next.push("if $value.1 < $value.0.len() { result = .Some($value.0[$value.1]); $value.1 += 1 }; ")
+    }
+    next.push("result })")
+    expr(next, "Option<$item>")
+}
+
+test "open ranges cannot become unbounded eager sequences" {
+    let src = "fn seq() -> impl Iterator<Item=i32> { (0..).map(|i| i) } fn main() {}"
+    let message = translate(src) catch { Diagnostic { message, .. } => message }
+    assert message.contains("open-ended range")
+}

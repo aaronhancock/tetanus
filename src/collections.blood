@@ -1,0 +1,225 @@
+namespace tetanus
+
+// Blood Map and Set preserve insertion order until removal. Rust leaves the
+// order unspecified. Borrowed iteration uses paired key and value views.
+fn hash_name(name: str) -> bool { name == "HashMap" || name == "HashSet" }
+fn hash_target(name: str) -> str { if name == "HashMap" { "Map" } else { "Set" } }
+fn unknown_hash(ty: str) -> bool { ty == "HashMap<_, _>" || ty == "HashSet<_>" }
+
+fn Parser.hash_import(mut p: Parser) fails { Diagnostic } {
+    let grouped = p.eat("{")
+    let names: Vec<str> = []
+    while true {
+        let name = p.ident()?
+        if !hash_name(name) || names.contains(name) { fail p.error("unknown or duplicate collection '$name'") }
+        names.push(name)
+        if !grouped || !p.eat(",") || p.at("}") { break }
+    }
+    if grouped { p.expect("}")? }
+    p.expect(";")?
+}
+
+fn Parser.validate_hash(p: Parser, ty: str) fails { Diagnostic } {
+    let args = type_args(ty)
+    let map = type_name(ty) == "HashMap"
+    if args.len() != (if map { 2u64 } else { 1u64 }) { fail p.error("wrong type argument count for '$ty'") }
+    let key = args[0]
+    if !integer.valid(key) && key != "char" && key != "bool" && key != "String" && key != "&str" {
+        let .Some(i) = p.record(key) else { fail p.error("unsupported hash key type '$key'") }
+        let derives = p.records[i].derives
+        if !derives.contains("PartialEq") || !derives.contains("Eq") || !derives.contains("Hash") {
+            fail p.error("hash keys must implement PartialEq, Eq and Hash")
+        }
+    }
+    if map {
+        if is_ref(args[1]) { fail p.error("borrowed map values are unsupported") }
+        p.validate_type(args[1])?
+    }
+}
+
+fn Parser.hash_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let base = at.text
+    let map = base == "HashMap"
+    let ty = if type_name(hint) == base { hint.clone() }
+        else if map { "HashMap<_, _>" } else { "HashSet<_>" }
+    if p.at("<") {
+        let args = p.type_list()?
+        ty = compound(base, args)
+        p.expect("::")?
+    }
+    if !unknown_hash(ty) { p.validate_hash(ty)? }
+    let name = p.ident()?
+    p.expect("(")?
+    let target = hash_target(base)
+    if name == "from" {
+        p.expect("[")?
+        let code = ""
+        while !p.eat("]") {
+            let expected = if unknown_hash(ty) { "" }
+                else if map { compound("", type_args(ty)) } else { type_args(ty)[0].clone() }
+            let v = p.expression(0, expected)?
+            require_type(at, expected, v.ty)?
+            if map && (!v.ty.starts_with("(") || type_args(v.ty).len() != 2) {
+                fail error_at(at, "HashMap::from requires key-value pairs")
+            }
+            if unknown_hash(ty) {
+                ty = if map { compound(base, type_args(v.ty)) } else { "HashSet<${v.ty}>" }
+                p.validate_hash(ty)?
+            }
+            if map { code.push("let (key, value) = move (${v.code}); table.insert(move key, move value); ") }
+            else { code.push("let _ = table.insert(${stored_value(v)}); ") }
+            if !p.eat(",") { p.expect("]")?; break }
+        }
+        let _ = p.eat(",")
+        p.expect(")")?
+        if unknown_hash(ty) { fail error_at(at, "empty collection needs a type annotation") }
+        return expr("({ let table: ${blood_type(ty)} = $target.new(); ${code}table })", ty)
+    }
+    let capacity = ""
+    if name == "with_capacity" {
+        let n = p.expression(0, "usize")?
+        require_type(at, "usize", n.ty)?
+        capacity = n.code.clone()
+        let _ = p.eat(",")
+    } else if name != "new" && name != "default" {
+        fail error_at(at, "unknown collection constructor '$name'")
+    }
+    p.expect(")")?
+    let method = if name == "with_capacity" { "with_capacity" } else { "new" }
+    let types = if unknown_hash(ty) { "" }
+        else { "<${std.text.join([blood_type(t) for t in type_args(ty)], ", ")}>" }
+    expr("$target.$method$types($capacity)", ty)
+}
+
+priv fn Parser.hash_key(mut p: Parser, at: lex.Token, key: str) -> str fails { Diagnostic } {
+    let text = key == "&str" || key == "String"
+    let expected = if text { "&str" } else { "&$key" }
+    let v = p.expression(0, expected)?
+    if !(text && v.ty == "&$key") { require_type(at, expected, v.ty)? }
+    v.code.clone()
+}
+
+fn Parser.hash_index(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let args = type_args(pointee(recv.ty))
+    if args.len() != 2 || (!copy_scalar(args[1]) && args[1] != "&str") {
+        fail error_at(at, "map indexing requires a copyable value")
+    }
+    let key = p.hash_key(at, args[0])?
+    p.expect("]")?
+    expr("({ let .Some(v) = (${recv.code}).lookup($key) else { assert false }; v })", args[1])
+}
+
+fn Parser.hash_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let ty = pointee(recv.ty)
+    let map = type_name(ty) == "HashMap"
+    let args = type_args(ty)
+    let name = at.text
+    let code = recv.code
+    let writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
+    if !writable && (name == "insert" || name == "remove" || name == "clear" || name == "reserve") {
+        fail error_at(at, "'$name' requires a mutable binding")
+    }
+    if !unknown_hash(ty) { p.validate_hash(ty)? }
+    p.expect("(")?
+    if name == "insert" {
+        let values: Vec<str> = []
+        let types: Vec<str> = []
+        for i in 0..args.len() {
+            if i != 0 { p.expect(",")? }
+            let v = p.expression(0, args[i])?
+            require_type(at, args[i], v.ty)?
+            values.push(stored_value(v))
+            types.push(v.ty.clone())
+        }
+        let _ = p.eat(",")
+        p.expect(")")?
+        if unknown_hash(ty) {
+            let inferred = compound(type_name(ty), types)
+            p.validate_hash(inferred)?
+            let index = for i in 0..p.locals.len() {
+                if p.locals[i].code == code && p.locals[i].ty == ty { break i }
+            } else { fail error_at(at, "collection needs a type annotation") }
+            p.locals[index].ty = inferred.clone()
+        }
+        if map { return expr("$code.replace(${values[0]}, ${values[1]})", "Option<${types[1]}>") }
+        return expr("$code.insert(${values[0]})", "bool")
+    }
+    if unknown_hash(ty) { fail error_at(at, "add a collection type annotation or insert a value first") }
+    if name == "len" || name == "is_empty" || name == "clear" || name == "clone" {
+        p.expect(")")?
+        let result = match name { "len" => "usize", "is_empty" => "bool", "clear" => "()", _ => ty.clone() }
+        return expr("($code).$name()", result)
+    }
+    if name == "reserve" {
+        let n = p.expression(0, "usize")?
+        require_type(at, "usize", n.ty)?
+        let _ = p.eat(",")
+        p.expect(")")?
+        return expr("$code.reserve(${n.code})", "()")
+    }
+    if !map && (name == "union" || name == "intersection" || name == "difference" || name == "symmetric_difference") {
+        let other = p.expression(0, "&$ty")?
+        require_type(at, "&$ty", other.ty)?
+        let _ = p.eat(",")
+        p.expect(")")?
+        p.expect(".")?
+        let copied = p.eat("copied") || p.eat("cloned")
+        if copied { p.expect("(")?; p.expect(")")?; p.expect(".")? }
+        p.expect("collect")?
+        let result = if copied { args[0].clone() } else { "&${args[0]}" }
+        if p.eat("::") {
+            let expected = p.type_list()?
+            if expected.len() != 1 { fail error_at(at, "expected one collection type") }
+            require_type(at, expected[0], "Vec<$result>")?
+        }
+        p.expect("(")?
+        p.expect(")")?
+        let rhs = if name == "difference" { other.code.clone() } else { "move (${other.code}).clone()" }
+        return expr("Set.$name(move ($code).clone(), $rhs).items()", "Vec<$result>")
+    }
+    if !map && (name == "is_subset" || name == "is_superset" || name == "is_disjoint") {
+        let other = p.expression(0, "&$ty")?
+        require_type(at, "&$ty", other.ty)?
+        let _ = p.eat(",")
+        p.expect(")")?
+        return expr("($code).$name(${other.code})", "bool")
+    }
+    if name == "remove" || (map && (name == "contains_key" || name == "get")) || (!map && name == "contains") {
+        let key = p.hash_key(at, args[0])?
+        let _ = p.eat(",")
+        p.expect(")")?
+        if name == "remove" {
+            return expr("$code.remove($key)", if map { "Option<${args[1]}>" } else { "bool" })
+        }
+        if name == "get" {
+            let value = args[1]
+            if p.at(".") && (p.tokens[p.pos+1].text == "copied" || p.tokens[p.pos+1].text == "cloned") {
+                if p.tokens[p.pos+1].text == "copied" && !copy_scalar(value) && value != "&str" {
+                    fail error_at(at, "map value '$value' is not Copy")
+                }
+                p.pos += 2
+                p.expect("(")?
+                p.expect(")")?
+                return expr("($code).lookup($key)", "Option<$value>")
+            }
+            if !copy_scalar(value) && value != "&str" {
+                return expr("($code).get_view($key)", "Option<&$value>")
+            }
+            return expr("($code).lookup($key)", "Option<&$value>")
+        }
+        return expr("($code).contains($key)", "bool")
+    }
+    fail error_at(at, "unsupported method '$name' on '$ty'")
+}
+
+test "hash collections enforce key, mutability and element constraints" {
+    for source in [
+        "fn main() { let mut m = HashMap::<f32, i32>::new(); m.insert(1.5, 3); }",
+        "fn main() { let s = HashSet::<i32>::new(); s.insert(42); }",
+        "fn main() { let mut s = HashSet::new(); s.insert(42); s.insert(true); }",
+        "fn main() { let m = HashMap::from([(1, 2)]); m.get(1); }",
+        "fn main() { let m = HashMap::from([(1, 2)]); m[&true]; }",
+    ] {
+        assert (try translate(source)).is_err()
+    }
+}

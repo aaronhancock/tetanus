@@ -1,0 +1,24 @@
+namespace timing
+
+// Run the same compiler entry as the CLI without disk output or a child Blood
+// process in the hot loop. The caller verifies both byte count and final text.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    let source = std.sys.Fs.read_text(args[0])?
+    let expected = std.sys.Fs.read_text(args[1])?
+    let count = std.num.parse_u64(args[2])?
+    let bytes = 0u64
+    let code = ""
+    let start = std.perf.now_ns()
+    for _ in 0..count {
+        code = tetanus.translate(source) catch {
+            tetanus.Diagnostic { message, .. } => { std.sys.Stdio.eprintln(message); return 1 }
+        }
+        bytes += code.len()
+    }
+    let elapsed = std.perf.now_ns() - start
+    if bytes != expected.len() * count || code != expected { return 1 }
+    std.sys.Stdio.write_out("$elapsed\n")?
+    0
+}

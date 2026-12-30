@@ -1,0 +1,108 @@
+namespace tetanus
+
+// Send a labeled break/continue across nested loops one loop at a time.
+// Zero means no pending transfer. The target consumes the request.
+fn Parser.labelled_loop(mut p: Parser) -> str fails { Diagnostic } {
+    let n = p.labels.len()
+    let out = ""
+    if p.tokens[p.pos].kind == "lifetime" {
+        let label = p.take()?
+        p.expect(":")?
+        if !p.at("for") && !p.at("loop") && !p.at("while") { fail p.error("expected a loop after label") }
+        let code = "jump_${p.pos}"
+        p.labels.push(Binding { name: label.text.clone(), code: code.clone(), ty: "${p.loops + 1}" })
+        out.push("let $code = 0u8; ")
+    }
+    out.push(p.loop_statement()?)
+    p.labels.truncate(n)
+    for label in p.labels {
+        let code = label.code
+        if label.ty == "${p.loops}" {
+            out.push("; if $code == 2u8 { $code = 0u8; continue }")
+        }
+        out.push("; if $code != 0u8 { break }")
+    }
+    out
+}
+
+fn Parser.label_jump(mut p: Parser, kind: lex.Token) -> str fails { Diagnostic } {
+    let token = p.take()?
+    let i = p.labels.len()
+    while i > 0 {
+        i -= 1
+        let label = p.labels[i]
+        if label.name != token.text { continue }
+        if label.ty == "${p.loops}" { return kind.text.clone() }
+        let flag: u8 = if kind.text == "continue" { 2 } else { 1 }
+        return "${label.code} = ${flag}u8; break"
+    }
+    fail error_at(token, "undeclared loop label")
+}
+
+fn Parser.array_match(mut p: Parser, subject: Expr, hint: str) -> Expr fails { Diagnostic } {
+    let item = element(subject.ty)
+    if !copy_scalar(item) { fail p.error("array pattern needs Copy elements") }
+    let n = std.num.parse_u64(subject.ty[item.len()+3..subject.ty.len()-1]) ?? 0
+    let tmp = "matched_${p.pos}"
+    let out = "({ let $tmp: ${blood_type(subject.ty)} = ${subject.code}; "
+    let ty = "!"
+    let done = false
+    while !p.eat("}") {
+        if done { fail p.error("unreachable pattern after unconditional arm") }
+        let base = p.locals.len()
+        let fields: Vec<Binding> = []
+        let rest = false
+        if p.eat("_") { rest = true } else {
+            p.expect("[")?
+            while !p.eat("]") {
+                let key = "_"
+                let value = ""
+                let spread = p.at("..")
+                if !spread && p.tokens[p.pos].kind == "id" && !p.at("true") && !p.at("false") {
+                    key = p.ident()?
+                    spread = p.eat("@")
+                } else if !spread { value = p.pattern_literal(item)? }
+                if spread {
+                    if rest { fail p.error("duplicate rest pattern") }
+                    p.expect("..")?
+                    rest = true
+                }
+                fields.push(Binding { name: key, code: value, ty: if spread { ".." } else { "" } })
+                if !p.eat(",") { p.expect("]")?; break }
+            }
+        }
+        let width = if rest { n + 1 } else { n }
+        if fields.len() > width || (!rest && fields.len() != n) { fail p.error("wrong number of array elements") }
+        let index = 0u64
+        let cases: Vec<str> = []
+        let binds = ""
+        for f in fields {
+            let value = "$tmp[$index]"
+            let field_ty = item.clone()
+            if f.ty == ".." {
+                let count = width - fields.len()
+                value = "$tmp[$index..${index+count}]"
+                index += count
+                field_ty = "&[$item]"
+            } else { index += 1 }
+            if f.code != "" { cases.push("$value == ${f.code}") }
+            if f.name != "_" {
+                for j in base..p.locals.len() { if p.locals[j].name == f.name { fail p.error("duplicate array binding") } }
+                binds.push("let ${p.bind(f.name, field_ty, false)} = $value; ")
+            }
+        }
+        p.expect("=>")?
+        let at = p.tokens[p.pos].clone()
+        let arm = if ty == "!" { p.match_arm(hint)? } else { p.match_arm(ty)? }
+        if ty == "!" { ty = arm.ty.clone() } else { require_type(at, ty, arm.ty)? }
+        done = cases.is_empty()
+        if !done { out.push("if ${std.text.join(cases, " && ")} ") }
+        out.push("{ $binds${arm.code} }")
+        if !done { out.push(" else ") }
+        p.locals.truncate(base)
+        if !p.eat(",") && !p.at("}") && !arm.block_like { fail p.error("expected ',' between match arms") }
+    }
+    if !done { fail p.error("array match needs a catch-all arm") }
+    Expr { code: "$out })", ty, block_like: true }
+}
+

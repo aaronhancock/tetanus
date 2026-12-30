@@ -1,0 +1,312 @@
+namespace tetanus
+
+// Types use a single canonical spelling, including in annotations inferred
+// for generic calls. Split only at the current nesting level.
+fn type_args(ty: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let open = if ty.starts_with("(") { 0u64 } else { ty.find("<") ?? ty.len() }
+    if open + 1 >= ty.len() { return out }
+    let start = open + 1
+    let depth = 0u64
+    for i in start..ty.len() - 1 {
+        let c = ty.byte(i)
+        if c == '<' || c == '[' || c == '(' { depth += 1 }
+        if c == '>' || c == ']' || c == ')' {
+            if depth == 0 { return [] }
+            depth -= 1
+        }
+        if depth == 0 && c == ',' {
+            out.push(ty[start..i].trim())
+            start = i + 1
+        }
+    }
+    if start < ty.len() - 1 { out.push(ty[start..ty.len()-1].trim()) }
+    out
+}
+
+fn type_name(ty: str) -> str {
+    if ty.starts_with("(") { return "" }
+    let end = ty.find("<") ?? ty.len()
+    ty[0..end].clone()
+}
+
+fn compound(name: str, args: Vec<str>) -> str {
+    let items = std.text.join(args, ", ")
+    if name == "" {
+        if args.len() == 1 { return "($items,)" }
+        return "($items)"
+    }
+    "$name<$items>"
+}
+
+fn element(ty: str) -> str {
+    if ty.starts_with("Vec<") { return ty[4..ty.len()-1].clone() }
+    if ty.starts_with("[") {
+        let end = ty.find(";") ?? ty.len() - 1
+        return ty[1..end].clone()
+    }
+    ""
+}
+
+fn blood_type(ty: str) -> str {
+    if ty == "!" { return "()" }
+    if ty.starts_with("#Sequence<") { return "(Vec<${blood_type(type_args(ty)[0])}>, u64, bool)" }
+    if ty == "()" || ty == "bool" { return ty.clone() }
+    if ty == "String" || ty == "&str" || ty == "Formatter" { return "str" }
+    if ty.starts_with("dyn ") { return "Dyn_${ty[4..ty.len()]}" }
+    if ty == "Utf8Error" { return "(u64, u64)" }
+    if ty.starts_with("#Const<") { return blood_type(type_args(ty)[0]) }
+    if ty == "#Error" { return "str" }
+    if ty == "FmtResult" { return "()" }
+    if is_ref(ty) { return blood_type(pointee(ty)) }
+    if os_type(ty) { return os_target(ty) }
+    if integer.valid(ty) { return integer.target(ty) }
+    if scalar_type(ty) { return scalar_target(ty) }
+    if ty.starts_with("[") {
+        let rest = ty[1 + element(ty).len()..ty.len()]
+        return "[${blood_type(element(ty))}$rest"
+    }
+    if ty.starts_with("(") || ty.contains("<") {
+        let args = [blood_type(arg) for arg in type_args(ty)]
+        let base = type_name(ty)
+        if hash_name(base) { return compound(hash_target(base), args) }
+        if base == "" || base == "Option" || base == "Vec" || base == "Box" || base == "Result" {
+            return compound(base, args)
+        }
+        return compound("Rs_$base", args)
+    }
+    "Rs_$ty"
+}
+
+fn Parser.close_type(mut p: Parser) fails { Diagnostic } {
+    // Re-tokenize a joint delimiter such as Vec<Vec<i32>>=... once.
+    if p.at(">=") || p.at(">>") || p.at(">>=") {
+        let token = p.tokens[p.pos].clone()
+        p.split_tokens.push((p.pos, token.clone()))
+        p.tokens[p.pos].text = token.text[1..token.text.len()].clone()
+        p.tokens[p.pos].col += 1
+    } else { p.expect(">")? }
+}
+
+fn Parser.type_list(mut p: Parser) -> Vec<str> fails { Diagnostic } {
+    p.expect("<")?
+    let args: Vec<str> = []
+    while !p.peek().starts_with(">") {
+        if p.tokens[p.pos].kind == "lifetime" { let _ = p.take()? }
+        else { args.push(p.read_type()?) }
+        if !p.eat(",") { break }
+    }
+    p.close_type()?
+    args
+}
+
+fn Parser.read_type(mut p: Parser) -> str fails { Diagnostic } {
+    if p.nesting >= 96 { fail p.error("type nesting limit reached") }
+    p.nesting += 1
+    let ty = p.type_inner()?
+    p.nesting -= 1
+    ty
+}
+
+fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
+    if p.at("std") && p.tokens[p.pos+1].text == "::" && p.tokens[p.pos+2].text == "result" {
+        p.pos += 3
+        p.expect("::")?
+        if !p.at("Result") { fail p.error("expected Result") }
+    }
+    if p.eat("*") {
+        p.expect("const")?
+        let inner = p.read_type()?
+        if !copy_scalar(inner) { fail p.error("only read-only scalar pointers can be borrowed") }
+        return "#Const<$inner>"
+    }
+    if p.eat("!") { return "!" }
+    if p.eat("impl") { return p.opaque_type()? }
+    if p.at("iter") && p.tokens[p.pos+1].text == "::" { return p.concrete_iterator_type()? }
+    if p.eat("(") {
+        if p.eat(")") { return "()" }
+        let first = p.read_type()?
+        if p.eat(")") { return first }
+        let args: Vec<str> = [first.clone()]
+        p.expect(",")?
+        while !p.eat(")") {
+            args.push(p.read_type()?)
+            if !p.eat(",") { p.expect(")")?; break }
+        }
+        return compound("", args)
+    }
+    if p.eat("&") {
+        if p.tokens[p.pos].kind == "lifetime" { let _ = p.take()? }
+        let exclusive = p.eat("mut")
+        if !exclusive && p.eat("str") { return "&str" }
+        let base = p.read_type()?
+        if base == "#Error" && !exclusive { return base }
+        return if exclusive { "&mut $base" } else { "&$base" }
+    }
+    if p.eat("[") {
+        let base = p.read_type()?
+        if p.eat("]") { return "[$base]" }
+        p.expect(";")?
+        let count = p.take()?
+        let n = std.num.parse_u64(count.text.replace("_", "")) ?? std.u64.MAX
+        if n > 65536 { fail error_at(count, "expected an array size between 0 and 65536") }
+        p.expect("]")?
+        return "[$base; $n]"
+    }
+    if p.at("dyn") && p.tokens[p.pos + 1].text != "error" && p.tokens[p.pos + 1].text != "Error" {
+        let _ = p.take()?
+        let name = p.ident()?
+        return "dyn $name"
+    }
+    if p.eat("dyn") {
+        if p.eat("error") { p.expect("::")? }
+        p.expect("Error")?
+        if p.eat("+") { p.expect("'static")? }
+        return "#Error"
+    }
+    if p.eat("Self") {
+        if p.iterator_item != "" && p.eat("::") { p.expect("Item")?; return p.iterator_item.clone() }
+        if p.conversion_error != "" && p.eat("::") {
+            let field = p.ident()?
+            if field != "Error" && field != "Err" { fail p.error("unknown associated type") }
+            return p.conversion_error.clone()
+        }
+        if p.eat("::") { return p.associated_type()? }
+        if p.owner.is_empty() { fail p.error("Self outside an impl") }
+        return p.owner.clone()
+    }
+    if p.os_type_path() { return p.os_read_type()? }
+    let name = p.ident()?
+    if name == "fmt" && p.eat("::") {
+        name = p.ident()?
+        if name == "Result" { return "FmtResult" }
+        if name != "Formatter" && name != "Display" && name != "Debug" { fail p.error("unsupported fmt type") }
+    }
+    if name == "Formatter" && p.at("<") {
+        let args = p.type_list()?
+        if !args.is_empty() { fail p.error("expected a lifetime argument") }
+        return name
+    }
+    if p.at("<") {
+        let args = p.type_list()?
+        for alias in p.aliases {
+            if alias.name == name && args.is_empty() && alias.code.is_empty() { return alias.ty.clone() }
+            if alias.name != name || alias.code.is_empty() { continue }
+            let names = alias.code.split(",")
+            if names.len() != args.len() { fail p.error("wrong type argument count for alias") }
+            let mapping: Vec<Binding> = []
+            for i in 0..args.len() {
+                mapping.push(Binding { name: names[i].clone(), code: "", ty: args[i].clone() })
+            }
+            return substitute(alias.ty, mapping)
+        }
+        if args.is_empty() && name != "Option" && name != "Result" && name != "Vec" && name != "Box" { return name }
+        if name == "Box" && args.len() == 1 && args[0] == "#Error" { return "#Error" }
+        let want = if name == "Result" { 2u64 } else { 1u64 }
+        if name != "Option" && name != "Vec" && name != "Box" && name != "Result" {
+            return compound(name, args)
+        }
+        if args.len() != want { fail p.error("wrong number of type arguments for '$name'") }
+        return compound(name, args)
+    }
+    for arg in p.substitutions { if arg.name == name { return arg.ty.clone() } }
+    for alias in p.aliases { if alias.name == name && alias.code == "" { return alias.ty.clone() } }
+    name
+}
+
+fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
+    if ty == "!" || ty == "#Error" || ty == "Utf8Error" || ty.starts_with("#Const<") { return }
+    if ty.starts_with("#Sequence<") { return p.validate_type(type_args(ty)[0])? }
+    if ty.starts_with("dyn ") && p.trait_index(ty[4..ty.len()]).is_some() { return }
+    if hash_name(type_name(ty)) { return p.validate_hash(ty)? }
+    if os_type(ty) { return }
+    if ty == "Formatter" || ty == "FmtResult" || parse_error_type(ty) || ty == "Vec<_>" { return }
+    if integer.valid(ty) || scalar_type(ty) || ty == "bool" || ty == "String" || ty == "&str" || ty == "()" { return }
+    if is_ref(ty) { p.validate_type(pointee(ty))?; return }
+    if ty.starts_with("[") { p.validate_type(element(ty))?; return }
+    if ty.contains("<") || ty.starts_with("(") {
+        let base = type_name(ty)
+        if base != "" && base != "Option" && base != "Result" && base != "Vec" && base != "Box" {
+            let .Some(i) = p.record(base) else { fail p.error("unknown generic type '$base'") }
+            if p.records[i].generic.len() != type_args(ty).len() { fail p.error("wrong type argument count") }
+        }
+        for item in type_args(ty) { p.validate_type(item)? }
+        return
+    }
+    if p.record(ty).is_none() && p.enum_index(ty).is_none() { fail p.error("unsupported type '$ty'") }
+}
+
+fn copy_scalar(ty: str) -> bool {
+    ty == "bool" || ty == "()" || integer.valid(ty) || scalar_type(ty)
+}
+
+fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
+    if p.eat(")") { return expr("()", "()") }
+    let first = p.tokens[p.pos].clone()
+    let expected = type_args(hint)
+    let inner = if hint.starts_with("(") && !expected.is_empty() { expected[0].clone() } else { hint.clone() }
+    let v = p.expression(0, inner)?
+    if p.at("..") || p.at("..=") { return p.iterator_range(v, first, hint)? }
+    if p.eat(")") {
+        return Expr { code: "(${v.code})", ty: v.ty.clone(), writable: v.writable }
+    }
+    let values: Vec<str> = [v.code.clone()]
+    let types: Vec<str> = [v.ty.clone()]
+    p.expect(",")?
+    while !p.eat(")") {
+        let arg = if values.len() < expected.len() { expected[values.len()].clone() } else { "" }
+        let next = p.expression(0, arg)?
+        values.push(next.code.clone())
+        types.push(next.ty.clone())
+        if !p.eat(",") { p.expect(")")?; break }
+    }
+    expr(compound("", values), compound("", types))
+}
+
+fn Parser.tuple_let(mut p: Parser) -> str fails { Diagnostic } {
+    let at = p.take()?
+    let names: Vec<str> = []
+    let writes: Vec<bool> = []
+    while !p.eat(")") {
+        writes.push(p.eat("mut"))
+        let name = p.ident()?
+        if name != "_" && names.contains(name) { fail p.error("duplicate binding in tuple pattern") }
+        names.push(name)
+        if !p.eat(",") { p.expect(")")?; break }
+    }
+    let hint = if p.eat(":") { p.read_type()? } else { "" }
+    p.expect("=")?
+    let value = p.expression(0, hint)?
+    require_type(at, hint, value.ty)?
+    p.expect(";")?
+    let types = type_args(value.ty)
+    if !value.ty.starts_with("(") || types.len() != names.len() { fail error_at(at, "tuple pattern mismatch") }
+    let output: Vec<str> = []
+    for i in 0..names.len() {
+        if names[i] == "_" { output.push("_") }
+        else { output.push(p.bind(names[i], types[i], writes[i])) }
+    }
+    let binding = "let ${compound("", output)} = ${stored_value(value)}"
+    if value.ty.starts_with("(Sender<") && types.len() == 2 && types[1].starts_with("Receiver<") {
+        binding.push("; defer ${output[1]}.release(); defer ${output[0]}.release()")
+    }
+    binding
+}
+
+test "compound types preserve nested commas" {
+    let fields = type_args("Result<(i32, Vec<bool>), Option<u8>>")
+    assert fields.len() == 2
+    assert fields[0] == "(i32, Vec<bool>)"
+    assert fields[1] == "Option<u8>"
+}
+
+// Repeated specializations parse the same body. Restore joint delimiters
+// in reverse order so a second pass sees the original Rust token stream.
+fn Parser.restore_tokens(mut p: Parser, mark: u64) {
+    while p.split_tokens.len() > mark {
+        let last = p.split_tokens.len() - 1
+        let old = p.split_tokens[last].clone()
+        p.tokens[old.0] = old.1.clone()
+        p.split_tokens.truncate(last)
+    }
+}

@@ -1,0 +1,17 @@
+fn remainder(x: f64, y: f64) -> f64 {
+    (x + 0.5) % y
+}
+
+fn main() {
+    let mut x: f32 = 1_2.5e-1;
+    x *= 4f32;
+    x %= 3.0;
+    let y = remainder(-7.75, 2.0);
+    println!("{x} {x:?} {y} {} {} {}", x > 0.0, 0.25f32 + 0.25, 1.0e-8);
+    println!("{} {} {} {} {}", 9.0f64.sqrt(), y as i8, 300.5f64 as u8, true as u32, 5u32 as f32);
+    println!("{} {} {}", f64::NAN.is_nan(), f32::INFINITY.is_infinite(), (-0.0f64).is_sign_negative());
+    let crab = '\u{1F_980}';
+    let letter = b'A' as char;
+    println!("{crab} {crab:?} {} {} {} {}", crab as u32, crab.len_utf8(), letter.to_ascii_lowercase(), 'å'.is_alphabetic());
+    println!("{} {:?} {:?} {:?} {:?}", b'\xff', '\n', '\'', b"\0\x80hi", br"\x41");
+}

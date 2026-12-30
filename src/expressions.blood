@@ -1,0 +1,316 @@
+namespace tetanus
+
+// A precedence-climbing parser. Parenthesize the lowered operations so Blood
+// need not assign identical precedence to the same token.
+fn precedence(op: str) -> u64 {
+    match op {
+        "||" => 1,
+        "&&" => 2,
+        "==" | "!=" | "<" | "<=" | ">" | ">=" => 3,
+        "|" => 4,
+        "^" => 5,
+        "&" => 6,
+        "<<" | ">>" => 7,
+        "+" | "-" => 8,
+        "*" | "/" | "%" => 9,
+        "as" => 10,
+        _ => 0,
+    }
+}
+
+fn binary(lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
+    let prec = precedence(op.text)
+    if lhs.literal_num != "" && integer.valid(rhs.ty) && rhs.ty != lhs.ty && prec != 7 {
+        let n = integer.parse(lhs.literal_num, rhs.ty, false) catch {
+            integer.Invalid { message } => fail error_at(op, message),
+        }
+        return binary(expr(n.code, n.ty), op, rhs)?
+    }
+    let ty = if prec >= 4 { pointee(lhs.ty) } else { lhs.ty.clone() }
+    let other = if prec >= 4 { pointee(rhs.ty) } else { rhs.ty.clone() }
+    if scalar_type(ty) { return scalar_binary(expr(lhs.code, ty), op, expr(rhs.code, other))? }
+    let code = "(${lhs.code} ${op.text} ${rhs.code})"
+    if op.text == "+" && ty == "String" && rhs.ty == "&str" {
+        return expr("({ let joined = ${lhs.code}; joined.push(${rhs.code}); joined })", "String")
+    }
+    if prec != 7 { require_type(op, ty, other)? }
+    if prec <= 2 {
+        require_type(op, "bool", ty)?
+    } else if prec == 3 {
+        if !integer.valid(pointee(ty)) && ty != "bool" && ty != "&str" && ty != "String" && !is_ref(ty) {
+            fail error_at(op, "cannot compare values of type '$ty'")
+        }
+        ty = "bool"
+    } else if !integer.valid(ty) || !integer.valid(other) {
+        fail error_at(op, "operator '${op.text}' requires integers")
+    }
+    expr(code, ty)
+}
+
+fn Parser.expression(mut p: Parser, min_prec: u64, hint: str) -> Expr fails { Diagnostic } {
+    if p.nesting >= 96 { fail p.error("expression nesting limit reached") }
+    p.nesting += 1
+    let left = p.prefix(hint)?
+    let compared = false
+    while true {
+        if p.at("?") { left = p.propagate(left)?; continue }
+        if p.eat(".") {
+            if p.custom_iterator(left) { left = p.adapt_iterator(left)?; continue }
+            if iterator_type(left.ty) { left = p.resume_iterator(left, hint)?; continue }
+            if p.at("iter") || p.at("iter_mut") || p.at("into_iter") { left = p.iterator(left, hint)? }
+            else { left = p.member(left, hint)? }
+            continue
+        }
+        if p.eat("[") { left = p.subscript(left)?; continue }
+        let prec = precedence(p.peek())
+        if prec == 0 || prec < min_prec { break }
+        let op = p.take()?
+        if prec == 10 {
+            let ty = p.read_type()?
+            if integer.valid(ty) && p.enum_index(left.ty) is .Some(i) {
+                left = p.enum_number(left, i, ty, op)?
+                continue
+            }
+            if scalar_type(ty) || scalar_type(left.ty) || left.ty == "bool" {
+                left = scalar_cast(left, op, ty)?
+                continue
+            }
+            if !integer.valid(ty) || !integer.valid(left.ty) {
+                fail error_at(op, "only integer casts are supported")
+            }
+            if integer.target(ty) == integer.target(left.ty) { left = expr(left.code, ty) }
+            else { left = expr("(${left.code}).to_${integer.target(ty)}()", ty) }
+            continue
+        }
+        if prec == 3 && compared { fail error_at(op, "comparison operators cannot be chained") }
+        if prec == 3 { compared = true }
+        let right = p.expression(prec + 1, pointee(left.ty))?
+        left = p.overload(left, op, right)?
+    }
+    p.nesting -= 1
+    left
+}
+
+fn number(t: lex.Token, hint: str, negative: bool) -> Expr fails { Diagnostic } {
+    let n = integer.parse(t.text, hint, negative) catch {
+        integer.Invalid { message } => fail error_at(t, message),
+    }
+    Expr { code: n.code.clone(), ty: n.ty.clone(), literal_num: if negative { "" } else { t.text.clone() } }
+}
+
+fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
+    if p.at("if") && p.tokens[p.pos + 1].text == "let" { return p.if_let(hint)? }
+    if p.at("if") { return p.conditional(hint)? }
+    if p.at("{") { return p.block(hint)? }
+    if p.at("loop") { return p.loop_value(hint)? }
+    if p.at("match") { return p.match_expr(hint)? }
+    let t = p.take()?
+    let name = t.text
+    if name == "<" { return p.qualified_call(t, hint)? }
+    if name == "(" { return p.tuple_value(hint)? }
+    if scalar_token(t) { return scalar_literal(t, hint)? }
+    if name == "[" { return p.collection(t, hint, false)? }
+    if t.kind == "num" { return number(t, hint, false)? }
+    if t.kind == "str" {
+        let s = literal.decode(name) catch {
+            literal.Invalid { message } => fail error_at(t, message),
+        }
+        return expr(literal.quote(s), "&str")
+    }
+    if name == "true" || name == "false" { return expr(name, "bool") }
+    if name == "-" && p.tokens[p.pos].kind == "num" {
+        return number(p.take()?, hint, true)?
+    }
+    if name == "!" || name == "-" {
+        let v = p.expression(11, hint)?
+        if name == "!" && integer.valid(v.ty) { return expr("(~${v.code})", v.ty) }
+        if name == "!" { require_type(t, "bool", v.ty)? }
+        else if !is_float(v.ty) && (!integer.valid(v.ty) || !v.ty.starts_with("i")) {
+            fail error_at(t, "cannot negate '${v.ty}'")
+        }
+        return expr("($name${v.code})", v.ty)
+    }
+    if name == "&&" { let v = p.expression(11, pointee(pointee(hint)))?; return expr(v.code, "&&${v.ty}") }
+    if name == "&" {
+        let exclusive = p.eat("mut")
+        if !exclusive && hint.starts_with("#Const<") {
+            let item = type_args(hint)[0]
+            let value = p.expression(11, item)?
+            require_type(t, item, value.ty)?
+            return expr(value.code, hint)
+        }
+        let v = p.expression(11, pointee(hint))?
+        if exclusive && !v.writable { fail error_at(t, "cannot mutably borrow an immutable binding") }
+        if !exclusive && v.ty == "String" && hint == "&str" {
+            return expr(v.code, "&str")
+        }
+        let ty = if exclusive { "&mut ${v.ty}" } else { "&${v.ty}" }
+        return expr(v.code, ty)
+    }
+    if name == "*" {
+        let v = p.expression(11, "")?
+        if v.ty.starts_with("#Const<") || v.ty.starts_with("#Ptr<") {
+            if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
+            let code = if v.ty.starts_with("#Ptr<") { "(${v.code})[0]" } else { v.code.clone() }
+            return expr(code, type_args(v.ty)[0])
+        }
+        if v.ty.starts_with("Box<") {
+            return Expr { code: "(${v.code}).view()", ty: type_args(v.ty)[0].clone(), writable: v.writable, box_place: v.code.clone() }
+        }
+        if !is_ref(v.ty) { fail error_at(t, "cannot dereference '${v.ty}'") }
+        return Expr { code: v.code.clone(), ty: pointee(v.ty), writable: v.ty.starts_with("&mut ") }
+    }
+    if name == "try" && p.eat("!") {
+        p.expect("(")?
+        let v = p.expression(0, "")?
+        if !p.at(")") { fail p.error("expected ')' after try! argument") }
+        return p.propagate(v)?
+    }
+    if name == "self" { return p.local("self", t)? }
+    if name == "Self" && !p.owner.is_empty() {
+        let owner = lex.Token { kind: "id", text: p.owner.clone(), line: t.line, col: t.col }
+        if p.at("::") {
+            if p.enum_index(owner.text).is_some() { return p.variant(owner)? }
+            return p.associated(owner, hint)?
+        }
+        if p.record(owner.text) is .Some(i) && (p.records[i].tuple || p.records[i].unit) {
+            return p.construct(owner, p.owner.clone())?
+        }
+        return p.construct(owner, p.owner.clone())?
+    }
+    if name == "unsafe" {
+        p.unsafe_depth += 1
+        let body = p.block(hint)?
+        p.unsafe_depth -= 1
+        return body
+    }
+    if t.kind != "id" || reserved(name) { fail error_at(t, "expected expression, found '$name'") }
+    if p.eat("!") {
+        if name == "panic" || name == "unreachable" {
+            let text = if p.at("(") && p.tokens[p.pos + 1].text == ")" {
+                p.pos += 2
+                literal.quote(if name == "panic" { "explicit panic" } else { "entered unreachable code" })
+            } else { p.format_macro("format", t)?.code }
+            let ty = if hint == "()" || (hint.is_empty() && p.at(";")) { "<()>" }
+                else if hint.is_empty() { "" } else { "<${blood_type(hint)}>" }
+            return expr("tt_panic$ty($text)", "!")
+        }
+        if name == "vec" {
+            p.expect("[")?
+            return p.collection(t, hint, true)?
+        }
+        if name == "assert" || name == "assert_eq" || name == "assert_ne" {
+            return p.assertion(t)?
+        }
+        if name == "write" || name == "writeln" || name == "print" || name == "println" || name == "format" ||
+            name == "eprint" || name == "eprintln" {
+            return p.format_macro(name, t)?
+        }
+        fail error_at(t, "unsupported macro '$name!'")
+    }
+    if p.at("(") && p.closure_id(name) is .Some(id) { return p.call_closure(id, t, hint)? }
+    if p.function(name) is .Some(index) && (p.at("(") || p.at("::")) {
+        return p.invoke(index, t, .None, hint)?
+    }
+    if p.os_call(name) { return p.os_expression(t, hint)? }
+    if name == "drop" && p.at("(") {
+        if !p.destructors.is_empty() { return p.explicit_drop(t)? }
+        return p.drop_value()?
+    }
+    for b in p.imported {
+        if b.name == name {
+            let owner = lex.Token { kind: "id", line: t.line, col: t.col, text: b.code.clone() }
+            return p.variant_value(owner, Binding { name: name.clone(), code: "V_$name", ty: b.ty.clone() })?
+        }
+    }
+    if option_variant(name) { return p.option_constructor(t, hint)? }
+    if p.at("::") {
+        if name == "std" && p.tokens[p.pos+1].text == "collections" {
+            p.pos += 2
+            p.expect("::")?
+            let at = p.take()?
+            if !hash_name(at.text) { fail p.error("unknown collection") }
+            return p.associated(at, hint)?
+        }
+        if name == "std" || name == "mem" { return p.memory_operation(t)? }
+        for alias in p.aliases {
+            if alias.name == name && p.enum_index(alias.ty).is_some() {
+                return p.variant(lex.Token { kind: "id", text: alias.ty.clone(), line: t.line, col: t.col })?
+            }
+        }
+        if p.enum_index(name).is_some() && p.function("$name::${p.tokens[p.pos+1].text}").is_none() { return p.variant(t)? }
+        return p.associated(t, hint)?
+    }
+    if p.record(name) is .Some(i) && (p.records[i].tuple || p.records[i].unit) {
+        return p.construct(t, hint)?
+    }
+    if p.at("(") && !p.foreign.is_empty() {
+        for i in 0..p.foreign.len() {
+            if p.foreign[i].name == name { return p.foreign_call(i, t)? }
+        }
+    }
+    if p.at("(") { fail error_at(t, "unknown function '$name'") }
+    if p.at("{") && p.record(name).is_some() { return p.construct(t, hint)? }
+    p.local(name, t)?
+}
+
+fn Parser.assertion(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
+    p.expect("(")?
+    let token = p.tokens[p.pos].clone()
+    let x = p.expression(0, "")?
+    let condition = x.code.clone()
+    if at.text == "assert" {
+        require_type(at, "bool", x.ty)?
+    } else {
+        p.expect(",")?
+        let y = p.expression(0, x.ty)?
+        let op = if at.text == "assert_eq" { "==" } else { "!=" }
+        if token.kind == "num" && integer.valid(y.ty) && x.code == number(token, "", false)?.code {
+            x = number(token, y.ty, false)?
+        }
+        if !inferred_type(y.ty, x.ty) { require_type(at, x.ty, y.ty)? }
+        condition = "(${x.code} $op ${y.code})"
+    }
+    if p.eat(",") && !p.at(")") {
+        let message = p.take()?
+        if message.kind != "str" { fail error_at(message, "expected an assertion message") }
+        let text = literal.decode(message.text) catch { literal.Invalid { message } => fail error_at(at, message) }
+        let _ = p.eat(",")
+        p.expect(")")?
+        return expr("if !($condition) { tt_panic<()>(${literal.quote(text)}) }", "()")
+    }
+    p.expect(")")?
+    expr("assert $condition", "()")
+}
+
+fn Parser.subscript(mut p: Parser, v: Expr) -> Expr fails { Diagnostic } {
+    let at = p.tokens[p.pos].clone()
+    let ty = pointee(v.ty)
+    if ty.starts_with("HashMap<") { return p.hash_index(v, at)? }
+    let item = element(ty)
+    let text = ty == "String" || ty == "&str"
+    if !text && item.is_empty() { fail error_at(at, "cannot index '${v.ty}'") }
+    let first = ""
+    if !p.at("..") && !p.at("..=") {
+        let index = p.expression(0, "usize")?
+        require_type(at, "usize", index.ty)?
+        first = index.code.clone()
+    }
+    let writable = v.writable || v.ty.starts_with("&mut ")
+    if p.eat("]") {
+        if text { fail error_at(at, "strings require a UTF-8 byte range") }
+        return Expr { code: "${v.code}[$first]", ty: item, writable }
+    }
+    let inclusive = p.eat("..=")
+    if !inclusive { p.expect("..")? }
+    let last = ""
+    if !p.at("]") || inclusive {
+        let end = p.expression(0, "usize")?
+        require_type(at, "usize", end.ty)?
+        last = if inclusive { "(${end.code} + 1u64)" } else { end.code.clone() }
+    }
+    p.expect("]")?
+    let source = if ty.starts_with("Vec<") { "(${v.code}).view_of()" } else { v.code.clone() }
+    let slice = if text { "str" } else { "[$item]" }
+    expr("$source[$first..$last]", slice)
+}

@@ -1,0 +1,150 @@
+namespace tetanus
+
+priv struct CargoRequest {
+    verb: str,
+    manifest: str = "",
+    package: str = "",
+    kind: str = "",
+    name: str = "",
+    output: str = "",
+    workspace: bool = false,
+    defaults: bool = true,
+    all_features: bool = false,
+    features: Vec<str> = [],
+    release: bool = false,
+    args: Vec<str> = [],
+}
+
+priv fn cargo_cli(args: Vec<str>) -> CargoRequest fails { Diagnostic } {
+    let verbs: Vec<str> = ["run", "check", "test", "emit", "build"]
+    if args.len() < 2 || !verbs.contains(args[1]) {
+        fail cargo_error("expected check, testing, run, build or emit after cargo")
+    }
+    let c = CargoRequest { verb: args[1].clone() }
+    let i = 2u64
+    while i < args.len() {
+        let k = args[i]
+        i += 1
+        if k == "--" {
+            if c.verb != "run" { fail cargo_error("program arguments require run") }
+            while i < args.len() { c.args.push(args[i].clone()); i += 1 }
+            break
+        }
+        if k == "--workspace" { c.workspace = true; continue }
+        if k == "--no-default-features" { c.defaults = false; continue }
+        if k == "--all-features" { c.all_features = true; continue }
+        if k == "--release" { c.release = true; continue }
+        if k == "--offline" { continue }
+        if k == "--lib" {
+            if c.kind != "" { fail cargo_error("choose a single target") }
+            c.kind = "lib"
+            continue
+        }
+        if i == args.len() || args[i] == "" { fail cargo_error("missing value after '$k'") }
+        let v = args[i].clone()
+        i += 1
+        if k == "--manifest-path" { c.manifest = v.clone() }
+        else if k == "-p" || k == "--package" { c.package = v.clone() }
+        else if k == "-o" { c.output = v.clone() }
+        else if k == "--features" || k == "-F" {
+            for f in v.replace(",", " ").split(" ") { if f != "" { c.features.push(f.clone()) } }
+        } else if k == "--bin" || k == "--example" || k == "--test" {
+            if c.kind != "" { fail cargo_error("choose a single target") }
+            c.kind = k.replace("--", "")
+            c.name = v.clone()
+        } else { fail cargo_error("unsupported option '$k'") }
+    }
+    if c.output != "" && (c.verb != "build" || c.output == "-") { fail cargo_error("-o requires build and a file path") }
+    if c.workspace && (c.package != "" || (c.verb != "check" && c.verb != "test")) {
+        fail cargo_error("--workspace is for check or test without -p")
+    }
+    if c.kind == "test" && c.verb != "test" { fail cargo_error("select integration tests with cargo test --test NAME") }
+    if c.kind == "lib" && (c.verb == "run" || c.verb == "build" || c.verb == "emit") {
+        fail cargo_error("library targets support check and test. Select a binary for native builds")
+    }
+    c
+}
+
+priv struct CargoJob {
+    root: CrateNode,
+    target: CargoTarget,
+}
+
+priv fn cargo_jobs(c: CargoRequest, packages: Vec<CargoPackage>) -> Vec<CargoJob> fails { Diagnostic } {
+    let jobs: Vec<CargoJob> = []
+    let multi = c.verb == "test" || c.verb == "check"
+    for pkg in packages {
+        if c.package != "" && c.package != pkg.name { continue }
+        if c.package == "" && !c.workspace && !pkg.default_member { continue }
+        let node = CrateNode { pkg: pkg.clone() }
+        for f in pkg.features {
+            if c.all_features || (c.defaults && f.name == "default") { node.enable(f.name)? }
+        }
+        for f in c.features { node.enable(f)? }
+        node.expand()
+        for t in pkg.targets {
+            let kind = if t.kind == "rlib" { "lib" } else { t.kind.clone() }
+            if c.kind != "" {
+                if kind != c.kind || (c.name != "" && t.name != c.name) { continue }
+            } else if multi {
+                if kind != "lib" && kind != "bin" && !(kind == "test" && c.verb == "test") { continue }
+            } else {
+                if kind != "bin" || (pkg.default_run != "" && pkg.default_run != t.name) { continue }
+            }
+            let disabled = false
+            for f in t.required_features {
+                if node.features.contains(f) { continue }
+                if c.kind != "" { fail cargo_error("target '${t.name}' requires feature '$f'") }
+                disabled = true
+            }
+            if !disabled { jobs.push(CargoJob { root: node.clone(), target: t.clone() }) }
+        }
+    }
+    if jobs.is_empty() { fail cargo_error("no matching supported Cargo target in package selection '${c.package}'") }
+    if jobs.len() != 1 && !multi { fail cargo_error("multiple targets. Choose -p PACKAGE --bin NAME") }
+    jobs
+}
+
+fn cargo_driver(args: Vec<str>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Diagnostic, std.sys.IoError } {
+    let request = cargo_cli(args)?
+    let packages = cargo_metadata(request.manifest)?
+    let jobs = cargo_jobs(request, packages)?
+    let action = match request.verb {
+        "build" => Action.Build, "check" => Action.Check, "emit" => Action.Convert, _ => Action.Run,
+    }
+    let testing = request.verb == "test"
+    for j in jobs {
+        let target = j.target.clone()
+        let graph = crate_graph(packages, j.root, testing || target.kind == "example")?
+        let inputs = [node.pkg.manifest.clone() for node in graph]
+        let code = try {
+            let ts = cargo_tokens(graph, target, CargoMode { testing, release: request.release }, mut inputs)?
+            translate_tokens(move ts)?
+        } catch {
+            Diagnostic { line, col, message } => {
+                std.sys.Stdio.eprintln("${target.path}:$line:$col: error: $message")
+                return 1
+            },
+            _ => ?,
+        }
+        let output = request.output.clone()
+        if action == .Convert { output = "-" }
+        if action == .Build && output == "" {
+            let root = std.path.parent(j.root.pkg.manifest) ?? "."
+            let dest = std.path.join(root, "target")
+            if !std.sys.Fs.exists(dest)? { std.sys.Fs.create_dir(dest)? }
+            let dir = std.path.join(dest, "tetanus")
+            if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir(dir)? }
+            output = std.path.join(dir, target.name)
+            std.sys.Stdio.eprintln("tetanus: building $output")
+        }
+        if action == .Build && (output.ends_with(".rs") || output.ends_with(".toml") || output.ends_with(".lock")) {
+            fail cargo_error("refusing to replace project sources or manifests")
+        }
+        let job = Invocation { action, output, inputs, input: target.path.clone(), args: request.args.clone(), optimized: request.release }
+        let status = finish(job, code)?
+        if status != 0 { return status }
+    }
+    0
+}

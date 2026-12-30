@@ -1,0 +1,145 @@
+namespace tetanus
+
+fn cargo_error(message: str) -> Diagnostic {
+    Diagnostic { line: 1, col: 1, message: message.clone() }
+}
+
+struct CrateNode {
+    pkg: CargoPackage,
+    features: Vec<str> = [],
+    edges: Vec<Binding> = [],
+}
+
+priv fn CargoPackage.feature(pkg: CargoPackage, name: str) -> bool {
+    for f in pkg.features { if f.name == name { return true } }
+    false
+}
+
+// Feature values may be other features, dep:alias, or dependency feature
+// requests. Preserve weak requests (alias?/feature) until the edge is active.
+fn CrateNode.enable(mut node: CrateNode, feature: str) fails { Diagnostic } {
+    if node.features.contains(feature) { return }
+    if !feature.contains("/") && !feature.starts_with("dep:") && !node.pkg.feature(feature) {
+        fail cargo_error("${node.pkg.name} has no feature '$feature'")
+    }
+    node.features.push(feature.clone())
+}
+
+fn CrateNode.expand(mut node: CrateNode) {
+    let i = 0u64
+    while i < node.features.len() {
+        let name = node.features[i].clone()
+        for f in node.pkg.features {
+            if f.name == name {
+                for val in f.values {
+                    if !node.features.contains(val) { node.features.push(val.clone()) }
+                }
+            }
+        }
+        i += 1
+    }
+}
+
+fn CargoPackage.library(pkg: CargoPackage) -> Option<CargoTarget> {
+    for t in pkg.targets {
+        if t.kind == "lib" || t.kind == "rlib" { return .Some(t.clone()) }
+    }
+    .None
+}
+
+priv fn dep_active(dep: CargoDep, features: Vec<str>) -> bool fails { Diagnostic } {
+    if dep.target != "" {
+        if !dep.target.starts_with("cfg(") { fail cargo_error("unsupported dependency target '${dep.target}'") }
+        let gate = resolve_cfg(lex.tokenize("cfg!${dep.target[3..dep.target.len()]}"))?
+        if gate.len() != 2 { fail cargo_error("invalid dependency condition") }
+        if gate[0].text != "true" { return false }
+    }
+    if !dep.optional { return true }
+    for val in features {
+        let n = val.replace("-", "_")
+        if n == "dep:${dep.name}" || n.starts_with("${dep.name}/") { return true }
+    }
+    false
+}
+
+priv fn dependency(packages: Vec<CargoPackage>, dep: CargoDep) -> CargoPackage
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if dep.path.is_empty() {
+        fail cargo_error("dependency '${dep.name}' requires a registry or Git source. Only local path dependencies are supported")
+    }
+    let file = std.path.resolve(std.path.join(dep.path, "Cargo.toml"))?
+    for pkg in packages { if pkg.manifest == file { return pkg.clone() } }
+    for pkg in cargo_metadata(file)? { if pkg.manifest == file { return pkg.clone() } }
+    fail cargo_error("could not find dependency manifest '$file'")
+}
+
+// Revisit an existing node when another parent enables new features.
+// A shared library is translated only once even through multiple aliases.
+fn crate_graph(packages: Vec<CargoPackage>, root: CrateNode, dev: bool) -> Vec<CrateNode>
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let nodes: Vec<CrateNode> = [root.clone()]
+    let pending: Vec<u64> = [0u64]
+    let cursor = 0u64
+    while cursor < pending.len() {
+        let index = pending[cursor]
+        cursor += 1
+        nodes[index].expand()
+        let node = nodes[index].clone()
+        for t in node.pkg.targets {
+            if t.kind == "custom-build" || t.kind == "proc-macro" {
+                fail cargo_error("${node.pkg.name} uses unsupported '${t.kind}'. No build scripts or plugins are executed")
+            }
+        }
+        for dep in node.pkg.deps {
+            if dep.kind != "normal" && !(dep.kind == "dev" && dev && index == 0) { continue }
+            if !dep_active(dep, node.features)? { continue }
+            let pkg = dependency(packages, dep)?
+            if pkg.library().is_none() { fail cargo_error("dependency '${dep.name}' needs an ordinary library target") }
+            let id = for i in 0..nodes.len() {
+                if nodes[i].pkg.manifest == pkg.manifest { break i }
+            } else { nodes.len() }
+            let fresh = id == nodes.len()
+            if fresh {
+                if id > 256 { fail cargo_error("local dependency graph exceeds 256 packages") }
+                nodes.push(CrateNode { pkg: pkg.clone() })
+            }
+            if id == index { fail cargo_error("cyclic dependency '${pkg.name}'") }
+            let name = "__tetanus_crate_$id"
+            let known = false
+            for edge in nodes[index].edges {
+                if edge.name == dep.name {
+                    if edge.code != name { fail cargo_error("conflicting dependency alias '${dep.name}'") }
+                    known = true
+                }
+            }
+            if !known { nodes[index].edges.push(Binding { name: dep.name.clone(), code: name, ty: "" }) }
+            let before = nodes[id].features.len()
+            if dep.defaults && pkg.feature("default") { nodes[id].enable("default")? }
+            for val in dep.features { nodes[id].enable(val)? }
+            for v in node.features {
+                let val = v.clone()
+                let j = val.find("/") ?? val.len()
+                if j < val.len() {
+                    let prefix = val[..j].clone().replace("-", "_")
+                    if prefix == dep.name || prefix == "${dep.name}?" { nodes[id].enable(val[j+1..val.len()].clone())? }
+                }
+            }
+            if fresh || before != nodes[id].features.len() { pending.push(id) }
+        }
+    }
+    // Reject ordinary cycles even when Cargo --no-deps did not resolve them.
+    let complete: Vec<str> = []
+    loop {
+        let n = complete.len()
+        for i in 0..nodes.len() {
+            let name = "__tetanus_crate_$i"
+            if complete.contains(name) { continue }
+            let ready = for e in nodes[i].edges { if !complete.contains(e.code) { break false } } else { true }
+            if ready { complete.push(name) }
+        }
+        if complete.len() == nodes.len() { break }
+        if n == complete.len() { fail cargo_error("cyclic path dependencies") }
+    }
+    nodes
+}
+

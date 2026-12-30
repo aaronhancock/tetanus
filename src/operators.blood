@@ -1,0 +1,44 @@
+namespace tetanus
+
+// Keep the ordinary expression parser for argument evaluation. Both
+// operands have already been parsed once before operator selection.
+fn Parser.overload(mut p: Parser, lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
+    if op.text == "+" {
+        for entry in p.trait_impls {
+            if type_name(entry.name) != "Add" || !entry.accepts(lhs.ty) { continue }
+            let index = entry.methods[0]
+            let f = p.functions[index].clone()
+            let args = f.generic.clone()
+            infer(mut args, f.params[0].ty, lhs.ty, op)?
+            let expected = substitute(f.params[1].ty, args)
+            if expected != rhs.ty && args.is_empty() { continue }
+            infer(mut args, f.params[1].ty, rhs.ty, op)?
+            require_type(op, substitute(f.params[0].ty, args), lhs.ty)?
+            require_type(op, substitute(f.params[1].ty, args), rhs.ty)?
+            let n = if args.is_empty() { index } else { p.specialize(f, args, op)? }
+            let suffix = if f.io { "?" } else { "" }
+            let code = "${target_fn(p.functions[n], n)}(move ${lhs.code}, move ${rhs.code})$suffix"
+            return expr(code, p.functions[n].result)
+        }
+    }
+    if precedence(op.text) == 3 && p.record(pointee(lhs.ty)) is .Some(i) {
+        require_type(op, lhs.ty, rhs.ty)?
+        let record = p.records[i]
+        let equality = op.text == "==" || op.text == "!="
+        let bound = if equality { "PartialEq" } else { "PartialOrd" }
+        if !record.derives.contains(bound) { fail error_at(op, "type '${record.name}' needs $bound") }
+        if equality { return expr("(${lhs.code} ${op.text} ${rhs.code})", "bool") }
+        // Lexicographic comparison short-circuits on the first unequal
+        // field. In particular, NaN is neither equal, smaller nor larger.
+        let order = if op.text.starts_with("<") { "<" } else { ">" }
+        let condition = if op.text.ends_with("=") { "true" } else { "false" }
+        let j = record.fields.len()
+        while j > 0 {
+            j -= 1
+            let field = record.fields[j].code
+            condition = "(a.$field $order b.$field || (a.$field == b.$field && $condition))"
+        }
+        return expr("({ let a = (${lhs.code}).clone(); let b = (${rhs.code}).clone(); $condition })", "bool")
+    }
+    binary(lhs, op, rhs)?
+}

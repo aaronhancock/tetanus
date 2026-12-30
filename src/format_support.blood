@@ -1,0 +1,152 @@
+namespace tetanus
+
+// Emit only the routines called by the generated program. Each routine
+// receives a value once, even for sign-sensitive and alternate formatting.
+fn format_support(source: str) -> str {
+    let out = ""
+    if source.contains("tt_pad(") {
+        out.push(r#"
+fn tt_pad(text: str, width: u64, fill: str, align: str, plus: bool, zero: bool, prefix: str) -> str {
+    let sign = if plus && !text.starts_with("-") && text != "NaN" { "+" } else { "" }
+    let body = text.clone()
+    if zero && text.starts_with("-") {
+        sign = "-"
+        body = text[1..].clone()
+    }
+    let n = sign.len() + prefix.len() + std.text.char_count(body)
+    let extra = if width > n { width - n } else { 0u64 }
+    let left = if zero || align == "<" { 0u64 } else if align == "^" { extra / 2 } else { extra }
+    let result = ""
+    for _ in 0..left { result.push(fill) }
+    result.push(sign)
+    result.push(prefix)
+    if zero { for _ in 0..extra { result.push("0") } }
+    result.push(body)
+    if !zero { for _ in left..extra { result.push(fill) } }
+    result
+}
+"#)
+    }
+    if source.contains("tt_cut(") {
+        out.push(r#"
+fn tt_cut(text: str, count: u64) -> str {
+    let end = 0u64
+    for _ in 0..count {
+        if end == text.len() { break }
+        end += std.text.decode_char(text, end).len
+    }
+    text[..end].clone()
+}
+"#)
+    }
+    if source.contains("tt_radix(") {
+        out.push(r#"
+fn tt_radix(value: u64, base: u64, uppercase: bool) -> str {
+    let digits = if uppercase { "0123456789ABCDEF" } else { "0123456789abcdef" }
+    let n = value
+    let reversed = ""
+    while true {
+        reversed.push_byte(digits.byte(n % base))
+        n /= base
+        if n == 0 { break }
+    }
+    let result = ""
+    for i in 0..reversed.len() { result.push_byte(reversed.byte(reversed.len() - i - 1)) }
+    result
+}
+"#)
+    }
+    if source.contains("tt_exp(") {
+        out.push(r#"
+fn tt_exp(shortest: str, marker: str) -> str {
+    if shortest.ends_with("inf") || shortest == "NaN" { return shortest.clone() }
+    let split = shortest.find("e") ?? shortest.len()
+    let exponent = if split == shortest.len() { 0i64 } else { std.num.parse_i64(shortest[split+1..]) ?? 0 }
+    let start = if shortest.starts_with("-") { 1u64 } else { 0u64 }
+    let result = if start == 0 { "" } else { "-" }
+    let mantissa = shortest[start..split].clone()
+    let point = mantissa.find(".") ?? mantissa.len()
+    let digits = mantissa.replace(".", "")
+    let first = 0u64
+    let last = digits.len()
+    while first < last && digits.byte(first) == '0' { first += 1 }
+    if first == last {
+        result.push("0")
+        result.push(marker)
+        result.push("0")
+        return result
+    }
+    while digits.byte(last-1) == '0' { last -= 1 }
+    result.push_byte(digits.byte(first))
+    if first + 1 < last {
+        result.push(".")
+        result.push(digits[first+1..last])
+    }
+    result.push(marker)
+    result.push_i64(exponent + point.to_i64() - first.to_i64() - 1)
+    result
+}
+"#)
+    }
+    if source.contains("tt_decimal(") {
+        out.push(r#"
+// Scale the exact binary significand in decimal, then round ties to even.
+// The fast fixed-point formatter in Blood handles up to 18 decimal places.
+fn tt_decimal(x: f64, precision: u64, marker: str) -> str {
+    if !x.is_finite() { return std.text.show(x) }
+    if marker.is_empty() && precision <= 18 { return std.text.fmt_f64_fixed_ties_even(x, precision) }
+    let text = if x.to_bits() & std.f64.SIGN != 0 { "-" } else { "" }
+    let bits = x.abs().to_bits()
+    let biased = (bits >> 52u64).to_i64()
+    let m = bits & 0x000f_ffff_ffff_ffffu64
+    if biased != 0 { m += 0x0010_0000_0000_0000u64 }
+    let e = if m == 0 { 0i64 } else if biased == 0 { -1074i64 } else { biased - 1075 }
+    let digits: Vec<u8> = []
+    while true {
+        digits.push((m % 10).to_u8())
+        m /= 10
+        if m == 0 { break }
+    }
+    let multiplier = if e < 0 { 5u8 } else { 2u8 }
+    for _ in 0..e.abs().to_u64() {
+        let carry = 0u8
+        for i in 0..digits.len() {
+            let v = digits[i] * multiplier + carry
+            digits[i] = v % 10
+            carry = v / 10
+        }
+        if carry != 0 { digits.push(carry) }
+    }
+    let point = digits.len().to_i64() + std.num.min(e, 0i64)
+    let fixed = marker.is_empty()
+    let keep = (if fixed { point } else { 1i64 }) + precision.to_i64()
+    let skip = digits.len().to_i64() - keep
+    if skip > 0 && keep >= 0 {
+        let s = skip.to_u64()
+        let odd = s < digits.len() && (digits[s] & 1) == 1
+        let tail = false
+        for i in 0..s-1 { if digits[i] != 0 { tail = true } }
+        if digits[s-1] > 5 || (digits[s-1] == 5 && (odd || tail)) {
+            let j = s
+            while j < digits.len() && digits[j] == 9 { digits[j] = 0; j += 1 }
+            if j == digits.len() { digits.push(1); point += 1 } else { digits[j] += 1 }
+        }
+    }
+    let whole = if fixed { std.num.max(point, 1i64) } else { 1i64 }
+    let start = if fixed { whole - point } else { 0i64 }
+    for i in 0..whole.to_u64() + precision {
+        if i == whole.to_u64() { text.push(".") }
+        let index = digits.len().to_i64() - 1 + start - i.to_i64()
+        let d = if index >= 0 && index >= skip && index < digits.len().to_i64() { digits[index.to_u64()] } else { 0u8 }
+        text.push_byte(48u8 + d)
+    }
+    if !fixed {
+        text.push(marker)
+        text.push_i64(point - 1)
+    }
+    text
+}
+"#)
+    }
+    out
+}

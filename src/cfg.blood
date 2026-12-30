@@ -1,0 +1,242 @@
+namespace tetanus
+
+// Tetanus compiles native executables for the host. Query Blood's target OS
+// and the architecture reported by the OS. Never guess a CPU or target feature.
+priv fn cfg_setting(key: lex.Token, value: str, assigned: bool) -> bool fails { Diagnostic } {
+    let name = key.text
+    let os = std.os.target()
+    if !assigned {
+        if name == "true" || name == "debug_assertions" { return true }
+        if name == "unix" { return os is .MacOs | .Linux }
+        if name == "windows" { return os is .Windows }
+        if name.starts_with("target_") { fail error_at(key, "'$name' needs a configuration value") }
+        // Custom cfg names are disabled by default.
+        return false
+    }
+    if name == "target_os" {
+        let actual = match os {
+            .Linux => "linux", .MacOs => "macos", .Windows => "windows",
+            .Wasm => fail error_at(key, "cannot determine the WebAssembly target OS"),
+        }
+        return actual == value
+    }
+    if name == "target_family" {
+        return match os {
+            .Linux | .MacOs => value == "unix",
+            .Windows => value == "windows",
+            .Wasm => fail error_at(key, "unsupported WebAssembly target family"),
+        }
+    }
+    if name == "target_arch" || name == "target_endian" || name == "target_pointer_width" {
+        let .Some(arch) = std.os.host_arch_raw() else {
+            fail error_at(key, "cannot determine the native target architecture")
+        }
+        let native = match arch { .X86_64 => "x86_64", .Aarch64 => "aarch64" }
+        if name == "target_arch" { return native == value }
+        // Both native Blood architectures use little-endian 64-bit targets.
+        if name == "target_pointer_width" { return value == "64" }
+        return value == "little"
+    }
+    if name == "target_vendor" {
+        return match os {
+            .MacOs => value == "apple", .Linux => value == "unknown", .Windows => value == "pc",
+            .Wasm => fail error_at(key, "unknown target vendor"),
+        }
+    }
+    if os is .MacOs && (name == "target_env" || name == "target_abi") { return value.is_empty() }
+    if name.starts_with("target_") { fail error_at(key, "cannot determine '$name' for this target") }
+    // Standalone rustc's default source profile. Selecting code with this
+    // predicate makes no promise of native unwinding in generated Blood.
+    if name == "panic" {
+        if os is .Linux | .MacOs | .Windows { return value == "unwind" }
+        fail error_at(key, "unknown target panic strategy")
+    }
+    false
+}
+
+priv fn Parser.cfg_predicate(mut p: Parser, depth: u64) -> bool fails { Diagnostic } {
+    if depth > 96 { fail p.error("configuration predicate nesting limit reached") }
+    let key = p.take()?
+    if key.kind != "id" { fail error_at(key, "expected a configuration predicate") }
+    if p.eat("=") {
+        let t = p.take()?
+        if t.kind != "str" { fail error_at(t, "expected a string configuration value") }
+        let value = literal.decode(t.text) catch {
+            literal.Invalid { message } => fail error_at(t, message)
+        }
+        if key.text == "feature" { return p.features.contains(value) }
+        return cfg_setting(key, value, true)?
+    }
+    if !p.eat("(") {
+        if key.text == "test" { return p.features.contains("#test") }
+        if key.text == "debug_assertions" { return !p.features.contains("#release") }
+        return cfg_setting(key, "", false)?
+    }
+    if key.text == "not" {
+        let value = p.cfg_predicate(depth + 1)?
+        let _ = p.eat(",")
+        p.expect(")")?
+        return !value
+    }
+    let all = key.text == "all"
+    if !all && key.text != "any" { fail error_at(key, "expected 'all', 'any', or 'not'") }
+    let result = all
+    while !p.eat(")") {
+        let value = p.cfg_predicate(depth + 1)?
+        result = if all { result && value } else { result || value }
+        if !p.eat(",") { p.expect(")")?; break }
+    }
+    result
+}
+
+priv fn Parser.cfg_condition(mut p: Parser) -> bool fails { Diagnostic } {
+    let t = p.take()?
+    let end = closer(t.text)
+    if end == "" { fail error_at(t, "expected a delimited configuration predicate") }
+    let value = p.cfg_predicate(0)?
+    let _ = p.eat(",")
+    p.expect(end)?
+    value
+}
+
+// Skip one balanced token tree, including in inactive source. Never swallow
+// the next item or accept mismatched delimiters just because a gate is off.
+priv fn Parser.cfg_tree(mut p: Parser, depth: u64) fails { Diagnostic } {
+    if depth > 128 { fail p.error("configuration delimiter nesting limit reached") }
+    let t = p.take()?
+    if closing(t.text) { fail error_at(t, "mismatched closing delimiter") }
+    let end = closer(t.text)
+    if !end.is_empty() {
+        while !p.eat(end) { p.cfg_tree(depth + 1)? }
+    }
+}
+
+priv fn cfg_mark(origin: lex.Token, text: str) -> lex.Token {
+    lex.Token { kind: "sym", text: text.clone(), line: origin.line, col: origin.col }
+}
+
+// cfg_attr expands to zero or more attributes. Recursively interpret nested
+// gates and preserve all other attribute contents for the regular item pass.
+priv fn Parser.cfg_meta(mut p: Parser, inner: bool, mut out: Vec<lex.Token>,
+                        depth: u64) -> bool fails { Diagnostic } {
+    if depth > 64 { fail p.error("cfg_attr nesting limit reached") }
+    if !p.features.contains("#test") && p.eat("test") { return false }
+    if p.eat("cfg") { return p.cfg_condition()? }
+    if p.eat("cfg_attr") {
+        p.expect("(")?
+        let active = p.cfg_predicate(0)?
+        p.expect(",")?
+        let keep = true
+        while !p.eat(")") {
+            if active && keep {
+                keep = p.cfg_meta(inner, mut out, depth + 1)?
+            } else {
+                while !p.at(")") && !p.at(",") { p.cfg_tree(0)? }
+            }
+            if !p.eat(",") { p.expect(")")?; break }
+        }
+        return keep
+    }
+    let origin = p.tokens[p.pos].clone()
+    if origin.kind != "id" { fail error_at(origin, "expected an attribute name") }
+    out.push(cfg_mark(origin, "#"))
+    if inner { out.push(cfg_mark(origin, "!")) }
+    out.push(cfg_mark(origin, "["))
+    let start = p.pos
+    while !p.at(",") && !p.at(")") && !p.at("]") { p.cfg_tree(0)? }
+    for i in start..p.pos { out.push(p.tokens[i].clone()) }
+    out.push(cfg_mark(origin, "]"))
+    true
+}
+
+priv fn Parser.skip_disabled(mut p: Parser) fails { Diagnostic } {
+    let start = p.pos
+    let semicolon = false
+    let conditional = false
+    while !p.at("") && !closing(p.peek()) {
+        if p.eat(";") || p.eat(",") { return }
+        if p.at("let") || p.at("const") || p.at("static") || p.at("type") || p.at("use") {
+            semicolon = true
+        }
+        if p.at("fn") { semicolon = false }
+        if p.at("if") && !semicolon { conditional = true }
+        let block = p.at("{")
+        p.cfg_tree(0)?
+        if block && !semicolon {
+            if conditional && p.eat("else") { conditional = false; continue }
+            let _ = p.eat(",")
+            return
+        }
+    }
+    if p.pos == start { fail p.error("expected a form after #[cfg]") }
+}
+
+fn resolve_cfg(tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
+    resolve_features(tokens, [])?
+}
+
+fn resolve_features(tokens: Vec<lex.Token>, features: Vec<str>) -> Vec<lex.Token> fails { Diagnostic } {
+    let p = Parser { tokens: tokens.clone(), features: features.clone(), functions: [], records: [], enums: [], locals: [] }
+    let out: Vec<lex.Token> = []
+    let level = 0u64
+    while !p.at("") {
+        if p.at("#") && (p.tokens[p.pos+1].text == "[" || p.tokens[p.pos+1].text == "!") {
+            let inner = p.tokens[p.pos+1].text == "!"
+            let start = out.len()
+            let keep = true
+            while p.at("#") && (p.tokens[p.pos+1].text == "!") == inner {
+                p.expect("#")?
+                if inner { p.expect("!")? }
+                if !keep {
+                    if !p.at("[") { fail p.error("expected an attribute") }
+                    p.cfg_tree(0)?
+                    continue
+                }
+                p.expect("[")?
+                keep = p.cfg_meta(inner, mut out, 0)?
+                p.expect("]")?
+            }
+            if !keep {
+                out.truncate(start)
+                if inner {
+                    if level != 0 { fail p.error("inactive inner cfg outside crate root is unsupported") }
+                    break
+                }
+                p.skip_disabled()?
+            }
+            continue
+        }
+        let token = p.take()?
+        if token.text == "cfg" && p.eat("!") {
+            let enabled = p.cfg_condition()?
+            out.push(lex.Token { kind: "id", text: if enabled { "true" } else { "false" },
+                                 line: token.line, col: token.col })
+        } else {
+            if closer(token.text) != "" { level += 1 }
+            if closing(token.text) && level > 0 { level -= 1 }
+            out.push(token)
+        }
+    }
+    out.push(tokens[tokens.len()-1].clone())
+    out
+}
+
+test "cfg predicates, stacked attributes, and nested cfg_attr" {
+    let tokens = resolve_cfg(lex.tokenize(r#"
+        #[cfg_attr(all(), cfg_attr(not(any()), derive(Debug)), allow(unused))]
+        #[cfg(not(test))]
+        struct A { #[cfg(any())] missing: Unsupported, v: u8 }
+        #[cfg(any())] #[ignored] fn omitted() { unknown!() }
+        fn main() { #[cfg(test)] { foo(); } cfg!(all(true, not(false),)); }
+    "#))?
+    let expected = lex.tokenize("#[derive(Debug)] #[allow(unused)] struct A { v: u8 } fn main() { true; }")
+    assert tokens.len() == expected.len()
+    for i in 0..expected.len() { assert tokens[i].text == expected[i].text }
+}
+
+test "malformed or unavailable cfg predicates are diagnosed" {
+    for s in ["cfg!(not())", "cfg!(not(test, unix))", "cfg!(bogus(true))", "cfg!(target_os = 3)",
+              "#[cfg(test)] fn bad( { ]", "cfg!(target_unknown = \"a\")"] {
+        assert (try resolve_cfg(lex.tokenize(s))).is_err()
+    }
+}

@@ -1,0 +1,123 @@
+namespace integer
+
+pub struct Number { pub ty: str, pub code: str }
+pub struct Invalid { pub message: str }
+
+// Keep pointer-width types distinct until code generation. Native targets
+// currently use 64-bit pointers.
+pub fn target(ty: str) -> str {
+    match ty {
+        "usize" => "u64",
+        "isize" => "i64",
+        _ => ty.clone(),
+    }
+}
+
+priv fn max_value(ty: str) -> u64 {
+    match ty {
+        "u8" => std.u8.MAX.to_u64(),
+        "u16" => std.u16.MAX.to_u64(),
+        "u32" => std.u32.MAX.to_u64(),
+        "u64" | "usize" => std.u64.MAX,
+        "i8" => std.i8.MAX.to_u64(),
+        "i16" => std.i16.MAX.to_u64(),
+        "i32" => std.i32.MAX.to_u64(),
+        "i64" | "isize" => std.i64.MAX.to_u64(),
+        _ => 0,
+    }
+}
+
+pub fn valid(ty: str) -> bool { max_value(ty) != 0 }
+
+priv fn radix(token: str) -> u64 {
+    if token.starts_with("0x") { return 16 }
+    if token.starts_with("0o") { return 8 }
+    if token.starts_with("0b") { return 2 }
+    10
+}
+
+/// Consume the magnitude separately so the minimum signed value can be
+/// represented without evaluating its positive counterpart in a signed type.
+pub fn parse(token: str, hint: str, negative: bool) -> Number fails { Invalid } {
+    if token.is_empty() || !std.text.is_ascii_digit(token.byte(0)) {
+        fail Invalid { message: "expected an integer literal" }
+    }
+    let base = radix(token)
+    let i = if base == 10 { 0u64 } else { 2u64 }
+    let value = 0u64
+    let has_digit = false
+    while i < token.len() {
+        let b = token.byte(i)
+        if b == '_' {
+            i += 1
+            continue
+        }
+        let digit = if std.text.is_ascii_digit(b) {
+            (b - '0').to_u64()
+        } else if base == 16 && std.text.is_ascii_hexdigit(b) {
+            (std.text.ascii_lower(b) - 'a').to_u64() + 10
+        } else {
+            break
+        }
+        if digit >= base {
+            fail Invalid { message: "invalid digit in base-$base integer" }
+        }
+        if value > (std.u64.MAX - digit) / base {
+            fail Invalid { message: "integer literal exceeds 64 bits" }
+        }
+        value = value * base + digit
+        has_digit = true
+        i += 1
+    }
+    if !has_digit { fail Invalid { message: "expected a digit after the base prefix" } }
+    let suffix = token[i..token.len()]
+    let ty = if !suffix.is_empty() {
+        if !valid(suffix) { fail Invalid { message: "invalid integer suffix '$suffix'" } }
+        suffix.clone()
+    } else if valid(hint) { hint.clone() } else { "i32" }
+    if negative && ty.starts_with("u") {
+        fail Invalid { message: "cannot negate unsigned integer of type '$ty'" }
+    }
+    let limit = max_value(ty)
+    if negative { limit += 1 }
+    if value > limit {
+        fail Invalid { message: "integer literal out of range for '$ty'" }
+    }
+    let sign = if negative { "-" } else { "" }
+    let name = target(ty)
+    let code = "$sign$value$name"
+    Number { ty: move ty, code: move code }
+}
+
+test "integer bases, separators, suffixes and inference" {
+    assert parse("0xFf_u8", "i64", false)?.code == "255u8"
+    assert parse("0o77", "u32", false)?.code == "63u32"
+    assert parse("0b___10_01", "", false)?.code == "9i32"
+    assert parse("0x01_f32", "bool", false)?.code == "7986i32"
+    assert parse("00_7_", "i16", true)?.code == "-7i16"
+    let n = parse("1usize", "", false)?
+    assert n.ty == "usize" && n.code == "1u64"
+    assert parse("0", "isize", true)?.code == "-0i64"
+}
+
+test "minimum and maximum representable values" {
+    assert parse("128i8", "", true)?.code == "-128i8"
+    assert parse("32768i16", "", true)?.code == "-32768i16"
+    assert parse("2_147_483_648", "", true)?.code == "-2147483648i32"
+    assert parse("0x8000_0000_0000_0000", "isize", true)?.code == "-9223372036854775808i64"
+    assert parse("18446744073709551615u64", "", false)?.code == "18446744073709551615u64"
+}
+
+test "reject invalid and overflowing integer literals" {
+    let bad = ["", "_1", "0x", "0o_", "0b12", "0o78", "0xz", "1e5", "2.3", "2usize_", "1u128",
+               "1f32", "128i8", "256u8", "65536u16", "2147483648", "4294967296u32",
+               "9223372036854775808isize", "18446744073709551616u64", "0x10000000000000000u64"]
+    for token in bad {
+        let result = try parse(token, "", false)
+        assert result is .Err
+    }
+    let unsigned = try parse("0", "u16", true)
+    assert unsigned is .Err
+    let underflow = try parse("9223372036854775809i64", "", true)
+    assert underflow is .Err
+}

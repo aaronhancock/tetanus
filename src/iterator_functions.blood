@@ -1,0 +1,220 @@
+namespace tetanus
+
+fn Parser.opaque_type(mut p: Parser) -> str fails { Diagnostic } {
+    if !p.eat("Iterator") { return p.bound_name()? }
+    p.expect("<")?
+    p.expect("Item")?
+    p.expect("=")?
+    let ty = p.read_type()?
+    p.close_type()?
+    if p.eat("+") {
+        if p.tokens[p.pos].kind != "lifetime" { fail p.error("expected lifetime bound") }
+        let _ = p.take()?
+    }
+    "#Sequence<$ty>"
+}
+
+fn Parser.concrete_iterator_type(mut p: Parser) -> str fails { Diagnostic } {
+    p.expect("iter")?
+    p.expect("::")?
+    let name = p.ident()?
+    let args = p.type_list()?
+    if name == "Cycle" && args.len() == 1 && args[0].starts_with("#Sequence<") { return args[0].clone() }
+    if name == "Chain" && args.len() == 2 && args[0] == args[1] && args[0].starts_with("IntoIter<") {
+        return "#Sequence<${type_args(args[0])[0]}>"
+    }
+    fail p.error("unsupported iterator type")
+}
+
+// Infer an integer literal's type from nearby equality constraints. This
+// covers a range variable used to compute an argument to a typed function.
+fn Parser.integer_context(p: Parser, name: str) -> str {
+    let start = p.pos
+    let end = start
+    let depth = 0u64
+    while end < p.tokens.len() && end < start+512 {
+        let token = p.tokens[end]
+        if token.text == "}" && depth == 0 { break }
+        if token.text == "}" { depth -= 1 }
+        if token.text == "{" { depth += 1 }
+        if token.text == name && end > start && p.tokens[end-1].text == "let" { break }
+        end += 1
+    }
+    let linked: Vec<str> = [name.clone()]
+    for _ in 0..4 {
+        let count = linked.len()
+        for i in start..end {
+            let t = p.tokens[i]
+            if t.kind != "id" || reserved(t.text) { continue }
+            if i + 2 < end && p.tokens[i+2].kind == "id" {
+                let op = p.tokens[i+1].text
+                let rhs = p.tokens[i+2].text
+                if (assignment(op) || (precedence(op) >= 3 && precedence(op) <= 9)) &&
+                    !reserved(rhs) && i+3 < end && p.tokens[i+3].text != "(" {
+                    if linked.contains(t.text) && !linked.contains(rhs) { linked.push(rhs.clone()) }
+                    if linked.contains(rhs) && !linked.contains(t.text) { linked.push(t.text.clone()) }
+                }
+            }
+            if !linked.contains(t.text) { continue }
+            if i+2 < end && p.tokens[i+1].text == ":" && integer.valid(p.tokens[i+2].text) {
+                return p.tokens[i+2].text.clone()
+            }
+            if i >= 2 && i+1 < end && p.tokens[i-1].text == "(" && p.tokens[i+1].text == ")" {
+                if p.function(p.tokens[i-2].text) is .Some(f) {
+                    let sig = p.functions[f]
+                    if sig.params.len() == 1 && integer.valid(sig.params[0].ty) { return sig.params[0].ty.clone() }
+                }
+            }
+        }
+        if count == linked.len() { break }
+    }
+    ""
+}
+
+fn Parser.iterator_impl(mut p: Parser) fails { Diagnostic } {
+    p.expect("Iterator")?
+    p.expect("for")?
+    let owner = p.read_type()?
+    if p.record(owner).is_none() { fail p.error("expected a local iterator struct") }
+    p.expect("{")?
+    p.expect("type")?
+    p.expect("Item")?
+    p.expect("=")?
+    let item = p.read_type()?
+    p.expect(";")?
+    p.owner = owner.clone()
+    p.iterator_item = item.clone()
+    let _ = p.attributes()?
+    p.expect("fn")?
+    let idx = p.functions.len()
+    p.signature()?
+    let f = p.functions[idx]
+    if f.source_name != "next" || f.params.len() != 1 || f.params[0].ty != "&mut $owner" ||
+        f.result != "Option<$item>" || !f.generic.is_empty() {
+        fail p.error("expected fn next(&mut self) -> Option<Self::Item>")
+    }
+    p.expect("}")?
+    p.implements.push("$owner:Iterator")
+    p.owner = ""
+    p.iterator_item = ""
+}
+
+fn Parser.custom_iterator(p: Parser, left: Expr) -> bool {
+    (p.at("take") || p.at("skip")) &&
+        (left.ty.starts_with("#UserIter<") || p.implements.contains("${left.ty}:Iterator"))
+}
+
+fn Parser.adapt_iterator(mut p: Parser, left: Expr) -> Expr fails { Diagnostic } {
+    let source = left.ty.clone()
+    let skip = "0u64"
+    let take = "std.u64.MAX"
+    if p.eat("skip") {
+        p.expect("(")?
+        let n = p.expression(0, "usize")?
+        require_type(p.tokens[p.pos], "usize", n.ty)?
+        p.expect(")")?
+        skip = n.code.clone()
+        if !p.at("{") { p.expect(".")? }
+    }
+    if p.eat("take") {
+        p.expect("(")?
+        let n = p.expression(0, "usize")?
+        require_type(p.tokens[p.pos], "usize", n.ty)?
+        p.expect(")")?
+        take = n.code.clone()
+    }
+    if !p.at("{") { fail p.error("expected a for loop after skip/take") }
+    expr("(move ${left.code}, $skip, $take)", "#UserIter<$source>")
+}
+
+fn Parser.stored_range(mut p: Parser, first: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    p.expect("..")?
+    let end = p.expression(0, first.ty)?
+    if !integer.valid(end.ty) { fail error_at(at, "expected integer range") }
+    let start = if first.literal_num != "" { number(at, end.ty, false)? } else { first.clone() }
+    require_type(at, start.ty, end.ty)?
+    expr("(${start.code}, ${end.code})", "#Range<${end.ty}>")
+}
+
+priv fn Parser.iter_body(mut p: Parser, start: lex.Token, base: u64) -> str fails { Diagnostic } {
+    p.loops += 1
+    p.breaks.push("()")
+    let body = p.block("()")?
+    p.loops -= 1
+    p.breaks.truncate(p.breaks.len()-1)
+    require_type(start, "()", body.ty)?
+    p.locals.truncate(base)
+    body.code
+}
+
+fn Parser.user_iter_loop(mut p: Parser, name: str, first: Expr, start: lex.Token) -> str fails { Diagnostic } {
+    let owner = type_args(first.ty)[0]
+    let .Some(idx) = p.function("$owner::next") else { fail error_at(start, "unknown Iterator implementation") }
+    let f = p.functions[idx]
+    let item = type_args(f.result)[0]
+    let base = p.locals.len()
+    let var = p.bind(name, item, false)
+    let state = "iter_${p.pos}"
+    let next = "${target_fn(f, idx)}(mut $state.0)"
+    if f.io { next.push("?") }
+    let body = p.iter_body(start, base)?
+    let code = "let $state = ${first.code}\n${p.indent()}while $state.2 != 0 { "
+    code.push("let .Some($var) = $next else { break }; ")
+    code.push("if $state.1 != 0 { $state.1 -= 1; continue }; $state.2 -= 1; $body }")
+    code
+}
+
+fn Parser.open_range_loop(mut p: Parser, name: str, first: Expr, first_token: lex.Token) -> str fails { Diagnostic } {
+    p.expect("..")?
+    if !integer.valid(first.ty) { fail error_at(first_token, "expected integer range") }
+    let from = if first.literal_num != "" { number(first_token, p.integer_context(name), false)? } else { first.clone() }
+    let base = p.locals.len()
+    let var = p.bind(name, from.ty, false)
+    let counter = "counter_${p.pos}"
+    let body = p.iter_body(first_token, base)?
+    "let $counter = ${from.code}\n${p.indent()}while true { let $var = $counter; $counter += 1; $body }"
+}
+
+fn Parser.enumerated_loop(mut p: Parser, start: lex.Token) -> str fails { Diagnostic } {
+    p.expect("(")?
+    let key_ref = p.eat("&")
+    let index = p.ident()?
+    p.expect(",")?
+    let deref = p.eat("&")
+    let name = p.ident()?
+    if name != "_" && name == index { fail error_at(start, "duplicate for loop bindings") }
+    p.expect(")")?
+    p.expect("in")?
+    let source = p.expression(0, "")?
+    if source.ty.starts_with("#MapEntries<") || source.ty.starts_with("&HashMap<") {
+        let args = type_args(source.ty)
+        let pair = [index.clone(), name.clone()]
+        let unwrap = [key_ref, deref]
+        let base = p.locals.len()
+        let map = "map_${p.pos}"
+        let cursor = "idx_${p.pos}"
+        let init = "let $map = ${source.code}\n${p.indent()}for $cursor in 0u64..$map.len() { "
+        for i in 0..2 {
+            if unwrap[i] && !copy_scalar(args[i]) && args[i] != "&str" {
+                fail error_at(start, "reference pattern requires a Copy value")
+            }
+            let ty = if unwrap[i] { args[i].clone() } else { "&${args[i]}" }
+            let variable = p.bind(pair[i], ty, false)
+            let view = if i == 0 { "keys_view" } else { "values_view" }
+            init.push("let $variable = $map.$view()[$cursor]; ")
+        }
+        let body = p.iter_body(start, base)?
+        return "$init$body }"
+    }
+    if key_ref { fail error_at(start, "enumerate() yields owned indices") }
+    if !source.ty.starts_with("#Enumerate<") { fail error_at(start, "expected enumerate()") }
+    let ty = type_args(source.ty)[0]
+    if deref && !is_ref(ty) { fail error_at(start, "reference pattern needs borrowed items") }
+    let item = if !deref { ty.clone() } else { pointee(ty) }
+    let base = p.locals.len()
+    let idx = p.bind(index, "usize", false)
+    let var = p.bind(name, item, false)
+    let counter = "counter_${p.pos}"
+    let body = p.iter_body(start, base)?
+    "let $counter = 0u64\n${p.indent()}for $var in ${source.code} { let $idx = $counter; $counter += 1; $body }"
+}

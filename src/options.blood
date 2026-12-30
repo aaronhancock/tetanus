@@ -1,0 +1,377 @@
+namespace tetanus
+
+fn option_type(ty: str) -> bool {
+    ty.starts_with("Option<") || ty.starts_with("Result<")
+}
+
+fn option_variant(name: str) -> bool {
+    match name {
+        "Option" | "Result" | "Some" | "None" | "Ok" | "Err" => true,
+        _ => false,
+    }
+}
+
+// Accept both the prelude spelling (Some, Ok, ...) and qualified constructors
+// such as Option::<u32>::None. The pattern parser shares this path resolver.
+struct VariantPath {
+    family: str,
+    name: str,
+    args: Vec<str>,
+}
+
+fn Parser.variant_path(mut p: Parser, at: lex.Token) -> VariantPath fails { Diagnostic } {
+    let name = at.text.clone()
+    let args: Vec<str> = []
+    if name == "Option" || name == "Result" {
+        p.expect("::")?
+        if p.at("<") {
+            args = p.type_list()?
+            p.expect("::")?
+        }
+        name = p.ident()?
+    }
+    let family = match name {
+        "Some" | "None" => "Option",
+        "Ok" | "Err" => "Result",
+        _ => fail error_at(at, "unknown variant '$name'"),
+    }
+    if name != at.text && family != at.text {
+        fail error_at(at, "unknown variant '${at.text}::$name'")
+    }
+    if args.is_empty() && p.eat("::") { args = p.type_list()? }
+    let count = if family == "Option" { 1u64 } else { 2u64 }
+    if !args.is_empty() && args.len() != count {
+        fail error_at(at, "$family needs $count type argument(s)")
+    }
+    for ty in args { p.validate_type(ty)? }
+    VariantPath { family, name, args }
+}
+
+fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let path = p.variant_path(at)?
+    let name = path.name
+    let family = path.family
+    let args = path.args
+    if args.is_empty() && hint.starts_with("$family<") { args = type_args(hint) }
+    if args.is_empty() {
+        args.push("")
+        if family == "Result" {
+            // An Ok used in a Result-returning closure may change the success
+            // type, but and_then still constrains its error type.
+            args.push("")
+        }
+    }
+    for i in 0..args.len() { if args[i] == "_" { args[i] = "" } }
+    let code = ""
+    if name != "None" {
+        let index = if name == "Err" { 1u64 } else { 0u64 }
+        p.expect("(")?
+        let value = p.expression(0, args[index])?
+        if args[index] == "#Error" && is_ref(value.ty) { value = p.box_error(value, at)? }
+        require_type(at, args[index], value.ty)?
+        if is_ref(value.ty) { fail error_at(at, "borrowed payloads are unsupported") }
+        args[index] = value.ty.clone()
+        let _ = p.eat(",")
+        p.expect(")")?
+        code = "(${stored_value(value)})"
+    }
+    if args.contains("") { fail error_at(at, "$name needs a $family type annotation") }
+    let ty = "$family<${std.text.join(args, ", ")}>"
+    let types: Vec<str> = []
+    for t in args { types.push(blood_type(t)) }
+    expr("$family.$name<${std.text.join(types, ", ")}>$code", ty)
+}
+
+fn Parser.propagate(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
+    let at = p.take()?
+    let ty = value.ty
+    if !option_type(ty) { fail error_at(at, "'?' requires Option or Result") }
+    let types = type_args(ty)
+    if types.len() == 1 {
+        if !p.result.starts_with("Option<") {
+            fail error_at(at, "cannot propagate None from a function returning ${p.result}")
+        }
+    } else {
+        if !p.result.starts_with("Result<") {
+            fail error_at(at, "cannot propagate Err from a function returning ${p.result}")
+        }
+        let dest = type_args(p.result)
+        if dest[1] != types[1] {
+            let err = p.convert_value(expr("err", types[1]), dest[1], "from", at)?
+            let ret = "Result.Err<${blood_type(dest[0])}, ${blood_type(dest[1])}>(${stored_value(err)})"
+            return expr("(match move (${value.code}) { .Ok(v) => v, .Err(err) => { return $ret } })", types[0])
+        }
+    }
+    expr("(${value.code})?", types[0])
+}
+
+priv struct Callback {
+    arg: str,
+    body: Expr,
+}
+
+// A function item used as a mapper takes the same path as an inline closure.
+// Keep the input name independent of the source's parameter pattern.
+priv fn Parser.callback(mut p: Parser, parameter: str, hint: str, inline: bool) -> Callback fails { Diagnostic } {
+    let at = p.tokens[p.pos].clone()
+    let arg = if parameter.is_empty() { "" } else { "mapper_${p.pos}" }
+    if p.eat("From") {
+        p.expect("::")?
+        p.expect("from")?
+        let body = p.convert_value(expr(arg, parameter), hint, "from", at)?
+        return Callback { arg, body }
+    }
+    if at.kind == "id" && p.closure_id(at.text) is .Some(id) {
+        let _ = p.take()?
+        let c = p.closures[id].clone()
+        let locals = c.captures.clone()
+        let count = if arg.is_empty() { 0u64 } else { 1u64 }
+        if c.params.len() != count { fail error_at(at, "wrong number of callback arguments") }
+        if count == 1 {
+            let v = c.params[0].clone()
+            require_type(at, v.ty, parameter)?
+            v.code = arg.clone()
+            v.ty = parameter.clone()
+            p.closures[id].params[0].ty = parameter.clone()
+            locals.push(move v)
+        }
+        let body = p.inline_closure(id, move locals, "({ ", at, hint)?
+        require_type(at, hint, body.ty)?
+        return Callback { arg, body }
+    }
+    if at.kind == "id" && p.function(at.text) is .Some(i) {
+        let _ = p.take()?
+        let f = p.functions[i]
+        let arity = if arg.is_empty() { 0u64 } else { 1u64 }
+        if f.params.len() != arity || !f.generic.is_empty() || f.io {
+            fail error_at(at, "expected a non-generic function without I/O taking $arity argument(s)")
+        }
+        let actual = ""
+        if arity == 1 {
+            require_type(at, f.params[0].ty, parameter)?
+            actual = "${mode_for(parameter)}$arg"
+        }
+        return Callback { arg, body: expr("${target_fn(f, i)}($actual)", f.result) }
+    }
+    let base = p.locals.len()
+    let unpack = ""
+    if arg.is_empty() { p.expect("||")? }
+    else {
+        p.expect("|")?
+        if p.at("(") || p.record(p.peek()).is_some() {
+            unpack = p.callback_pattern(parameter)?
+        } else {
+            let writable = p.eat("mut")
+            let name = p.ident()?
+            p.locals.push(Binding { name, ty: parameter.clone(), code: arg.clone(), writable })
+        }
+        if p.eat(":") { require_type(at, parameter, p.read_type()?)? }
+        p.expect("|")?
+    }
+    let old_loops = p.loops
+    let old_result = p.result.clone()
+    p.loops = 0
+    p.result = hint.clone()
+    let first = p.pos
+    let body = p.expression(0, hint)?
+    p.result = old_result
+    p.loops = old_loops
+    p.locals.truncate(base)
+    if inline {
+        for i in first..p.pos {
+            if p.tokens[i].text == "return" || p.tokens[i].text == "?" {
+                fail error_at(p.tokens[i], "control transfer in this callback is unsupported")
+            }
+        }
+    }
+    if is_ref(body.ty) || (body.ty == "!" && hint == "") { fail error_at(at, "closure must yield a value") }
+    if !unpack.is_empty() { body.code = "({ let $unpack = move $arg; ${body.code} })" }
+    Callback { arg, body }
+}
+
+priv fn Parser.closure_method(mut p: Parser, recv: Expr, at: lex.Token, types: Vec<str>) -> Expr fails { Diagnostic } {
+    let name = at.text
+    let result = types.len() == 2
+    let fallback = name == "unwrap_or_else"
+    let parameter = if fallback && !result { "" }
+        else if fallback || name == "map_err" { types[1].clone() }
+        else { types[0].clone() }
+    let hint = if fallback { types[0].clone() }
+        else if result && name == "and_then" { "Result<_, ${types[1]}>" }
+        else { "" }
+    if name == "map_err" && p.at("From") && p.result.starts_with("Result<") { hint = type_args(p.result)[1].clone() }
+    let cb = p.callback(parameter, hint, false)?
+    let _ = p.eat(",")
+    p.expect(")")?
+    let ty = cb.body.ty
+    let output = if fallback {
+        require_type(at, types[0], ty)?
+        types[0].clone()
+    } else if name == "and_then" {
+        if result {
+            if !ty.starts_with("Result<") { fail error_at(at, "expected Result from and_then") }
+            require_type(at, types[1], type_args(ty)[1])?
+        } else if !ty.starts_with("Option<") {
+            fail error_at(at, "expected Option from and_then")
+        }
+        ty.clone()
+    } else if name == "map_err" { "Result<${types[0]}, $ty>" }
+    else if result { "Result<$ty, ${types[1]}>" }
+    else { "Option<$ty>" }
+    let param = if cb.arg.is_empty() { "" } else { "move ${cb.arg}" }
+    expr("(${recv.code}).$name({ $param => ${cb.body.code} })", output)
+}
+
+priv fn matched(code: str, arms: str, output: str) -> Expr {
+    // Anchor inference for unqualified .Some / .Ok in nested chains.
+    expr("({ let mapped: ${blood_type(output)} = match move ($code) { $arms }; mapped })", output)
+}
+
+priv fn transpose(code: str, types: Vec<str>, at: lex.Token) -> Expr fails { Diagnostic } {
+    if types.len() == 1 && types[0].starts_with("Result<") {
+        let inner = type_args(types[0])
+        return matched(code, ".None => .Ok(.None), .Some(.Ok(x)) => .Ok(.Some(x)), .Some(.Err(e)) => .Err(e)",
+            "Result<Option<${inner[0]}>, ${inner[1]}>")
+    }
+    if types.len() == 2 && types[0].starts_with("Option<") {
+        let inner = type_args(types[0])
+        return matched(code, ".Err(e) => .Some(.Err(e)), .Ok(.None) => .None, .Ok(.Some(x)) => .Some(.Ok(x))",
+            "Option<Result<${inner[0]}, ${types[1]}>>")
+    }
+    fail error_at(at, "transpose expects Option<Result<T, E>> or Result<Option<T>, E>")
+}
+
+priv fn Parser.choice_method(mut p: Parser, recv: Expr, at: lex.Token, types: Vec<str>) -> Expr fails { Diagnostic } {
+    let name = at.text
+    let result = types.len() == 2
+    let ty = pointee(recv.ty)
+    let code = recv.code.clone()
+    let success = if result { ".Ok" } else { ".Some" }
+    let failure = if result { ".Err(_)" } else { ".None" }
+    let on_error = if result { types[1].clone() } else { "" }
+    let output = ty.clone()
+    let fallback = ""
+    let eager = name == "or" || name == "map_or"
+    let mapping = name == "map_or" || name == "map_or_else"
+    if eager {
+        let value = p.expression(0, if mapping { "" } else { ty.clone() })?
+        if !mapping { require_type(at, ty, value.ty)? }
+        output = value.ty.clone()
+        // Eager defaults always evaluate, after the receiver and before selection.
+        code = "({ let input = move ($code); let other = ${stored_value(value)}; (move input, move other) })"
+        fallback = "otherwise"
+    } else {
+        let hint = if name == "or_else" && !result { ty.clone() }
+            else if name == "ok_or_else" && p.result.starts_with("Result<") && type_args(p.result)[1] == "#Error" { "#Error" }
+            else { "" }
+        let cb = p.callback(on_error, hint, true)?
+        if result { failure = ".Err(${cb.arg})" }
+        fallback = cb.body.code.clone()
+        if name == "or_else" {
+            if result {
+                if !cb.body.ty.starts_with("Result<") { fail error_at(at, "or_else expects a Result") }
+                require_type(at, types[0], type_args(cb.body.ty)[0])?
+            } else { require_type(at, ty, cb.body.ty)? }
+            output = cb.body.ty.clone()
+        } else if name == "ok_or_else" {
+            output = "Result<${types[0]}, ${cb.body.ty}>"
+            fallback = ".Err($fallback)"
+        } else { output = cb.body.ty.clone() }
+    }
+    let param = "value"
+    let selected = if name == "ok_or_else" { ".Ok(value)" } else { "$success(value)" }
+    if mapping {
+        p.expect(",")?
+        let mapper = p.callback(types[0], output, true)?
+        require_type(at, output, mapper.body.ty)?
+        selected = mapper.body.code.clone()
+        param = mapper.arg.clone()
+    }
+    let _ = p.eat(",")
+    p.expect(")")?
+    let yes = "$success($param)"
+    if eager {
+        yes = "($yes, _)"
+        failure = "($failure, otherwise)"
+    }
+    matched(code, "$yes => $selected, $failure => $fallback", output)
+}
+
+fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let ty = pointee(recv.ty)
+    let types = type_args(ty)
+    let result = types.len() == 2
+    let code = recv.code
+    let name = at.text
+    if (!result && (name == "is_some" || name == "is_none")) ||
+        (result && (name == "is_ok" || name == "is_err")) {
+        p.expect(")")?
+        return expr("($code).$name()", "bool")
+    }
+    if name == "transpose" {
+        p.expect(")")?
+        return transpose(code, types, at)?
+    }
+    if !result && name == "flatten" {
+        p.expect(")")?
+        if !types[0].starts_with("Option<") { fail error_at(at, "flatten expects Option<Option<T>>") }
+        return matched(code, ".Some(inner) => inner, .None => .None", types[0])
+    }
+    if name == "or" || name == "or_else" || name == "map_or" || name == "map_or_else" ||
+        (!result && name == "ok_or_else") {
+        return p.choice_method(recv, at, types)?
+    }
+    if !result && (name == "get_or_insert" || name == "get_or_insert_with") {
+        // The return value is a view. Writes through an exclusive reference
+        // remain outside the supported subset.
+        if !recv.writable || !code.starts_with("v") || code.contains(".") || code.contains("[") {
+            fail error_at(at, "get_or_insert requires a mutable local Option")
+        }
+        let item = types[0]
+        let value = if name == "get_or_insert" { p.expression(0, item)? }
+            else { p.callback("", item, true)?.body }
+        require_type(at, item, value.ty)?
+        let _ = p.eat(",")
+        p.expect(")")?
+        let body = "({ "
+        let init = stored_value(value)
+        if name == "get_or_insert" {
+            body.push("let other = $init; ")
+            init = "move other"
+        }
+        body.push("if $code.is_none() { $code = .Some($init) }; ")
+        body.push("let .Some(value) = $code else { assert false }; value })")
+        return expr(body, "&$item")
+    }
+    if !result && name == "take" {
+        if !recv.writable && !recv.ty.starts_with("&mut ") { fail error_at(at, "take requires a mutable option") }
+        p.expect(")")?
+        return expr("$code.take()", ty)
+    }
+    if name == "unwrap_or" || (!result && name == "ok_or") {
+        let hint = if name == "unwrap_or" { types[0].clone() } else { "" }
+        let value = p.expression(0, hint)?
+        require_type(at, hint, value.ty)?
+        if is_ref(value.ty) { fail error_at(at, "borrowed payloads are unsupported") }
+        let _ = p.eat(",")
+        p.expect(")")?
+        let output = if name == "unwrap_or" { hint.clone() } else { "Result<${types[0]}, ${value.ty}>" }
+        return expr("($code).$name(${stored_value(value)})", output)
+    }
+    if name == "map" || name == "and_then" || name == "unwrap_or_else" ||
+        (result && name == "map_err") {
+        return p.closure_method(recv, at, types)?
+    }
+    p.expect(")")?
+    if result && (name == "ok" || name == "err") {
+        let i = if name == "ok" { 0u64 } else { 1u64 }
+        return expr("($code).$name()", "Option<${types[i]}>")
+    }
+    if name == "unwrap" || (result && name == "unwrap_err") {
+        let variant = if !result { "Some" } else if name == "unwrap" { "Ok" } else { "Err" }
+        let i = if name == "unwrap" { 0u64 } else { 1u64 }
+        return expr("({ let .$variant(value) = move ($code) else { assert false }; value })", types[i])
+    }
+    fail error_at(at, "unsupported method '$name' on '$ty'")
+}
+

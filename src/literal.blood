@@ -1,0 +1,385 @@
+namespace literal
+
+pub struct Invalid { message: str }
+
+pub struct Spec {
+    fill: str = " ",
+    align: str = "",
+    plus: bool = false,
+    alternate: bool = false,
+    zero: bool = false,
+    width: str = "",
+    precision: str = "",
+    mode: str = "",
+}
+
+pub struct Part {
+    options: Spec = Spec {}
+    kind: str
+    text: str
+    debug: bool = false
+}
+
+/// A Rust string may contain arbitrary Blood interpolation syntax. Escape
+/// dollars after quoting, so even a dollar beside a backslash stays literal.
+pub fn quote(value: str) -> str {
+    let result = ""
+    std.text.push_quoted(mut result, value)
+    result.replace("$$", "$$$$")
+}
+
+priv fn raw_string(s: str) -> str fails { Invalid } {
+    let open = 1u64
+    while open < s.len() && s.byte(open) == '#' { open += 1 }
+    if open > 256 || open >= s.len() || s.byte(open) != '"' {
+        fail Invalid { message: "invalid raw string delimiter" }
+    }
+    let closing = "\""
+    closing.push(s[1..open])
+    let end = std.bytes.find(s, open + 1, s.len(), closing)
+    if end + closing.len() != s.len() {
+        fail Invalid { message: "mismatched raw string delimiters" }
+    }
+    s[open + 1..end].clone()
+}
+
+priv fn unicode_escape(s: str, mut i: u64) -> u32 fails { Invalid } {
+    if i == s.len() || s.byte(i) != '{' {
+        fail Invalid { message: "expected '{' after \\u" }
+    }
+    i += 1
+    let digits = 0u64
+    let code = 0u32
+    while i < s.len() && s.byte(i) != '}' {
+        let c = s.byte(i)
+        i += 1
+        if c == '_' && digits > 0 { continue }
+        let .Some(n) = std.enc.hex_nibble(c) else {
+            fail Invalid { message: "invalid hex digit in Unicode escape" }
+        }
+        digits += 1
+        if digits > 6 { fail Invalid { message: "Unicode escape exceeds six hex digits" } }
+        code = code * 16 + n.to_u32()
+    }
+    if i == s.len() || digits == 0 || std.text.Char.check(code).is_none() {
+        fail Invalid { message: "invalid Unicode scalar escape" }
+    }
+    i += 1
+    code
+}
+
+priv fn unescape(s: str) -> str fails { Invalid } {
+    let result = ""
+    let i = 0u64
+    while i < s.len() {
+        let at = std.bytes.find_byte2(s, i, s.len(), '\\', '"')
+        result.push(s[i..at])
+        if at == s.len() { break }
+        if s.byte(at) == '"' { fail Invalid { message: "unescaped quote in string" } }
+        if at + 1 == s.len() { fail Invalid { message: "incomplete escape sequence" } }
+        let esc = s.byte(at + 1)
+        i = at + 2
+        match esc {
+            '\\' | '"' | '\'' => result.push_byte(esc)
+            'n' => result.push("\n")
+            'r' => result.push("\r")
+            't' => result.push("\t")
+            '0' => result.push("\0")
+            '\n' => {
+                // A backslash-newline also consumes the following indentation.
+                while i < s.len() {
+                    let c = s.byte(i)
+                    if c != ' ' && c != '\t' && c != '\n' { break }
+                    i += 1
+                }
+            }
+            'x' => {
+                if i + 2 > s.len() { fail Invalid { message: "expected two hex digits after \\x" } }
+                let hi = std.enc.hex_nibble(s.byte(i)) ?? 255u8
+                let lo = std.enc.hex_nibble(s.byte(i + 1)) ?? 255u8
+                if hi > 7 || lo > 15 { fail Invalid { message: "invalid ASCII escape" } }
+                result.push_byte(hi * 16 + lo)
+                i += 2
+            }
+            'u' => result.push_scalar(unicode_escape(s, mut i)?)
+            _ => fail Invalid { message: "unknown string escape" }
+        }
+    }
+    result
+}
+
+/// Decode the entire source token, including its quotes.
+pub fn decode(token: str) -> str fails { Invalid } {
+    let s = token.replace("\r\n", "\n")
+    if s.contains("\r") { fail Invalid { message: "bare carriage return in string" } }
+    if s.starts_with("r") { return raw_string(s)? }
+    if s.len() < 2 || !s.starts_with("\"") || !s.ends_with("\"") {
+        fail Invalid { message: "invalid string literal" }
+    }
+    unescape(s[1..s.len() - 1])?
+}
+
+priv fn alignment(b: u8) -> bool { b == '<' || b == '^' || b == '>' }
+
+// Counts are literal integers, a name/position suffixed by '$', or the
+// placeholder '*' for a precision supplied by the next implicit argument.
+priv fn count(text: str, mut i: u64) -> str fails { Invalid } {
+    let start = i
+    if i < text.len() && std.text.is_ascii_digit(text.byte(i)) {
+        while i < text.len() && std.text.is_ascii_digit(text.byte(i)) { i += 1 }
+        if i < text.len() && text.byte(i) == '$' {
+            i += 1
+            return text[start..i].clone()
+        }
+        let value = std.num.parse_u64(text[start..i]) ?? 65536
+        if value > 65535 { fail Invalid { message: "format count exceeds 65535" } }
+        return "$value"
+    }
+    let end = i
+    while end < text.len() && (std.text.is_ascii_alnum(text.byte(end)) || text.byte(end) == '_') {
+        end += 1
+    }
+    if end > i && end < text.len() && text.byte(end) == '$' {
+        i = end + 1
+        return text[start..i].clone()
+    }
+    ""
+}
+
+priv fn parse_spec(s: str) -> Spec fails { Invalid } {
+    let spec = Spec {}
+    if s.is_empty() { return spec }
+    let i = 0u64
+    let len = std.text.decode_char(s, 0).len
+    if len < s.len() && alignment(s.byte(len)) {
+        spec.fill = s[0..len].clone()
+        i = len
+    }
+    if alignment(s.byte(i)) {
+        spec.align = s[i..i+1].clone()
+        i += 1
+    }
+    if i < s.len() && (s.byte(i) == '+' || s.byte(i) == '-') {
+        spec.plus = s.byte(i) == '+'
+        i += 1
+    }
+    if i < s.len() && s.byte(i) == '#' {
+        spec.alternate = true
+        i += 1
+    }
+    if i < s.len() && s.byte(i) == '0' && (i + 1 == s.len() || s.byte(i+1) != '$') {
+        spec.zero = true
+        i += 1
+    }
+    spec.width = count(s, mut i)?
+    if i < s.len() && s.byte(i) == '.' {
+        i += 1
+        if i < s.len() && s.byte(i) == '*' {
+            spec.precision = "*"
+            i += 1
+        } else {
+            spec.precision = count(s, mut i)?
+            if spec.precision.is_empty() { fail Invalid { message: "expected format precision" } }
+        }
+    }
+    let fmt = s[i..]
+    match fmt {
+        "" | "?" | "b" | "x" | "X" | "o" | "e" | "E" | "x?" | "X?" => spec.mode = fmt.clone(),
+        _ => fail Invalid { message: "unsupported format specifier '$fmt'" },
+    }
+    spec
+}
+
+priv fn placeholder(field: str) -> Part fails { Invalid } {
+    let spec = field.trim_end()
+    let split = std.bytes.find_byte(spec, 0, spec.len(), ':')
+    let options = if split < spec.len() { parse_spec(spec[split + 1..].clone())? } else { Spec {} }
+    let arg = spec[..split]
+    let debug = options.mode.ends_with("?")
+    if arg.is_empty() { return Part { kind: "arg", text: "", debug, options } }
+    if std.text.is_ascii_digit(arg.byte(0)) {
+        for i in 0..arg.len() {
+            if !std.text.is_ascii_digit(arg.byte(i)) {
+                fail Invalid { message: "invalid positional argument" }
+            }
+        }
+        let _ = std.num.parse_u64(arg) catch {
+            _ => fail Invalid { message: "argument index is too large" }
+        }
+        return Part { kind: "arg", text: arg.clone(), debug, options }
+    }
+    for i in 0..arg.len() {
+        let b = arg.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '_' {
+            fail Invalid { message: "invalid format argument name" }
+        }
+    }
+    if arg == "_" { fail Invalid { message: "expected a name in format string" } }
+    Part { kind: "name", text: arg.clone(), debug, options }
+}
+
+/// Return pieces in output order. Empty argument indices advance the
+/// implicit counter in the caller; explicit indices do not.
+pub fn format(value: str) -> Vec<Part> fails { Invalid } {
+    let parts = Vec.new<Part>()
+    let text = ""
+    let i = 0u64
+    while i < value.len() {
+        let at = std.bytes.find_byte2(value, i, value.len(), '{', '}')
+        text.push(value[i..at])
+        if at == value.len() { break }
+        let brace = value.byte(at)
+        i = at + 1
+        if i < value.len() && value.byte(i) == brace {
+            text.push(value[at..i])
+            i += 1
+            continue
+        }
+        if brace == '}' { fail Invalid { message: "unmatched '}' in format string" } }
+        let end = std.bytes.find_byte(value, i, value.len(), '}')
+        if end == value.len() { fail Invalid { message: "unclosed '{' in format string" } }
+        if !text.is_empty() {
+            parts.push(Part { kind: "text", text: move text })
+            text = ""
+        }
+        parts.push(placeholder(value[i..end])?)
+        i = end + 1
+    }
+    if !text.is_empty() { parts.push(Part { kind: "text", text: move text }) }
+    parts
+}
+
+test "Rust escapes, raw strings, Unicode and line continuations" {
+    assert decode(r#""\x7f\u{1F_980}\0\\\n\t\r\"\'""#)? == "\x7f🦀\0\\\n\t\r\"'"
+    assert decode("\"a\\\r\n \t\n  b\"")? == "ab"
+    assert decode("r##\"a\"#\\n\r\nb\"##")? == "a\"#\\n\nb"
+    assert decode("\"élève\"")? == "élève"
+}
+
+test "invalid escapes and malformed delimiters are rejected" {
+    for bad in [r#""\xFF""#, r#""\x0""#, r#""\q""#, r#""\u{_1}""#, r#""\u{D800}""#,
+                r#""\u{110000}""#, r#""\u{0000000}""#, r#""\u{}""#, "r#\"raw\"", "\"x\r\""] {
+        assert (try decode(bad)).is_err()
+    }
+}
+
+test "quote protects Blood interpolation and string boundaries" {
+    assert quote(r#"$evil${bad}"#) == r#""$$evil$${bad}""#
+    assert quote("\"\\\n\x01\0") == r#""\"\\\n\x01\0""#
+}
+
+test "format preserves escaped braces, indices and captures" {
+    let p = format("🦀{{{}}}{1:?}{name:?}!")?
+    assert p.len() == 6
+    assert p[0].kind == "text" && p[0].text == "🦀{"
+    assert p[1].kind == "arg" && p[1].text.is_empty() && !p[1].debug
+    assert p[2].text == "}"
+    assert p[3].kind == "arg" && p[3].text == "1" && p[3].debug
+    assert p[4].kind == "name" && p[4].text == "name" && p[4].debug
+    assert p[5].text == "!"
+}
+
+test "invalid or unsupported fields cannot silently change output" {
+    for bad in ["{", "}", "{{}", "{_}", "{0x}", "{01a}", "{foo()}", "{:z}", "{:2.}", "{18446744073709551616}"] {
+        assert (try format(bad)).is_err()
+    }
+}
+
+
+// Byte literals may contain \x80..\xff, including invalid UTF-8. Keep the
+// decoded data in bytes rather than ever constructing a malformed Blood str.
+priv fn byte_escape(s: str, mut i: u64) -> u8 fails { Invalid } {
+    if i == s.len() { fail Invalid { message: "incomplete byte escape" } }
+    let esc = s.byte(i)
+    i += 1
+    match esc {
+        '\\' | '"' | '\'' => esc,
+        'n' => 10,
+        'r' => 13,
+        't' => 9,
+        '0' => 0,
+        'x' => {
+            if i + 2 > s.len() { fail Invalid { message: "incomplete hex escape" } }
+            let hi = std.enc.hex_nibble(s.byte(i)) ?? 255u8
+            let lo = std.enc.hex_nibble(s.byte(i + 1)) ?? 255u8
+            if hi > 15 || lo > 15 { fail Invalid { message: "invalid hex escape" } }
+            i += 2
+            hi * 16 + lo
+        }
+        _ => fail Invalid { message: "invalid byte escape" },
+    }
+}
+
+pub fn byte_string(token: str) -> Vec<u8> fails { Invalid } {
+    let s = token.replace("\r\n", "\n")
+    if !std.text.is_ascii(s) || s.contains("\r") {
+        fail Invalid { message: "byte strings require ASCII or byte escapes" }
+    }
+    if s.starts_with("br") { return std.bytes.of_str(raw_string(s[1..])?) }
+    if s.len() < 3 || !s.starts_with("b\"") || !s.ends_with("\"") {
+        fail Invalid { message: "invalid byte string" }
+    }
+    let body = s[2..s.len() - 1]
+    let result = Vec.new<u8>()
+    let i = 0u64
+    while i < body.len() {
+        let b = body.byte(i)
+        i += 1
+        if b == '"' { fail Invalid { message: "unescaped quote in byte string" } }
+        if b != '\\' {
+            result.push(b)
+        } else if i < body.len() && body.byte(i) == '\n' {
+            while i < body.len() && std.text.is_ascii_space(body.byte(i)) { i += 1 }
+        } else {
+            result.push(byte_escape(body, mut i)?)
+        }
+    }
+    result
+}
+
+pub fn character(token: str, byte: bool) -> u32 fails { Invalid } {
+    let prefix = if byte { "b'" } else { "'" }
+    if token.len() < prefix.len() + 2 || !token.starts_with(prefix) || !token.ends_with("'") {
+        fail Invalid { message: "invalid character literal" }
+    }
+    let body = token[prefix.len()..token.len() - 1]
+    if body.contains("\n") || body.contains("\r") || body.contains("\t") || body == "'" {
+        fail Invalid { message: "expected an escaped character" }
+    }
+    if byte && body.starts_with("\\") {
+        let i = 1u64
+        let value = byte_escape(body, mut i)?
+        if i != body.len() { fail Invalid { message: "expected only one byte" } }
+        return value.to_u32()
+    }
+    let value = if body.starts_with("\\") { unescape(body)? } else { body.clone() }
+    if std.text.char_count(value) != 1 || (byte && !std.text.is_ascii(value)) {
+        fail Invalid { message: "expected a single character or ASCII byte" }
+    }
+    std.text.scalar_at(value, 0)
+}
+
+test "Unicode scalars and non-UTF-8 byte literals" {
+    assert character("'🦀'", false)? == 0x1f980
+    assert character(r#"'\u{1F_980}'"#, false)? == 0x1f980
+    assert character(r#"'\''"#, false)? == 39
+    assert character("b'\\xFF'", true)? == 255
+    assert (try character("b'é'", true)).is_err()
+    assert (try character("'\\x80'", false)).is_err()
+    assert (try character("b'\\u{41}'", true)).is_err()
+    let bs = byte_string("b\"A\\x80\\xFF\\n\"")?
+    assert bs.len() == 4 && bs[1] == 128 && bs[2] == 255 && bs[3] == 10
+    assert byte_string("br#\"\\n\"#")?.len() == 2
+}
+
+test "format layout, precision, dynamic counts and alternate bases" {
+    let spec = format("{v:🦀^+#010.2X}")?[0].options.clone()
+    assert spec.fill == "🦀" && spec.align == "^"
+    assert spec.plus && spec.alternate && spec.zero
+    assert spec.width == "10" && spec.precision == "2" && spec.mode == "X"
+    let named = format(r#"{:width$.2$}"#)?[0].options.clone()
+    assert named.width == "width$$" && named.precision == "2$$"
+    for invalid in ["{:9999999x}", "{:0.}", "{:..2}", "{:#=x}", "{:2z}"] {
+        assert (try format(invalid)).is_err()
+    }
+}

@@ -1,0 +1,292 @@
+namespace tetanus
+
+struct Requirement {
+    name: str,
+    params: Vec<Binding>,
+    result: str,
+    fallback: Option<u64> = .None,
+}
+
+struct Interface {
+    name: str,
+    generic: Vec<Binding>,
+    associated: Vec<str>,
+    parents: Vec<str>,
+    methods: Vec<Requirement>,
+}
+
+struct TraitImpl {
+    name: str,
+    owner: str,
+    generic: Vec<Binding>,
+    associated: Vec<Binding>,
+    methods: Vec<u64>,
+}
+
+fn Parser.trait_index(p: Parser, name: str) -> Option<u64> {
+    for i in 0..p.traits.len() { if p.traits[i].name == name { return .Some(i) } }
+    .None
+}
+
+fn Parser.associated_type(mut p: Parser) -> str fails { Diagnostic } {
+    let field = p.ident()?
+    if p.owner == "Self" { return "Self::$field" }
+    for b in p.associated_types { if b.name == "Self::$field" { return b.ty.clone() } }
+    for entry in p.trait_impls {
+        if entry.owner == p.owner {
+            for b in entry.associated { if b.name == "Self::$field" { return b.ty.clone() } }
+        }
+    }
+    fail p.error("unknown associated type Self::$field")
+}
+
+// Separate the name used to register a method from its public short name.
+// Two interfaces can define the same method on a single type.
+priv fn Parser.trait_signature(mut p: Parser) -> u64 fails { Diagnostic } {
+    let key = p.tokens[p.pos].clone()
+    let index = p.functions.len()
+    p.tokens[p.pos].text = "trait#$index"
+    p.signature()?
+    p.functions[index].source_name = key.text.clone()
+    index
+}
+
+fn Parser.trait_item(mut p: Parser) fails { Diagnostic } {
+    let name = p.ident()?
+    if p.trait_index(name).is_some() { fail p.error("duplicate trait '$name'") }
+    let generic = p.generic_params()?
+    let parents: Vec<str> = []
+    if p.eat(":") {
+        while true {
+            parents.push(p.read_type()?)
+            if !p.eat("+") { break }
+        }
+    }
+    p.expect("{")?
+    p.owner = "Self"
+    let methods: Vec<Requirement> = []
+    let associated: Vec<str> = []
+    while !p.eat("}") {
+        if p.eat("type") {
+            let member = p.ident()?
+            if associated.contains(member) { fail p.error("duplicate associated type") }
+            associated.push(member)
+            p.expect(";")?
+            continue
+        }
+        p.expect("fn")?
+        let start = p.pos
+        let mark = p.split_tokens.len()
+        let key = p.ident()?
+        for other in methods { if key == other.name { fail p.error("duplicate trait method") } }
+        let params = p.params()?
+        let result = if p.eat("->") { p.read_type()? } else { "()" }
+        let fallback: Option<u64> = .None
+        if !p.eat(";") {
+            // Register a generic template so the normal effect analysis
+            // sees its body. It is specialized only for inheriting impls.
+            p.restore_tokens(mark)
+            p.pos = start
+            p.impl_types = [Binding { name: "Self", code: "", ty: "" }]
+            fallback = .Some(p.trait_signature()?)
+            p.impl_types.clear()
+        }
+        methods.push(Requirement { name: key, params, result, fallback })
+    }
+    p.owner = ""
+    p.traits.push(Interface { name, generic, associated, parents, methods })
+}
+
+priv fn Parser.impl_associated(mut p: Parser, expected: Vec<str>) fails { Diagnostic } {
+    while p.eat("type") {
+        let field = p.ident()?
+        if !expected.contains(field) { fail p.error("unexpected associated type '$field'") }
+        for prev in p.associated_types {
+            if prev.name == "Self::$field" { fail p.error("duplicate associated type '$field'") }
+        }
+        p.expect("=")?
+        let ty = p.read_type()?
+        p.expect(";")?
+        p.associated_types.push(Binding { name: "Self::$field", code: "", ty })
+    }
+    if p.associated_types.len() != expected.len() { fail p.error("missing associated type") }
+}
+
+priv fn Parser.default_method(mut p: Parser, index: u64, mapping: Vec<Binding>) -> u64 {
+    let item = p.functions[index].clone()
+    let id = p.functions.len()
+    item.name = "default#$id"
+    item.owner = p.owner.clone()
+    item.generic = p.impl_types.clone()
+    item.result = substitute(item.result, mapping)
+    for i in 0..item.params.len() { item.params[i].ty = substitute(item.params[i].ty, mapping) }
+    p.register(move item)
+    id
+}
+
+fn Parser.trait_impl(mut p: Parser, name: str, owner: str) fails { Diagnostic } {
+    let base = type_name(name)
+    let key = "$owner:$name"
+    if p.implements.contains(key) { fail p.error("duplicate impl of '$name'") }
+    p.expect("{")?
+    p.owner = owner.clone()
+    let methods: Vec<u64> = []
+    if base == "Add" && p.trait_index(base).is_none() {
+        p.impl_associated(["Output"])?
+        p.expect("fn")?
+        if !p.at("add") { fail p.error("expected add method") }
+        let index = p.trait_signature()?
+        let f = p.functions[index]
+        let args = type_args(name)
+        let rhs = if args.is_empty() { owner.clone() } else { args[0].clone() }
+        if args.len() > 1 || f.params.len() != 2 || f.params[0].name != "self" ||
+            f.params[0].ty != owner || f.params[1].ty != rhs || f.result != p.associated_types[0].ty {
+            fail p.error("expected fn add(self, rhs: $rhs) -> Self::Output")
+        }
+        methods.push(index)
+        p.expect("}")?
+    } else {
+        let .Some(i) = p.trait_index(base) else { fail p.error("unknown trait '$base'") }
+        let item = p.traits[i].clone()
+        let args = type_args(name)
+        if args.len() != item.generic.len() { fail p.error("wrong generic arity for '$base'") }
+        p.impl_associated(item.associated)?
+        let mapping = p.associated_types.clone()
+        mapping.push(Binding { name: "Self", code: "", ty: owner.clone() })
+        for n in 0..args.len() {
+            mapping.push(Binding { name: item.generic[n].name.clone(), code: "", ty: args[n].clone() })
+        }
+        while !p.eat("}") {
+            let _ = p.attributes()?
+            p.expect("fn")?
+            methods.push(p.trait_signature()?)
+        }
+        for method in item.methods {
+            let found: Option<u64> = .None
+            for n in methods { if p.functions[n].source_name == method.name { found = .Some(n) } }
+            if found.is_none() && method.fallback is .Some(idx) {
+                let n = p.default_method(idx, mapping)
+                methods.push(n)
+                found = .Some(n)
+            }
+            let .Some(n) = found else { fail p.error("missing trait method '${method.name}'") }
+            let actual = p.functions[n]
+            if actual.params.len() != method.params.len() || actual.result != substitute(method.result, mapping) {
+                fail p.error("wrong signature for '${method.name}'")
+            }
+            for j in 0..actual.params.len() {
+                if actual.params[j].ty != substitute(method.params[j].ty, mapping) ||
+                    (actual.params[j].name == "self") != (method.params[j].name == "self") {
+                    fail p.error("trait parameter type mismatch")
+                }
+            }
+            if actual.params.is_empty() || actual.params[0].name != "self" {
+                let alias = "${type_name(owner)}::${method.name}"
+                if p.function(alias).is_none() { p.lookup.insert(alias, n) }
+            }
+        }
+        if methods.len() != item.methods.len() { fail p.error("unexpected method in '$name'") }
+    }
+    p.trait_impls.push(TraitImpl { name: name.clone(), owner: owner.clone(),
+        generic: p.impl_types.clone(), associated: p.associated_types.clone(), methods })
+    p.implements.push(key)
+    p.owner = ""
+    p.impl_types.clear()
+    p.associated_types.clear()
+}
+
+fn TraitImpl.accepts(entry: TraitImpl, owner: str) -> bool {
+    if entry.owner == owner { return true }
+    if entry.generic.is_empty() { return false }
+    if type_name(entry.owner) == type_name(owner) { return true }
+    for b in entry.generic { if b.name == entry.owner { return true } }
+    false
+}
+
+fn Parser.has_trait_method(p: Parser, ty: str, name: str) -> bool {
+    if ty.starts_with("dyn ") || ty.starts_with("Box<dyn ") { return true }
+    for entry in p.trait_impls {
+        if !entry.accepts(ty) { continue }
+        for i in entry.methods { if p.functions[i].source_name == name { return true } }
+    }
+    false
+}
+
+fn Parser.resolve_method(p: Parser, owner: str, interface: str, name: str, at: lex.Token) -> u64 fails { Diagnostic } {
+    let result: Option<u64> = .None
+    for entry in p.trait_impls {
+        if interface != "" && entry.name != interface { continue }
+        if owner != "" && !entry.accepts(owner) { continue }
+        for i in entry.methods {
+            if p.functions[i].source_name != name { continue }
+            if result.is_some() { fail error_at(at, "ambiguous method '$name', use <Type as Trait>::$name") }
+            result = .Some(i)
+        }
+    }
+    let .Some(i) = result else { fail error_at(at, "no matching implementation of '$name'") }
+    i
+}
+
+fn Parser.trait_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let ty = pointee(recv.ty)
+    if ty.starts_with("dyn ") || ty.starts_with("Box<dyn ") { return p.dynamic_call(recv, at)? }
+    // Within a default body, calls through self refer to the defining
+    // interface, even if the implementor also implements another interface
+    // with a method of the same name.
+    let interface = ""
+    if recv.code == "v0_self" {
+        for entry in p.trait_impls {
+            if !entry.accepts(ty) { continue }
+            let inside = false
+            let available = false
+            for i in entry.methods {
+                let f = p.functions[i]
+                if f.name.starts_with("default#") && p.pos > f.start && p.pos < f.end { inside = true }
+                if f.source_name == at.text { available = true }
+            }
+            if inside && available { interface = entry.name.clone() }
+        }
+    }
+    let index = p.resolve_method(ty, interface, at.text, at)?
+    p.invoke(index, at, .Some(recv.clone()), hint)?
+}
+
+fn Parser.trait_call(mut p: Parser, at: lex.Token, name: str, hint: str) -> Expr fails { Diagnostic } {
+    let owner = ""
+    if p.trait_index(at.text) is .Some(i) {
+        for method in p.traits[i].methods {
+            if method.name == name && method.result == "Self" && hint != "()" { owner = hint.clone() }
+        }
+    }
+    let index = p.resolve_method(owner, at.text, name, at)?
+    p.invoke(index, at, .None, hint)?
+}
+
+fn Parser.qualified_call(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let owner = p.read_type()?
+    p.expect("as")?
+    let interface = p.read_type()?
+    p.close_type()?
+    p.expect("::")?
+    let name = p.ident()?
+    let index = p.resolve_method(owner, interface, name, at)?
+    p.invoke(index, at, .None, hint)?
+}
+
+test "trait selection rejects ambiguous methods and missing requirements" {
+    for source in [
+        "trait A { fn f(&self); } trait B { fn f(&self); } struct S; impl A for S { fn f(&self) {} } impl B for S { fn f(&self) {} } fn main() { S.f(); }",
+        "trait Parent {} trait Child: Parent {} struct S; impl Child for S {} fn main() {}",
+        "trait A { type Item; fn f(&self) -> Self::Item; } struct S; impl A for S { type Item = bool; fn f(&self) -> i32 { 3 } } fn main() {}",
+        "trait A { type Item; } struct S; impl A for S {} fn main() {}",
+        "trait A {} struct S; fn main() { let x: Box<dyn A> = Box::new(S); }",
+    ] {
+        assert (try translate(source)).is_err()
+    }
+}
+
+test "trait implementations constrain a generic where clause" {
+    let declarations = "trait Source<T> { fn read(&self) -> T; } struct Flag; impl Source<bool> for Flag { fn read(&self) -> bool { true } } fn read<T, U>(x: &U) -> T where U: Source<T> { x.read() }"
+    assert (try translate("${declarations} fn main() { let x = read(&Flag); assert!(x); }")).is_ok()
+    assert (try translate("${declarations} fn main() { let x: i32 = read(&Flag); }")).is_err()
+}

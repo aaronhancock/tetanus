@@ -1,0 +1,124 @@
+namespace tetanus
+
+fn Parser.concurrent_call(mut p: Parser, at: lex.Token, base: str, name: str, hint: str) -> Expr fails { Diagnostic } {
+    if base == "Duration" && (name == "from_secs" || name == "from_millis") {
+        let value = p.arg_code("u64")?
+        p.finish_args()?
+        let scale = if name == "from_secs" { 1000000000u64 } else { 1000000u64 }
+        return expr("std.time.Duration { ns: ($value).to_i64() * $scale }", "Duration")
+    }
+    if base == "thread" && name == "sleep" {
+        let value = p.arg_code("Duration")?
+        p.finish_args()?
+        return expr("std.sys.Clock.sleep($value)", "()")
+    }
+    if base == "thread" && name == "spawn" { return p.spawn_thread(at)? }
+    if base == "mpsc" && name == "channel" {
+        let types = type_args(hint)
+        if types.len() != 2 || !types[0].starts_with("Sender<") || !types[1].starts_with("Receiver<") {
+            fail error_at(at, "channel needs a (Sender<T>, Receiver<T>) annotation")
+        }
+        let args = type_args(types[0])
+        if args.len() != 1 || types[1] != "Receiver<${args[0]}>" { fail error_at(at, "inconsistent channel types") }
+        p.validate_type(args[0])?
+        p.expect(")")?
+        return expr("({ let ch = std.sync.Channel.unbounded<${blood_type(args[0])}>(); (ch.sink(), move ch) })", hint)
+    }
+    if base == "Rc" || base == "Arc" {
+        let value = p.expression(0, "")?
+        p.finish_args()?
+        if name == "new" {
+            if is_ref(value.ty) { fail error_at(at, "borrowed payload in shared value") }
+            return expr("std.sync.Shared.new(${stored_value(value)})", "$base<${value.ty}>")
+        }
+        if value.ty.starts_with("&$base<") {
+            if name == "clone" { return expr("(${value.code}).share()", pointee(value.ty)) }
+            if name == "strong_count" { return expr("(${value.code}).strong_count()", "usize") }
+        }
+    }
+    fail error_at(at, "unsupported standard library operation '$base::$name'")
+}
+
+fn Parser.concurrent_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let ty = pointee(recv.ty)
+    let code = recv.code
+    if ty.starts_with("JoinHandle<") && at.text == "join" {
+        p.expect(")")?
+        let result = type_args(ty)[0]
+        return expr("Result.Ok<${blood_type(result)}, ()>(std.sys.Thread.join(move $code))", "Result<$result, ()>")
+    }
+    if ty.starts_with("Sender<") {
+        if at.text == "clone" { p.expect(")")?; return expr("$code.share()", ty) }
+        if at.text == "send" {
+            let arg = type_args(ty)[0]
+            let value = p.arg_code(arg)?
+            p.finish_args()?
+            return expr("$code.send($value)", "Result<(), SendError<$arg>>")
+        }
+    }
+    if ty.starts_with("Receiver<") && at.text == "recv" {
+        p.expect(")")?
+        return expr("(try $code.recv())", "Result<${type_args(ty)[0]}, RecvError>")
+    }
+    if ty.starts_with("Rc<") || ty.starts_with("Arc<") {
+        if at.text == "eq" {
+            let other = p.arg_code("&$ty")?
+            p.finish_args()?
+            return expr("(($code).with({ v => v.clone() }) == ($other).with({ v => v.clone() }))", "bool")
+        }
+        p.expect(")")?
+        if at.text == "clone" { return expr("($code).share()", ty) }
+        if at.text == "len" && string_type(type_args(ty)[0]) {
+            return expr("($code).with({ v => v.len() })", "usize")
+        }
+    }
+    fail error_at(at, "unsupported method '${at.text}' on '$ty'")
+}
+
+// Native thread entries take their captures by value. A move closure may
+// share an Arc or a channel sender, but never borrows the parent's stack.
+priv fn Parser.spawn_thread(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
+    let moved = p.eat("move")
+    p.expect("||")?
+    let hint = if p.eat("->") { p.read_type()? } else { "" }
+    let start = p.pos
+    let body = p.block(hint)?
+    require_type(at, hint, body.ty)?
+    p.finish_args()?
+    let captures: Vec<str> = []
+    let names: Vec<str> = []
+    let cleanup = ""
+    for local in p.locals {
+        if !body.code.contains(local.code) { continue }
+        if !moved || is_ref(local.ty) || local.ty.starts_with("Rc<") || local.ty == "File" {
+            fail error_at(p.tokens[start], "expected a movable, owned thread capture")
+        }
+        names.push(local.code.clone())
+        if local.ty.starts_with("Arc<") || local.ty.starts_with("Sender<") {
+            captures.push("${local.code}.share()")
+            cleanup.push("defer ${local.code}.release(); ")
+        } else if local.ty == "&str" { captures.push("${local.code}.clone()") }
+        else if copy_scalar(local.ty) { captures.push(local.code.clone()) }
+        else { captures.push("move ${local.code}") }
+    }
+    let arg = compound("", captures)
+    let bind = if names.is_empty() { "" } else { "let ${compound("", names)} = move captured; " }
+    let value = if body.code.contains("?") { "try ${body.code} catch { _ => tt_abort<${blood_type(body.ty)}>() }" } else { body.code.clone() }
+    let enter = "{ move captured => $bind$cleanup$value }"
+    let failed = if cleanup == "" { "_" } else { "err" }
+    let drop = if cleanup == "" { "" } else { "let ${compound("", names)} = move err.arg; $cleanup" }
+    let thread = "std.sys.Thread<${blood_type(body.ty)}>"
+    let code = "({ match std.sys.Thread.spawn($arg, $enter) { .Ok(handle) => handle, .Err($failed) => { ${drop}tt_abort<$thread>() } } })"
+    expr(code, "JoinHandle<${body.ty}>")
+}
+
+fn concurrency_support(code: str) -> str {
+    if !code.contains("tt_abort<") { return "" }
+    r#"
+fn tt_abort<T: ?Discard>() -> T {
+    let empty: Option<T> = .None
+    let .Some(value) = move empty else { assert false }
+    value
+}
+"#
+}

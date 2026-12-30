@@ -1,0 +1,63 @@
+namespace tetanus
+
+priv fn source_tokens(path: str, features: Vec<str>) -> Vec<lex.Token>
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let inputs: Vec<str> = []
+    load_sources(path, features, mut inputs)?
+}
+
+test "module files preserve source locations, delimiters and a single EOF" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("lib/math/inline")?
+        std.sys.Fs.make_dir_all("lib/math/other")?
+        std.sys.write_text("lib/main.rs", "pub mod math; fn main() { stringify!(mod ghost;); }")?
+        std.sys.write_text("lib/math.rs", "pub mod inline { mod part; } mod other;")?
+        std.sys.write_text("lib/math/inline/part.rs", "\n  pub fn value() -> u8 { 9 }")?
+        std.sys.write_text("lib/math/other/mod.rs", "mod leaf;")?
+        std.sys.write_text("lib/math/other/leaf.rs", "#[cfg(any())] mod inactive;")?
+        let tokens = source_tokens("lib/main.rs", [])?
+        let expected = lex.tokenize("pub mod math { pub mod inline { mod part { pub fn value() -> u8 { 9 } } } mod other { mod leaf {} } } fn main() { stringify!(mod ghost;); }")
+        assert tokens.len() == expected.len()
+        for i in 0..tokens.len() {
+            assert tokens[i].text == expected[i].text
+            assert tokens[i].kind == expected[i].kind
+            if tokens[i].text == "value" { assert tokens[i].line == 2 && tokens[i].col == 10 }
+        }
+    }
+}
+
+priv fn loader_error() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        let _ = source_tokens("main.rs", [])?
+        ""
+    } catch {
+        Diagnostic { message, .. } => message,
+        _ => ?,
+    }
+}
+
+test "module lookup diagnoses missing, ambiguous and circular sources" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("main.rs", "mod item;")?
+        assert loader_error()?.contains("file not found")
+        std.sys.Fs.create_dir("item")?
+        std.sys.write_text("item.rs", "")?
+        std.sys.write_text("item/mod.rs", "")?
+        assert loader_error()?.contains("ambiguous module")
+        std.sys.write_text("main.rs", r#"#[path = "cycle.rs"] mod nested;"#)?
+        std.sys.write_text("cycle.rs", r#"#[path = "main.rs"] mod root;"#)?
+        assert loader_error()?.contains("module cycle")
+    }
+}
+
+test "module resolution filters features before any child file lookup" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("main.rs", r#"#[cfg(feature = "extra")] mod details; fn main() {}"#)?
+        let off = source_tokens("main.rs", [])?
+        assert off[0].text == "fn"
+        std.sys.write_text("details.rs", r#"#[cfg(not(feature = "extra"))] mod absent; pub fn value() {}"#)?
+        let on = source_tokens("main.rs", ["extra"])?
+        assert on[0].text == "mod" && on[1].text == "details"
+        assert on[3].text == "pub"
+    }
+}
