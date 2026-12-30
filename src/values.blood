@@ -13,14 +13,17 @@ fn Parser.collection(mut p: Parser, at: lex.Token, hint: str, dynamic: bool) -> 
         if p.eat(";") {
             if values.len() != 1 { fail p.error("expected one value before ';'") }
             if !copy_scalar(item) { fail p.error("only scalar repeats are supported") }
-            let count = p.expression(0, "usize")?
-            require_type(at, "usize", count.ty)?
-            p.expect("]")?
             if dynamic {
+                let count = p.expression(0, "usize")?
+                require_type(at, "usize", count.ty)?
+                p.expect("]")?
                 return expr("Vec.filled<${blood_type(item)}>(${count.code}, ${value.code})", "Vec<$item>")
             }
-            let n = std.num.parse_u64(count.code.replace("u64", "")) ?? 0
-            if n == 0 || n > 65536 { fail error_at(at, "expected a fixed length between 1 and 65536") }
+            let n = p.array_length()?
+            p.expect("]")?
+            if n == 0 {
+                return expr("({ let _ = ${value.code}; let empty: [${blood_type(item)}; 0] = []; empty })", "[$item; 0]")
+            }
             return expr("[${value.code}; $n]", "[$item; $n]")
         }
         if !p.eat(",") { p.expect("]")?; break }

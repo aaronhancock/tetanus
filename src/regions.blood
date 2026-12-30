@@ -122,7 +122,7 @@ fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, param
             }
         }
     }
-    if tracked_reference(result) && arrow+2 < p.pos {
+    if result.starts_with("&") && arrow+2 < p.pos {
         if explicit_lifetime(p.tokens[arrow+2]) { r.output = p.tokens[arrow+2].text.clone() }
         else {
             for input in r.inputs { if input.1 != "" { r.output = input.1.clone(); break } }
@@ -141,8 +141,14 @@ fn Parser.type_lifetimes(p: Parser, start: u64) -> Vec<str> {
         if p.tokens[i].kind == "lifetime" { i += 1 }
         if p.tokens[i].text == "mut" { i += 1 }
     }
-    if p.tokens[i].text == "Vec" && p.tokens[i+1].text == "<" {
-        return p.referent_lifetimes(i+2)
+    // Box and Vec store their element. Keep the lifetime arguments on
+    // the inner type path even if an alias later expands to a reference.
+    while (p.tokens[i].text == "Vec" || p.tokens[i].text == "Box") && p.tokens[i+1].text == "<" {
+        i += 2
+        if p.tokens[i].text == "&" {
+            if explicit_lifetime(p.tokens[i+1]) { return [p.tokens[i+1].text.clone()] }
+            return []
+        }
     }
     if p.tokens[i].kind != "id" || p.tokens[i+1].text != "<" { return args }
     i += 2
@@ -207,6 +213,10 @@ fn Regions.check_fields(r: Regions, value: Expr, args: Vec<str>, at: lex.Token) 
 
 fn Regions.require_record(r: Regions, value: Expr, at: lex.Token) fails { Diagnostic } {
     r.check_fields(value, r.output_args, at)?
+    if value.ty == "Vec<&str>" && !value.roots.is_empty() {
+        let target = if r.output_args.is_empty() { "#unbound" } else { r.output_args[0].clone() }
+        r.require(value, target, at)?
+    }
     if r.error_region != "" && value.ty.starts_with("Result<") {
         r.require(value, r.error_region, at)?
     }
@@ -420,7 +430,8 @@ fn Parser.check_default_receivers(p: Parser, methods: Vec<Requirement>) fails { 
 // expressions. Follow direct parameters through block and if tails,
 // leaving type-dependent expressions to ordinary specialization.
 fn Parser.check_generic_exit(p: Parser, f: Function) fails { Diagnostic } {
-    if f.params.is_empty() || f.end <= f.start+1 || f.end > p.tokens.len() || !f.result.starts_with("&") { return }
+    if f.params.is_empty() || f.end <= f.start+1 || f.end > p.tokens.len() { return }
+    if !f.result.starts_with("&") && f.regions.output_args.is_empty() { return }
     p.generic_tail(f, f.start, f.end, 0)?
 }
 
@@ -445,6 +456,43 @@ priv fn Parser.generic_tail(p: Parser, f: Function, start: u64, end: u64, depth:
             p.generic_tail(f, body, close+1, depth+1)?
             p.generic_tail(f, close+2, end, depth+1)?
         }
+        return
+    }
+    if p.tokens[start].text == "match" && p.tokens[end-1].text == "}" {
+        let cursor = p.outer_token(start+1, end, "{")+1
+        while cursor < end-1 {
+            let arm = p.outer_token(cursor, end-1, "=>")+1
+            if arm >= end-1 { break }
+            let stop = if p.tokens[arm].text == "{" { p.outer_token(arm+1, end-1, "}")+1 }
+                else { p.outer_token(arm, end-1, ",") }
+            if stop > end-1 { break }
+            p.generic_tail(f, arm, stop, depth+1)?
+            cursor = stop
+            if cursor < end-1 && p.tokens[cursor].text == "," { cursor += 1 }
+        }
+        return
+    }
+    if start+1 == end && !f.regions.output_args.is_empty() {
+        // Returning a nominal input unchanged carries all of its lifetime
+        // arguments, including unnamed and independently elided inputs.
+        for b in f.params {
+            if b.name != p.tokens[start].text || b.ty != f.result || b.name == "self" { continue }
+            for i in f.start..start {
+                if p.tokens[i].text == "let" && p.tokens[i+1].text == b.name { return }
+            }
+            for i in 0..f.regions.output_args.len() {
+                let output = f.regions.output_args[i]
+                if output != "'_" && !f.regions.outlives(input_region(b, i), output) {
+                    fail error_at(p.tokens[start], "borrowed field does not live long enough for the return type")
+                }
+            }
+        }
+    }
+    if start+4 == end && p.tokens[start].text == "&" && p.tokens[start+2].text == "." &&
+        f.regions.output != "" {
+        // Borrowing storage through a reference is limited by the loan
+        // on that reference, even when the stored type lives longer.
+        p.generic_origin(f, start+1, f.regions.output)?
         return
     }
     if start+1 == end && f.regions.output != "" {
@@ -484,6 +532,39 @@ priv fn Parser.generic_origin(p: Parser, f: Function, pos: u64, target: str) fai
         for input in f.regions.inputs {
             if input.0 == b.code && !f.regions.outlives(input.1, target) {
                 fail error_at(p.tokens[pos], "borrowed parameter does not live long enough")
+            }
+        }
+    }
+}
+
+// A write through &mut Record must preserve the lifetimes promised by
+// its declared fields, including references inside an owning container.
+fn Parser.nested_assignment(p: Parser, lhs: Expr, rhs: Expr, at: lex.Token) fails { Diagnostic } {
+    for outer in p.locals {
+        if !outer.ty.starts_with("&mut ") || !lhs.code.starts_with("${outer.code}.") { continue }
+        let .Some(index) = p.record(pointee(outer.ty)) else { continue }
+        let record = p.records[index]
+        for field in record.fields {
+            if lhs.code != "${outer.code}.${field.code}" || field.type_lifetimes.is_empty() { continue }
+            for source in p.locals {
+                if source.code != rhs.code || source.ty != field.ty { continue }
+                let parameter = for entry in p.regions.inputs { if entry.0 == source.code { break true } } else { false }
+                if !parameter { continue }
+                for i in 0..field.type_lifetimes.len() {
+                    let lifetime = field.type_lifetimes[i]
+                    let target = lifetime.clone()
+                    if lifetime != "'static" {
+                        let j = for k in 0..record.lifetimes.len() {
+                            if record.lifetimes[k] == lifetime { break k }
+                        } else { continue }
+                        if outer.name == "self" && j < p.regions.owner_args.len() {
+                            target = p.regions.owner_args[j].clone()
+                        } else { target = input_region(outer, j) }
+                    }
+                    if !p.regions.outlives(input_region(source, i), target) {
+                        fail error_at(at, "borrowed contents do not live long enough for the destination field")
+                    }
+                }
             }
         }
     }

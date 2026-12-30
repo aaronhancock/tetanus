@@ -31,12 +31,12 @@ def main():
         for row, job in zip(rows, jobs):
             if row[4] == "mismatch":
                 src = job[-1] / (row[0] + ".rs")
-                result = subprocess.run([args.driver.resolve(), "--strict", "check", src],
+                result = subprocess.run([args.driver.resolve(), "--edition", row[2], "--strict", "check", src],
                                         cwd=job[-1], capture_output=True, timeout=30)
                 if result.returncode != 1 or b"error" not in result.stderr:
                     raise SystemExit(f"Strict validation failed to catch {row[0]}")
                 strict_rejected += 1
-        print(strict_rejected, "default false acceptances rejected in --strict mode (Rust 2021)")
+        print(strict_rejected, "default false acceptances rejected in --strict mode (listing edition)")
     with args.output.open("w", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(["id", "chapter", "edition", "source_sha256", "status", "diagnostic"])

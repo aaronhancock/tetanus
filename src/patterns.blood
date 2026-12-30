@@ -107,7 +107,12 @@ fn Parser.tuple_pattern(mut p: Parser, ty: str, mut checks: Vec<str>) -> str fai
             while pieces.len() + tail < types.len() { pieces.push("_") }
         } else {
             if pieces.len() >= types.len() { fail p.error("too many tuple fields") }
-            pieces.push(p.match_pattern(types[pieces.len()], mut checks)?)
+            let index = pieces.len()
+            let begin = p.locals.len()
+            pieces.push(p.match_pattern(types[index], mut checks)?)
+            for i in begin..p.locals.len() {
+                if p.locals[i].ref_pattern { p.locals[i].pattern_index = index }
+            }
         }
         if !p.eat(",") { p.expect(")")?; break }
     }

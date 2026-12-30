@@ -236,6 +236,11 @@ fn Parser.render(p: Parser, code: str, source: str, spec: literal.Spec,
                       depth: u64, at: lex.Token) -> str fails { Diagnostic } {
     if depth > 32 { fail error_at(at, "format nesting limit reached") }
     let ty = pointee(source)
+    if ty.starts_with("#Hidden") {
+        let bound = if spec.mode.ends_with("?") { "Debug" } else { "Display" }
+        if !p.supports_bound(ty, bound) { fail error_at(at, "opaque result does not expose $bound") }
+        return p.render(code, type_args(ty)[0], spec, depth+1, at)?
+    }
     if mutex_item(ty) != "" {
         if spec.mode != "?" || spec.alternate { fail error_at(at, "mutex formatting requires {:?}") }
         let method = if ty.starts_with("Mutex<") { "try_with" } else { "try_with_mutex" }

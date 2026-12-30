@@ -292,6 +292,7 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
     let result = "result${p.pos}"
     let value = input.clone()
     let ty = initial.clone()
+    let origins: Vec<str> = []
     let pad = "${p.indent()}    "
     let inner = "$pad    "
     let steps = ""
@@ -337,6 +338,17 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
         let name = method.text
         if name == "map" || name == "filter_map" || name == "find_map" {
             let body = p.iter_closure(ty, value, "")?
+            // Collecting views may copy their data in Blood. Keep the
+            // Rust source of each view for loan and return checks.
+            if name == "map" && body.ty == "&str" {
+                let mapped: Vec<str> = []
+                for root in borrow_roots(body) {
+                    if root != value { mapped.push(root.clone()) }
+                    else if !origins.is_empty() { for prior in origins { mapped.push(prior.clone()) } }
+                    else if initial == "&String" { mapped.push(source.clone()) }
+                }
+                origins = move mapped
+            }
             value = "mapped${p.pos}"
             ty = body.ty.clone()
             if name == "map" {
@@ -523,6 +535,7 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
         return Expr { code: out, ty: output, entry_slot: value }
     }
     out.push("$steps$pad}\n$pad$finish\n${p.indent()}})")
+    if output == "Vec<&str>" { return Expr { code: out, ty: output, roots: origins } }
     expr(out, output)
 }
 

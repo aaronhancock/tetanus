@@ -360,6 +360,18 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             if is_ref(subject.ty) && cell_type(p.locals[i].ty) {
                 p.locals[i].ty = "&${p.locals[i].ty}"
             }
+            if p.locals[i].ref_pattern {
+                // A tuple of borrowed places still aliases its original
+                // components. Save only the component this pattern binds.
+                let index = p.locals[i].pattern_index
+                if index < subject.tuple_places.len() {
+                    p.locals[i].pattern_owner = subject.tuple_places[index].clone()
+                    p.locals[i].roots = [subject.tuple_places[index].clone()]
+                } else {
+                    p.locals[i].pattern_owner = subject.code.clone()
+                    p.locals[i].roots = borrow_roots(subject)
+                }
+            }
             let b = p.locals[i]
             if !copy_scalar(b.ty) && !b.ty.starts_with("&") { consume = true }
             for j in base..i {
@@ -380,7 +392,6 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             for i in base..p.locals.len() {
                 if !p.locals[i].ref_pattern { continue }
                 let last = p.last_local_use(p.locals[i].name)
-                p.locals[i].pattern_owner = subject.code.clone()
                 p.locals[i].loan_end = last
             }
             p.pos -= 1

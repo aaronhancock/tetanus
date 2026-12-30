@@ -39,17 +39,38 @@ fn compound(name: str, args: Vec<str>) -> str {
     "$name<$items>"
 }
 
+// Only the outer array delimiter distinguishes [T; N] from [T].
+// T can itself contain fixed arrays, including inside a generic argument.
+fn array_separator(ty: str) -> u64 {
+    let depth = 0u64
+    for i in 1..ty.len() {
+        let c = ty.byte(i)
+        if c == ';' && depth == 0 { return i }
+        if c == '[' { depth += 1 }
+        if c == ']' {
+            if depth == 0 { return i }
+            depth -= 1
+        }
+    }
+    ty.len()
+}
+
+fn slice_type(ty: str) -> bool {
+    ty.starts_with("[") && array_separator(ty) == ty.len()-1
+}
+
 fn element(ty: str) -> str {
     if ty.starts_with("#SmallVec<") { return type_args(ty)[0].clone() }
     if ty.starts_with("Vec<") { return ty[4..ty.len()-1].clone() }
     if ty.starts_with("[") {
-        let end = ty.find(";") ?? ty.len() - 1
+        let end = array_separator(ty)
         return ty[1..end].clone()
     }
     ""
 }
 
 fn blood_type(ty: str) -> str {
+    if ty.starts_with("#Hidden") { return blood_type(type_args(ty)[0]) }
     if ty.starts_with("Box<[") && !ty.contains(";") {
         return "Box<Vec<${blood_type(element(type_args(ty)[0]))}>>"
     }
@@ -150,7 +171,12 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
         let mutable = p.eat("mut")
         if !mutable { p.expect("const")? }
         let inner = p.read_type()?
-        if !copy_scalar(inner) { fail p.error("only scalar pointers are supported") }
+        // Layout queries can describe a wide pointer without providing
+        // any way to construct it or dereference memory in the output.
+        if !copy_scalar(inner) {
+            if !p.layout_context { fail p.error("only scalar pointers are supported") }
+            if inner != "str" { p.validate_type(inner)? }
+        }
         if mutable { return "#AddrMut<$inner>" }
         return "#Const<$inner>"
     }
@@ -181,9 +207,7 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
         let base = p.read_type()?
         if p.eat("]") { return "[$base]" }
         p.expect(";")?
-        let count = p.take()?
-        let n = std.num.parse_u64(count.text.replace("_", "")) ?? std.u64.MAX
-        if n > 65536 { fail error_at(count, "expected an array size between 0 and 65536") }
+        let n = p.array_length()?
         p.expect("]")?
         return "[$base; $n]"
     }
@@ -217,7 +241,14 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
             (module.text == "thread" && !p.at("JoinHandle")) { fail p.error("unknown concurrency type") }
         return p.read_type()?
     }
+    if (p.at("std") || p.at("core")) && sequence_at(p.tokens, p.pos+1, ["::", "mem", "::", "MaybeUninit"]) {
+        p.pos += 5
+        let args = p.type_list()?
+        if args.len() != 1 { fail p.error("MaybeUninit needs one type argument") }
+        return compound("#MaybeUninit", args)
+    }
     if p.os_type_path() { return p.os_read_type()? }
+    if p.tokens[p.pos].deny_elided { p.check_path_lifetimes()? }
     let name = p.ident()?
     if p.cell_mode && name == "Rc" { name = "#Rc" }
     if name == "fmt" && p.eat("::") {
@@ -265,6 +296,7 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
 }
 
 fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
+    if ty.starts_with("#Hidden") { return p.validate_type(type_args(ty)[0])? }
     if ty == "#Itoa" || ty == "#JsonError" || ty == "#TryRecvError" { return }
     if ty.starts_with("#SmallVec<") || oneshot(ty) { return p.validate_type(type_args(ty)[0])? }
     if integer_pointer(ty) { return }
@@ -314,6 +346,7 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     if p.at("..") || p.at("..=") { return p.iterator_range(v, first, hint)? }
     if p.eat(")") {
         return Expr { code: "(${v.code})", ty: v.ty.clone(), writable: v.writable, indexed: v.indexed, roots: v.roots.clone(),
+                      tuple_places: v.tuple_places.clone(),
                       entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone(),
                       cell_guard: v.cell_guard.clone(), cell_owned: v.cell_owned,
                       static_slot: v.static_slot.clone(), slice_origin: v.slice_origin.clone(), slice_span: v.slice_span.clone() }
@@ -342,7 +375,7 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         types.push(next.ty.clone())
         if !p.eat(",") { p.expect(")")?; break }
     }
-    expr(compound("", values), compound("", types))
+    Expr { code: compound("", values), ty: compound("", types), tuple_places: values }
 }
 
 fn Parser.tuple_let(mut p: Parser) -> str fails { Diagnostic } {

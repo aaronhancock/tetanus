@@ -33,7 +33,7 @@ def check(job):
         return subprocess.run(args, cwd=path, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
     rust = run("rustc", "--edition", edition, "-Awarnings", "-C", "overflow-checks=yes", "-O",
                src.name, "-o", "rust")
-    blood = run(ROOT / "tetanus", "build", src.name, "-o", "converted")
+    blood = run(ROOT / "tetanus", "--edition", edition, "build", src.name, "-o", "converted")
     if rust.returncode or blood.returncode:
         print(key, rust.stderr[:200], blood.stderr[:500], flush=True)
         return [key, chapter, "build failed", "", "", ""]

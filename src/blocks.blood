@@ -43,6 +43,15 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     let hint = if p.eat(":") { p.read_type()? } else { "" }
     if hint != "" { p.check_type_regions(p.regions, type_start, p.pos)? }
     if hint != "" && !hint.contains("_") { p.validate_type(hint)? }
+    // A typed, never accessed local needs no storage or initialization.
+    // Keep used locals on the definite-initialization path.
+    if p.at(";") && !by_ref && !hint.contains("_") && name != "_" &&
+        (copy_scalar(hint) || (hint.starts_with("[") && hint.contains(";") && copy_scalar(element(hint)))) &&
+        !p.later_use(name) {
+        for c in p.constants { if c.name == name { fail p.error("expected a new local binding") } }
+        p.expect(";")?
+        return "let _ = ()"
+    }
     p.expect("=")?
     let at = p.tokens[p.pos].clone()
     if p.at("|") || p.at("||") || p.at("move") { return p.closure_binding(name, writable)? }
@@ -119,7 +128,7 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         return "// raw borrow of a scalar place"
     }
     let code = p.bind(name, value.ty, writable)
-    if tracked_reference(value.ty) || value.ty == "BufReader<&TcpStream>" || (!value.roots.is_empty() && p.record(value.ty).is_some()) {
+    if tracked_reference(value.ty) || value.ty == "BufReader<&TcpStream>" || (!value.roots.is_empty() && (p.record(value.ty).is_some() || value.ty == "Vec<&str>")) {
         // Blood may store a copy of a slice. Keep the Rust owner read-only
         // while a named shared result is still used in this block.
         let owner = if value.shared_owner == "" { value.code.clone() } else { value.shared_owner.clone() }
@@ -214,6 +223,7 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     }
     let rhs = p.expression(0, lhs.ty)?
     p.check_move(rhs, op)?
+    if lhs.ty.contains("&") && !is_ref(lhs.ty) { p.nested_assignment(lhs, rhs, op)? }
     // The right side can be the last use of a ref binding. The write
     // happens after that use, so check conflicts only at this point.
     for b in p.locals {
@@ -353,8 +363,14 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                         if b.code == value.code && !b.writable { moved_place = b.code.clone(); break }
                     }
                 }
-                if tracked_reference(value.ty) { roots = borrow_roots(value) }
-                else if p.record(value.ty).is_some() { roots = value.roots.clone() }
+                if tracked_reference(value.ty) {
+                    roots = borrow_roots(value)
+                    // In Rust 2024, temporaries created in a block's tail
+                    // expression die before a use outside that block.
+                    if p.edition2024 && roots.contains("#temporary") {
+                        fail error_at(at, "temporary value dropped while borrowed")
+                    }
+                } else if p.record(value.ty).is_some() || value.ty == "Vec<&str>" { roots = value.roots.clone() }
                 returns_span = mutable_slice(value.ty) && value.slice_span != ""
                 if returns_span { out.push(value.slice_span) }
                 else { out.push(if hint == "&str" && value.ty == hint { "(${value.code}).clone()" } else { value.code.clone() }) }

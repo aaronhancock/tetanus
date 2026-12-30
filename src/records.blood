@@ -42,7 +42,7 @@ fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>) fails { Diagnost
         while i < params.len() && params[i].name != name { i += 1 }
         let prefix = ""
         if i == params.len() {
-            let args = type_args(name)
+            let args: Vec<str> = if is_ref(name) { [pointee(name)] } else { type_args(name) }
             if args.len() != 1 { fail p.error("unsupported type in where clause") }
             i = 0
             while i < params.len() && params[i].name != args[0] { i += 1 }
@@ -56,7 +56,18 @@ fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>) fails { Diagnost
                 if !p.eat("+") { break }
                 continue
             }
+            if prefix == "" && p.eat("?") {
+                p.expect("Sized")?
+                if params[i].relaxed_size { fail p.error("duplicate relaxed Sized bound") }
+                params[i].relaxed_size = true
+                if !p.eat("+") { break }
+                continue
+            }
+            let start = p.pos
             let bound = p.bound_name()?
+            if prefix == "" {
+                p.check_callback_regions(mut params[i].callback_bounds, bound, start)?
+            }
             if !params[i].code.is_empty() { params[i].code.push("+") }
             params[i].code.push("$prefix$bound")
             if !p.eat("+") { break }

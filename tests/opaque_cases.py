@@ -1,0 +1,170 @@
+"""Differential compile and execution checks for anonymous and opaque types."""
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# Test each distinction without specializing the unused generic bodies.
+PAIRS = {
+    "static_argument": (
+        "fn f(x:impl Copy+'static){} fn g(){let n=7;f(n);}",
+        "fn f(x:impl Copy+'static){} fn g(){let n=7;f(&n);}",
+        "does not live long enough",
+    ),
+    "conversion": (
+        "struct R{v:String} impl R {fn new(x:impl Into<String>)->Self{Self{v:x.into()}}}",
+        "struct R{v:String} impl R {fn new(x:impl ToString)->Self{Self{v:x.into()}}}",
+        "missing an Into",
+    ),
+    "anonymous_unit": (
+        "fn receive<T>(value: impl FnOnce() -> T) { let _ = value; }",
+        "fn receive<T>(value: impl FnOnce() -> T) { let () = value; }",
+        "anonymous argument",
+    ),
+    "anonymous_result": (
+        "fn capture(v:impl Copy) -> impl Copy {v}",
+        "fn capture(v:impl Copy) -> i32 {v}",
+        "expected i32",
+    ),
+    "default_target": (
+        "use std::ops::Deref; trait A {fn x() -> impl Deref<Target=u8> {&2u8}}",
+        "use std::ops::Deref; trait A {fn x() -> impl Deref<Target=u16> {&2u8}}",
+        "Deref target",
+    ),
+    "async_static": (
+        "trait A{} trait T {async fn value() -> &'static (impl A + 'static);}",
+        "trait A{} trait T {async fn value() -> &'static impl A;}",
+        "'static opaque bound",
+    ),
+    "callback_capture": (
+        "trait A {fn cb() -> impl Fn() + 'static;} fn get<T:A>() -> Box<dyn Fn()> {Box::new(<T as A>::cb())}",
+        "trait A {fn cb() -> impl Fn();} fn get<T:A>() -> Box<dyn Fn()> {Box::new(<T as A>::cb())}",
+        "opaque callback",
+    ),
+    "capture_bound": (
+        "fn capture<T:'static>(x:T) -> impl Sized + 'static {x}",
+        "fn capture<T>(x:T) -> impl Sized + 'static {x}",
+        "'static type parameter",
+    ),
+    "required_bound": (
+        "fn capture<T:Copy>(v:T) -> impl Copy {v}",
+        "fn capture<T>(v:T) -> impl Copy {v}",
+        "does not implement",
+    ),
+    "impl_shadow": (
+        "struct A<'a>(&'a u8); impl<'a> A<'a> { fn x<'b>()->impl Sized {} }",
+        "struct A<'a>(&'a u8); impl<'a> A<'a> { fn x<'a>()->impl Sized {} }",
+        "shadows",
+    ),
+    "recursive_input": (
+        "fn f<T>(x:T) -> impl Sized {if false {return f(x);} ()}",
+        "fn f<T>(x:T) -> impl Sized {if false {return f(Some(x));} ()}",
+        "cannot resolve opaque",
+    ),
+    "discarded_call": (
+        "fn f<T>(x:T) -> impl Sized {let _=f::<u8>(2); x}",
+        "fn f<T>(x:T) -> impl Sized {let _:u8=f::<u8>(2); x}",
+        "cannot resolve opaque",
+    ),
+    "permutation": (
+        "fn f<X,Y>() -> impl Sized {let _:X=f::<X,Y>(); let _:Y=f::<Y,X>(); loop{}}",
+        "fn f<X,Y>() -> impl Sized {let _:X=f::<X,Y>(); let _:X=f::<Y,X>(); loop{}}",
+        "inconsistent defining",
+    ),
+    "wrapped_closure": (
+        "fn wrap(f: impl Fn()) -> impl Fn(){move || f()} fn make()->impl Fn(){wrap(||{})}",
+        "fn wrap(f: impl Fn()) -> impl Fn(){move || f()} fn make()->impl Fn(){wrap(make())}",
+        "recursive opaque callback",
+    ),
+    "hidden_assignment": (
+        "fn n()->impl Copy {3} fn get(){let _=n();}",
+        "fn n()->impl Copy {3} fn get(){let _:i32=n();}",
+        "expected i32",
+    ),
+    "different_factories": (
+        "fn a()->impl Copy {3} fn b()->impl Copy {7} fn get(x:bool){let y=if x {a()} else {a()};}",
+        "fn a()->impl Copy {3} fn b()->impl Copy {7} fn get(x:bool){let y=if x {a()} else {b()};}",
+        "expected",
+    ),
+    "hidden_format": (
+        'use std::fmt::Debug; fn v()->impl Debug {4} fn show(){println!("{:?}",v());}',
+        'use std::fmt::Debug; fn v()->impl Debug {4} fn show(){println!("{}",v());}',
+        "does not expose",
+    ),
+    "explicit_arguments": (
+        "fn take<T>(x:T,v:impl Copy){} fn entry(){take::<i32>(1,true);}",
+        "fn take<T>(x:T,v:impl Copy){} fn entry(){take::<i32,bool>(1,true);}",
+        "type parameters",
+    ),
+}
+
+RUNTIME = {
+    "distinct_inputs": """
+        use std::fmt::Debug;
+        fn show(x:impl Debug, y:impl Debug) {println!("{:?} {:?}",x,y);}
+        fn main(){show(17,true);show(false,23u64);}
+    """,
+    "opaque_dispatch": """
+        use std::fmt::Display;
+        fn number() -> impl Display {31u64}
+        fn main(){let item=number();println!("{}",item);}
+    """,
+    "opaque_identity": """
+        use std::fmt::Debug;
+        fn hide(x:impl Debug)->impl Debug{x}
+        fn main(){println!("{:?} {:?}",hide(9i32),hide(true));}
+    """,
+    "opaque_closure": """
+        fn twice(f:impl Fn(&i32)->i32) -> i32 {f(&2)+f(&4)}
+        fn main(){println!("{}",twice(|x| x*3));}
+    """,
+}
+
+
+def exercise(driver, work, name, source, rejection="", execute=False):
+    path = work / f"{name}.rs"
+    path.write_text(source, encoding="utf-8")
+    outputs = []
+    for candidate in (False, True):
+        exe = work / ("generated" if candidate else "reference")
+        if candidate:
+            cmd = [driver, "build" if execute else "check", path]
+        else:
+            cmd = ["rustc", "--edition=2021", "-Awarnings", path]
+            if not execute:
+                cmd += ["--emit=metadata"]
+        if execute:
+            cmd += ["-o", exe]
+        result = subprocess.run(cmd, cwd=work, capture_output=True, timeout=60)
+        if result.returncode != int(bool(rejection)) or (
+                candidate and rejection and rejection.encode() not in result.stderr):
+            raise AssertionError((name, cmd[0], rejection, result.returncode, result.stderr))
+        if execute:
+            binary = subprocess.run([exe], cwd=work, capture_output=True, check=True, timeout=5)
+            outputs.append((binary.stdout, binary.stderr))
+    if execute and outputs[0] != outputs[1]:
+        raise AssertionError((name, outputs))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--driver", type=Path, default=ROOT / "tetanus")
+    args = parser.parse_args()
+    driver = args.driver.resolve()
+    if (ROOT / ".toolchain/bin/blood").is_file():
+        os.environ.setdefault("BLOOD", str(ROOT / ".toolchain/bin/blood"))
+    with tempfile.TemporaryDirectory(prefix="tetanus-opaque-") as work:
+        for name, (valid, invalid, reason) in PAIRS.items():
+            exercise(driver, Path(work), name, valid + " fn main() {}")
+            exercise(driver, Path(work), name, invalid + " fn main() {}", reason)
+        for name, source in RUNTIME.items():
+            exercise(driver, Path(work), name, source, execute=True)
+    print(f"Opaque results matched Rust on {len(PAIRS)} pairs and {len(RUNTIME)} executions")
+
+
+if __name__ == "__main__":
+    main()

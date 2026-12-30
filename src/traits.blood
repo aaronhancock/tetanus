@@ -9,6 +9,8 @@ struct Requirement {
     early: u64 = 0,
     sized_only: bool = false,
     asynchronous: bool = false,
+    opaque_result: bool = false,
+    opaque_static: bool = false,
 }
 
 struct Interface {
@@ -64,8 +66,19 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
     let parents: Vec<str> = []
     if p.eat(":") {
         while true {
-            parents.push(p.read_type()?)
+            parents.push(p.bound_name()?)
             if !p.eat("+") { break }
+        }
+    }
+    if p.eat("where") {
+        let env = generic.clone()
+        env.push(Binding { name: "Self", ty: "", code: "" })
+        p.where_bounds(mut env)?
+        for i in 0..generic.len() { generic[i] = env[i].clone() }
+        for parent in env[generic.len()].code.split("+") {
+            if parent == "" { continue }
+            if parent.contains("=") { fail p.error("unsupported projection in a supertrait constraint") }
+            parents.push(parent.clone())
         }
     }
     p.expect("{")?
@@ -92,7 +105,11 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
             for prev in generic { if prev.name == t.name { fail p.error("duplicate type parameter") } }
         }
         let params = p.params()?
+        p.anonymous_bounds(mut params, mut local)
+        let arrow = p.pos
         let result = if p.eat("->") { p.read_type()? } else { "()" }
+        let opaque_result = p.opaque_result(arrow, p.pos)
+        let opaque_static = opaque_result && p.opaque_static(arrow, p.pos)
         let sized_only = false
         if p.eat("where") {
             let bounds = local.clone()
@@ -113,7 +130,7 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
             fallback = .Some(p.trait_signature()?)
             p.impl_types.clear()
         }
-        methods.push(Requirement { generic: local, name: key, params, result, fallback, asynchronous, sized_only, early })
+        methods.push(Requirement { generic: local, name: key, params, result, fallback, asynchronous, sized_only, early, opaque_result, opaque_static })
     }
     p.owner = ""
     p.check_default_receivers(methods)?
@@ -259,6 +276,7 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
         }
         if methods.len() != item.methods.len() { fail p.error("unexpected method in '$name'") }
     }
+    for index in methods { p.functions[index].regions.owner_args = owner_regions.clone() }
     p.trait_impls.push(TraitImpl { name: name.clone(), owner: owner.clone(),
         generic: p.impl_types.clone(), associated: p.associated_types.clone(), methods })
     p.implements.push(key)

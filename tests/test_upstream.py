@@ -2,7 +2,32 @@
 
 import unittest
 
-from upstream import regressions
+from hashlib import sha256
+from unittest.mock import patch
+
+from upstream import RUNTIME, execution_set, regressions, reviewed_entries
+
+
+class ReviewedExecution(unittest.TestCase):
+    def test_review_manifest(self):
+        entries = reviewed_entries()
+        self.assertEqual(len(entries), 192)
+        self.assertEqual(sum(r["entry"] == "body" for r in entries.values()), 164)
+        self.assertEqual(execution_set({}, False), RUNTIME)
+        with patch("upstream.Path.read_bytes", return_value=b"tampered"):
+            with self.assertRaisesRegex(SystemExit, "execution list changed"):
+                reviewed_entries()
+
+    def test_only_verified_run_pass_inputs(self):
+        good = b"//@ run-pass\nfn main() {}"
+        other = b"fn main() {}"
+        for source, chosen in [(good, {}), (good, {"a": good + b" "}), (other, {"a": other})]:
+            reviewed = {"a": {"sha256": sha256(source).hexdigest()}}
+            with patch("upstream.reviewed_entries", return_value=reviewed):
+                with self.assertRaisesRegex(SystemExit, "Unverified"):
+                    execution_set(chosen, True)
+        with patch("upstream.reviewed_entries", return_value={"a": {"sha256": sha256(good).hexdigest()}}):
+            self.assertEqual(execution_set({"a": good, "new": good}, True), {"a"})
 
 
 def case(name, outcome, runtime="not_selected"):

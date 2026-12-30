@@ -1,0 +1,173 @@
+namespace tetanus
+
+// Fn and FnMut also entail FnOnce. If two predicates on the same
+// parameter erase to the same argument list, preserve enough region
+// information to distinguish repeated predicates from ambiguity.
+fn Parser.check_callback_regions(p: Parser, mut prior: Vec<(str, str)>, bound: str, start: u64)
+    fails { Diagnostic } {
+    if !callable_type(bound) { return }
+    let inputs = type_args(bound)
+    inputs.truncate(inputs.len()-1)
+    let shape = std.text.join(inputs, ",")
+    let regions: Vec<str> = []
+    for j in start..p.pos {
+        if p.tokens[j].text == "->" { break }
+        if p.tokens[j].kind == "lifetime" { regions.push(p.tokens[j].text.clone()) }
+    }
+    if regions.is_empty() { return }
+    let signature = std.text.join(regions, ",")
+    for previous in prior {
+        if previous.0 == shape && previous.1 != signature {
+            fail error_at(p.tokens[start], "ambiguous callback lifetime requirements")
+        }
+    }
+    prior.push((shape, signature))
+}
+
+// Resolve method names on an abstract Self before any impl inherits
+// this default. Include blanket implementations and parent traits.
+fn Parser.check_default_calls(p: Parser, item: Interface, f: Function, env: Vec<Binding>) fails { Diagnostic } {
+    if f.end <= f.start+4 { return }
+    for i in f.start+1..f.end-3 {
+        if p.tokens[i].text != "self" || p.tokens[i+1].text != "." ||
+           (p.tokens[i+3].text != "(" && p.tokens[i+3].text != "::") { continue }
+        let at = p.tokens[i+2]
+        if p.standard_method_bound("Self", at.text, env) || p.has_trait_method("Self", at.text) { continue }
+        // Standard methods outside the modeled collection require
+        // specialization. Do not treat those as custom trait calls.
+        if at.text == "to_string" || at.text == "into" || at.text == "as_ref" ||
+           at.text == "as_mut" || at.text == "borrow" || at.text == "type_id" { continue }
+        let found = false
+        for candidate in p.traits {
+            for method in candidate.methods {
+                if method.name != at.text { continue }
+                if candidate.name == item.name || !candidate.generic.is_empty() ||
+                    p.prove_bound("Self", candidate.name, env, []) ||
+                    p.prove_bound("&Self", candidate.name, env, []) { found = true }
+            }
+        }
+        if !found { fail error_at(at, "no method '${at.text}' on Self in '${item.name}'") }
+    }
+}
+
+priv fn arithmetic_trait(op: str) -> str {
+    match op {
+        "+" => "Add", "-" => "Sub", "*" => "Mul", "/" => "Div", "%" => "Rem",
+        "&" => "BitAnd", "|" => "BitOr", "^" => "BitXor", "<<" => "Shl", ">>" => "Shr",
+        _ => "",
+    }
+}
+
+// Operators are obligations on their operands. A same-named method
+// from another trait does not establish an implementation of std::ops.
+priv fn Parser.operator_provided(p: Parser, env: Vec<Binding>, lhs: str, rhs: str, name: str) -> bool {
+    if p.trait_index(name).is_some() { return false }
+    if p.prove_bound(lhs, "$name<$rhs>", env, []) { return true }
+    lhs == rhs && p.prove_bound(lhs, name, env, [])
+}
+
+priv fn Parser.argument_name(p: Parser, f: Function, at: lex.Token) -> str {
+    for arg in f.params { if arg.name == at.text { return arg.ty.clone() } }
+    for c in p.constants { if c.name == at.text { return c.ty.clone() } }
+    ""
+}
+
+// For uncalled templates, look only at independent binary expressions
+// with direct operands. Once a name is rebound, its original signature
+// no longer supplies a reliable type.
+fn Parser.check_generic_operators(p: Parser, f: Function) fails { Diagnostic } {
+    let seen: Vec<str> = []
+    if f.end <= f.start+4 { return }
+    for i in f.start+1..f.end-3 {
+        let lhs = p.tokens[i]
+        if lhs.kind != "id" { continue }
+        let prior = seen.contains(lhs.text)
+        seen.push(lhs.text.clone())
+        if prior { continue }
+        let op = p.tokens[i+1]
+        let arithmetic = arithmetic_trait(op.text)
+        if arithmetic == "" && precedence(op.text) != 3 { continue }
+        let independent = match p.tokens[i-1].text {
+            "{" | ";" | "=" | "return" | "if" | "while" | "=>" => true,
+            _ => false,
+        }
+        if !independent { continue }
+        let rhs = p.tokens[i+2]
+        if rhs.kind != "id" && rhs.kind != "num" && rhs.kind != "str" { continue }
+        let lhs_type = p.argument_name(f, lhs)
+        if lhs_type == "" {
+            if lhs.text == "true" || lhs.text == "false" || lhs.text == "None" || reserved(lhs.text) ||
+                p.function(lhs.text).is_some() || p.record(lhs.text).is_some() { continue }
+            let imported = for b in p.imported { if b.name == lhs.text { break true } } else { false }
+            if !imported { fail error_at(lhs, "cannot find value '${lhs.text}' in this scope") }
+            continue
+        }
+        if arithmetic == "" || seen.contains(rhs.text) && rhs.text != lhs.text { continue }
+        let end = p.tokens[i+3].text
+        if end != ";" && end != "}" && end != "{" { continue }
+        let rhs_type = p.argument_name(f, rhs)
+        if rhs_type == "" { continue }
+        for t in f.generic {
+            if pointee(lhs_type) != t.name { continue }
+            if !p.operator_provided(f.generic, lhs_type, rhs_type, arithmetic) {
+                fail error_at(op, "operator '${op.text}' requires $lhs_type: $arithmetic<$rhs_type>")
+            }
+        }
+    }
+}
+
+// Item order does not determine name visibility. When an impl refers
+// to a trait declared later, revisit its complete header after the
+// enclosing module's declarations are available. Ignore nested items.
+fn Parser.later_interface(p: Parser, name: str) -> u64 {
+    let after = 0u64
+    let depth = 0u64
+    for i in p.pos..p.tokens.len()-1 {
+        let token = p.tokens[i].text
+        if token == "{" { depth += 1 }
+        if token == "}" {
+            if depth == 0 { return 0 }
+            depth -= 1
+            if depth == 0 && after == 0 { after = i+1 }
+        }
+        if depth == 0 && token == "trait" && p.tokens[i+1].text == name { return after }
+    }
+    0
+}
+
+fn sized_type(ty: str) -> bool {
+    ty != "str" && !ty.starts_with("dyn ") && (!ty.starts_with("[") || ty.contains(";"))
+}
+
+// A relaxed size bound allows a reference, but type-only layout
+// queries and by-value function parameters still require Sized.
+fn Parser.check_relaxed_sizes(p: Parser, f: Function) fails { Diagnostic } {
+    for t in f.generic {
+        if !t.relaxed_size || p.prove_bound(t.name, "Sized", f.generic, []) { continue }
+        if f.result == t.name { fail error_at(p.tokens[f.start], "a returned value must be Sized") }
+        for b in f.params {
+            if b.ty == t.name { fail error_at(p.tokens[f.start], "a by-value parameter must be Sized") }
+        }
+        if f.end <= f.start+6 { continue }
+        for i in f.start+1..f.end-5 {
+            if p.tokens[i+1].text != "::" || p.tokens[i+2].text != "<" ||
+                p.tokens[i+3].text != t.name || p.tokens[i+4].text != ">" || p.tokens[i+5].text != "(" { continue }
+            let name = p.tokens[i].text
+            if p.function(name) is .Some(k) {
+                let type_params = p.functions[k].generic
+                if type_params.len() != 1 || type_params[0].relaxed_size { continue }
+            } else {
+                let qualified = i >= 2 && p.tokens[i-1].text == "::"
+                let memory = !qualified || p.tokens[i-2].text == "mem"
+                let query = memory && (name == "size_of" || name == "align_of")
+                for b in p.imported {
+                    if b.ty == "#StandardFn" && b.name == name && (b.code == "size_of" || b.code == "align_of") {
+                        query = true
+                    }
+                }
+                if !query { continue }
+            }
+            fail error_at(p.tokens[i], "'$name' requires '${t.name}' to be Sized")
+        }
+    }
+}

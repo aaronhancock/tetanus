@@ -1,6 +1,6 @@
 namespace tetanus
 
-priv const HELP: str = r#"Tetanus 0.8.0 — translate a Rust program into Blood
+priv const HELP: str = r#"Tetanus 0.9.0 — translate a Rust program into Blood
 
 Usage
   tetanus [compile] FILE.rs [-o FILE.blood]   Write Blood next to the input by default
@@ -11,7 +11,9 @@ Usage
   tetanus cargo check|test|build|emit|run [options]
   tetanus --prepare-seed                      Prepare Blood's empty project store
 
-Prefix a standalone command with --strict to require rustc validation (Rust 2021).
+Standalone options before the command
+  --edition=YEAR  Select 2015, 2018, 2021 (default) or 2024
+  --strict        Require rustc validation in the selected edition
 
 Cargo options
   --manifest-path FILE    -p PACKAGE    --workspace    --exclude PACKAGE    --lib
@@ -38,6 +40,7 @@ enum Action { Convert, Check, Build, Run }
 
 struct Invocation {
     action: Action,
+    edition: str = "2021",
     input: str,
     inputs: Vec<str> = [],
     output: str = "",
@@ -146,7 +149,7 @@ priv fn execute(job: Invocation, code: str, compiler: str) -> u8
     // Always isolate source discovery. Native cache hits can skip a rebuild.
     // Check and emit still validate the generated source with Blood.
     let db = if std.sys.Env.var_non_empty("TETANUS_STORE") is .Some(root) {
-        std.path.join(std.path.resolve(root)?, "tetanus-store-0.8")
+        std.path.join(std.path.resolve(root)?, "tetanus-store-0.9")
     } else { ".store" }
     let tmp = std.r#test.TempDir.with_prefix("tetanus")?
     defer std.r#test.TempDir.close_quiet(move tmp)
@@ -227,7 +230,7 @@ priv fn execute(job: Invocation, code: str, compiler: str) -> u8
 
 // rustc validates the original program in a scratch directory. Rejection
 // precedes any output creation. The translated program is still checked by Blood.
-priv fn strict_check(path: str) -> u8
+priv fn strict_check(path: str, edition: str) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let name = std.sys.Env.var_non_empty("RUSTC") ?? "rustc"
     let .Some(rust) = std.sys.which(name, .BinaryOnly) else {
@@ -237,7 +240,7 @@ priv fn strict_check(path: str) -> u8
     let tmp = std.r#test.TempDir.with_prefix("tetanus-check")?
     defer std.r#test.TempDir.close_quiet(move tmp)
     let cmd = std.sys.command(rust)
-    for arg in ["--edition=2021", "--crate-name", "tetanus_input", "--emit=metadata", "--out-dir",
+    for arg in ["--edition=$edition", "--crate-name", "tetanus_input", "--emit=metadata", "--out-dir",
                 tmp.path().clone(), "--", path.clone()] { std.sys.arg(mut cmd, arg) }
     cmd.stderr = .Inherit
     return exit_code(std.sys.Process.run_status(cmd)?.status)
@@ -246,7 +249,7 @@ priv fn strict_check(path: str) -> u8
 priv fn drive(job: Invocation) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let task = job.clone()
-    let code = try { translate_file(job.input, mut task.inputs)? } catch {
+    let code = try { translate_file(job.input, job.edition, mut task.inputs)? } catch {
         Diagnostic { line, col, message } => {
             std.sys.Stdio.eprintln("${job.input}:$line:$col: error: $message")
             return 1
@@ -276,7 +279,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
             return 0
         }
         if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
-            std.sys.Stdio.write_out("tetanus 0.8.0\n")?
+            std.sys.Stdio.write_out("tetanus 0.9.0\n")?
             return 0
         }
         if args.len() == 1 && args[0] == "--prepare-seed" {
@@ -292,15 +295,34 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
             if args.len() == 2 && (args[1] == "-h" || args[1] == "--help") { std.sys.Stdio.write_out(HELP)?; return 0 }
             return cargo_driver(args)?
         }
-        if !args.is_empty() && args[0] == "--strict" {
-            let rest: Vec<str> = []
-            for i in 1..args.len() { rest.push(args[i].clone()) }
-            let job = parse_cli(rest)?
-            let status = strict_check(job.input)?
-            if status != 0 { return status }
-            return drive(job)?
+        let start = 0u64
+        let edition = ""
+        let strict = false
+        while start < args.len() {
+            let option = args[start]
+            if option == "--strict" {
+                if strict { fail UsageError { reason: "duplicate --strict" } }
+                strict = true
+            } else if option == "--edition" || option.starts_with("--edition=") {
+                if edition != "" { fail UsageError { reason: "duplicate --edition" } }
+                if option == "--edition" {
+                    start += 1
+                    if start >= args.len() { fail UsageError { reason: "missing Rust edition" } }
+                    edition = args[start].clone()
+                } else { edition = option[10..].clone() }
+                if edition != "2015" && edition != "2018" && edition != "2021" && edition != "2024" {
+                    fail UsageError { reason: "expected Rust edition 2015, 2018, 2021 or 2024" }
+                }
+            } else { break }
+            start += 1
         }
-        drive(parse_cli(args)?)?
+        let job = parse_cli(args[start..].to_vec())?
+        if edition != "" { job.edition = edition }
+        if strict {
+            let status = strict_check(job.input, job.edition)?
+            if status != 0 { return status }
+        }
+        drive(job)?
     } catch {
         Diagnostic { line, col, message } => {
             std.sys.Stdio.eprintln("tetanus: cargo:$line:$col: $message")

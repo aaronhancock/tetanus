@@ -105,7 +105,7 @@ def compare(driver, directory, child_path, number, edition, source):
     src.write_text(source)
     builds = [
         ["rustc", "--edition", edition, "-Awarnings", "-C", "overflow-checks=yes", src.name],
-        [driver, "build", src.name],
+        [driver, "--edition", edition, "build", src.name],
     ]
     for tool, command in zip(("rust", "converted"), builds):
         (path / tool).mkdir()

@@ -7,7 +7,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
-from upstream import ALL_HASH, FRAME_HASH, REV, RUNTIME, SAMPLE_HASH
+from upstream import ALL_HASH, FRAME_HASH, REV, RUNTIME, SAMPLE_HASH, reviewed_entries
 
 SNAPSHOT = Path(__file__).with_name("upstream-results.json")
 FRAME = ("rustc", "revision", "target", "frame_sha256", "sample_sha256", "ui_rs_files",
@@ -46,17 +46,24 @@ def standalone(path):
     for row in rows:
         checksum.update(row["name"].encode() + b"\0" + bytes.fromhex(row["sha256"]))
     by_name = {r["name"]: r for r in rows}
+    reviewed = reviewed_entries()
+    runtime = {r["name"]: r["runtime"] for r in rows if r["runtime"] != "not_selected"}
+    eligible = sum(r["run_pass"] and r["compile"] in ("both_accept", "false_reject") for r in rows)
     counts = Counter(r["compile"] for r in rows)
     if (data["revision"] != REV or data["frame_sha256"] != FRAME_HASH or data["sample_sha256"] != ALL_HASH
             or checksum.hexdigest() != ALL_HASH or len(by_name) != 2298 or data["selected"] != 2298
             or data["target"] != saved["corpus"]["target"] or counts != data["compile"]
             or data["driver_sha256"] != saved["candidate"]["driver_sha256"]
             or data["errors"] or "tool_error" in counts or any("error" in r for r in rows)
-            or {r["name"] for r in rows if r["runtime"] != "not_selected"} != RUNTIME):
+            or set(runtime) != reviewed.keys() or data["runtime"] != Counter(runtime.values())
+            or data["run_pass_valid"] != eligible or eligible != 572
+            or any(row["sha256"] != by_name[name]["sha256"] or not by_name[name]["run_pass"]
+                   for name, row in reviewed.items())):
         raise SystemExit("Expected a complete standalone report with the pinned inputs and no tool errors")
     for name, edition, label, _, _, compile_result, runtime in saved["cases"]:
         r = by_name[name]
-        if (r["edition"], r["label"], r["compile"], r["runtime"]) != (edition, label, compile_result, runtime):
+        if ((r["edition"], r["label"], r["compile"]) != (edition, label, compile_result)
+                or (name in RUNTIME and r["runtime"] != runtime)):
             raise SystemExit(f"Results disagree for {name}")
     differences = 0
     details = SNAPSHOT.with_name("upstream-standalone.csv")
@@ -75,10 +82,15 @@ def standalone(path):
         return (f'| {label} | {totals["both_accept"]}/{valid} | {totals["both_reject"]}/{invalid} | '
                 f'{totals["false_reject"]} | {totals["false_accept"]} |')
 
+    empty = sum(row["entry"] == "empty" for row in reviewed.values())
+    body_hits = sum(by_name[n]["runtime"] == "match" for n in reviewed if reviewed[n]["entry"] == "body")
+    empty_hits = sum(by_name[n]["runtime"] == "match" for n in reviewed if reviewed[n]["entry"] == "empty")
+    unchecked = sum(r["run_pass"] and r["compile"] == "both_accept" and r["name"] not in reviewed for r in rows)
+    blocked = sum(r["run_pass"] and r["compile"] == "false_reject" for r in rows)
     lines = ["# Standalone Rust UI cases", "",
              f'{data["tetanus"]} and rustc {data["rustc"]} on `{data["target"]}`. '
              "This expands the [292-case sample](UPSTREAM.md) to every eligible standalone case in the same "
-             "15 topics. The original sample is a subset. All 292 outcomes agree across the two runs.", "",
+             "15 topics. The original sample is a subset. All 292 compile outcomes and 16 shared runtime outcomes agree across the two runs.", "",
              "The measured rustc outcome determines the valid and invalid denominators. "
              f"{differences} outcomes differ from the source labels under the standalone settings. "
              "The original compiletest flags, source annotations and rustc metadata checks serve different purposes. "
@@ -88,7 +100,13 @@ def standalone(path):
     for topic in sorted({name.split("/")[0] for name in by_name}):
         lines.append(summary(topic, Counter(r["compile"] for r in rows if r["name"].startswith(topic + "/"))))
     lines.extend([summary("**All topics**", counts), "",
-                  f'Only the original 16 reviewed programs were executed. {data["runtime"].get("match", 0)} matched. '
+                  "## Native execution", "",
+                  f"The 987 valid cases include {eligible} run-pass programs. "
+                  f"The [reviewed execution list](upstream-runtime.csv) covers {len(reviewed)} of them. "
+                  "Both compilers build separate executables. Each match requires the same exit code, stdout and stderr.", "",
+                  f"- Nonempty entry points matched in {body_hits}/{len(reviewed)-empty} cases.",
+                  f"- Empty entry points matched in {empty_hits}/{empty} cases. These check build, link and startup only.",
+                  f"- {blocked} run-pass cases failed translation and {unchecked} accepted cases still need execution review.", "",
                   "See the [case list](upstream-standalone.csv) for all measured outcomes.", "",
                   f'Compiler SHA-256 `{data["driver_sha256"]}`', "", f"Input digest `{ALL_HASH}`", ""])
     SNAPSHOT.with_name("STANDALONE.md").write_text("\n".join(lines), encoding="utf-8")

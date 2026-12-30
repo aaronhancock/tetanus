@@ -1,7 +1,11 @@
 namespace tetanus
 
 fn Parser.opaque_type(mut p: Parser) -> str fails { Diagnostic } {
-    if !p.eat("Iterator") { return p.bound_name()? }
+    if !p.eat("Iterator") {
+        let bound = p.bound_name()?
+        if p.at("+") && p.tokens[p.pos+1].text == "'static" { p.pos += 2 }
+        return bound
+    }
     p.expect("<")?
     p.expect("Item")?
     p.expect("=")?

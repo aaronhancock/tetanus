@@ -64,7 +64,7 @@ def check(driver, key, path, edition, source):
 
     run("rustc", "--edition", edition, "-Awarnings", "-C", "overflow-checks=yes",
         src.name, "-o", "rust", build=True)
-    run(driver, "build", src.name, "-o", "converted", build=True)
+    run(driver, "--edition", edition, "build", src.name, "-o", "converted", build=True)
     a, b = run("./rust"), run("./converted")
     want = 101 if key in PANICS else 0
     if a.returncode != want or b.returncode != want:

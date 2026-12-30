@@ -7,8 +7,12 @@ pub struct Diagnostic {
 }
 
 struct Binding {
+    const_start: u64 = 0,
     cell_lock: bool = false,
+    anonymous: str = "",
     static_bound: bool = false,
+    relaxed_size: bool = false,
+    callback_bounds: Vec<(str, str)> = [],
     static_slot: str = "",
     slice_origin: str = "",
     slice_span: str = "",
@@ -21,6 +25,7 @@ struct Binding {
     roots: Vec<str> = [],
     loan_end: u64 = 0,
     ref_pattern: bool = false,
+    pattern_index: u64 = std.u64.MAX,
     pattern_owner: str = "",
     shared_owner: str = "",
     private_scope: str = "",
@@ -34,6 +39,9 @@ struct Function {
     end: u64,
     io: bool = false,
     early_regions: u64 = 0,
+    opaque_result: bool = false,
+    opaque_static: bool = false,
+    hidden: str = "",
     unsafe_fn: bool = false,
     const_fn: bool = false,
     regions: Regions = Regions {},
@@ -57,6 +65,7 @@ struct Record {
 }
 
 struct Parser {
+    edition2024: bool = false,
     regions: Regions = Regions {},
     cell_mode: bool = false,
     cell_types: Vec<str> = [],
@@ -75,6 +84,8 @@ struct Parser {
     iterator_item: str = "",
     aliases: Vec<Binding> = [],
     imported: Vec<Binding> = [],
+    path_imports: Vec<str> = [],
+    delayed_impls: Vec<(u64, bool)> = [],
     constants: Vec<Binding> = [],
     substitutions: Vec<Binding> = [],
     owner: str = "",
@@ -89,6 +100,9 @@ struct Parser {
     split_origin: str = "",
     unsafe_depth: u64 = 0,
     const_context: bool = false,
+    layout_context: bool = false,
+    length_budget: u64 = 0,
+    in_length: bool = false,
     labels: Vec<Binding> = [],
     destructors: Vec<str> = [],
     records: Vec<Record>,
@@ -109,6 +123,8 @@ struct Parser {
 }
 
 struct Expr {
+    array_temporary: bool = false,
+    tuple_places: Vec<str> = [],
     field_borrows: Vec<(u64, str)> = [],
     indexed: bool = false,
     exclusive_root: str = "",
@@ -206,7 +222,10 @@ fn Parser.local(p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic 
             if b.cell_lock { return cell_guard_read(b) }
             let writable = b.writable && !p.reservations.contains(b.code)
             for j in i+1..p.locals.len() {
-                if p.locals[j].loan_end >= p.pos && (p.locals[j].shared_owner == b.code || p.locals[j].roots.contains(b.code)) {
+                // Pattern conflicts are checked after evaluating the RHS,
+                // which may itself be the last use of the binding.
+                if !p.locals[j].ref_pattern && p.locals[j].loan_end >= p.pos &&
+                    (p.locals[j].shared_owner == b.code || p.locals[j].roots.contains(b.code)) {
                     writable = false
                 }
                 if p.locals[j].loan_end >= p.pos && p.locals[j].ty.starts_with("#closure") {
@@ -284,8 +303,11 @@ fn Parser.signature(mut p: Parser) fails { Diagnostic } {
     }
     let arguments = p.pos
     let params = p.params()?
+    p.anonymous_bounds(mut params, mut generic)
     let arrow = p.pos
     let result = if p.eat("->") { p.read_type()? } else { "()" }
+    let opaque_result = p.opaque_result(arrow, p.pos)
+    let opaque_static = opaque_result && p.opaque_static(arrow, p.pos)
     if result.contains("&") { p.check_elision(arguments, arrow, params)? }
     if p.eat("where") { p.where_bounds(mut generic)? }
     let regions = p.function_regions(lifetime_start, arguments, arrow, params, result)?
@@ -340,7 +362,7 @@ fn Parser.signature(mut p: Parser) fails { Diagnostic } {
     if !generic.is_empty() { p.check_generic_regions(regions, start, p.pos)? }
     if result == "&str" { p.check_return_view(start, params)? }
     let early_regions = p.method_early_regions(lifetime_start, arguments)
-    p.register(Function { name, params, result, start, end: p.pos, io, calls, source_name, generic, regions, early_regions, owner: p.owner.clone() })
+    p.register(Function { name, params, result, start, end: p.pos, io, calls, source_name, generic, regions, early_regions, opaque_result, opaque_static, owner: p.owner.clone() })
 }
 
 fn Parser.structure(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
@@ -389,9 +411,10 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
         }
         p.expect(":")?
         let lifetime = p.field_lifetime()
+        let type_lifetimes = p.type_lifetimes(p.pos)
         let ty = p.field_type(lifetimes, variant)?
         if is_ref(ty) && !copy_scalar(pointee(ty)) { fail p.error("non-scalar borrowed fields are unsupported") }
-        fields.push(Binding { name: field.clone(), code: "f_$field", ty, private_scope, lifetime })
+        fields.push(Binding { name: field.clone(), code: "f_$field", ty, private_scope, lifetime, type_lifetimes })
         if !p.eat(",") { p.expect("}")?; break }
     }
     if fields.is_empty() && !generic.is_empty() { fail p.error("unused type parameter on empty struct") }
@@ -421,7 +444,7 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
         }
         else if p.eat("struct") { p.structure(derives)? }
         else if p.eat("use") {
-            if p.at("crate") || (p.tokens[p.pos].kind == "id" && p.peek() != "std" && p.tokens[p.pos+1].text == "::") {
+            if p.at("crate") || (p.tokens[p.pos].kind == "id" && p.peek() != "std" && p.peek() != "core" && p.tokens[p.pos+1].text == "::") {
                 imports.push(p.pos)
                 while !p.eat(";") { let _ = p.take()? }
             } else { p.import_item()? }
@@ -449,6 +472,13 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
 
     let end = p.pos
     for i in imports { p.pos = i; p.import_item()? }
+    let delayed = move p.delayed_impls
+    p.delayed_impls = []
+    for entry in delayed {
+        p.pos = entry.0
+        p.impl_block(entry.1)?
+    }
+    if !p.delayed_impls.is_empty() { fail p.error("unresolved trait in implementation") }
     p.pos = end
     if !p.destructors.is_empty() {
         for j in 0..p.functions.len() { p.functions[j].calls.push("drop") }
@@ -465,8 +495,12 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
 
 fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     let sig = p.functions[index].clone()
+    if !sig.regions.output_args.is_empty() && p.enum_index(type_name(sig.result)).is_some() {
+        p.check_generic_exit(sig)?
+    }
     if callable_type(sig.result) { return "" }
     p.pos = sig.start
+    p.edition2024 = p.tokens[sig.start].edition2024
     p.const_context = sig.const_fn
     p.result = sig.result.clone()
     p.regions = sig.regions.clone()
@@ -560,6 +594,7 @@ fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool) -> str fails {
     let cfg = false
     let macros = false
     let asynchronous = false
+    let lifetime_lint = false
     let modules = false
     let nested = false
     let braces = 0u64
@@ -573,12 +608,14 @@ fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool) -> str fails {
         if t.text == "macro_rules" || t.text == "stringify" { macros = true }
         if t.text == "async" || t.text == "await" || t.text == "block_on" || t.text == "poll_fn" { asynchronous = true }
         if t.text == "mod" || t.kind == "dependency" { modules = true }
+        if t.text == "elided_lifetimes_in_paths" { lifetime_lint = true }
     }
     if cfg { tokens = resolve_cfg(tokens)? }
     if macros {
         tokens = expand_macros(tokens)?
         if cfg { tokens = resolve_cfg(tokens)? }
     }
+    if lifetime_lint { lifetime_lints(mut tokens)? }
     if asynchronous { tokens = lower_async(tokens)? }
     if modules { tokens = resolve_modules(expand_groups(tokens)?)? }
     if nested { tokens = lift_items(tokens)? }
@@ -590,6 +627,7 @@ fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool) -> str fails {
     }
     let p = Parser { cell_mode, services, panic_tests, indirect, tokens, functions: [], records: [], enums: [], locals: [] }
     p.collect()?
+    p.resolve_opaque()?
     let out = "// Generated by Tetanus from Rust\nnamespace converted\n"
     if modules {
         let apis: Vec<str> = []

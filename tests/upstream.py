@@ -44,6 +44,38 @@ traits/default-method/macro.rs
 """.split())
 
 
+REVIEW_HASH = "17120a7d2645d167fa286369e91e125ee5728f217db50406848134ff6d7ab6f3"
+
+
+def reviewed_entries():
+    # Keep a reviewed list independent of compiler results. A new pass
+    # cannot authorize execution or silently change the denominator.
+    table = Path(__file__).with_name("upstream-runtime.csv").read_bytes()
+    if sha256(table).hexdigest() != REVIEW_HASH:
+        raise SystemExit("The reviewed execution list changed")
+    entries = list(csv.DictReader(table.decode().splitlines()))
+    reviewed = {r["name"]: r for r in entries}
+    if (len(reviewed) != len(entries) or not RUNTIME.issubset(reviewed)
+            or any(r["entry"] not in {"empty", "body"} for r in entries)):
+        raise SystemExit("Invalid upstream execution list")
+    return reviewed
+
+
+def run_pass(source):
+    return bool(re.search(rb"//\s*@\s*run-pass\b", source))
+
+
+def execution_set(chosen, expanded):
+    if not expanded:
+        return RUNTIME
+    reviewed = reviewed_entries()
+    for name, row in reviewed.items():
+        if (name not in chosen or not run_pass(chosen[name])
+                or sha256(chosen[name]).hexdigest() != row["sha256"]):
+            raise SystemExit(f"Unverified run-pass input {name}")
+    return frozenset(reviewed)
+
+
 def digest(sources):
     checksum = sha256()
     for name, source in sorted(sources.items()):
@@ -117,11 +149,11 @@ def select(sources, all_standalone=False):
     return chosen, classes, omitted
 
 
-def check(name, label, source, work, driver, env):
+def check(name, label, source, work, driver, env, execute=RUNTIME):
     edition = re.search(rb"//\s*@\s*edition:\s*(\d+)", source)
     edition = edition.group(1).decode() if edition else "2021"
     row = dict(name=name, label=label, edition=edition, sha256=sha256(source).hexdigest(),
-               compile="tool_error", runtime="blocked" if name in RUNTIME else "not_selected")
+               run_pass=run_pass(source), compile="tool_error", runtime="blocked" if name in execute else "not_selected")
     work.mkdir()
     (work / "case.rs").write_bytes(source)
 
@@ -132,7 +164,7 @@ def check(name, label, source, work, driver, env):
     try:
         rust = ["rustc", "--edition", edition, "case.rs"]
         reference = run(*rust, "--emit=metadata", "--error-format=json")
-        candidate = run(driver, "check", "case.rs")
+        candidate = run(driver, f"--edition={edition}", "check", "case.rs")
         # Compiler crashes, missing tools and malformed diagnostics are not rejections.
         for compiler, result in (("rust", reference), ("tetanus", candidate)):
             if result.returncode not in (0, 1) or re.search(
@@ -151,12 +183,12 @@ def check(name, label, source, work, driver, env):
         row["compile"] = (("both_accept", "false_reject"), ("false_accept", "both_reject"))[
             reference.returncode][candidate.returncode]
         row["reference_differs_from_label"] = (reference.returncode == 0) != (label == "positive")
-        if name not in RUNTIME or row["compile"] != "both_accept":
+        if name not in execute or row["compile"] != "both_accept":
             return row
         if run(*rust, "-C", "overflow-checks=yes", "-O", "-o", "rust").returncode:
             row["error"] = "reference_build"
             return row
-        if run(driver, "build", "case.rs", "-o", "translated").returncode:
+        if run(driver, f"--edition={edition}", "build", "case.rs", "-o", "translated").returncode:
             row["runtime"] = "build_failed"
             return row
         expected = run("./rust", timeout=5)
@@ -200,7 +232,7 @@ def main():
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--output", type=Path, help="write a JSON report outside the source tree")
     parser.add_argument("--all-standalone", action="store_true",
-                        help="check all 2,298 eligible inputs from the 15 topics, with the same 16 runtime checks")
+                        help="check all 2,298 eligible inputs from the 15 topics, with the expanded runtime list")
     parser.add_argument("--require-complete", action="store_true",
                         help="also fail on compiler disagreement or an unmatched runtime case")
     parser.add_argument("--no-regressions", action="store_true",
@@ -214,6 +246,7 @@ def main():
         parser.error("supply the pinned archive with --archive (see tests/UPSTREAM.md)")
     total, frame = read_frame(args.archive)
     chosen, classes, omitted = select(frame, args.all_standalone)
+    execute = execution_set(chosen, args.all_standalone)
     env = dict(os.environ, BLOOD_TOOLCHAIN="local", BLOOD_CALLS="off")
     for key in ("RUSTC_BOOTSTRAP", "RUSTFLAGS", "TETANUS_STORE", "TETANUS_CACHE"):
         env.pop(key, None)
@@ -237,15 +270,16 @@ def main():
     with tempfile.TemporaryDirectory(prefix="tetanus-upstream-") as temp:
         work = Path(temp)
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            jobs = [pool.submit(check, name, classes[name], source, work / str(i), driver, env)
+            jobs = [pool.submit(check, name, classes[name], source, work / str(i), driver, env, execute)
                     for i, (name, source) in enumerate(chosen.items())]
             rows = [job.result() for job in jobs]
     if sha256(driver.read_bytes()).hexdigest() != compiler:
         raise SystemExit("Tetanus changed during measurement")
     counts = Counter(row["compile"] for row in rows)
-    runtime = Counter(row["runtime"] for row in rows if row["name"] in RUNTIME)
+    runtime = Counter(row["runtime"] for row in rows if row["name"] in execute)
     errors = Counter(row["error"] for row in rows if "error" in row)
-    report.update(compile=counts, runtime=runtime, errors=errors, rows=rows)
+    eligible = sum(r["run_pass"] and r["compile"] in ("both_accept", "false_reject") for r in rows)
+    report.update(compile=counts, runtime=runtime, run_pass_valid=eligible, errors=errors, rows=rows)
     if args.output:
         with args.output.open("x", encoding="utf-8") as output:
             json.dump(report, output, indent=2)
@@ -254,7 +288,7 @@ def main():
         different = sum(bool(r.get("reference_differs_from_label")) for r in rows)
         print(f"{different} reference outcomes differed from source labels")
     print("Compile", dict(counts))
-    print("Runtime", dict(runtime))
+    print("Runtime", dict(runtime), f"of {eligible} valid run-pass cases")
     if errors:
         raise SystemExit(f"Measurement errors {dict(errors)}")
     if args.no_regressions:
@@ -264,7 +298,7 @@ def main():
         if failures:
             raise SystemExit("Upstream regressions\n" + "\n".join(failures))
         print("No previous compile agreements or runtime matches lost")
-    if counts["false_accept"] or counts["false_reject"] or runtime["match"] != len(RUNTIME):
+    if counts["false_accept"] or counts["false_reject"] or runtime["match"] != eligible:
         message = "Incomplete agreement with upstream Rust"
         if args.require_complete:
             raise SystemExit(message)

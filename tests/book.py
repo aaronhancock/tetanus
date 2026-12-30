@@ -41,9 +41,9 @@ def check(job):
                           cwd=path, capture_output=True, timeout=30)
     if rust.returncode not in (0, 1):
         raise RuntimeError(rust.stderr.decode())
-    result = subprocess.run([binary, "check", src.name], cwd=path, capture_output=True, timeout=30)
+    result = subprocess.run([binary, "--edition", edition, "check", src.name], cwd=path, capture_output=True, timeout=30)
     msg = result.stderr.decode(errors="replace").splitlines()
-    if result.returncode not in (0, 1, 2) or any("blood trap:" in line for line in msg):
+    if result.returncode not in (0, 1) or any("blood trap:" in line for line in msg):
         raise RuntimeError(f"{key} crashed: {msg}")
     accepted = rust.returncode == 0
     converted = result.returncode == 0

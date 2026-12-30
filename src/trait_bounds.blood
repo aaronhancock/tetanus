@@ -60,6 +60,7 @@ fn Parser.match_impl(p: Parser, impl_index: u64, owner: str, bound: str,
         // occurs on the trait side of the head (e.g. impl<T,U> F<T> for U).
         if t.ty == "" && bound == "" { continue }
         if t.ty == "" { return .None }
+        if !t.relaxed_size && !sized_type(t.ty) { return .None }
         if t.code == "" { continue }
         for rule_bound in t.code.split("+") {
             let (subject, required) = constraint_parts(t, rule_bound, types)
@@ -127,9 +128,11 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
             }
         }
     }
+    if ty.starts_with("dyn ") && p.bound_includes(ty, ty[4..], bound) { return true }
     if p.trait_index(type_name(bound)).is_none() {
         if bound == "Sized" {
-            return ty != "str" && !ty.starts_with("dyn ") && (!ty.starts_with("[") || ty.contains(";"))
+            for t in assumptions { if t.name == ty && t.relaxed_size { return false } }
+            return sized_type(ty)
         }
         if bound == "Send" || bound == "Sync" {
             if copy_scalar(ty) || ty == "String" || ty == "&str" { return true }
@@ -190,10 +193,24 @@ fn Parser.validate_impls(p: Parser) fails { Diagnostic } {
                 }
             }
         }
-        for b in item.parents {
-            let parent = substitute(b, map)
+        // A blanket impl of the immediate parent might depend on
+        // this very implementation. Check each ancestor with the
+        // assumptions of the child impl, including its generic arguments.
+        let pending = [substitute(b, map) for b in item.parents]
+        let seen: Vec<str> = []
+        let pos = 0u64
+        while pos < pending.len() {
+            let parent = pending[pos].clone()
+            pos += 1
+            if seen.contains(parent) { continue }
+            if seen.len() >= 256 || parent.len() > 4096 { fail p.error("supertrait expansion limit exceeded") }
+            seen.push(parent.clone())
             if !p.prove_bound(entry.owner, parent, entry.generic, []) {
                 fail p.error("implement $parent for ${entry.owner} before using ${item.name}")
+            }
+            if p.trait_index(type_name(parent)) is .Some(k) {
+                let context = p.trait_context(entry.owner, parent)
+                for b in p.traits[k].parents { pending.push(substitute(b, context)) }
             }
         }
         // Detect overlap when one head is a specialization of the other.
@@ -224,7 +241,8 @@ fn Parser.associated_bound(mut p: Parser) -> str fails { Diagnostic } {
             args.push("#Assoc$key<${p.read_type()?}>")
         } else {
             if !aliases.is_empty() { fail p.error("type arguments must precede associated-type bindings") }
-            args.push(p.read_type()?)
+            if p.tokens[p.pos].kind == "lifetime" { let _ = p.take()? }
+            else { args.push(p.read_type()?) }
         }
         if !p.eat(",") { break }
     }

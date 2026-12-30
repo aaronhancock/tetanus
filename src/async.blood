@@ -182,9 +182,15 @@ priv fn AsyncPass.collect(mut a: AsyncPass) fails { Diagnostic } {
             }
         }
         let result = "()"
+        let arrow = parser.pos
         if parser.eat("->") {
             if parser.at("impl") { fail parser.error("returning opaque values from an async function is unsupported") }
             result = parser.read_type()?
+            if container == "trait" && parser.opaque_result(arrow, parser.pos) &&
+                parser.tokens[arrow+1].text == "&" && parser.tokens[arrow+2].text == "'static" &&
+                !parser.opaque_static(arrow, parser.pos) {
+                fail parser.error("borrowed async trait result needs a 'static opaque bound")
+            }
         }
         if parser.eat("where") {
             let bounds = generic.clone()

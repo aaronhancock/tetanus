@@ -50,6 +50,11 @@ compare: check tetanus
 	python3 tests/regions_cases.py
 	python3 tests/bounds_cases.py
 	python3 tests/borrow_cases.py
+	python3 tests/loans_cases.py
+	python3 tests/resolution_cases.py
+	python3 tests/opaque_cases.py
+	python3 tests/edition_cases.py
+	python3 tests/array_cases.py
 	python3 benchmarks/test_targets.py
 
 registry: tetanus
@@ -65,7 +70,7 @@ book: tetanus
 	python3 tests/book_runtime.py
 	python3 tests/coverage.py
 
-bench optimize verify-bench goals: BENCH_RESULTS ?= benchmarks/v0.8-results
+bench optimize verify-bench goals: BENCH_RESULTS ?= benchmarks/v0.9-results
 
 progress: tetanus
 	python3 tests/upstream.py --all-standalone --no-regressions

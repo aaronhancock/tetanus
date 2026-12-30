@@ -59,7 +59,7 @@ def check(driver, path, key, edition, source):
 
     run("rustc", "--edition", edition, "-Awarnings", "-C", "overflow-checks=yes",
         src.name, "-o", "rust")
-    run(driver, "build", src.name, "-o", "converted")
+    run(driver, "--edition", edition, "build", src.name, "-o", "converted")
     rust = run("./rust", timeout=5)
     converted = run("./converted", timeout=5)
     for stream, expected, actual in zip(("stdout", "stderr"), rust, converted):

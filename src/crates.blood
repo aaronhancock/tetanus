@@ -138,6 +138,7 @@ fn cargo_tokens(nodes: Vec<CrateNode>, target: CargoTarget, mode: CargoMode, fil
     } else {
         crate_source(target.path, nodes[0].features, testing, release, crate_info(pkg, target, mode.build), [], "", mut inputs)?
     }
+    apply_edition(mut ts, if target.edition == "" { pkg.edition.clone() } else { target.edition.clone() })
     if testing { ts = filtered_tests(ts, filters, mut panics)? }
     let names: Vec<str> = []
     if mode.reachable {
@@ -160,6 +161,7 @@ fn cargo_tokens(nodes: Vec<CrateNode>, target: CargoTarget, mode: CargoMode, fil
             // Expansion consumes macro-only dependencies before translation.
             if alias != "" && mode.expanded && !names.contains(alias) { continue }
             let dep = crate_source(lib.path, node.features, false, release, crate_info(node.pkg, lib, mode.build), names, alias, mut inputs)?
+            apply_edition(mut dep, if lib.edition == "" { node.pkg.edition.clone() } else { lib.edition.clone() })
             append_crate(mut out, dep, node.edges, name)?
         }
     }

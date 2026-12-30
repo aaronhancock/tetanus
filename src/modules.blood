@@ -4,6 +4,7 @@ namespace tetanus
 // locations on rewritten tokens so diagnostics still point at Rust source.
 priv struct ModuleItem {
     scope: str,
+    visible: str,
     start: u64,
     keyword: u64,
     identifier: u64,
@@ -153,7 +154,7 @@ priv fn ModuleTable.scan(mut m: ModuleTable, ts: Vec<lex.Token>, mut i: u64,
             m.scan(ts, mut i, child, depth + 1)?
             continue
         }
-        let import = kind == "use" && ts[i].text != "std"
+        let import = kind == "use" && ts[i].text != "std" && ts[i].text != "core"
         if kind == "fn" || kind == "struct" || kind == "enum" || kind == "type" ||
             kind == "const" || kind == "static" || kind == "trait" {
             let target = if depth == 0 && ts[i].text == "main" { "main" } else { "${m.prefix}${m.names.len()}_${ts[i].text}" }
@@ -179,7 +180,7 @@ priv fn ModuleTable.scan(mut m: ModuleTable, ts: Vec<lex.Token>, mut i: u64,
         if import {
             m.read_use(ts, scope, visible, keyword + 1, i - 1)?
         } else {
-            m.items.push(ModuleItem { scope: scope.clone(), start, keyword, identifier, end: i, kind: kind.clone() })
+            m.items.push(ModuleItem { scope: scope.clone(), visible, start, keyword, identifier, end: i, kind: kind.clone() })
         }
     }
     if depth != 0 { fail error_at(ts[last], "unclosed module") }
@@ -260,7 +261,8 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
             locals.truncate(bases[bases.len()-1])
             bases.truncate(bases.len()-1)
         }
-        if word == "use" && i != item.keyword && after != "std" {
+        if word == "use" && i != item.keyword && after != "std" &&
+            (after != "core" || m.names.contains("$scope::core") || m.dependency(scope, "core") != "") {
             let path: Vec<str> = []
             i += 1
             while i < item.end {
@@ -360,6 +362,16 @@ fn resolve_modules(tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic 
     }
     let cursor = 0u64
     m.scan(tokens, mut cursor, "crate", 0)?
+    // The extern prelude supplies core unless a module or dependency
+    // shadows it. Resolve after scanning so declaration order is immaterial.
+    let pending = move m.items
+    m.items = []
+    for item in move pending {
+        if item.kind == "use" && tokens[item.keyword+1].text == "core" &&
+            (m.names.contains("${item.scope}::core") || m.dependency(item.scope, "core") != "") {
+            m.read_use(tokens, item.scope, item.visible, item.keyword+1, item.end-1)?
+        } else { m.items.push(move item) }
+    }
     for key in m.names.keys_view() {
         if m.names.lookup(key) is .Some(entry) && entry.kind == "use" {
             let _ = m.lookup_name(entry.owner, entry.path, tokens[entry.origin], 0)?

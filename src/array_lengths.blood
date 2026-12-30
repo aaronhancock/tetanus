@@ -1,0 +1,125 @@
+namespace tetanus
+
+// Array lengths are constant contexts. Keep source types until after explicit
+// casts so a u64 literal cannot silently stand in for usize on 64-bit targets.
+struct LengthOperand { n: u64, ty: str = "usize" }
+
+priv fn length_binary(op: lex.Token, a: u64, b: u64) -> u64 fails { Diagnostic } {
+    match op.text {
+        "+" => { if a <= std.u64.MAX - b { return a + b } },
+        "-" => { if a >= b { return a - b } },
+        "*" => { if b == 0 || a <= std.u64.MAX / b { return a * b } },
+        "/" | "%" => {
+            if b == 0 { fail error_at(op, "division by zero in array length") }
+            return if op.text == "/" { a / b } else { a % b }
+        },
+        "<<" | ">>" => {
+            if b >= 64 { fail error_at(op, "shift overflow in array length") }
+            return if op.text == "<<" { a << b } else { a >> b }
+        },
+        "&" => return a & b,
+        "|" => return a | b,
+        "^" => return a ^ b,
+        _ => fail error_at(op, "unsupported array length operation"),
+    }
+    fail error_at(op, "usize overflow in array length")
+}
+
+priv fn Parser.length_atom(mut p: Parser, hint: str, depth: u64) -> LengthOperand fails { Diagnostic } {
+    let t = p.take()?
+    if t.text == "(" || t.text == "{" || t.text == "const" {
+        if t.text == "const" { p.expect("{")? }
+        let part = p.length_expr(4, hint, depth+1)?
+        p.expect(if t.text == "(" { ")" } else { "}" })?
+        return part
+    }
+    if t.text == "!" {
+        let part = p.length_expr(11, hint, depth+1)?
+        require_type(t, "usize", part.ty)?
+        return LengthOperand { n: std.u64.MAX ^ part.n }
+    }
+    if t.kind == "num" {
+        let value = integer.parse(t.text, hint, false) catch {
+            integer.Invalid { message } => fail error_at(t, message),
+        }
+        return LengthOperand { n: value.magnitude, ty: value.ty.clone() }
+    }
+    if t.kind == "byte" || t.kind == "char" {
+        let byte = t.kind == "byte"
+        let n = literal.character(t.text, byte) catch {
+            literal.Invalid { message } => fail error_at(t, message),
+        }
+        return LengthOperand { n: n.to_u64(), ty: if byte { "u8" } else { "char" } }
+    }
+    if t.text == "true" || t.text == "false" {
+        return LengthOperand { n: if t.text == "true" { 1 } else { 0 }, ty: "bool" }
+    }
+    if t.text == "usize" && p.eat("::") {
+        if p.eat("MAX") { return LengthOperand { n: std.u64.MAX } }
+        if p.eat("MIN") { return LengthOperand { n: 0 } }
+        if p.eat("BITS") { return LengthOperand { n: 64, ty: "u32" } }
+    }
+    if p.at("::") {
+        let name = t.text.clone()
+        if (name == "std" || name == "core") && sequence_at(p.tokens, p.pos, ["::", "mem", "::"]) {
+            p.pos += 3
+            name = p.ident()?
+        } else if name == "mem" && p.eat("::") {
+            name = p.ident()?
+        } else {
+            if p.function(name).is_some() { fail error_at(t, "expected a constant array length") }
+            for b in p.imported { if b.ty == "#StandardFn" && b.name == name { name = b.code.clone(); break } }
+        }
+        if name == "size_of" || name == "align_of" {
+            return LengthOperand { n: p.layout_query(t, name)? }
+        }
+    }
+    // Revisit immutable item initializers, never runtime local bindings.
+    for c in p.constants {
+        if c.name != t.text || c.const_start == 0 { continue }
+        let index = c.const_start
+        let ty = c.ty.clone()
+        let resume = p.pos
+        p.pos = index
+        let value = p.length_expr(4, ty, depth+1)?
+        require_type(t, ty, value.ty)?
+        p.expect(";")?
+        p.pos = resume
+        return value
+    }
+    fail error_at(t, "expected a constant array length")
+}
+
+priv fn Parser.length_expr(mut p: Parser, min_prec: u64, hint: str, depth: u64) -> LengthOperand fails { Diagnostic } {
+    if depth >= 80 || p.length_budget == 0 { fail p.error("array length expression is too complex") }
+    p.length_budget -= 1
+    let lhs = p.length_atom(hint, depth)?
+    while precedence(p.peek()) >= min_prec {
+        let op = p.take()?
+        if op.text == "as" {
+            p.expect("usize")?
+            lhs.ty = "usize"
+            continue
+        }
+        require_type(op, "usize", lhs.ty)?
+        let rhs = p.length_expr(precedence(op.text)+1, "usize", depth+1)?
+        if op.text != "<<" && op.text != ">>" || !integer.valid(rhs.ty) {
+            require_type(op, "usize", rhs.ty)?
+        }
+        lhs.n = length_binary(op, lhs.n, rhs.n)?
+    }
+    lhs
+}
+
+fn Parser.array_length(mut p: Parser) -> u64 fails { Diagnostic } {
+    let at = p.tokens[p.pos].clone()
+    // Nested layout queries can themselves contain arrays. Bound the entire
+    // expansion, including any constant initializers revisited by the query.
+    let outer = !p.in_length
+    if outer { p.in_length = true; p.length_budget = 4096 }
+    let value = p.length_expr(4, "usize", 0)?
+    if outer { p.in_length = false }
+    require_type(at, "usize", value.ty)?
+    if value.n > 65536 { fail error_at(at, "expected an array size between 0 and 65536") }
+    value.n
+}

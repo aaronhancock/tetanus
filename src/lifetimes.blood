@@ -143,3 +143,53 @@ test "returning a view into local string storage is rejected" {
     ] { assert (try translate(src)).is_err() }
     let _ = translate("fn f<'a>() -> &'a str { \"static\" } fn main() {}")?
 }
+
+// Module expansion removes enclosing module attributes. Apply the level
+// to its actual source span first so nested allow/warn overrides survive
+// path resolution and siblings retain independent lint levels.
+fn lifetime_lints(mut ts: Vec<lex.Token>) fails { Diagnostic } {
+    let mates = local_delimiters(ts)?
+    let last = ts.len()-1
+    let end = last
+    let ancestors: Vec<u64> = []
+    for i in 0..last {
+        if ts[i].text == "{" { ancestors.push(end); end = mates[i]; continue }
+        if ts[i].text == "}" {
+            end = ancestors[ancestors.len()-1]
+            ancestors.truncate(ancestors.len()-1)
+            continue
+        }
+        if ts[i].text != "#" { continue }
+        let inner = ts[i+1].text == "!"
+        let open = if inner { i+2 } else { i+1 }
+        if open+4 >= end || ts[open].text != "[" || ts[open+2].text != "(" ||
+            ts[open+3].text != "elided_lifetimes_in_paths" { continue }
+        let level = ts[open+1].text
+        if level != "deny" && level != "warn" && level != "allow" { continue }
+        let start = mates[open]+1
+        let stop = end
+        if !inner {
+            let k = start
+            while k < end {
+                if ts[k].text == "{" { stop = mates[k]+1; break }
+                if ts[k].text == ";" { stop = k+1; break }
+                k = if mates[k] == 0 { k+1 } else { mates[k]+1 }
+            }
+        }
+        for j in start..stop { ts[j].deny_elided = level == "deny" }
+    }
+}
+
+fn Parser.check_path_lifetimes(p: Parser) fails { Diagnostic } {
+    let at = p.tokens[p.pos]
+    if p.pos+2 < p.tokens.len() && p.tokens[p.pos+1].text == "<" &&
+        p.tokens[p.pos+2].kind == "lifetime" { return }
+    for i in 0..p.tokens.len() {
+        if i+3 >= p.tokens.len() { break }
+        let word = p.tokens[i].text
+        if word != "enum" && word != "struct" && word != "type" { continue }
+        if p.tokens[i+1].text == at.text && p.tokens[i+2].text == "<" && p.tokens[i+3].kind == "lifetime" {
+            fail error_at(at, "hidden lifetime parameters in type paths are denied")
+        }
+    }
+}

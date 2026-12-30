@@ -54,6 +54,7 @@ fn infer(mut params: Vec<Binding>, pattern: str, actual: str, at: lex.Token) fai
 }
 
 fn Parser.builtin_bound(p: Parser, ty: str, bound: str) -> bool {
+    if ty.starts_with("#Hidden") { return p.bound_includes(ty, type_args(ty)[1], bound) }
     if bound.starts_with("Into<") || bound.starts_with("From<") {
         return p.conversion_bound(ty, bound)
     }
@@ -80,6 +81,9 @@ fn Parser.builtin_bound(p: Parser, ty: str, bound: str) -> bool {
 fn Parser.check_bounds(p: Parser, arg: Binding, at: lex.Token) fails { Diagnostic } {
     if arg.ty == "" { fail error_at(at, "cannot infer type parameter '${arg.name}'") }
     p.validate_type(arg.ty)?
+    if !arg.relaxed_size && !sized_type(arg.ty) {
+        fail error_at(at, "type argument '${arg.ty}' must be Sized")
+    }
     if arg.code == "" { return }
     for constraint in arg.code.split("+") {
         let ty = arg.ty.clone()
@@ -162,8 +166,10 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
     let types = f.generic.clone()
     if p.eat("::") {
         let explicit = p.type_list()?
-        if explicit.len() != types.len() { fail error_at(at, "wrong number of type parameters") }
-        for i in 0..types.len() {
+        let named = 0u64
+        for t in types { if !t.name.starts_with("#Arg") { named += 1 } }
+        if explicit.len() != named { fail error_at(at, "wrong number of type parameters") }
+        for i in 0..named {
             if explicit[i] != "_" { types[i].ty = explicit[i].clone() }
         }
     }
@@ -196,7 +202,11 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
         for param in types {
             if param.ty == "" && expected.contains(param.name) { unresolved = true }
         }
-        let value = p.expression(0, if unresolved { "" } else { expected.clone() })?
+        let suggestion = if unresolved { "" } else { expected.clone() }
+        if unresolved && p.tokens[p.pos].kind == "num" && (p.tokens[p.pos+1].text == "," || p.tokens[p.pos+1].text == ")") {
+            suggestion = p.integer_argument(types, expected, at)?
+        }
+        let value = p.expression(0, suggestion)?
         if expected.starts_with("&dyn ") && is_ref(value.ty) && value.ty != expected {
             let object = expr("(${value.code}).clone()", pointee(value.ty))
             value = expr(p.object_value(object, expected[5..expected.len()], at)?, expected)
@@ -204,6 +214,11 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
         if value.ty == "Vec<_>" && expected.starts_with("Vec<") && !unresolved {
             p.infer_vec(value.code, element(expected), at)?
             value.ty = expected.clone()
+        }
+        if f.params[i].static_bound && tracked_reference(value.ty) {
+            let arg = value.clone()
+            arg.roots = borrow_roots(value)
+            p.regions.require(arg, "'static", at)?
         }
         infer(mut types, pattern, value.ty, at)?
         let ty = p.concrete_type(pattern, types, at)?
@@ -234,7 +249,13 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
     let suffix = if f.io { "?" } else { "" }
     if p.cell_mode { args.insert(0, "heap") catch { std.NotFound {} => assert false } }
     let code = target_fn(p.functions[target], target)
-    let result = p.functions[target].result
+    let result = p.functions[target].result.clone()
+    let hidden = p.functions[target].hidden
+    if hidden != "" {
+        // The caller sees the declaration identity and promised bound.
+        // Only Blood emission unwraps the representation.
+        result = "#Hidden$target<$result, $hidden>"
+    }
     let live_thread = if f.io && p.box_io {
         for b in p.locals { if b.ty.starts_with("JoinHandle<") { break true } } else { false }
     } else { false }
@@ -245,4 +266,48 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
     }
     if f.regions.output == "'static" { roots = ["#static"] }
     Expr { code: "$code(${std.text.join(args, ", ")})$suffix", ty: result.clone(), roots, slice_origin, exclusive_root }
+}
+
+// Delay the default to i32 when exactly one concrete integer impl
+// supplies a method. Explicit literal suffixes still take precedence.
+fn Parser.integer_receiver(p: Parser, name: str) -> str {
+    let candidate = ""
+    for rule in p.trait_impls {
+        if !integer.valid(rule.owner) { continue }
+        for i in rule.methods {
+            let method = p.functions[i]
+            if method.source_name != name || method.params.is_empty() || method.params[0].name != "self" { continue }
+            if candidate != "" && candidate != rule.owner { return "" }
+            candidate = rule.owner.clone()
+        }
+    }
+    candidate
+}
+
+// A generic call may constrain an unsuffixed integer argument through
+// a trait bound on this or a previous parameter. Only give a hint here.
+// The fully inferred call still has to satisfy the normal obligations.
+priv fn Parser.integer_argument(p: Parser, params: Vec<Binding>, key: str, at: lex.Token) -> str fails { Diagnostic } {
+    let inferred = params.clone()
+    p.resolve_bounds(mut inferred, at)?
+    for t in inferred {
+        if t.name != key { continue }
+        if t.ty != "" { return t.ty.clone() }
+        if t.code == "" { break }
+        for bound in t.code.split("+") {
+            if bound.contains("=") || p.trait_index(type_name(bound)).is_none() { continue }
+            let candidate = ""
+            for entry in p.trait_impls {
+                if type_name(entry.name) != type_name(bound) { continue }
+                if !integer.valid(entry.owner) {
+                    if !entry.generic.is_empty() { candidate = ""; break }
+                    continue
+                }
+                if candidate != "" && candidate != entry.owner { candidate = ""; break }
+                candidate = entry.owner.clone()
+            }
+            if candidate != "" { return candidate }
+        }
+    }
+    ""
 }

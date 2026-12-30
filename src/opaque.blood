@@ -1,0 +1,300 @@
+namespace tetanus
+
+// An argument-position impl Trait introduces a new, independently
+// inferred type. It is never an explicit argument of a turbofish.
+fn Parser.anonymous_bounds(p: Parser, mut params: Vec<Binding>, mut generic: Vec<Binding>) {
+    for i in 0..params.len() {
+        let bound = params[i].anonymous.clone()
+        if bound == "" { continue }
+        let name = "#Arg$i"
+        generic.push(Binding { name: name.clone(), code: bound, ty: "", static_bound: params[i].static_bound })
+        params[i].ty = name
+    }
+}
+
+fn Parser.opaque_result(p: Parser, arrow: u64, end: u64) -> bool {
+    if arrow >= end { return false }
+    let i = arrow+1
+    while i < end {
+        let t = p.tokens[i]
+        if t.text == "impl" { return true }
+        if t.kind != "lifetime" && t.text != "(" && t.text != "&" && t.text != "mut" { break }
+        i += 1
+    }
+    false
+}
+
+fn Parser.opaque_static(p: Parser, arrow: u64, end: u64) -> bool {
+    for i in arrow+1..end {
+        if p.tokens[i].text == "'static" && p.tokens[i-1].text == "+" { return true }
+    }
+    false
+}
+
+// Resolve the destination of an Into call from a direct return, typed
+// binding or record field. A ToString constraint alone never proves Into.
+priv fn Parser.conversion_target(p: Parser, f: Function, i: u64) -> str {
+    if i+4 >= f.end || p.tokens[i+3].text != "(" || p.tokens[i+4].text != ")" { return "" }
+    if i+6 == f.end || p.tokens[i-1].text == "return" { return f.result.clone() }
+    if i >= 3 && p.tokens[i-1].text == "=" && p.tokens[i-3].text == ":" { return p.tokens[i-2].text.clone() }
+    if i < 4 || p.tokens[i-1].text != ":" { return "" }
+    let name = p.tokens[i-2].text
+    let brace = i-2
+    while brace > f.start && p.tokens[brace].text != "{" { brace -= 1 }
+    if brace == f.start { return "" }
+    let ty = if p.tokens[brace-1].text == "Self" { f.owner.clone() } else { p.tokens[brace-1].text.clone() }
+    let .Some(index) = p.record(ty) else { return "" }
+    let r = p.records[index]
+    for field in r.fields {
+        if field.name == name { return substitute(field.ty, r.types_for(ty)) }
+    }
+    ""
+}
+
+priv fn Parser.check_anonymous(p: Parser, f: Function, arg: Binding) fails { Diagnostic } {
+    if arg.name == "_" { return }
+    for i in f.start+1..f.end-1 {
+        if p.tokens[i].text == arg.name && i+4 < f.end && p.tokens[i+1].text == "." &&
+            p.tokens[i+2].text == "into" {
+            let target = p.conversion_target(f, i)
+            if target != "" && target != "_" && !p.prove_bound(arg.ty, "Into<$target>", f.generic, []) {
+                fail error_at(p.tokens[i], "anonymous argument is missing an Into<$target> bound")
+            }
+        }
+        if p.tokens[i].text != "let" || i+5 >= f.end { continue }
+        if p.tokens[i+1].text == arg.name { break }
+        if p.tokens[i+1].text == "(" && p.tokens[i+2].text == ")" && p.tokens[i+3].text == "=" &&
+            p.tokens[i+4].text == arg.name && p.tokens[i+5].text == ";" {
+            fail error_at(p.tokens[i+4], "an anonymous argument type cannot be matched as unit")
+        }
+        if i+6 < f.end && p.tokens[i+2].text == ":" && p.tokens[i+4].text == "=" &&
+            p.tokens[i+5].text == arg.name && p.tokens[i+6].text == ";" && p.tokens[i+3].text != "_" &&
+            !p.tokens[i+3].text.starts_with("#") {
+            fail error_at(p.tokens[i+5], "an anonymous argument does not have the annotated type")
+        }
+    }
+}
+
+// A trait's impl Fn result can capture Self. Erasing that result into a
+// 'static trait object requires an outlives proof at the call site.
+priv fn Parser.boxed_opaque(p: Parser, f: Function) fails { Diagnostic } {
+    for i in f.start+1..f.end-1 {
+        if p.tokens[i].text != "Box" || i+12 >= f.end || p.tokens[i+1].text != "::" ||
+            p.tokens[i+2].text != "new" || p.tokens[i+3].text != "(" || p.tokens[i+4].text != "<" ||
+            p.tokens[i+6].text != "as" || p.tokens[i+8].text != ">" || p.tokens[i+9].text != "::" ||
+            p.tokens[i+11].text != "(" { continue }
+        let .Some(n) = p.trait_index(p.tokens[i+7].text) else { continue }
+        let param = p.tokens[i+5].text
+        for t in f.generic {
+            if t.name != param || t.static_bound { continue }
+            for m in p.traits[n].methods {
+                if m.name == p.tokens[i+10].text && m.opaque_result && !m.opaque_static && callable_type(m.result) {
+                    fail error_at(p.tokens[i+10], "opaque callback may not live long enough for a 'static object")
+                }
+            }
+        }
+    }
+}
+
+// Infer a pattern's payload for a direct single-argument Option factory.
+// A new binding in an if-let may shadow an identically named parameter.
+priv fn Parser.opaque_binding(p: Parser, f: Function, at: u64, name: str) -> str {
+    let ty = ""
+    for arg in f.params { if arg.name == name { ty = arg.ty.clone() } }
+    for i in f.start+1..at {
+        if p.tokens[i].text != "let" || i+10 >= at || p.tokens[i+1].text != "Some" ||
+            p.tokens[i+2].text != "(" || p.tokens[i+3].text != name || p.tokens[i+4].text != ")" ||
+            p.tokens[i+5].text != "=" || p.tokens[i+7].text != "(" || p.tokens[i+9].text != ")" ||
+            p.tokens[i+10].text != "{" { continue }
+        if p.outer_token(i+11, at, "}") < at { continue }
+        let .Some(n) = p.function(p.tokens[i+6].text) else { continue }
+        let factory = p.functions[n]
+        if factory.params.len() != 1 || !factory.result.starts_with("Option<") { continue }
+        for arg in f.params {
+            if arg.name != p.tokens[i+8].text { continue }
+            let args = factory.generic.clone()
+            if (try infer(mut args, factory.params[0].ty, arg.ty, p.tokens[i])).is_err() { continue }
+            ty = substitute(type_args(factory.result)[0], args)
+        }
+    }
+    ty
+}
+
+// Within the defining body, a recursive call may constrain the same
+// hidden type only with a bijection of its original type parameters.
+// Translate an annotation back into the definition's parameter order.
+priv fn Parser.defining_use(p: Parser, f: Function, i: u64) -> str fails { Diagnostic } {
+    let arguments: Vec<str> = []
+    if p.tokens[i+1].text == "::" && p.tokens[i+2].text == "<" {
+        let j = i+3
+        while j < f.end && p.tokens[j].text != ">" {
+            let t = p.tokens[j]
+            if t.kind != "lifetime" { arguments.push(t.text.clone()) }
+            j += 1
+            if j >= f.end || p.tokens[j].text != "," { break }
+            j += 1
+        }
+        if j >= f.end || p.tokens[j].text != ">" || arguments.len() != f.generic.len() {
+            fail error_at(p.tokens[i], "opaque result needs distinct generic type arguments")
+        }
+    } else if p.tokens[i+1].text == "(" && f.params.len() == 1 && i+3 < f.end {
+        let actual = ""
+        let token = p.tokens[i+2]
+        if token.text == "Some" && p.tokens[i+3].text == "(" { actual = "Option<_>" }
+        else if token.kind == "num" { actual = number(token, "", false)?.ty }
+        else if token.kind == "id" && p.tokens[i+3].text == ")" {
+            actual = p.opaque_binding(f, i, token.text)
+        }
+        if actual != "" {
+            let args = f.generic.clone()
+            infer(mut args, f.params[0].ty, actual, token)?
+            for arg in args { arguments.push(if arg.ty == "" { arg.name.clone() } else { arg.ty.clone() }) }
+        }
+    }
+    let annotation = if i >= 3 && p.tokens[i-1].text == "=" && p.tokens[i-3].text == ":" {
+        p.tokens[i-2].text.clone()
+    } else { "" }
+    let mapped = annotation.clone()
+    let seen: Vec<str> = []
+    for j in 0..arguments.len() {
+        let name = arguments[j]
+        let known = for arg in f.generic { if arg.name == name { break true } } else { false }
+        if !known || seen.contains(name) {
+            fail error_at(p.tokens[i], "cannot resolve opaque type with these type arguments")
+        }
+        seen.push(name.clone())
+        if name == annotation { mapped = f.generic[j].name.clone() }
+    }
+    mapped
+}
+
+priv fn Parser.opaque_constraints(p: Parser, f: Function) fails { Diagnostic } {
+    if f.owner != "" { return }
+    let prior = ""
+    for i in f.start+1..f.end-1 {
+        if p.tokens[i].text != f.name || p.tokens[i-1].text == "." || p.tokens[i-1].text == "::" ||
+            (p.tokens[i+1].text != "(" && p.tokens[i+1].text != "::") { continue }
+        // Merely discarding a recursive call imposes no hidden-type
+        // equality. Only expression results and typed constraints define it.
+        if i >= 3 && p.tokens[i-1].text == "=" && p.tokens[i-3].text == "let" { continue }
+        if p.tokens[i-1].text == "{" || p.tokens[i-1].text == ";" {
+            let open = p.outer_token(i, f.end-1, "(")
+            if open < f.end-1 {
+                let close = p.outer_token(open+1, f.end-1, ")")
+                if close < f.end-1 && p.tokens[close+1].text == ";" { continue }
+            }
+        }
+        let ty = p.defining_use(f, i)?
+        if i+4 < f.end && p.tokens[i+1].text == "(" && f.params.len() == 1 && f.params[0].anonymous != "" {
+            let value = p.tokens[i+2]
+            if value.text == f.name && p.tokens[i+3].text == "(" {
+                fail error_at(value, "recursive call nests an opaque result in an anonymous argument")
+            }
+            if value.text == f.params[0].name && p.tokens[i+3].text == "." {
+                fail error_at(value, "opaque argument projection needs a known recursive type")
+            }
+        }
+        if ty != "" && ty != "_" {
+            if prior != "" && prior != ty {
+                fail error_at(p.tokens[i], "inconsistent defining uses of an opaque return type")
+            }
+            prior = ty
+        }
+        if callable_type(f.result) && i >= 2 && p.tokens[i-1].text == "(" {
+            if p.function(p.tokens[i-2].text) is .Some(wrapper) {
+                if callable_type(p.functions[wrapper].result) {
+                    fail error_at(p.tokens[i], "recursive opaque callback cannot contain its own hidden type")
+                }
+            }
+        }
+    }
+}
+
+// Determine the type of simple, context-independent tail expressions.
+// The ordinary body checker still checks every statement before emission.
+priv fn Parser.hidden_candidate(p: Parser, f: Function) -> str fails { Diagnostic } {
+    let begin = f.start+1
+    let end = f.end-1
+    while begin < end {
+        let stop = p.outer_token(begin, end, ";")
+        if stop == end { break }
+        if stop+1 == end && p.tokens[begin].text == "return" {
+            begin += 1
+            end = stop
+            break
+        }
+        begin = stop+1
+    }
+    if begin == end { return "()" }
+    let prefix = ""
+    if p.tokens[begin].text == "&" { begin += 1; prefix = "&" }
+    if begin+2 == end && p.tokens[begin].text == "(" && p.tokens[begin+1].text == ")" { return "${prefix}()" }
+    if begin != end && begin+1 == end {
+        let t = p.tokens[begin]
+        if t.kind == "num" { return "$prefix${number(t, "", false)?.ty}" }
+        if t.kind == "str" { return "${prefix}&str" }
+        if t.text == "true" || t.text == "false" { return "${prefix}bool" }
+        if t.kind == "char" { return "${prefix}char" }
+        if p.record(t.text) is .Some(n) && p.records[n].unit { return "$prefix${t.text}" }
+        for arg in f.params {
+            if arg.name == t.text {
+                for i in f.start+1..begin {
+                    if p.tokens[i].text == "let" && p.tokens[i+1].text == t.text { return "" }
+                }
+                return "$prefix${arg.ty}"
+            }
+        }
+    }
+    ""
+}
+
+priv fn Parser.check_hidden(p: Parser, f: Function, ty: str) fails { Diagnostic } {
+    let bound = f.result
+    if f.opaque_static {
+        for t in f.generic {
+            if ty == t.name && !t.static_bound {
+                fail error_at(p.tokens[f.start], "opaque result requires a 'static type parameter")
+            }
+        }
+    }
+    if type_name(bound) == "Deref" && is_ref(ty) && p.trait_index("Deref").is_none() {
+        let (_, aliases) = trait_parts(bound)
+        for alias in aliases {
+            if alias.name != "Self::Target" || pointee(ty) != alias.ty {
+                fail error_at(p.tokens[f.start], "opaque Deref target does not match its declared associated type")
+            }
+        }
+        return
+    }
+    if !p.prove_bound(ty, bound, f.generic, []) {
+        fail error_at(p.tokens[f.start], "hidden type '$ty' does not implement '$bound'")
+    }
+}
+
+fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
+    for i in 0..p.functions.len() {
+        let f = p.functions[i]
+        for arg in f.params {
+            if arg.anonymous != "" { p.check_anonymous(f, arg)? }
+        }
+        if boxed_signature(f.result).is_some() && !f.generic.is_empty() { p.boxed_opaque(f)? }
+        if !f.opaque_result {
+            if !f.generic.is_empty() {
+                let check = for arg in f.params { if arg.anonymous != "" { break true } } else { false }
+                if check {
+                    let tail = p.hidden_candidate(f)?
+                    if tail.starts_with("#Arg") { require_type(p.tokens[f.end-1], f.result, tail)? }
+                }
+            }
+            continue
+        }
+        p.opaque_constraints(f)?
+        if callable_type(f.result) || f.result.starts_with("#Sequence<") || is_ref(f.result) { continue }
+        let ty = p.hidden_candidate(f)?
+        if ty == "" { continue }
+        p.check_hidden(f, ty)?
+        let bound = f.result.clone()
+        p.functions[i].hidden = bound
+        p.functions[i].result = ty
+    }
+}
