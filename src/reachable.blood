@@ -14,6 +14,16 @@ priv struct ReachItem {
 priv fn mention_names(mut names: Vec<str>, ts: Vec<lex.Token>, start: u64, end: u64) {
     for j in start..end {
         if ts[j].kind == "id" && !names.contains(ts[j].text) { names.push(ts[j].text.clone()) }
+        // Integer suffixes are part of the literal token. They can select
+        // trait impls even if the caller never spells the type elsewhere.
+        if ts[j].kind == "num" {
+            let ty = "i32"
+            for k in 1..ts[j].text.len() {
+                let c = ts[j].text.byte(k)
+                if c == 'u' || c == 'i' { ty = ts[j].text[k..].clone(); break }
+            }
+            if integer.valid(ty) && !names.contains(ty) { names.push(move ty) }
+        }
     }
 }
 
@@ -49,6 +59,13 @@ priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
         let kind = ts[i].text
         let name = ts[i+1].text.clone()
         let block = end
+        // A textual macro imported from a module need not mention the
+        // module name. Keep it until macro expansion consumes the attribute.
+        if kind == "mod" {
+            for j in begin..keyword {
+                if sequence_at(ts, j, ["#", "[", "macro_use", "]"]) { name = "*"; break }
+            }
+        }
         if kind == "static" && name == "mut" && i+2 < end { name = ts[i+2].text.clone() }
         if kind == "macro_rules" && i+2 < end { name = ts[i+2].text.clone() }
         // A module-level invocation can define an impl, a type or a
@@ -75,13 +92,6 @@ priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
             }
             continue
         }
-        if kind == "impl" && block < end && block == keyword+2 && owner == "" {
-            // Retain the wrapper around just the selected inherent methods.
-            items.push(ReachItem { start: begin, end: block+1, name: name.clone(), owner: "" })
-            reach_items(ts, mates, block+1, i-1, name, mut items)?
-            items.push(ReachItem { start: i-1, end: i, name: name.clone(), owner: "" })
-            continue
-        }
         if kind == "impl" {
             // Keep trait implementations as a unit when their type is live.
             let head = keyword+1
@@ -96,15 +106,27 @@ priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
                 }
                 if head < block { name = ts[head].text.clone() }
             }
+            let inherent = true
             for j in head..block {
                 if ts[j].text == "where" { break }
                 if ts[j].text == "for" && j+1 < block {
+                    inherent = false
                     let k = j+1
                     if ts[k].text == "&" { k += 1 }
                     if k < block && ts[k].text.starts_with("'") { k += 1 }
                     if k < block && ts[k].text == "mut" { k += 1 }
                     if k < block { name = ts[k].text.clone() }
                 }
+            }
+            // For both impl Store and impl<T> Store<T>, keep the complete
+            // header and follow references to methods and constants. A
+            // trait impl must retain its complete set of required items.
+            if inherent && block < end && head < block && owner == "" && ts[head].kind == "id" &&
+                (head+1 == block || ts[head+1].text == "<" || ts[head+1].text == "where") {
+                items.push(ReachItem { start: begin, end: block+1, name: name.clone(), owner: "" })
+                reach_items(ts, mates, block+1, i-1, name, mut items)?
+                items.push(ReachItem { start: i-1, end: i, name: name.clone(), owner: "" })
+                continue
             }
             // A primitive receiver alone does not make every overloaded
             // operator in a dependency reachable. The local operand in

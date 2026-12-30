@@ -79,15 +79,16 @@ fn blood_type(ty: str) -> str {
         return "Box<Vec<${blood_type(element(type_args(ty)[0]))}>>"
     }
     if ty.starts_with("#MaybeUninit<") { return "Option<${blood_type(type_args(ty)[0])}>" }
+    if ty == "#TryFromIntError" || ty == "#Infallible" { return "()" }
+    if ty == "#InitBytes" { return "[Option<u8>]" }
     if ty == "#Layout" { return "(u64, u64)" }
     if ty == "#LayoutError" { return "()" }
-    if ty == "#Itoa" { return "TtItoa" }
     if ty == "#JsonError" { return "std.json.Bad" }
     if ty == "#TryRecvError" { return "std.sync.TryRecvError" }
     if ty.starts_with("#SmallVec<") { return "Vec<${blood_type(element(ty))}>" }
     if ty.starts_with("#OneTx<") { return "std.sync.Sink<${blood_type(type_args(ty)[0])}>" }
     if ty.starts_with("#OneRx<") { return "std.sync.Channel<${blood_type(type_args(ty)[0])}>" }
-    if ty == "!" { return "()" }
+    if ty == "!" || ty.starts_with("#PhantomData<") { return "()" }
     if ty.starts_with("#Sequence<") { return "(Vec<${blood_type(type_args(ty)[0])}>, u64, bool)" }
     if ty == "()" || ty == "bool" { return ty.clone() }
     if ty == "String" || ty == "&str" || ty == "Formatter" { return "str" }
@@ -133,14 +134,18 @@ fn Parser.type_list(mut p: Parser) -> Vec<str> fails { Diagnostic } {
     p.type_arguments([])?
 }
 
-fn Parser.type_arguments(mut p: Parser, params: Vec<Binding>) -> Vec<str> fails { Diagnostic } {
-    // The first argument may itself be a qualified projection, e.g.
-    // Trait<<S as Other>::Item>. Preserve the second opening delimiter.
+// Generic arguments and nested qualified projections can both start
+// with two adjacent opening delimiters. Keep the second for read_type.
+priv fn Parser.open_type(mut p: Parser) fails { Diagnostic } {
     if p.at("<<") {
         p.split_tokens.push((p.pos, p.tokens[p.pos].clone()))
         p.tokens[p.pos].text = "<"
         p.tokens[p.pos].col += 1
     } else { p.expect("<")? }
+}
+
+fn Parser.type_arguments(mut p: Parser, params: Vec<Binding>) -> Vec<str> fails { Diagnostic } {
+    p.open_type()?
     let args: Vec<str> = []
     while !p.peek().starts_with(">") {
         if p.tokens[p.pos].kind == "lifetime" { let _ = p.take()? }
@@ -156,6 +161,12 @@ fn Parser.type_arguments(mut p: Parser, params: Vec<Binding>) -> Vec<str> fails 
     args
 }
 
+fn Parser.default_type(p: Parser, ty: str) -> str {
+    if p.record(ty) is .Some(i) { return default_arguments(ty, p.records[i].generic, "") }
+    if p.enum_index(type_name(ty)) is .Some(i) { return default_arguments(ty, p.enums[i].generic, "") }
+    ty.clone()
+}
+
 fn Parser.read_type(mut p: Parser) -> str fails { Diagnostic } {
     if p.nesting >= 96 { fail p.error("type nesting limit reached") }
     p.nesting += 1
@@ -169,7 +180,8 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
         let at = p.take()?
         return p.api_type(at)?
     }
-    if p.eat("<") {
+    if p.at("<") || p.at("<<") {
+        p.open_type()?
         let at = p.tokens[p.pos].clone()
         let owner = p.read_type()?
         p.expect("as")?
@@ -185,6 +197,12 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
     }
     if p.eat("fn") { return p.pointer_type()? }
     if p.at("std") || p.at("core") {
+        if sequence_at(p.tokens, p.pos+1, ["::", "marker", "::", "PhantomData"]) {
+            p.pos += 5
+            let args = p.type_list()?
+            if args.len() != 1 { fail p.error("PhantomData needs one type argument") }
+            return compound("#PhantomData", args)
+        }
         let root = p.take()?
         if !p.standard_family(root.text) { p.pos -= 1 }
     }
@@ -194,7 +212,7 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
         let inner = p.read_type()?
         // Layout queries can describe a wide pointer without providing
         // any way to construct it or dereference memory in the output.
-        if !copy_scalar(inner) {
+        if !copy_scalar(inner) && (mutable || (inner != "[u8]" && inner != "[#MaybeUninit<u8>]")) {
             if !p.layout_context { fail p.error("only scalar pointers are supported") }
             if inner != "str" { p.validate_type(inner)? }
         }
@@ -334,11 +352,11 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
             }
             return substitute(alias.ty, mapping)
         }
-        if args.is_empty() && name != "Option" && name != "Result" && name != "Vec" && name != "Box" { return name }
+        if args.is_empty() && name != "Option" && name != "Result" && name != "Vec" && name != "Box" { return p.default_type(name) }
         if name == "Box" && args.len() == 1 && args[0] == "#Error" { return "#Error" }
         let want = if name == "Result" { 2u64 } else { 1u64 }
         if name != "Option" && name != "Vec" && name != "Box" && name != "Result" {
-            return compound(name, args)
+            return p.default_type(compound(name, args))
         }
         if args.len() != want { fail p.error("wrong number of type arguments for '$name'") }
         return compound(name, args)
@@ -349,18 +367,23 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
         return arg.ty.clone()
     }
     for alias in p.aliases { if alias.name == name && alias.code == "" { return alias.ty.clone() } }
-    name
+    p.default_type(name)
 }
 
 fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
     if ty.starts_with("#Hidden") { return p.validate_type(type_args(ty)[0])? }
-    if ty == "#Layout" || ty == "#LayoutError" || ty == "#Itoa" || ty == "#JsonError" || ty == "#TryRecvError" { return }
+    if ty == "#Layout" || ty == "#LayoutError" || ty == "#JsonError" || ty == "#TryRecvError" { return }
     if ty.starts_with("#SmallVec<") || oneshot(ty) { return p.validate_type(type_args(ty)[0])? }
     if integer_pointer(ty) { return }
     if ty == "!" || ty == "#Error" || ty == "Utf8Error" || ty.starts_with("#Const<") { return }
     if ty.starts_with("#MaybeUninit<") {
         if !copy_scalar(type_args(ty)[0]) { fail p.error("stored MaybeUninit requires a scalar") }
         return
+    }
+    if ty.starts_with("#PhantomData<") {
+        let arg = type_args(ty)[0]
+        if arg == "str" || arg.starts_with("#FnPtr<") { return }
+        return p.validate_type(arg)?
     }
     if ty.starts_with("#Sequence<") { return p.validate_type(type_args(ty)[0])? }
     if ty.starts_with("#Callable") {
@@ -401,7 +424,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
 }
 
 fn copy_scalar(ty: str) -> bool {
-    ty == "bool" || ty == "()" || integer.valid(ty) || scalar_type(ty)
+    ty == "bool" || ty == "()" || integer.valid(ty) || scalar_type(ty) || ty.starts_with("#PhantomData<")
 }
 
 fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
@@ -485,7 +508,8 @@ fn Parser.tuple_let(mut p: Parser) -> str fails { Diagnostic } {
         if names[i] == "_" { output.push("_") }
         else { output.push(p.bind(names[i], types[i], writes[i])) }
     }
-    let binding = "let ${compound("", output)} = ${stored_value(value)}"
+    let source = if p.copy_capture(value.ty) { "(${value.code}).clone()" } else { stored_value(value) }
+    let binding = "let ${compound("", output)} = $source"
     if value.ty.starts_with("(#OneTx<") && names.contains("_") {
         fail error_at(at, "bind both oneshot endpoints and explicitly drop unused handles")
     }

@@ -1,0 +1,211 @@
+namespace tetanus
+
+priv fn wide_word(code: str, ty: str) -> str {
+    if integer.target(ty) == "u64" { return code.clone() }
+    "($code).to_u64()"
+}
+
+fn wide_cast(v: Expr, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    if ty == v.ty { return v.clone() }
+    if integer.wide(v.ty) && integer.valid(ty) {
+        if ty == "u128" { return expr("tt_i128_bits(${v.code})", ty) }
+        if ty == "i128" { return expr("tt_i128_from_bits(${v.code})", ty) }
+        if integer.target(ty) == "u64" { return expr("(${v.code}).lo", ty) }
+        return expr("(${v.code}).lo.to_${integer.target(ty)}()", ty)
+    }
+    if integer.wide(ty) {
+        let target = integer.target(ty)
+        if v.ty == "bool" {
+            return expr("$target { hi: 0, lo: if ${v.code} { 1u64 } else { 0u64 } }", ty)
+        }
+        if integer.valid(v.ty) && v.ty.starts_with("i") {
+            let signed = if integer.target(v.ty) == "i64" { "n" } else { "n.to_i64()" }
+            let high = if ty == "i128" { "-1i64" } else { "std.u64.MAX" }
+            return expr("({ let n = ${v.code}; $target { hi: if n < 0 { $high } else { 0 }, lo: $signed.to_u64() } })", ty)
+        }
+        if integer.valid(v.ty) || v.ty == "char" {
+            return expr("$target { hi: 0, lo: ${wide_word(v.code, v.ty)} }", ty)
+        }
+    }
+    fail error_at(at, "unsupported cast from ${v.ty} to $ty")
+}
+
+fn wide_binary(lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
+    let ty = pointee(lhs.ty)
+    let other = pointee(rhs.ty)
+    let a = lhs.code
+    let b = rhs.code
+    if op.text == "<<" || op.text == ">>" {
+        let shift = if integer.wide(other) { "tt_${other}_count($b)" } else { wide_word(b, other) }
+        if !integer.wide(ty) { return expr("($a ${op.text} $shift)", ty) }
+        let dir = if op.text == "<<" { "shl" } else { "shr" }
+        return expr("tt_${ty}_$dir($a, $shift)", ty)
+    }
+    if op.text == "|" || op.text == "&" || op.text == "^" {
+        let word = op.text
+        return expr("({ let x = $a; let y = $b; ${integer.target(ty)} { hi: x.hi $word y.hi, lo: x.lo $word y.lo } })", ty)
+    }
+    let method = match op.text {
+        "+" => "add", "-" => "sub", "*" => "mul", "/" | "%" => "div_rem",
+        _ => fail error_at(op, "unsupported $ty operation"),
+    }
+    let field = if op.text == "/" { ".0" } else if op.text == "%" { ".1" } else { "" }
+    expr("tt_${ty}_$method($a, $b)$field", ty)
+}
+
+// Most operations use two native words. Keep the high word first for
+// lexicographic ordering and carry explicitly between the two halves.
+fn wide_support() -> str {
+    r#"
+@derive(Copy, Eq, Ord)
+@align(16)
+struct TtU128 { hi: u64, lo: u64 }
+
+fn tt_u128_add(a: TtU128, b: TtU128) -> TtU128 {
+    let (lo, carry) = a.lo.carrying_add(b.lo, false)
+    let (hi, overflow) = a.hi.carrying_add(b.hi, carry)
+    assert !overflow
+    TtU128 { hi, lo }
+}
+
+fn tt_u128_sub(a: TtU128, b: TtU128) -> TtU128 {
+    let (lo, borrow) = a.lo.borrowing_sub(b.lo, false)
+    let (hi, overflow) = a.hi.borrowing_sub(b.hi, borrow)
+    assert !overflow
+    TtU128 { hi, lo }
+}
+
+fn tt_u128_mul(a: TtU128, b: TtU128) -> TtU128 {
+    assert a.hi == 0 || b.hi == 0
+    let low = a.lo.mul_wide(b.lo)
+    TtU128 { hi: low.hi + a.hi * b.lo + a.lo * b.hi, lo: low.lo }
+}
+
+fn tt_u128_count(n: TtU128) -> u64 {
+    assert n.hi == 0
+    n.lo
+}
+
+fn tt_u128_shl(a: TtU128, n: u64) -> TtU128 {
+    assert n < 128
+    if n == 0 { return a }
+    if n >= 64 { return TtU128 { hi: a.lo << (n-64), lo: 0 } }
+    TtU128 { hi: (a.hi << n) | (a.lo >> (64-n)), lo: a.lo << n }
+}
+
+fn tt_u128_shr(a: TtU128, n: u64) -> TtU128 {
+    assert n < 128
+    if n == 0 { return a }
+    if n >= 64 { return TtU128 { hi: 0, lo: a.hi >> (n-64) } }
+    TtU128 { hi: a.hi >> n, lo: (a.lo >> n) | (a.hi << (64-n)) }
+}
+
+fn tt_u128_short_div(a: TtU128, b: u64) -> (TtU128, u64) {
+    let low = std.u64.Wide { hi: a.hi % b, lo: a.lo }
+    let (q, r) = std.u64.div_rem_wide(low, b) catch { _ => assert false }
+    (TtU128 { hi: a.hi / b, lo: q }, r)
+}
+
+fn tt_u128_div_rem(a: TtU128, b: TtU128) -> (TtU128, TtU128) {
+    if b.hi == 0 {
+        let (q, r) = tt_u128_short_div(a, b.lo)
+        return (q, TtU128 { hi: 0, lo: r })
+    }
+    // A divisor of at least 2^64 leaves at most 64 quotient bits.
+    let q = 0u64
+    let r = a
+    let n = 64u64
+    while n != 0 {
+        n -= 1
+        if tt_u128_shr(r, n) >= b {
+            r = tt_u128_sub(r, tt_u128_shl(b, n))
+            q |= 1u64 << n
+        }
+    }
+    (TtU128 { hi: 0, lo: q }, r)
+}
+
+fn tt_u128_text(a: TtU128, base: u64, upper: bool) -> str {
+    let digits = if upper { "0123456789ABCDEF" } else { "0123456789abcdef" }
+    let n = a
+    let reversed = ""
+    while true {
+        let (q, r) = tt_u128_short_div(n, base)
+        reversed.push_byte(digits.byte(r))
+        if q.hi == 0 && q.lo == 0 { break }
+        n = q
+    }
+    let text = ""
+    for i in 0..reversed.len() { text.push_byte(reversed.byte(reversed.len()-1-i)) }
+    text
+}
+"#
+}
+
+fn signed_wide_support() -> str {
+    r#"
+@derive(Copy, Eq, Ord)
+@align(16)
+struct TtI128 { hi: i64, lo: u64 }
+
+fn tt_i128_bits(a: TtI128) -> TtU128 { TtU128 { hi: a.hi.to_u64(), lo: a.lo } }
+fn tt_i128_from_bits(a: TtU128) -> TtI128 { TtI128 { hi: a.hi.to_i64(), lo: a.lo } }
+
+fn tt_i128_add(a: TtI128, b: TtI128) -> TtI128 {
+    let (lo, carry) = a.lo.carrying_add(b.lo, false)
+    let hi = a.hi.to_u64().carrying_add(b.hi.to_u64(), carry).0.to_i64()
+    assert (a.hi < 0) != (b.hi < 0) || (hi < 0) == (a.hi < 0)
+    TtI128 { hi, lo }
+}
+
+fn tt_i128_sub(a: TtI128, b: TtI128) -> TtI128 {
+    let (lo, borrow) = a.lo.borrowing_sub(b.lo, false)
+    let hi = a.hi.to_u64().borrowing_sub(b.hi.to_u64(), borrow).0.to_i64()
+    assert (a.hi < 0) == (b.hi < 0) || (hi < 0) == (a.hi < 0)
+    TtI128 { hi, lo }
+}
+
+fn tt_i128_flip(a: TtU128) -> TtU128 {
+    let (lo, borrow) = 0u64.borrowing_sub(a.lo, false)
+    TtU128 { hi: 0u64.borrowing_sub(a.hi, borrow).0, lo }
+}
+
+fn tt_i128_abs(a: TtI128) -> TtU128 {
+    let bits = tt_i128_bits(a)
+    if a.hi < 0 { tt_i128_flip(bits) } else { bits }
+}
+
+fn tt_i128_signed(a: TtU128, negative: bool) -> TtI128 {
+    let limit = 1u64 << 63
+    assert a.hi < limit || (negative && a.hi == limit && a.lo == 0)
+    tt_i128_from_bits(if negative { tt_i128_flip(a) } else { a })
+}
+
+fn tt_i128_mul(a: TtI128, b: TtI128) -> TtI128 {
+    tt_i128_signed(tt_u128_mul(tt_i128_abs(a), tt_i128_abs(b)), (a.hi < 0) != (b.hi < 0))
+}
+
+fn tt_i128_div_rem(a: TtI128, b: TtI128) -> (TtI128, TtI128) {
+    let (q, r) = tt_u128_div_rem(tt_i128_abs(a), tt_i128_abs(b))
+    (tt_i128_signed(q, (a.hi < 0) != (b.hi < 0)), tt_i128_signed(r, a.hi < 0))
+}
+
+fn tt_i128_count(n: TtI128) -> u64 { tt_u128_count(tt_i128_bits(n)) }
+
+fn tt_i128_shl(a: TtI128, n: u64) -> TtI128 {
+    tt_i128_from_bits(tt_u128_shl(tt_i128_bits(a), n))
+}
+
+fn tt_i128_shr(a: TtI128, n: u64) -> TtI128 {
+    assert n < 128
+    if n == 0 { return a }
+    if n >= 64 { return TtI128 { hi: a.hi >> 63, lo: (a.hi >> (n-64).to_i64()).to_u64() } }
+    TtI128 { hi: a.hi >> n.to_i64(), lo: (a.lo >> n) | (a.hi.to_u64() << (64-n)) }
+}
+
+fn tt_i128_text(a: TtI128, base: u64, upper: bool) -> str {
+    if base == 10 && a.hi < 0 { return "-${tt_u128_text(tt_i128_abs(a), base, upper)}" }
+    tt_u128_text(tt_i128_bits(a), base, upper)
+}
+"#
+}

@@ -223,6 +223,42 @@ fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, param
     r
 }
 
+// Trait lifetime parameters are invariant, independently of the
+// lifetime of the borrow itself. Apply the supertrait's substitution
+// before comparing the target path with the source.
+fn Parser.check_upcast_regions(p: Parser, value: Expr, target: str, requested: Vec<str>, at: lex.Token) fails { Diagnostic } {
+    if requested.is_empty() || !pointee(value.ty).starts_with("dyn ") { return }
+    let name = type_name(pointee(value.ty)[4..])
+    let source = for b in p.locals { if b.code == value.code { break b.type_lifetimes.clone() } } else { [] }
+    let work: Vec<(str, Vec<str>)> = [(name, source)]
+    let i = 0u64
+    while i < work.len() && i < 256 {
+        let (next, args) = work[i].clone()
+        i += 1
+        if next == type_name(target[5..]) {
+            if requested.len() != args.len() { continue }
+            let ok = true
+            for n in 0..args.len() {
+                if requested[n] == "'_" { continue }
+                if !p.regions.outlives(args[n], requested[n]) || !p.regions.outlives(requested[n], args[n]) { ok = false }
+            }
+            if ok { return }
+        }
+        let .Some(j) = p.trait_index(next) else { continue }
+        let item = p.traits[j]
+        for k in 0..item.parent_lifetimes.len() {
+            let labels = item.parent_lifetimes[k].clone()
+            for m in 0..labels.len() {
+                for n in 0..item.lifetimes.len() {
+                    if n < args.len() && labels[m] == item.lifetimes[n] { labels[m] = args[n].clone(); break }
+                }
+            }
+            work.push((type_name(item.parents[k]), labels))
+        }
+    }
+    fail error_at(at, "incompatible lifetime arguments in trait object upcast")
+}
+
 // Save leading lifetime arguments on direct type paths before canonical
 // lowering erases them. Ordinary references have their own input region.
 fn Parser.type_lifetimes(p: Parser, start: u64) -> Vec<str> {
@@ -260,6 +296,7 @@ fn Parser.type_lifetimes(p: Parser, start: u64) -> Vec<str> {
         }
         return ["'static"]
     }
+    if p.tokens[i].text == "dyn" { i += 1 }
     if p.tokens[i].kind != "id" || p.tokens[i+1].text != "<" { return args }
     i += 2
     while p.tokens[i].kind == "lifetime" {
@@ -350,6 +387,10 @@ fn Regions.check_fields(r: Regions, value: Expr, args: Vec<str>, at: lex.Token) 
 
 fn Regions.require_record(r: Regions, value: Expr, at: lex.Token) fails { Diagnostic } {
     r.check_fields(value, r.output_args, at)?
+    if r.output_args.len() == 1 && !is_ref(value.ty) && !value.roots.is_empty() &&
+        value.field_borrows.is_empty() && !value.ty.starts_with("Box<") && !value.ty.starts_with("Vec<") {
+        r.require(value, r.output_args[0], at)?
+    }
     if value.ty.starts_with("Box<dyn ") && !value.roots.is_empty() {
         let target = if r.output_args.is_empty() { "'static" } else { r.output_args[0].clone() }
         r.require(value, target, at)?
@@ -450,7 +491,11 @@ fn Parser.borrow_argument(p: Parser, f: Function, index: u64, v: Expr, at: lex.T
         p.regions.require(arg, "'static", at)?
     }
     if f.regions.outlives(label, output) { add_roots(mut roots, v) }
-    if p.record(f.result).is_some() {
+    if p.record(f.result) is .Some(record_index) {
+        // A record with one elided lifetime returned from a function
+        // with one borrowed input carries that input's loan.
+        if f.regions.output_args.is_empty() && p.records[record_index].lifetimes.len() == 1 &&
+            f.regions.inputs.len() == 1 { add_roots(mut roots, v) }
         for output in f.regions.output_args {
             if f.regions.outlives(label, output) { add_roots(mut roots, v) }
         }

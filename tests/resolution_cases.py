@@ -10,6 +10,36 @@ ROOT = Path(__file__).resolve().parents[1]
 # Every pair differs in one obligation that rustc checks even if no
 # concrete caller instantiates the function.
 PAIRS = {
+    "record_borrow_elision": (
+        "struct R<'a>{x:&'a i32} fn make(x:&i32)->R{R{x}} fn f<'a>(n:&'a i32)->R<'a>{make(n)}",
+        "struct R<'a>{x:&'a i32} fn make(x:&i32)->R{R{x}} fn f<'a>()->R<'a>{let n=1; make(&n)}",
+        "borrowed value does not live long enough",
+    ),
+    "closure_box_replacement": (
+        "struct S(i32); fn f(){let mut x=Box::new(S(1)); let mut g=|_:&S|{x=Box::new(S(x.0+1));}; g(&S(2));}",
+        "struct S(i32); fn f(){let mut x=Box::new(S(1)); let mut g=|_:&S|{x=Box::new(S(x.0+1));}; g(&*x);}",
+        "exclusive capture",
+    ),
+    "invariant_upcast": (
+        "trait A<'a>{} trait B<'a>:A<'a>{} fn f<'a>(x:&dyn B<'a>){let _ = x as &dyn A<'a>;}",
+        "trait A<'a>{} trait B<'a>:A<'a>{} fn f<'a>(x:&dyn B<'a>){let _ = x as &dyn A<'static>;}",
+        "incompatible lifetime arguments",
+    ),
+    "unrelated_upcast": (
+        "trait A{} trait B:A{} fn f(x:&dyn B){let y:&dyn A=x;}",
+        "trait A{} trait B{} fn f(x:&dyn B){let y:&dyn A=x;}",
+        "is not a supertrait",
+    ),
+    "super_projection": (
+        "trait A{type X;} trait B:A{fn f()-><Self as A>::X;} impl A for (){type X=u8;} impl B for (){fn f()->u8{1}}",
+        "trait A{type X;} trait B:A{fn f()-><Self as A>::X;} impl A for (){type X=u8;} impl B for (){fn f()->u32{1}}",
+        "wrong signature",
+    ),
+    "enum_turbofish": (
+        "enum E<T>{A(T)} fn f(x:E<i32>){match x{E::A::<i32>(_)=>()}}",
+        "enum E<T>{A(T)} fn f(x:E<i32>){match x{E::A::<u32>(_)=>()}}",
+        "expected E<u32>",
+    ),
     "normalized_impl": (
         "trait F{type I;} trait G<T>{} struct S; impl F for S{type I=u8;} impl G<<S as F>::I> for S{}",
         "trait F{type I;} trait G<T>{} struct S; impl G<<S as F>::I> for S{}",
@@ -94,6 +124,11 @@ PAIRS = {
         "trait Read {type Item;} fn f(_: &dyn Read<Item=i32>){}",
         "trait Read {type Item;} fn f(_: &dyn Read){}",
         "missing associated type",
+    ),
+    "marker_owner_parameter": (
+        "struct Foo<T>(T,*const ()); unsafe impl<T> Send for Foo<T>{}",
+        "struct Foo<T>(T,*const ()); unsafe impl Send for Foo<T>{}",
+        "unsupported type 'T'",
     ),
     "marker_coercion": (
         "trait A{} fn f(_:Box<dyn A>){} fn g(x:Box<dyn A+Send>){f(x);}",
@@ -228,6 +263,27 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "upcast_dispatch": """
+trait Value { fn value(&self) -> i32; }
+trait Other { fn other(&self) -> i32; }
+trait Both: Value + Other {}
+struct A(i32);
+impl Value for A {fn value(&self)->i32{self.0}}
+impl Other for A {fn other(&self)->i32{self.0+1}}
+impl Both for A {}
+fn read(x:&dyn Other)->i32 {Other::other(x)}
+fn through(x:&dyn Both)->i32 {let y:&dyn Value=x; y.value()+read(x)}
+fn main() {let a=&A(3); println!("{} {}",through(a),read(a as &dyn Other));}
+""",
+    "default_generic_arguments": """
+struct Pair<T, U=T>(T,U);
+enum Wrapped<T> { Value(#[allow(dead_code)] T) }
+fn main() {
+    let pair: Pair<u8> = Pair(3,4);
+    let value = Wrapped::Value::<u8>(pair.1);
+    match value { Wrapped::Value::<u8>(v) => println!("{}",v) }
+}
+""",
     "blanket_dispatch": """
 trait Value { fn value(&self) -> i32; }
 trait Score { fn score(&self) -> i32; }

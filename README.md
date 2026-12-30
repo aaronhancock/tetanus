@@ -6,13 +6,13 @@
 
 Tetanus is an open-source Rust-to-Blood compiler written in [Blood](https://blood-lang.org/). Translate Rust programs into readable Blood source, build native executables, and explore how the two languages handle ownership, types, and errors.
 
-**Version 0.12.0 supports a subset of Rust.** On Apple Silicon, Tetanus passes Blood validation for all 219 standalone programs accepted by rustc in the pinned Rust By Example corpus. Runtime checks cover 203 of those programs. The other 16 contain x86-64 assembly excluded on this target.
+**Version 0.13.0 supports a subset of Rust.** On Apple Silicon, Tetanus passes Blood validation for all 219 standalone programs accepted by rustc in the pinned Rust By Example corpus. Runtime checks cover 203 of those programs. The other 16 contain x86-64 assembly excluded on this target.
 
 Tetanus also translates **360 of 360** valid standalone listings from *The Rust Programming Language*. Both compilers reject the other 122 listings. The [Rust Book report](tests/LANGUAGE.md) describes the 27 translations added in 0.5, the runtime checks and the limits of this comparison.
 
-Across the [2,298 standalone Rust compiler cases](tests/STANDALONE.md), Tetanus accepts **403 of 987 valid programs** and rejects **all 1,311 invalid programs**. Of 572 valid run-pass programs, 260 match Rust and 312 fail translation. Matching rejections can have different causes. [Compatibility criteria and remaining gaps](docs/COMPATIBILITY.md) explain what the tests cover.
+Across the [2,298 standalone Rust compiler cases](tests/STANDALONE.md), Tetanus accepts **443 of 987 valid programs** and rejects **all 1,311 invalid programs**. Of 572 valid run-pass programs, 294 match Rust and 278 fail translation. Matching rejections can have different causes. [Compatibility criteria and remaining gaps](docs/COMPATIBILITY.md) explain what the tests cover.
 
-[Rust By Example](tests/COVERAGE.md) · [Rust Book](tests/LANGUAGE.md) · [Language coverage](#language-coverage) · [Performance measurements](benchmarks/V12.md) · [MIT license](LICENSE)
+[Rust By Example](tests/COVERAGE.md) · [Rust Book](tests/LANGUAGE.md) · [Language coverage](#language-coverage) · [Performance measurements](benchmarks/V13.md) · [MIT license](LICENSE)
 
 ## Try it
 
@@ -98,13 +98,13 @@ The [registry suite](tests/registry_cases.py) compares ten pinned callers with C
 | xterm-color 1.0.2 | RGB construction, channel access and perceived lightness | Rust source |
 | cfg-if 1.0.4 | Conditional items | Expanded caller |
 | rustversion 1.0.23 | Compiler-version attributes | Expanded caller |
-| itoa 1.0.19 | Integer formatting | Blood API |
+| itoa 1.0.19 | Signed and unsigned integer formatting through 128 bits | Rust source |
 | memchr 2.8.4 | First and last byte and substring matches | Blood API |
 | smallvec 1.16.7 | Push, index, reverse, pop and convert to a vector | Blood API |
 | serde_json 1.0.157 | Decode typed data and encode an integer vector | Blood API |
 | tokio 1.55.0 | Send, close and try to receive on a one-shot channel | Blood API |
 
-With `--trusted --reachable`, Tetanus recognizes selected APIs from five pinned crates and implements calls directly in Blood. Generated files identify these calls in comments. The original crates are still checked by Cargo. The tested Blood programs run without linking Rust implementations. These comparisons cover specific operations, with [implementation limits and source translation failures](docs/COMPATIBILITY.md#registry-results) recorded separately. Use `--source-only` to disable these implementations. Running `python3 tests/registry_cases.py --source-only` currently passes five callers and reports five failures.
+With `--trusted --reachable`, Tetanus recognizes selected APIs from four pinned crates and implements calls directly in Blood. Generated files identify these calls in comments. The original crates are still checked by Cargo. The tested Blood programs run without linking Rust implementations. These comparisons cover specific operations, with [implementation limits and source translation failures](docs/COMPATIBILITY.md#registry-results) recorded separately. Use `--source-only` to disable these implementations. Running `python3 tests/registry_cases.py --source-only` currently passes six callers and reports four failures.
 
 ### Repeated builds
 
@@ -143,7 +143,7 @@ make compare   # compare with rustc, test Cargo, language features and caches
 make book      # check the installed Rust By Example book, run reviewed examples, write report
 make language  # check Rust Book listings and run 17 reviewed comparisons
 python3 tests/network_cases.py  # exercise TCP over local loopback
-make bench     # five workloads, formatting, caches and Cargo in benchmarks/v0.12-results
+make bench     # five workloads, formatting, caches and Cargo in benchmarks/v0.13-results
 make optimize  # translation, borrowing and fresh build controls
 make verify-bench  # verify source, compiler and benchmark hashes after both runs
 make goals     # check performance thresholds with PREVIOUS_DRIVER set for make optimize
@@ -153,11 +153,13 @@ make upstream  # require agreement on all 2,298 eligible UI cases (currently fai
 
 The optional expansion tests run when `cargo-expand` is available. Use `python3 tests/build_inputs.py --require-expand` to require them. The book tests run reviewed programs that use local files, processes and threads in temporary directories. The system tests require a POSIX host with `wc` and `sleep`. The book tests use the rust-docs component from the reference rustc 1.94.1 toolchain. They pin the reviewed runtime examples by SHA-256. Use `python3 tests/book.py --output elsewhere.csv` for a compile-only probe of a different edition of the book.
 
-In the [0.12 benchmark report](benchmarks/V12.md), fresh compilation took 9.22% less time than 0.6 and 2.32× as long as rustc. Native programs used 0.7713× Rust’s elapsed time and 0.7731× its CPU time. These are geometric means of median ratios across five checked-release workloads on one Apple Silicon host. See the [performance targets](benchmarks/v0.12-results/targets.md) for individual limits and variation. The [upstream test instructions](tests/UPSTREAM.md) describe the additional pinned archive.
+In the [0.13 benchmark report](benchmarks/V13.md), fresh compilation took 13.29% less time than 0.6 and 2.28× as long as rustc. Native programs used 0.7837× Rust’s elapsed time and 0.7757× its CPU time. These are geometric means of median ratios across five checked-release workloads on one Apple Silicon host. See the [performance targets](benchmarks/v0.13-results/targets.md) for individual limits and variation. The [upstream test instructions](tests/UPSTREAM.md) describe the additional pinned archive.
 
-The benchmarks require Python 3.9+, Rust and Blood. The macOS run includes system performance counters. See [measurement details](benchmarks/V12.md#reproduce) for other hosts.
+The benchmarks require Python 3.9+, Rust and Blood. The macOS run includes system performance counters. See [measurement details](benchmarks/V13.md#reproduce) for other hosts.
 
 ## Language coverage
+
+[New in 0.13](docs/COMPATIBILITY.md#language-changes-in-013) covers checked 128-bit arithmetic, more generic types and direct translation of the `itoa` callers.
 
 [New in 0.12](docs/COMPATIBILITY.md#language-changes-in-012) covers generic trait objects, inherited associated types, const parameters, async factories and slice patterns.
 
@@ -174,10 +176,10 @@ The benchmarks require Python 3.9+, Rust and Blood. The macOS run includes syste
 | Area | Implemented |
 | --- | --- |
 | Source | ASCII and raw identifiers, nested comments, UTF-8, escapes, raw strings, byte and character literals, selected `cfg` and `cfg_attr` gates |
-| Values | Signed and unsigned 8–64 bit integers, 64-bit `usize` and `isize`, floats, booleans, tuples, arrays, shared slices, strings and boxes |
+| Values | Signed and unsigned integers from 8 to 128 bits, 64-bit `usize` and `isize`, floats, booleans, tuples, arrays, shared slices, strings and boxes |
 | Expressions | Arithmetic, casts, short-circuit logic, bit operations, blocks, conditionals, match guards, ranges, or-patterns and selected destructuring |
-| Control flow | Initialized bindings, shadowing, assignments, `return`, `while`, `while let`, `if let`, `let … else`, integer ranges, collection loops and loop values |
-| Functions | Forward calls, recursion, inherent methods, selected generic functions, enums and structs, statically known function pointers, associated constants on concrete records, associated types, selected static and dynamic trait calls, default type arguments on traits, unsafe trait markers, operator overloads, local closures and boxed `Fn`, `FnMut` and `FnOnce` callbacks |
+| Control flow | Bindings initialized directly or in both branches of a conditional, shadowing, assignments, `return`, `while`, `while let`, `if let`, `let … else`, integer ranges, collection loops and loop values |
+| Functions | Forward calls, recursion, inherent methods, selected generic functions, enums and structs, statically known function pointers, selected associated constants in generic code, associated types, selected static and dynamic trait calls, default type arguments on traits and records, unsafe trait markers, operator overloads, local closures and boxed `Fn`, `FnMut` and `FnOnce` callbacks |
 | Data | Named, unit and tuple structs, selected union fields with the same type, fieldless and payload enums, explicit integer tags, selected derives and imports, type aliases, file-backed and inline modules and block-local declarations |
 | Library | `Option`, `Result`, `?`, conversion traits, integer parsing, selected `String`, `Vec`, `HashMap` and `HashSet` operations, iterator chains, reference counting, files, paths, processes, threads, channels, scalar mutex guards, IP address parsing, TCP listeners and streams, and standard input |
 | Ownership | Selected `Rc`, `Weak` and `RefCell` graphs, runtime borrow checks, disjoint mutable slices, bounded raw views and single-threaded scalar mutable statics |

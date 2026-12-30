@@ -30,8 +30,8 @@ priv fn source_builtin(name: str) -> bool {
     match name {
         "include" | "include_str" | "include_bytes" | "env" | "concat" |
         "print" | "println" | "eprint" | "eprintln" | "format" | "write" | "writeln" |
-        "assert" | "assert_eq" | "assert_ne" | "panic" | "vec" => true,
-        _ => false,
+        "panic" | "vec" => true,
+        _ => assertion_macro(name),
     }
 }
 
@@ -151,14 +151,17 @@ priv fn Sources.scope(mut tree: Sources, ts: Vec<lex.Token>, mut i: u64, dir: st
                     if custom != "" && !std.sys.Fs.exists(file)? {
                         fail error_at(name, "$origin: file not found for module '${name.text}': '$file'")
                     }
-                    tree.output.push(lex.Token { kind: "sym", text: "{", line: delimiter.line, col: delimiter.col })
+                    // Preserve the declaring file for generated #[path]
+                    // items when a later pass sees this as an inline module.
+                    tree.output.push(lex.Token { kind: "sym", text: "{", line: delimiter.line, col: delimiter.col, scope: file.clone() })
                     if custom != "" { child = std.path.parent(file) ?? "." }
                     tree.load(file, child, mut features, depth+1, name)?
                     tree.output.push(lex.Token { kind: "sym", text: "}", line: delimiter.line, col: delimiter.col })
                 } else if delimiter.text == "{" {
                     tree.output.push(delimiter.clone())
                     if custom != "" { child = custom.clone() }
-                    tree.scope(ts, mut i, child, child, mut features, depth+1, true)?
+                    let attrs = if delimiter.scope == "" { child.clone() } else { std.path.parent(delimiter.scope) ?? "." }
+                    tree.scope(ts, mut i, child, attrs, mut features, depth+1, true)?
                     tree.output.push(ts[i].clone())
                     i += 1
                 } else { fail error_at(delimiter, "$origin: expected ';' or '{' after module name") }
@@ -188,6 +191,40 @@ fn load_sources(path: str, mut features: Vec<str>, env: Vec<Binding>, mut inputs
     sources.load(path, std.path.parent(path) ?? ".", mut features, 0, at)?
     for item in move sources.inputs { inputs.push(move item) }
     move sources.output
+}
+
+// A macro may introduce an out-of-line module. Load it only after
+// filtering cfg, retaining the surrounding lexical macro definitions
+// for invocations in the new file. Ordinary source needs just one pass.
+fn expand_file_macros(tokens: Vec<lex.Token>, path: str, env: Vec<Binding>,
+                      mut features: Vec<str>, mut inputs: Vec<str>) -> Vec<lex.Token>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Diagnostic, std.sys.IoError } {
+    let expanded = expand_configured_macros(tokens, mut features)?
+    if !pending_modules(expanded) { return move expanded }
+    let source = tokens.clone()
+    let root = std.path.resolve(path)?
+    let dir = std.path.parent(path) ?? "."
+    let active = SourceFile { path: path.clone(), resolved: root.clone(), id: std.sys.Fs.stat(root)?.file_id() }
+    for pass in 0..16 {
+        let pass_tokens = host_features(expand_pass(source, true)?, mut features)?
+        let tree = Sources { env: env.clone(), active: [active.clone()] }
+        let i = 0u64
+        tree.scope(pass_tokens, mut i, dir, dir, mut features, pass, false)?
+        if tree.inputs.is_empty() { return move expanded }
+        for input in move tree.inputs { inputs.push(move input) }
+        tree.output.push(pass_tokens[pass_tokens.len()-1].clone())
+        source = move tree.output
+        expanded = expand_configured_macros(source, mut features)?
+        if !pending_modules(expanded) { return move expanded }
+    }
+    fail error_at(expanded[0], "macro-generated module nesting limit reached")
+}
+
+priv fn pending_modules(tokens: Vec<lex.Token>) -> bool {
+    for i in 0..tokens.len() {
+        if tokens[i].text == "mod" && i+2 < tokens.len() && tokens[i+2].text == ";" { return true }
+    }
+    false
 }
 
 // Attach the edition before merging crate roots. A workspace can mix
@@ -227,7 +264,7 @@ fn translate_file(path: str, edition: str, mut inputs: Vec<str>) -> str needs { 
     sources.load(path, std.path.parent(path) ?? ".", mut cfg, 0, at)?
     inputs = move sources.inputs
     if for t in sources.output { if t.text == "macro_rules" || t.text == "stringify" { break true } } else { false } {
-        sources.output = expand_configured_macros(sources.output, mut cfg)?
+        sources.output = expand_file_macros(sources.output, path, [], mut cfg, mut inputs)?
     }
     apply_edition(mut sources.output, edition)
     translate_tokens(move sources.output)?

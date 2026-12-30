@@ -107,11 +107,12 @@ fn Parser.convert_str(p: Parser, code: str, ty: str, at: lex.Token) -> Expr fail
 
 priv fn lossless_scalar(src: str, dest: str) -> bool {
     if src == "bool" { return integer.valid(dest) }
-    if src == "char" { return dest == "u32" || dest == "u64" }
+    if src == "char" { return dest == "u32" || dest == "u64" || dest == "u128" }
     if dest == "char" { return src == "u8" }
     if src == "f32" { return dest == "f64" }
     if !integer.valid(src) || src.ends_with("size") { return false }
     if dest == "f32" || dest == "f64" {
+        if integer.wide(src) { return false }
         return src.ends_with("8") || src.ends_with("16") || (dest == "f64" && src.ends_with("32"))
     }
     if !integer.valid(dest) || (src.starts_with("i") && dest.starts_with("u")) { return false }
@@ -149,6 +150,24 @@ fn Parser.convert_value(p: Parser, value: Expr, target: str, method: str, at: le
         if c.method == method || (method.ends_with("into") && c.method.starts_with("try_") == fallible) {
             return p.convert_call(c.index, value.code)
         }
+    }
+    if fallible && integer.valid(value.ty) && integer.valid(target) {
+        // A round trip catches truncated high bits. Also check the sign
+        // when the bit pattern alone could survive a change of signedness.
+        let error = if value.ty == target || lossless_scalar(value.ty, target) { "#Infallible" } else { "#TryFromIntError" }
+        let cast = scalar_cast(expr("original", value.ty), at, target)?
+        let back = scalar_cast(expr("converted", target), at, value.ty)?
+        let ok = "original == (${back.code})"
+        if value.ty.starts_with("i") && target.starts_with("u") {
+            ok.push(if value.ty == "i128" { " && original.hi >= 0" } else { " && original >= 0" })
+        }
+        if value.ty.starts_with("u") && target.starts_with("i") {
+            ok.push(if target == "i128" { " && converted.hi >= 0" } else { " && converted >= 0" })
+        }
+        let ty = blood_type(target)
+        let code = "({ let original = ${value.code}; let converted = ${cast.code}; "
+        code.push("if $ok { Result.Ok<$ty, ()>(converted) } else { Result.Err<$ty, ()>(()) } })")
+        return expr(code, "Result<$target, $error>")
     }
     if !fallible {
         if value.ty == target { return value.clone() }
@@ -192,6 +211,23 @@ fn Parser.convert_into(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> E
     p.expect("(")?
     p.expect(")")?
     let target = conversion_target(hint, at.text == "try_into")
+    if at.text == "try_into" && mutable_slice(recv.ty) && target.starts_with("&mut [") &&
+        !slice_type(pointee(target)) && target == hint && p.at(".") {
+        let array = pointee(target)
+        require_type(at, element(array), element(pointee(recv.ty)))?
+        p.expect(".")?
+        p.expect("unwrap")?
+        p.expect("(")?
+        p.expect(")")?
+        let root = slice_root(recv)
+        p.check_backing(root, at)?
+        let n = array_extent(array)
+        // Evaluate the range once, checking both bounds and exact length
+        // before exposing the borrowed part of the original allocation.
+        let span = "tt_exact(${slice_bounds(recv)}, ${n}u64)"
+        return Expr { code: fixed_view(root, span, array), ty: target, slice_origin: root,
+                      slice_span: span, slice_parent: recv.code.clone(), roots: borrow_roots(recv) }
+    }
     // A refutable let-else pattern cannot constrain an ambiguous Into result.
     if target.starts_with("[_; ") && at.text == "into" && !p.at("else") {
         let found = ""

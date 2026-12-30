@@ -8,6 +8,53 @@ ROOT = Path(__file__).resolve().parents[1]
 
 WIDEN = "fn widen<T:Into<u64>>(n:T)->u64 { n.into() }"
 CASES = {
+    "checked_integers": """
+        fn main() {
+            let x: u16 = 10_000.try_into().expect("scale");
+            let y: u128 = 999.try_into().unwrap();
+            println!("{} {} {} {}", x, y, u8::try_from(x).is_err(), i8::try_from(128u8).is_err());
+            println!("{} {} {}", u32::try_from(-1i32).is_err(), u64::try_from(y).unwrap(),
+                     i128::try_from(u128::MAX).is_err());
+        }
+    """,
+    "wide_unsigned": """
+        const SCALE: u128 = 10_000_000_000_000_000;
+        const EDGE: u128 = (1u128 << 64) + 17;
+        fn divide(n: u128, d: u128) {
+            let q = n / d;
+            let r = n % d;
+            println!("{} {} {}", q, r, q * d + r == n);
+        }
+        fn main() {
+            let top = 340282366920938463463374607431768211455u128;
+            let half = u128::from(u64::MAX);
+            divide(top, SCALE);
+            divide(top, EDGE);
+            let mut n = half;
+            n += 1;
+            n >>= 3u8;
+            n *= 5;
+            println!("{} {}", n, u128::from(i64::MIN.unsigned_abs()));
+            println!("{} {} {:X} {}", top == u128::MAX, half * half, top - EDGE, EDGE as u8);
+            println!("{} {} {} {}", top >> 64, EDGE << 64, (top & half) + 1, top.to_string());
+        }
+    """,
+    "wide_signed": """
+        const LOW: i128 = -170141183460469231731687303715884105728;
+        fn divide(n: i128, d: i128) {
+            let q = n / d;
+            let r = n % d;
+            println!("{} {} {} {}", q, r, q * d + r == n, n >> 68);
+        }
+        fn main() {
+            divide(LOW, i128::MAX);
+            divide(i128::MAX, -55);
+            divide(-11, 4);
+            let x = -2i8;
+            println!("{} {} {} {:x}", LOW == i128::MIN, LOW.unsigned_abs(), x as u128, -2i128);
+            println!("{} {} {} {}", u128::MAX as i128, !LOW, i128::BITS, std::mem::size_of::<i128>());
+        }
+    """,
     "math": """
         fn strength(n:u16)->f32 {
             let amount=f32::from(n)/f32::from(u16::MAX);
@@ -77,6 +124,15 @@ CASES = {
     """,
 }
 INVALID = {
+    "wide_literal": "const X:u128=340282366920938463463374607431768211456; fn main(){}",
+    "signed_literal": "const X:i128=170141183460469231731687303715884105728; fn main(){}",
+    "wide_add": "const X:i128=i128::MAX+1; fn main(){}",
+    "wide_sub": "const X:u128=0u128-1; fn main(){}",
+    "wide_multiply": "const X:u128=(1u128<<64)*(1u128<<64); fn main(){}",
+    "wide_negate": "const X:i128=-i128::MIN; fn main(){}",
+    "wide_divide": "const X:i128=i128::MIN / -1; fn main(){}",
+    "wide_shift": "const X:u128=1u128<<128; fn main(){}",
+    "wide_extent": "fn main(){let a:[u8;1<<18446744073709551616u128]=[1];}",
     "nonconst": "fn f()->i32 {1} const fn g()->i32 {f()} fn main(){g();}",
     "const_io": 'const fn f(){println!("no");} fn main(){f();}',
     "float_precision": "fn main(){ let v=f32::from(1u32); }",

@@ -29,6 +29,9 @@ fn inferred_type(expected: str, actual: str) -> bool {
 fn Record.types_for(record: Record, actual: str) -> Vec<Binding> {
     let result = record.generic.clone()
     if result.is_empty() { return result }
+    // Defaults apply to omitted arguments in type paths. A constructor
+    // without a type path still infers its arguments from its fields.
+    for i in 0..result.len() { result[i].ty = "" }
     let types = type_args(actual)
     if types.len() == result.len() {
         for i in 0..types.len() {
@@ -169,7 +172,9 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
         }
         if pattern == "" { fail error_at(key, "unknown field '$name'") }
         let ty = substitute(pattern, params)
-        let value = if record.tuple || p.eat(":") { p.expression(0, ty)? } else { p.local(label, key)? }
+        let unresolved = for b in params { if b.ty == "" && mentions_parameter(ty, b.name) { break true } } else { false }
+        let field_hint = if unresolved { "" } else { ty.clone() }
+        let value = if record.tuple || p.eat(":") { p.expression(0, field_hint)? } else { p.local(label, key)? }
         infer(mut params, pattern, value.ty, key)?
         require_type(key, substitute(pattern, params), value.ty)?
         if lifetime != "" {

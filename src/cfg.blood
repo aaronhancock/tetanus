@@ -158,7 +158,7 @@ priv fn Parser.cfg_meta(mut p: Parser, inner: bool, mut out: Vec<lex.Token>,
     true
 }
 
-priv fn Parser.skip_disabled(mut p: Parser) fails { Diagnostic } {
+fn Parser.skip_disabled(mut p: Parser) fails { Diagnostic } {
     let start = p.pos
     // A comma in impl<T, const N: usize> does not end an item, nor
     // does its const parameter turn the impl into a constant declaration.
@@ -171,8 +171,10 @@ priv fn Parser.skip_disabled(mut p: Parser) fails { Diagnostic } {
         p.at("impl") || p.at("union") || p.at("type") || (p.at("const") && !constant)
     let angles = 0u64
     let conditional = false
+    let predicates = false
     while !p.at("") && !closing(p.peek()) {
-        if angles == 0 && (p.eat(";") || p.eat(",")) { return }
+        if header && p.at("where") { predicates = true }
+        if angles == 0 && (p.eat(";") || (!predicates && p.eat(","))) { return }
         if header {
             if p.at("<") { angles += 1 }
             if p.at(">") && angles > 0 { angles -= 1 }

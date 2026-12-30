@@ -95,8 +95,8 @@ fn prepare_seed(compiler: str) -> bool
     if dir == "" { return false }
     let tmp = std.r#test.TempDir.with_prefix("tetanus-seed")?
     defer std.r#test.TempDir.close_quiet(move tmp)
-    std.sys.Fs.write_atomic(tmp.join("package.blood")?, converted_package(SEED_SOURCE))?
-    std.sys.Fs.write_atomic(tmp.join("main.blood")?, SEED_SOURCE)?
+    write_build_input(tmp.join("package.blood")?, converted_package(SEED_SOURCE))?
+    write_build_input(tmp.join("main.blood")?, SEED_SOURCE)?
     let cmd = std.sys.command(compiler)
     std.sys.in_dir(mut cmd, tmp.path())
     for arg in ["check", "--offline", "--db", "db"] { std.sys.arg(mut cmd, arg) }
@@ -147,7 +147,7 @@ fn restore_seed(compiler: str, destination: str) -> bool
             std.sys.Fs.make_dir_all(parent)?
             previous = move parent
         }
-        std.sys.Fs.write_atomic(path, data)?
+        write_build_input(path, data)?
         count += 1
     }
     count > 0

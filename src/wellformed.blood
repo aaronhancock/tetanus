@@ -54,6 +54,19 @@ fn Parser.declared_type(p: Parser, ty: str, env: Vec<Binding>, interface: str,
                              depth: u64) fails { Diagnostic } {
     if ty == "" || ty == "()" || ty == "&str" { return }
     if depth > 128 { fail p.error("type nesting limit exceeded") }
+    if ty.starts_with("#Projection") {
+        let parts = type_args(ty)
+        // Qualified paths may project from a projection. Both the
+        // owner and the trait arguments have their own obligations.
+        for part in parts { p.declared_type(part, env, interface, depth+1)? }
+        if parts.len() == 2 && p.trait_index(type_name(parts[1])).is_some() {
+            let member = type_name(ty)[11..].clone()
+            if !p.declares_member(type_name(parts[1]), member) {
+                fail p.error("unknown associated type '$member' in '${parts[1]}'")
+            }
+        }
+        return
+    }
     if ty.starts_with("dyn ") {
         let path = ty[4..].clone()
         let (plain, _) = object_bounds(path)
@@ -135,10 +148,6 @@ priv fn Parser.clone_payload(p: Parser, ty: str) fails { Diagnostic } {
     if ty == "" || is_ref(ty) { return }
     if ty.starts_with("[") { return p.clone_payload(element(ty))? }
     let base = type_name(ty)
-    // The imported PhantomData marker stores no T, so cloning the
-    // marker does not require the type argument to implement Clone.
-    if base == "PhantomData" && p.record(base) is .Some(i) && p.records[i].unit &&
-        !p.records[i].generic.is_empty() { return }
     if p.record(base).is_some() || p.enum_index(base).is_some() {
         if !p.supports_bound(base, "Clone") && !p.supports_bound(ty, "Clone") { fail p.error("field '$ty' does not implement Clone") }
     } else if base != "" && base != "Vec" && base != "Box" && base != "Option" && base != "Result" { return }
@@ -351,7 +360,8 @@ fn Parser.check_declarations(p: Parser) fails { Diagnostic } {
         }
     }
     for head in p.inherent_heads {
-        if p.record(head.owner).is_none() && p.enum_index(type_name(head.owner)).is_none() {
+        let local_object = head.owner.starts_with("dyn ") && p.trait_index(type_name(head.owner[4..])).is_some()
+        if !local_object && p.record(head.owner).is_none() && p.enum_index(type_name(head.owner)).is_none() {
             fail p.error("inherent impl requires a local type")
         }
         p.declared_bounds(head.generic)?
@@ -360,9 +370,16 @@ fn Parser.check_declarations(p: Parser) fails { Diagnostic } {
     for entry in p.trait_impls {
         p.declared_bounds(entry.generic)?
         p.declared_type(entry.owner, entry.generic, "", 0)?
-        for arg in type_args(entry.name) {
-            p.declared_type(arg, entry.generic, "", 0)?
-            if type_args(arg).is_empty() && !is_ref(arg) && !arg.starts_with("[") {
+        let args = type_args(entry.name)
+        for arg in args { p.declared_type(arg, entry.generic, "", 0)? }
+        // Empty marker impls have no method signature to expose a missing
+        // type parameter. Check names in the owner without instantiating it.
+        if p.record(entry.owner).is_some() || p.enum_index(type_name(entry.owner)).is_some() {
+            for arg in type_args(entry.owner) { args.push(arg.clone()) }
+        }
+        for arg in args {
+            if type_args(arg).is_empty() && !is_ref(arg) && !arg.starts_with("[") &&
+               arg != "str" && !arg.is_empty() && !std.text.is_ascii_digit(arg.byte(0)) {
                 let parameter = for t in entry.generic { if t.name == arg { break true } } else { false }
                 if !parameter { p.validate_type(arg)? }
             }

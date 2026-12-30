@@ -7,6 +7,51 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 VALID = {
+    "pointer_window": """
+struct Bytes { data: [u8; 4] }
+fn fill(window: &mut [u8; 2]) { window[1] = 42; }
+fn main() {
+    let mut a = Bytes { data: [0u8; 4] };
+    let ptr = unsafe { a.data.as_mut_ptr().add(1) }.cast::<[u8; 2]>();
+    fill(unsafe { &mut *ptr });
+    println!("{} {} {}", a.data[1], a.data[2], a.data[3]);
+}
+""",
+    "initialized_bytes": """
+use std::mem::MaybeUninit;
+use std::str;
+unsafe fn text(buf: &[MaybeUninit<u8>], n: usize) -> &str {
+    let tail = unsafe { buf.get_unchecked(n..) };
+    unsafe { str::from_utf8_unchecked(&*(tail as *const [MaybeUninit<u8>] as *const [u8])) }
+}
+fn main() {
+    let mut b = [MaybeUninit::<u8>::uninit(); 3];
+    b[1].write(195);
+    b[2].write(169);
+    println!("{}", unsafe { text(&b, 1) });
+}
+""",
+    "fixed_window": """
+use std::mem::MaybeUninit;
+fn put(dst: &mut [MaybeUninit<u8>; 2], a: &[u8]) {
+    unsafe { dst.get_unchecked_mut(1).write(*a.get_unchecked(0)) };
+}
+fn main() {
+    let mut buf = [MaybeUninit::<u8>::uninit(); 5];
+    let offset = 2usize;
+    put((&mut buf[offset..4]).try_into().unwrap(), &[87]);
+    let part: &mut [MaybeUninit<u8>; 2] = (&mut buf[2..4]).try_into().unwrap();
+    part[0].write(4);
+    println!("{} {}", unsafe { buf[2].assume_init() }, unsafe { buf[3].assume_init() });
+}
+""",
+    "unchecked_range": """
+fn main() {
+    let a = [3, 4, 5];
+    let tail = unsafe { a.get_unchecked(1..) };
+    println!("{} {}", tail.len(), tail[1]);
+}
+""",
     "stored_slots": """
 use std::mem::MaybeUninit;
 fn main() {
@@ -181,6 +226,14 @@ fn main() {
 """,
 }
 INVALID = {
+    "window_needs_unsafe": "let mut a = [1u8; 3]; let p = a.as_mut_ptr().cast::<[u8;2]>(); let _ = &mut *p;",
+    "extra_index": "let a = [1]; unsafe { let _ = a.get_unchecked(0,..); }",
+    "safe_utf8": "let _ = std::str::from_utf8_unchecked(&[33u8]);",
+    "thin_bytes": "let _ = 123usize as *const [u8];",
+    "safe_unchecked": "let a = [1]; let _ = a.get_unchecked(0);",
+    "shared_unchecked": "let a = [1]; unsafe { let _ = a.get_unchecked_mut(0); }",
+    "wrong_element": "let mut a = [3u8]; let b: &mut [u16;1] = (&mut a[..]).try_into().unwrap();",
+    "wrong_extent": "fn put(a: &mut [u8;2]) {} fn main() { put(&mut [3u8]); }",
     "safe_slot": "let n=std::mem::MaybeUninit::new(1i32); let _v=n.assume_init();",
     "immutable_slot": "let n=std::mem::MaybeUninit::<u8>::uninit(); n.write(1);",
     "invalid_align": "#[repr(align(3))] struct Odd(u8); fn main() {}",
@@ -211,6 +264,16 @@ INVALID = {
 # The following would violate Rust pointer preconditions. Never run those
 # Rust programs. Invoke only the bounded translations with no native pointers.
 GUARDS = {
+    "window_past_end": "let mut a = [1u8; 3]; let p = a.as_mut_ptr().cast::<[u8;4]>(); unsafe { let _ = &mut *p; }",
+    "bad_utf8": "unsafe { let _ = std::str::from_utf8_unchecked(&[255u8]); }",
+    "unwritten_bytes": """
+use std::mem::MaybeUninit;
+let b = [MaybeUninit::<u8>::uninit(); 1];
+let s = &b[..];
+unsafe { let _ = std::str::from_utf8_unchecked(&*(s as *const [MaybeUninit<u8>] as *const [u8])); }
+""",
+    "long_view": "let mut a = [1,2,3]; let b: &mut [i32;2] = (&mut a[..]).try_into().unwrap();",
+    "short_view": "let mut a = [1,2,3]; let b: &mut [i32;2] = (&mut a[1..2]).try_into().unwrap();",
     "empty_slot": "let n=std::mem::MaybeUninit::<i32>::uninit(); unsafe { let _v = n.assume_init(); }",
     "past_end": "let a = [2,3]; unsafe { println!(\"{}\", a.as_ptr().add(2).read()); }",
     "underflow": "let a = [2,3]; unsafe { println!(\"{}\", a.as_ptr().sub(1).read()); }",

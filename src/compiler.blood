@@ -102,8 +102,10 @@ struct Parser {
     trait_impls: Vec<TraitImpl> = [],
     concrete_bounds: Vec<(str, str)> = [],
     object_cases: Vec<(str, str)> = [],
+    upcasts: Vec<(str, str)> = [],
     dispatches: Vec<Dispatch> = [],
     inherent_heads: Vec<InherentHead> = [],
+    generic_constants: Vec<(u64, Binding)> = [],
     associated_types: Vec<Binding> = [],
     traits: Vec<Interface> = [],
     breaks: Vec<str> = [],
@@ -229,6 +231,7 @@ fn Parser.local(p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic 
         i -= 1
         let b = p.locals[i]
         if b.name == name && name != "_" {
+            if b.ty == "#uninitialized" { fail error_at(at, "use of uninitialized binding '$name'") }
             if b.ty == "#dropped" || b.ty == "#consumed_receiver" { fail error_at(at, "use after drop") }
             if b.cell_lock { return cell_guard_read(b) }
             let writable = b.writable && !p.reservations.contains(b.code)
@@ -359,9 +362,9 @@ fn Parser.signature(mut p: Parser) fails { Diagnostic } {
             if t.text == "into" { calls.push("from") }
             if t.text == "try_into" { calls.push("try_from") }
         }
-        if p.at("!") && (t.text == "assert" || t.text == "assert_eq" || t.text == "assert_ne") {
+        if p.at("!") && assertion_macro(t.text) {
             if p.panic_tests { io = true }
-            let need = if t.text == "assert" { 1u64 } else { 2u64 }
+            let need = if t.text == "assert" || t.text == "debug_assert" { 1u64 } else { 2u64 }
             let commas = 0u64
             let level = 0u64
             for k in p.pos+1..p.tokens.len()-1 {
@@ -400,7 +403,7 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
         fail p.error("invalid or duplicate struct '$name'")
     }
     let begin = p.pos
-    let generic = p.generic_params()?
+    let generic = p.type_parameters(.Defaulted)?
     let lifetimes = p.declared_lifetimes(begin)
     if p.eat("where") { p.where_bounds(mut generic)? }
     let variant = name.starts_with("__variant_")
@@ -519,6 +522,7 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
         p.impl_block(entry.1)?
     }
     if !p.delayed_impls.is_empty() { fail p.error("unresolved trait in implementation") }
+    p.check_constant_templates()?
     p.pos = end
     if !p.destructors.is_empty() {
         for j in 0..p.functions.len() { p.functions[j].calls.push("drop") }
@@ -584,10 +588,17 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     if pointer_wrapper(sig) { return p.validate_pointer_wrapper(sig)? }
     let args: Vec<str> = []
     if p.cell_mode && sig.name != "main" { args.push("heap: TtHeap") }
+    let lengths = ""
     for b in sig.params {
         p.validate_type(b.ty)?
         let mode = mode_for(b.ty)
-        args.push("$mode${b.code}: ${blood_type(b.ty)}")
+        // A Rust array borrow may point into a larger allocation. Use a
+        // Blood view for this parameter and enforce its Rust extent.
+        let ty = pointee(b.ty)
+        if b.ty.starts_with("&mut [") && !slice_type(ty) {
+            args.push("mut ${b.code}: [${blood_type(element(ty))}]")
+            lengths.push("assert ${b.code}.len() == ${array_extent(ty)}u64; ")
+        } else { args.push("$mode${b.code}: ${blood_type(b.ty)}") }
     }
     let fallible = sig.name == "main" && sig.result != "()"
     let name = if fallible { "fn program_main" } else if sig.name == "main" { "pub fn main" } else { "fn ${target_fn(sig, index)}" }
@@ -609,6 +620,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     else if services != "" { out.push(" needs { ${services[2..services.len()]} }") }
     let mark = p.split_tokens.len()
     let body = p.block(sig.result)?
+    if lengths != "" { body.code = "{ $lengths${body.code} }" }
     if p.cell_mode { body.code = p.cell_body(sig, body.code)? }
     if p.services.contains("std.sys.Net") { body.code = p.socket_guards(sig.params, body.code) }
     if body.code.contains("tt_background.push_linear(") {
@@ -647,10 +659,10 @@ pub fn translate(source: str) -> str fails { Diagnostic } {
 }
 
 fn translate_tokens(move tokens: Vec<lex.Token>) -> str fails { Diagnostic } {
-    translate_mode(move tokens, false)?
+    translate_mode(move tokens, false, false)?
 }
 
-fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool) -> str fails { Diagnostic } {
+priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: bool) -> str fails { Diagnostic } {
     let cfg = false
     let macros = false
     let asynchronous = false
@@ -690,6 +702,7 @@ fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool) -> str fails {
         }
     }
     let p = Parser { cell_mode, services, panic_tests, indirect, tokens, functions: [], records: [], enums: [], locals: [] }
+    if release { p.features.push("#release") }
     p.collect()?
     p.resolve_opaque()?
     let out = "// Generated by Tetanus from Rust\nnamespace converted\n"
@@ -752,7 +765,7 @@ fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool) -> str fails {
             out.push(p.lower_fn(i)?)
         }
         i += 1
-        if i == p.functions.len() && !p.dispatches.is_empty() { p.resolve_dispatches()? }
+        if i == p.functions.len() && (!p.dispatches.is_empty() || !p.upcasts.is_empty()) { p.resolve_dispatches()? }
     }
     if !p.traits.is_empty() { out.push(p.object_code()) }
     if !p.boxes.is_empty() { out.push(p.boxed_code()) }
@@ -783,5 +796,8 @@ fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool) -> str fails {
     out.push(helpers)
     let support = scalar_support(out)
     out.push(support)
+    let signed_wide = out.contains("TtI128") || out.contains("tt_i128_")
+    if signed_wide || out.contains("TtU128") || out.contains("tt_u128_") { out.push(wide_support()) }
+    if signed_wide { out.push(signed_wide_support()) }
     out
 }

@@ -22,6 +22,38 @@ fn Parser.check_move(p: Parser, value: Expr, at: lex.Token) fails { Diagnostic }
     }
 }
 
+// Rust permits a declaration without an initializer. For a straight
+// assignment or a complete if/else, lower the first writes to one value.
+// No storage or dummy value exists on paths before the first write.
+priv fn Parser.first_write(mut p: Parser, name: str, hint: str, depth: u64) -> Expr fails { Diagnostic } {
+    if depth >= 64 { fail p.error("initialization nesting limit reached") }
+    let at = p.tokens[p.pos].clone()
+    if p.eat("if") {
+        let condition = p.expression(0, "bool")?
+        require_type(at, "bool", condition.ty)?
+        p.expect("{")?
+        let yes = p.first_write(name, hint, depth+1)?
+        p.expect("}")?
+        if !p.eat("else") { fail error_at(at, "possibly uninitialized binding '$name'") }
+        let group = !p.at("if")
+        if group { p.expect("{")? }
+        let no = p.first_write(name, yes.ty, depth+1)?
+        if group { p.expect("}")? }
+        require_type(at, yes.ty, no.ty)?
+        return expr("(if ${condition.code} { ${stored_value(yes)} } else { ${stored_value(no)} })", yes.ty)
+    }
+    if !p.eat(name) || !p.eat("=") { fail error_at(at, "expected '=' to initialize '$name'") }
+    let value = p.expression(0, hint)?
+    require_type(at, hint, value.ty)?
+    p.check_move(value, at)?
+    if is_ref(value.ty) || tracked_reference(value.ty) || !value.roots.is_empty() ||
+        !value.field_borrows.is_empty() || value.ty.starts_with("#") || value.ty == "!" {
+        fail error_at(at, "delayed initialization requires an owned value")
+    }
+    if !p.eat(";") && !p.at("}") { fail p.error("expected ';'") }
+    value
+}
+
 fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     if p.at("") { fail p.error("incomplete let statement") }
     if p.starts_array_pattern() { return p.array_let()? }
@@ -55,15 +87,20 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     if hint != "" && !hint.contains("_") { p.validate_type(hint)? }
     // A typed, never accessed local needs no storage or initialization.
     // Keep used locals on the definite-initialization path.
-    if p.at(";") && !by_ref && !hint.contains("_") && name != "_" &&
+    if p.at(";") && !by_ref && !hint.contains("_") &&
         (copy_scalar(hint) || (hint.starts_with("[") && hint.contains(";") && copy_scalar(element(hint)))) &&
-        !p.later_use(name) {
+        (name == "_" || !p.later_use(name)) {
         for c in p.constants { if c.name == name { fail p.error("expected a new local binding") } }
         p.expect(";")?
         return "let _ = ()"
     }
-    p.expect("=")?
+    let delayed = !by_ref && name != "_" && p.eat(";")
+    if delayed {
+        for c in p.constants { if c.name == name { fail p.error("expected a new local binding") } }
+        p.locals.push(Binding { name: name.clone(), ty: "#uninitialized", code: "" })
+    } else { p.expect("=")? }
     let at = p.tokens[p.pos].clone()
+    if delayed && !p.at("if") && !p.at(name) { fail error_at(at, "expected '=' to initialize '$name'") }
     if p.at("|") || p.at("||") || p.at("move") {
         if hint != "" && hint != "_" { fail error_at(at, "closure does not match the annotated binding type") }
         return p.closure_binding(name, writable)?
@@ -93,8 +130,13 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     }
     let previous = p.initializer
     p.initializer = p.pos
-    let value = p.expression(0, hint)?
+    let value = if delayed { p.first_write(name, hint, 0)? } else { p.expression(0, hint)? }
+    if delayed { p.locals.truncate(p.locals.len()-1) }
     p.initializer = previous
+    if hint.starts_with("&dyn ") && is_ref(value.ty) {
+        p.check_upcast_regions(value, hint, p.type_lifetimes(type_start), at)?
+        if value.ty != hint { value = p.borrow_object(value, hint, at)? }
+    }
     if value.ty.contains("#closure") { fail error_at(at, "unsupported closure escape from an expression") }
     if p.at("..") { value = p.stored_range(value, at)? }
     if (hint.starts_with("#Const<") || hint.starts_with("#AddrMut<")) &&
@@ -120,12 +162,12 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         value.roots = borrow_roots(value)
         p.regions.require(value, lifetime, at)?
     }
-    if p.eat("else") {
+    if !delayed && p.eat("else") {
         // An identifier pattern is irrefutable. The else arm must still typecheck and diverge.
         let unreachable = p.block("!")?
         if unreachable.ty != "!" { fail error_at(at, "let-else branch must diverge") }
     }
-    p.expect(";")?
+    if !delayed { p.expect(";")? }
     if value.cell_guard != "" && is_ref(value.ty) {
         if hint != "" || by_ref { fail error_at(at, "expected an inferred RefCell guard binding") }
         return p.cell_guard_binding(name, writable, value)?
@@ -145,7 +187,7 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     }
     p.check_move(value, at)?
     if split_result(value.ty) { fail error_at(at, "bind a split result with a tuple pattern") }
-    if mutable_slice(value.ty) && value.slice_span != "" { return p.bind_slice(value, name, at)? }
+    if value.ty.starts_with("&mut [") && value.slice_span != "" { return p.bind_slice(value, name, at)? }
     if value.ty.starts_with("&mut ") { return p.exclusive_binding(name, value, at)? }
     if value.ty.starts_with("#RawMut<") || value.ty.starts_with("#RawConst<") {
         if writable { fail error_at(at, "reassigning raw pointers is unsupported") }
@@ -154,6 +196,10 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     }
     let code = p.bind(name, value.ty, writable)
     p.locals[p.locals.len()-1].field_borrows = value.field_borrows.clone()
+    if hint.starts_with("&dyn ") {
+        let labels = p.type_lifetimes(type_start)
+        p.locals[p.locals.len()-1].type_lifetimes = labels
+    }
     if tracked_reference(value.ty) || value.ty == "BufReader<&TcpStream>" || (!value.roots.is_empty() &&
         (p.record(value.ty).is_some() || value.ty == "Vec<&str>" || value.ty.starts_with("Box<"))) {
         // Blood may store a copy of a slice. Keep the Rust owner read-only
@@ -165,12 +211,12 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         p.locals[i].roots = borrow_roots(value)
         p.locals[i].loan_end = last
     }
-    if backed_ptr(value.ty) {
+    if backed_ptr(value.ty) || value.ty.starts_with("#ArrayPtr<") {
         if writable { fail error_at(at, "reassigning collection pointers is unsupported") }
         let i = p.locals.len()-1
         let last = p.last_local_use(name)
         p.locals[i].slice_origin = value.slice_origin.clone()
-        p.locals[i].shared_owner = value.slice_origin.clone()
+        p.locals[i].shared_owner = value.slice_origin.split(".")[0].clone()
         p.locals[i].loan_end = last
         return "let $code = ${value.code}"
     }
@@ -262,6 +308,16 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
             fail error_at(op, "cannot assign to a value borrowed by a pattern")
         }
     }
+    if op.text != "=" && integer.wide(lhs.ty) {
+        // Only a direct binding can be read and written without evaluating
+        // a place expression (e.g. an array index) a second time.
+        let local = for b in p.locals { if b.code == lhs.code { break true } } else { false }
+        if !local { fail error_at(op, "wide compound assignment requires a local") }
+        let operation = op.clone()
+        operation.text = op.text[..op.text.len()-1].clone()
+        let next = binary(lhs, operation, expr("assigned", rhs.ty))?
+        return "({ let assigned = ${rhs.code}; ${lhs.code} = ${next.code} })"
+    }
     if op.text != "=" && integer.valid(lhs.ty) { require_type(op, lhs.ty, pointee(rhs.ty))? }
     else { require_type(op, lhs.ty, rhs.ty)? }
     if tracked_reference(lhs.ty) {
@@ -336,6 +392,10 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         } else if p.eat("return") {
             let value = if p.at(";") || p.at("}") { expr("", "()") }
                 else { p.expression(0, p.result.clone())? }
+            if p.result.starts_with("&dyn ") && is_ref(value.ty) {
+                p.check_upcast_regions(value, p.result, p.regions.output_args, at)?
+                if value.ty != p.result { value = p.borrow_object(value, p.result.clone(), at)? }
+            }
             if split_result(value.ty) && value.slice_origin != p.split_origin {
                 fail error_at(at, "cannot return split slices without their backing input")
             }
@@ -384,6 +444,10 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                 out.push(p.assign(value)?)
                 if !p.at("}") { p.expect(";")? }
             } else if p.at("}") {
+                if hint.starts_with("&dyn ") && is_ref(value.ty) {
+                    if p.depth == 1 { p.check_upcast_regions(value, hint, p.regions.output_args, at)? }
+                    if value.ty != hint { value = p.borrow_object(value, hint, at)? }
+                }
                 p.check_move(value, at)?
                 if p.depth == 1 { p.regions.require_record(value, at)? }
                 if ty != "!" { ty = value.ty.clone() }
@@ -409,7 +473,7 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                 } else if p.record(value.ty).is_some() || value.ty == "Vec<&str>" || value.ty.starts_with("Box<") {
                     roots = value.roots.clone()
                 }
-                returns_span = mutable_slice(value.ty) && value.slice_span != ""
+                returns_span = value.ty.starts_with("&mut [") && value.slice_span != ""
                 if returns_span { out.push(value.slice_span) }
                 else { out.push(if value.ty == hint && (p.depth == 1 || hint == "&str") { copy_borrow(value) } else { value.code.clone() }) }
             } else {
@@ -437,6 +501,11 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     p.depth -= 1
     out.push("${p.indent()}}")
     if returns_span {
+        if !mutable_slice(ty) {
+            let span = "($out)"
+            return Expr { code: fixed_view(source, span, pointee(ty)), ty, slice_origin: source.clone(),
+                          slice_span: span, block_like: true, roots: [source.split(".")[0].clone()] }
+        }
         return Expr { code: "tt_view($source, ($out))", ty, slice_origin: source,
                       slice_span: "($out)", block_like: true }
     }
@@ -460,7 +529,13 @@ fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {
         let name = p.ident()?
         p.expect("in")?
         let first_token = p.tokens[p.pos].clone()
-        let first = p.expression(0, "")?
+        let lo = if p.at("(") { p.pos+1 } else { p.pos }
+        let range_hint = ""
+        if lo+2 < p.tokens.len() && p.tokens[lo].kind == "num" && p.tokens[lo+2].kind == "num" &&
+            (p.tokens[lo+1].text == ".." || p.tokens[lo+1].text == "..=") {
+            range_hint = p.integer_context(name)
+        }
+        let first = p.expression(0, range_hint)?
         if p.at("..") && p.tokens[p.pos+1].text == "{" { return p.open_range_loop(name, first, first_token)? }
         if first.ty == "#TcpIncoming" { return p.incoming_loop(IterPattern { name, writable, deref }, first, start)? }
         if first.ty.starts_with("Receiver<") {

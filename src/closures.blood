@@ -229,6 +229,13 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
         let v = p.expression(0, param.ty)?
         require_type(at, param.ty, v.ty)?
         if is_ref(v.ty) && v.ty.starts_with("&mut ") { fail error_at(at, "unsupported mutable closure argument") }
+        if is_ref(v.ty) {
+            for loan in f.loans {
+                if loan.exclusive && loan.field == "" && borrow_roots(v).contains(loan.owner) {
+                    fail error_at(at, "closure argument overlaps an exclusive capture")
+                }
+            }
+        }
         if f.stored && param.ty == "" && is_ref(v.ty) {
             for c in p.closures {
                 for argument in c.params {

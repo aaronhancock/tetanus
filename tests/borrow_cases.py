@@ -8,6 +8,13 @@ import tempfile
 # Each pair differs in the use of a place, the type of an owner or the
 # lifetime of a loan. Check the reason for rejection on both compilers.
 PAIRS = {
+    "delayed_branch": (
+        "let flag=true; let x: i32; if flag {x=4;} OTHERWISE println!(\"{}\",x);",
+        "OTHERWISE", "else {x=3;}", "", "E0381", "possibly uninitialized"),
+    "delayed_shadow": (
+        "let x=2; let x:i32; x=VALUE; println!(\"{}\",x);",
+        "VALUE", "5", "x", "E0381", "use of uninitialized"),
+
     "vec_index": (
         "let mut xs=vec![1,2]; let i=xs.len()-1; xs[INDEX]=3;",
         "INDEX", "i", "xs.len()-1", "E0502", "assignment requires"),

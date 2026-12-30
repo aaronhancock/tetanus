@@ -59,16 +59,28 @@ fn slice_root(v: Expr) -> str {
 
 fn slice_bounds(v: Expr) -> str {
     if v.slice_span != "" { return v.slice_span.clone() }
+    let ty = pointee(v.ty)
+    if ty.starts_with("[") && !slice_type(ty) { return "tt_full(${array_extent(ty)}u64)" }
     "tt_full((${v.code}).len())"
 }
 
 // Span operations may revisit their backing place. Reject computed
 // expressions that could evaluate a call or index more than once.
-priv fn Parser.check_backing(p: Parser, root: str, at: lex.Token) fails { Diagnostic } {
+fn Parser.check_backing(p: Parser, root: str, at: lex.Token) fails { Diagnostic } {
     for b in p.locals {
-        if b.name != "" && b.code == root { return }
+        if b.name == "" { continue }
+        if b.code == root { return }
+        if root.starts_with("${b.code}.f_") && p.record(pointee(b.ty)) is .Some(index) {
+            for f in p.records[index].fields {
+                if root == "${b.code}.f_${f.name}" && f.ty.starts_with("[") && !slice_type(f.ty) { return }
+            }
+        }
     }
     fail error_at(at, "a mutable range requires a named backing collection")
+}
+
+fn fixed_view(root: str, span: str, array: str) -> str {
+    "$root[$span.start..][..${array_extent(array)}u64]"
 }
 
 fn Parser.slice_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
@@ -164,7 +176,7 @@ fn Parser.bind_slice(mut p: Parser, value: Expr, name: str, at: lex.Token) -> st
     let span = "range_${p.pos}"
     let root = value.slice_origin
     let last = p.last_local_use(name)
-    p.reserve_slice(root, last)
+    p.reserve_slice(root.split(".")[0], last)
     if value.slice_parent != root { p.reserve_slice(value.slice_parent, last) }
     p.bind_range(name, value.ty, value, span)
     "let $span = ${value.slice_span}"
@@ -185,6 +197,18 @@ fn Parser.bind_pair(mut p: Parser, value: Expr, names: Vec<str>, at: lex.Token) 
 
 fn memory_support(code: str) -> str {
     let out = ""
+    if code.contains("tt_initialized(") {
+        out.push(r#"
+fn tt_initialized(bytes: [Option<u8>]) -> Vec<u8> {
+    let result: Vec<u8> = []
+    for slot in bytes {
+        let .Some(b) = slot else { assert false }
+        result.push(b)
+    }
+    move result
+}
+"#)
+    }
     if code.contains("tt_no_storage") {
         // There is no safe way to recover a Rust allocation from an arbitrary
         // integer. The generated program traps before making a view.
@@ -207,6 +231,11 @@ fn tt_subrange(r: TtSpan, lo: u64, hi: u64) -> TtSpan {
 fn tt_advance(r: TtSpan, n: u64) -> TtSpan {
     assert n <= r.end - r.start
     TtSpan { start: r.start+n, end: r.end, lower: r.lower }
+}
+
+fn tt_exact(r: TtSpan, n: u64) -> TtSpan {
+    assert r.end - r.start == n
+    r
 }
 
 fn tt_take(r: TtSpan, n: u64) -> TtSpan {
@@ -299,7 +328,9 @@ fn Parser.storage_member(mut p: Parser, value: Expr, at: lex.Token) -> Expr fail
         if !value.writable { fail error_at(at, "storage must be mutable") }
         let rhs = p.arg_code(ty)?
         p.finish_args()?
-        if !p.at(";") { fail error_at(at, "a reference to the written slot cannot escape") }
+        if !p.at(";") && !(p.at("}") && p.tokens[p.pos+1].text == ";") {
+            fail error_at(at, "a reference to the written slot cannot escape")
+        }
         return expr("({ ${value.code} = Option.Some<${blood_type(ty)}>($rhs) })", "()")
     }
     if at.text != "assume_init" && at.text != "assume_init_read" { fail error_at(at, "unsupported MaybeUninit operation") }

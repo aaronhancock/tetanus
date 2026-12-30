@@ -24,7 +24,7 @@ INVALID = {
     "1 << 64": "shift overflow",
     "1 / 0": "division by zero",
     "1 % 0": "division by zero",
-    "18446744073709551616": "exceeds 64 bits",
+    "18446744073709551616": "integer literal out of range for 'usize'",
     "dynamic": "constant array length",
     "unknown": "constant array length",
 }

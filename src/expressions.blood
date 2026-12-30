@@ -76,6 +76,8 @@ fn binary(lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
         ty = "bool"
     } else if !integer.valid(ty) || !integer.valid(other) {
         fail error_at(op, "operator '${op.text}' requires integers")
+    } else if integer.wide(ty) || integer.wide(other) {
+        return wide_binary(lhs, op, rhs)?
     }
     expr(code, ty)
 }
@@ -111,11 +113,12 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str) -> Expr fails { Di
             }
             continue
         }
-        if p.eat("[") { left = p.subscript(left)?; continue }
+        if p.eat("[") { left = p.subscript(left, "]")?; continue }
         let prec = precedence(p.peek())
         if prec == 0 || prec < min_prec { break }
         let op = p.take()?
         if prec == 10 {
+            let type_start = p.pos
             let ty = p.read_type()?
             if ty.starts_with("Box<dyn ") && left.ty.starts_with("Box<") {
                 if !inferred_type(ty, left.ty) {
@@ -126,17 +129,23 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str) -> Expr fails { Di
                 left.ty = ty.clone()
                 continue
             }
-            if ty.starts_with("&dyn ") && tracked_reference(left.ty) && left.ty != ty {
-                let object = expr(copy_borrow(left), pointee(left.ty))
-                let target = p.object_value(object, ty[5..], op)?
-                let roots = borrow_roots(left)
-                for field in p.regions.fields {
-                    if field.place == left.code { roots = [left.code.clone()]; break }
-                }
-                left = Expr { code: target, ty: ty.clone(), roots }
+            if ty.starts_with("&dyn ") && tracked_reference(left.ty) {
+                p.check_upcast_regions(left, ty, p.type_lifetimes(type_start), op)?
+                if left.ty != ty { left = p.borrow_object(left, ty, op)? }
                 continue
             }
             if integer_pointer(left.ty) || ty.starts_with("#Const<") || integer_pointer(ty) {
+                if ty == "#Const<[u8]>" || ty == "#Const<[#MaybeUninit<u8>]>" {
+                    // Only a slice supplies both the backing bytes and their length.
+                    if left.ty == "#Const<[#MaybeUninit<u8>]>" && ty == "#Const<[u8]>" {
+                        left.ty = "#InitBytes"
+                    } else {
+                        if !shared_slice(left.ty) { fail error_at(op, "expected a shared byte slice") }
+                        require_type(op, type_args(ty)[0], pointee(left.ty))?
+                        left.ty = ty.clone()
+                    }
+                    continue
+                }
                 if is_ref(left.ty) && (ty.starts_with("#Const<") || ty.starts_with("#AddrMut<")) {
                     let target = type_args(ty)[0]
                     require_type(op, target, pointee(left.ty))?
@@ -156,7 +165,7 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str) -> Expr fails { Di
                 left = p.enum_number(left, i, ty, op)?
                 continue
             }
-            if scalar_type(ty) || scalar_type(left.ty) || left.ty == "bool" {
+            if scalar_type(ty) || scalar_type(left.ty) || left.ty == "bool" || integer.wide(ty) || integer.wide(left.ty) {
                 left = scalar_cast(left, op, ty)?
                 continue
             }
@@ -169,7 +178,8 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str) -> Expr fails { Di
         }
         if prec == 3 && compared { fail error_at(op, "comparison operators cannot be chained") }
         if prec == 3 { compared = true }
-        let right = p.expression(prec + 1, pointee(left.ty))?
+        let arg_hint = if prec == 7 && integer.wide(pointee(left.ty)) { "" } else { pointee(left.ty) }
+        let right = p.expression(prec + 1, arg_hint)?
         left = p.overload(left, op, right)?
     }
     p.nesting -= 1
@@ -206,6 +216,7 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     if name == "[" { return p.collection(t, hint, false)? }
     if t.kind == "num" {
         if p.at(".") && p.pos+2 < p.tokens.len() && p.tokens[p.pos+2].text == "(" {
+            if p.tokens[p.pos+1].text == "try_into" { return number(t, "", false)? }
             let inferred = p.integer_receiver(p.tokens[p.pos+1].text)
             if inferred != "" { return number(t, inferred, false)? }
         }
@@ -223,6 +234,12 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     }
     if name == "!" || name == "-" {
         let v = p.expression(11, hint)?
+        if name == "!" && integer.wide(v.ty) {
+            return expr("({ let n = ${v.code}; ${integer.target(v.ty)} { hi: ~n.hi, lo: ~n.lo } })", v.ty)
+        }
+        if name == "-" && v.ty == "i128" {
+            return expr("tt_i128_sub(TtI128 { hi: 0, lo: 0 }, ${v.code})", v.ty)
+        }
         if name == "!" && integer.valid(v.ty) { return expr("(~${v.code})", v.ty) }
         if name == "!" { require_type(t, "bool", v.ty)? }
         else if !is_float(v.ty) && (!integer.valid(v.ty) || !v.ty.starts_with("i")) {
@@ -287,6 +304,13 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     if name == "*" {
         let v = p.expression(11, "")?
         if integer_pointer(v.ty) { fail error_at(t, "cannot dereference an integer address without a backing allocation") }
+        if v.ty.starts_with("#ArrayPtr<") {
+            if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
+            let array = type_args(v.ty)[0].clone()
+            let span = "tt_take(${v.code}, ${array_extent(array)}u64)"
+            return Expr { code: fixed_view(v.slice_origin, span, array), ty: array, writable: true,
+                          slice_origin: v.slice_origin.clone(), slice_span: span, slice_parent: v.code.clone() }
+        }
         if backed_ptr(v.ty) {
             if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
             return Expr { code: "${v.slice_origin}[tt_index(${v.code}, 0u64)]",
@@ -295,6 +319,10 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         if v.ty.starts_with("#RawConst<") || v.ty.starts_with("#RawMut<") {
             if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
             return Expr { code: v.code.clone(), ty: type_args(v.ty)[0].clone(), writable: v.ty.starts_with("#RawMut<"), static_slot: v.static_slot.clone() }
+        }
+        if v.ty == "#InitBytes" {
+            if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
+            return Expr { code: "tt_initialized(${v.code}).view_of()", ty: "[u8]", roots: borrow_roots(v) }
         }
         if v.ty.starts_with("#Const<") {
             if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
@@ -363,8 +391,11 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             p.expect("[")?
             return p.collection(t, hint, true)?
         }
-        if name == "assert" || name == "assert_eq" || name == "assert_ne" {
-            return p.assertion(t)?
+        if assertion_macro(name) {
+            let check = p.assertion(t)?
+            // Always typecheck the operands, even when Cargo disables evaluation.
+            if name.starts_with("debug_") && p.features.contains("#release") { return expr("()", "()") }
+            return check
         }
         if name == "write" || name == "writeln" || name == "print" || name == "println" || name == "format" ||
             name == "eprint" || name == "eprintln" {
@@ -377,6 +408,17 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         return p.invoke(index, t, .None, hint)?
     }
     if p.os_call(name) { return p.os_expression(t, hint)? }
+    let marker = (name == "core" || name == "std") && sequence_at(p.tokens, p.pos, ["::", "marker", "::", "PhantomData"])
+    if marker { p.pos += 4 }
+    if marker || (for b in p.aliases { if b.name == name && b.ty == "#PhantomData<T>" { break true } } else { false }) {
+        if p.eat("::") {
+            let args = p.type_list()?
+            if args.len() != 1 { fail p.error("PhantomData needs one type argument") }
+            return expr("()", compound("#PhantomData", args))
+        }
+        if !hint.starts_with("#PhantomData<") { fail error_at(t, "cannot infer PhantomData argument") }
+        return expr("()", hint)
+    }
     if name == "drop" && p.at("(") { return p.drop_value()? }
     for b in p.imported {
         if b.name == name {
@@ -426,10 +468,18 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             p.pos += 4
             return p.repeat_items(t, hint)?
         }
+        if name == "hint" && sequence_at(p.tokens, p.pos, ["::", "unreachable_unchecked"]) {
+            p.pos += 2
+            return p.unreachable_hint(t, hint)?
+        }
         if (name == "std" || name == "core") &&
             sequence_at(p.tokens, p.pos, ["::", "hint", "::", "unreachable_unchecked"]) {
             p.pos += 4
             return p.unreachable_hint(t, hint)?
+        }
+        if (name == "std" || name == "core") && p.tokens[p.pos+1].text == "str" {
+            p.pos += 1
+            return p.associated(p.take()?, hint)?
         }
         if (name == "std" || name == "core") && p.tokens[p.pos+1].text == "ptr" {
             p.pos += 2
@@ -453,6 +503,10 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             if alias.name == name && p.enum_index(alias.ty).is_some() {
                 return p.variant(lex.Token { kind: "id", text: alias.ty.clone(), line: t.line, col: t.col }, hint)?
             }
+        }
+        if p.record(name) is .Some(i) && p.records[i].unit && sequence_at(p.tokens, p.pos, ["::", "<", ">"]) {
+            p.pos += 3
+            return p.construct(t, hint)?
         }
         if p.enum_index(name).is_some() && p.function("$name::${p.tokens[p.pos+1].text}").is_none() { return p.variant(t, hint)? }
         return p.associated(t, hint)?
@@ -485,17 +539,24 @@ priv fn Parser.unreachable_hint(mut p: Parser, at: lex.Token, hint: str) -> Expr
     expr("tt_panic$ty(\"entered unreachable code\")", "!")
 }
 
+fn assertion_macro(name: str) -> bool {
+    match name {
+        "assert" | "assert_eq" | "assert_ne" | "debug_assert" | "debug_assert_eq" | "debug_assert_ne" => true,
+        _ => false,
+    }
+}
+
 fn Parser.assertion(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
     p.expect("(")?
     let token = p.tokens[p.pos].clone()
     let x = p.expression(0, "")?
     let condition = x.code.clone()
-    if at.text == "assert" {
+    if at.text == "assert" || at.text == "debug_assert" {
         require_type(at, "bool", x.ty)?
     } else {
         p.expect(",")?
         let y = p.expression(0, x.ty)?
-        let op = if at.text == "assert_eq" { "==" } else { "!=" }
+        let op = if at.text == "assert_eq" || at.text == "debug_assert_eq" { "==" } else { "!=" }
         if token.kind == "num" && integer.valid(y.ty) && x.code == number(token, "", false)?.code {
             x = number(token, y.ty, false)?
         }
@@ -521,7 +582,7 @@ fn Parser.assertion(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
     expr("assert $condition", "()")
 }
 
-fn Parser.subscript(mut p: Parser, v: Expr) -> Expr fails { Diagnostic } {
+fn Parser.subscript(mut p: Parser, v: Expr, close: str) -> Expr fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
     let ty = pointee(v.ty)
     if ty.starts_with("HashMap<") { return p.hash_index(v, at)? }
@@ -533,7 +594,7 @@ fn Parser.subscript(mut p: Parser, v: Expr) -> Expr fails { Diagnostic } {
     if !p.at("..") && !p.at("..=") {
         let index = p.expression(0, "usize")?
         require_type(at, "usize", index.ty)?
-        if p.const_context && p.at("]") && ty.starts_with("[") && !slice_type(ty) &&
+        if p.const_context && p.at(close) && ty.starts_with("[") && !slice_type(ty) &&
             p.pos == start+1 && index.literal_num != "" {
             let n = integer.parse(index.literal_num, "usize", false) catch {
                 integer.Invalid { message } => fail error_at(at, message),
@@ -545,7 +606,9 @@ fn Parser.subscript(mut p: Parser, v: Expr) -> Expr fails { Diagnostic } {
     }
     let writable = if is_ref(v.ty) { v.ty.starts_with("&mut ") } else { v.writable }
     if writable && ty.starts_with("Vec<") && p.reads_receiver(v.code, start) { writable = false }
-    if p.eat("]") {
+    if close == ")" && first != "" && p.eat(",") && !p.at(")") { fail p.error("expected one index") }
+    if p.eat(close) {
+        if first == "" { fail error_at(at, "expected an index") }
         if v.slice_span != "" {
             return Expr { code: "${v.slice_origin}[tt_index(${v.slice_span}, $first)]", ty: item, writable, indexed: true }
         }
@@ -555,12 +618,12 @@ fn Parser.subscript(mut p: Parser, v: Expr) -> Expr fails { Diagnostic } {
     let inclusive = p.eat("..=")
     if !inclusive { p.expect("..")? }
     let last = ""
-    if !p.at("]") || inclusive {
+    if inclusive || !(p.at(close) || (close == ")" && p.at(","))) {
         let end = p.expression(0, "usize")?
         require_type(at, "usize", end.ty)?
         last = if inclusive { "(${end.code} + 1u64)" } else { end.code.clone() }
     }
-    p.expect("]")?
+    if close == ")" { p.finish_args()? } else { p.expect(close)? }
     let source = if ty.starts_with("Vec<") { "(${v.code}).view_of()" } else { v.code.clone() }
     let slice = if text { "str" } else { "[$item]" }
     if writable && !text {

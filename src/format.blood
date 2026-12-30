@@ -73,6 +73,14 @@ priv fn count_code(p: Parser, mut args: Vec<FormatArg>, explicit: u64, mut next:
 
 priv fn number_text(ty: str, code: str, spec: literal.Spec, at: lex.Token) -> str fails { Diagnostic } {
     let mode = spec.mode
+    if integer.wide(ty) {
+        let base = match mode {
+            "" | "?" => 10u64, "b" => 2u64, "o" => 8u64,
+            "x" | "X" | "x?" | "X?" => 16u64,
+            _ => fail error_at(at, "unsupported $ty format"),
+        }
+        return "tt_${ty}_text($code, $base, ${mode.starts_with("X")})"
+    }
     if mode == "e" || mode == "E" {
         let marker = literal.quote(mode)
         if spec.precision.is_empty() { return "tt_exp(std.text.show($code), $marker)" }
@@ -315,12 +323,12 @@ priv fn Parser.format_value(p: Parser, parts: Vec<literal.Part>, move args: Vec<
             decimal = true
             capacity += match integer.target(ty) {
                 "u8" => 3u64, "i8" => 4u64, "u16" => 5u64, "i16" => 6u64,
-                "u32" => 10u64, "i32" => 11u64, _ => 20u64,
+                "u32" => 10u64, "i32" => 11u64, "TtU128" => 39u64, "TtI128" => 40u64, _ => 20u64,
             }
         }
         // Append plain decimal digits into the final buffer. More complex
         // formats still use the general renderer for padding and prefixes.
-        if integer.valid(ty) && spec.mode == "" && spec.width == "" && spec.precision == "" && !spec.plus {
+        if !integer.wide(ty) && integer.valid(ty) && spec.mode == "" && spec.width == "" && spec.precision == "" && !spec.plus {
             let target = integer.target(ty)
             let wide = if target.starts_with("i") { "i64" } else { "u64" }
             let cast = if target == wide { "" } else { ".to_$wide()" }

@@ -1,6 +1,6 @@
 namespace integer
 
-pub struct Number { pub ty: str, pub code: str, pub magnitude: u64 }
+pub struct Number { pub ty: str, pub code: str, pub magnitude: u64, pub high: u64 = 0 }
 pub struct Invalid { pub message: str }
 
 // Keep pointer-width types distinct until code generation. Native targets
@@ -9,6 +9,8 @@ pub fn target(ty: str) -> str {
     match ty {
         "usize" => "u64",
         "isize" => "i64",
+        "u128" => "TtU128",
+        "i128" => "TtI128",
         _ => ty.clone(),
     }
 }
@@ -27,7 +29,8 @@ priv fn max_value(ty: str) -> u64 {
     }
 }
 
-pub fn valid(ty: str) -> bool { max_value(ty) != 0 }
+pub fn wide(ty: str) -> bool { ty == "u128" || ty == "i128" }
+pub fn valid(ty: str) -> bool { wide(ty) || max_value(ty) != 0 }
 
 // Fold the logarithm without representing a 128-bit maximum in a
 // runtime register. Both 128-bit maxima have 39 decimal digits.
@@ -56,6 +59,7 @@ pub fn parse(token: str, hint: str, negative: bool) -> Number fails { Invalid } 
     let base = radix(token)
     let i = if base == 10 { 0u64 } else { 2u64 }
     let value = 0u64
+    let high = 0u64
     let has_digit = false
     while i < token.len() {
         let b = token.byte(i)
@@ -73,10 +77,16 @@ pub fn parse(token: str, hint: str, negative: bool) -> Number fails { Invalid } 
         if digit >= base {
             fail Invalid { message: "invalid digit in base-$base integer" }
         }
-        if value > (std.u64.MAX - digit) / base {
-            fail Invalid { message: "integer literal exceeds 64 bits" }
-        }
-        value = value * base + digit
+        if high != 0 || value > (std.u64.MAX - digit) / base {
+            let product = value.mul_wide(base)
+            let (lo, carry) = product.lo.carrying_add(digit, false)
+            let extra = product.hi + (if carry { 1u64 } else { 0u64 })
+            if high > (std.u64.MAX - extra) / base {
+                fail Invalid { message: "integer literal exceeds 128 bits" }
+            }
+            high = high * base + extra
+            value = lo
+        } else { value = value * base + digit }
         has_digit = true
         i += 1
     }
@@ -89,9 +99,26 @@ pub fn parse(token: str, hint: str, negative: bool) -> Number fails { Invalid } 
     if negative && ty.starts_with("u") {
         fail Invalid { message: "cannot negate unsigned integer of type '$ty'" }
     }
+    if ty == "u128" {
+        let code = "TtU128 { hi: ${high}u64, lo: ${value}u64 }"
+        return Number { ty, code, magnitude: value, high }
+    }
+    if ty == "i128" {
+        let sign_bit = 1u64 << 63
+        if high >= sign_bit && !(negative && high == sign_bit && value == 0) {
+            fail Invalid { message: "integer literal out of range for 'i128'" }
+        }
+        if negative {
+            let (lo, borrow) = 0u64.borrowing_sub(value, false)
+            high = 0u64.borrowing_sub(high, borrow).0
+            value = lo
+        }
+        let code = "TtI128 { hi: (${high}u64).to_i64(), lo: ${value}u64 }"
+        return Number { ty, code, magnitude: value, high }
+    }
     let limit = max_value(ty)
     if negative { limit += 1 }
-    if value > limit {
+    if high != 0 || value > limit {
         fail Invalid { message: "integer literal out of range for '$ty'" }
     }
     let sign = if negative { "-" } else { "" }
@@ -117,10 +144,14 @@ test "minimum and maximum representable values" {
     assert parse("2_147_483_648", "", true)?.code == "-2147483648i32"
     assert parse("0x8000_0000_0000_0000", "isize", true)?.code == "-9223372036854775808i64"
     assert parse("18446744073709551615u64", "", false)?.code == "18446744073709551615u64"
+    let full = parse("340282366920938463463374607431768211455", "u128", false)?
+    assert full.code == "TtU128 { hi: 18446744073709551615u64, lo: 18446744073709551615u64 }"
+    assert full.code == parse("0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffffu128", "", false)?.code
 }
 
 test "reject invalid and overflowing integer literals" {
-    let bad = ["", "_1", "0x", "0o_", "0b12", "0o78", "0xz", "1e5", "2.3", "2usize_", "1u128",
+    let bad = ["", "_1", "0x", "0o_", "0b12", "0o78", "0xz", "1e5", "2.3", "2usize_", "1u256",
+               "340282366920938463463374607431768211456u128", "0x100000000000000000000000000000000u128",
                "1f32", "128i8", "256u8", "65536u16", "2147483648", "4294967296u32",
                "9223372036854775808isize", "18446744073709551616u64", "0x10000000000000000u64"]
     for token in bad {

@@ -7,6 +7,59 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 VALID = {
+    "named_variants": """
+enum Data<A> { Inline(A), Heap { value: A, len: usize } }
+fn size<T>(d: Data<T>) -> usize {
+    match d { Data::Inline(_) => 1, Data::Heap {len, ..} => len }
+}
+fn main() {
+    let a = Data::Heap { value: 5u8, len: 3 };
+    let b = Data::<u32>::Heap { value: 8, len: 4 };
+    println!("{} {} {}",size(a),size(b),size(Data::Inline(1)));
+}
+""",
+    "marker": """
+use std::marker::PhantomData as Tag;
+struct Handle<T> { id:u8, marker:core::marker::PhantomData<T> }
+unsafe impl<T: Send> Send for Handle<T> {}
+fn check<T: Send>(_v: T) {}
+fn main(){
+    let a: Handle<u32> = Handle {id:3,marker:Tag};
+    let b = std::marker::PhantomData::<u8>;
+    println!("{} {}", a.id, std::mem::size_of::<Tag<u64>>());
+    check(a);
+    check(b);
+}
+""",
+    "generic_length": """
+trait Vector { const BYTES: usize; }
+trait Other { const BYTES: usize; }
+struct W(u8);
+impl Vector for W { const BYTES: usize = 4; }
+impl Other for W { const BYTES: usize = 7; }
+impl Vector for u8 { const BYTES: usize = 1; }
+struct Group<V>(V);
+impl<V: Vector> Group<V> {
+    const SIZE: usize = 4 * V::BYTES;
+    const PAD: usize = Self::SIZE + 2;
+    fn count(&self) -> usize { Self::SIZE }
+}
+fn width<V: Vector>(_x: V) -> usize { V::BYTES }
+fn main() {
+   let g = Group(W(2));
+   let buf = [0u8; Group::<u8>::SIZE];
+   println!("{} {} {} {} {}", buf.len(), Group::<W>::SIZE, Group::<u8>::PAD, g.count(), width(W(2)));
+}
+""",
+    "nested_parameter": """
+trait First { type A; }
+trait Second { type B; }
+impl First for u8 { type A = u16; }
+impl Second for u16 { type B = u32; }
+fn resolve<T: First>(v: <<T as First>::A as Second>::B) -> u32
+where T::A: Second<B = u32> { v }
+fn main() { println!("{}", resolve::<u8>(9u32)); }
+""",
     "inherited_buffer": """
 trait Base { type Buffer; }
 trait Parent: Base {}
@@ -417,6 +470,13 @@ fn main() {
 }
 
 INVALID = {
+    "non_send_marker": "fn check<T:Send>(a:T){} fn main(){check(std::marker::PhantomData::<*const u8>);}",
+    "safe_marker_impl": "struct X; impl Send for X{} fn main(){}",
+    "named_variant_width": "enum Data<T>{Item{n:T}} fn main(){let _=Data::<u8>::Item{n:2u16};}",
+    "unbound_length": "struct S<T>(T); impl<T> S<T> {const N:usize=T::SIZE;} fn main(){}",
+    "wrong_length": "trait A{const K:u8;} struct S<T>(T); impl<T:A> S<T>{const N:usize=T::K;} fn main(){}",
+    "unmet_length": "trait A{} struct S<T>(T); impl<T:A> S<T>{const N:usize=2;} fn main(){let n=S::<u8>::N;}",
+    "recursive_length": "struct S<T>(T); impl<T> S<T>{const N:usize=Self::N;} fn main(){let _=S::<u8>::N;}",
     "wrong_inherited_buffer": """
 trait Base { type Buffer; }
 trait Child: Base { fn fill(&self, buf: &mut Self::Buffer); }

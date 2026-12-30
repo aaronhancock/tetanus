@@ -18,7 +18,11 @@ fn trait_parts(bound: str) -> (str, Vec<Binding>) {
 fn Parser.trait_path(p: Parser, owner: str, bound: str) -> str {
     let base = type_name(bound)
     let .Some(i) = p.trait_index(base) else { return bound.clone() }
-    let params = p.traits[i].generic
+    default_arguments(bound, p.traits[i].generic, owner)
+}
+
+fn default_arguments(bound: str, params: Vec<Binding>, owner: str) -> str {
+    let base = type_name(bound)
     let args = type_args(bound)
     if args.len() >= params.len() { return bound.clone() }
     let map: Vec<Binding> = [Binding { name: "Self", code: "", ty: owner.clone() }]
@@ -165,7 +169,39 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
             for t in assumptions { if t.name == ty && t.relaxed_size { return false } }
             return sized_type(ty)
         }
-        if bound == "Send" || bound == "Sync" {
+        if bound == "PartialEq<&str>" && ty == "String" { return true }
+        if bound == "Default" && (copy_scalar(ty) || ty == "String" || ty.starts_with("Option<") || ty.starts_with("Vec<")) { return true }
+        if bound == "ToString" && p.builtin_bound(ty, "Display") { return true }
+        if bound == "Send" || bound == "Sync" || bound == "Unpin" {
+            if ty.starts_with("#PhantomData<") { return p.prove_bound(type_args(ty)[0], bound, assumptions, path) }
+            if bound != "Unpin" {
+                let explicit = false
+                for i in 0..p.trait_impls.len() {
+                    if p.trait_impls[i].name != bound || type_name(p.trait_impls[i].owner) != type_name(ty) { continue }
+                    explicit = true
+                    if p.match_impl(i, ty, bound, assumptions, path).is_some() { return true }
+                }
+                if explicit { return false }
+            }
+            if is_ref(ty) {
+                if bound == "Unpin" { return true }
+                let required = if ty.starts_with("&mut ") { bound.clone() } else { "Sync" }
+                return p.prove_bound(pointee(ty), required, assumptions, path)
+            }
+            if p.record(ty) is .Some(i) {
+                // Auto traits are structural. A recursive occurrence on
+                // the same obligation is coinductive through indirection.
+                let obligation = "$ty:$bound"
+                if path.contains(obligation) { return true }
+                let next = path.clone()
+                next.push(obligation)
+                let record = p.records[i]
+                let args = record.types_for(ty)
+                for b in record.fields {
+                    if !p.prove_bound(substitute(b.ty, args), bound, assumptions, next) { return false }
+                }
+                return true
+            }
             if copy_scalar(ty) || ty == "String" || ty == "&str" { return true }
             if ty.starts_with("[") { return p.prove_bound(element(ty), bound, assumptions, path) }
             let name = type_name(ty)
@@ -279,7 +315,7 @@ fn Parser.validate_impls(p: Parser) fails { Diagnostic } {
                 }
                 for raw in required.code.split("+") {
                     if raw == "" { continue }
-                    let bound = substitute(raw, context)
+                    let bound = p.concrete_type(raw, context, p.tokens[0])?
                     if !p.prove_bound(member.ty, bound, entry.generic, []) {
                         fail p.error("associated type ${member.name} does not satisfy $bound")
                     }
@@ -409,7 +445,9 @@ fn Parser.concrete_type(p: Parser, ty: str, args: Vec<Binding>, at: lex.Token) -
     if ty.starts_with("#Projection") {
         let parts = type_args(ty)
         let trait_name = if parts.len() > 1 { parts[1].clone() } else { "" }
-        return p.project_trait(type_name(ty)[11..].clone(), parts[0], trait_name, args, at)?
+        let owner = if parts[0].contains("#Projection") { p.concrete_type(parts[0], args, at)? }
+            else { parts[0].clone() }
+        return p.project_trait(type_name(ty)[11..].clone(), owner, trait_name, args, at)?
     }
     let concrete: Vec<str> = []
     for item in type_args(ty) { concrete.push(p.concrete_type(item, args, at)?) }

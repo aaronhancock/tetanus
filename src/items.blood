@@ -167,6 +167,19 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
     if trait_name == "" {
         p.inherent_heads.push(InherentHead { owner: owner.clone(), generic: p.impl_types.clone() })
     }
+    if (trait_name == "Send" || trait_name == "Sync") && p.trait_index(trait_name).is_none() {
+        if !unchecked { fail p.error("implementing $trait_name requires unsafe impl") }
+        if p.record(owner).is_none() && p.enum_index(type_name(owner)).is_none() {
+            fail p.error("expected local type for marker impl")
+        }
+        if p.implements.contains("$owner:$trait_name") { fail p.error("duplicate marker impl") }
+        p.expect("{")?
+        p.expect("}")?
+        p.implements.push("$owner:$trait_name")
+        p.trait_impls.push(TraitImpl { owner, name: trait_name, generic: move p.impl_types, associated: [], methods: [] })
+        p.impl_types = []
+        return
+    }
     if p.trait_index(type_name(trait_name)) is .Some(n) {
         if p.traits[n].unsafe_trait != unchecked { fail p.error("unsafe impl must match an unsafe trait") }
     } else if unchecked { fail p.error("expected a declared unsafe trait") }
@@ -199,10 +212,11 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
         let scope = p.member_scope()?
         let constant = trait_name == "" && p.eat("const")
         if constant && !p.at("fn") && !p.at("unsafe") {
-            if !p.impl_types.is_empty() || p.record(owner).is_none() || owner.contains("<") {
-                fail p.error("expected a concrete record for an associated constant")
+            if p.record(owner).is_none() && p.enum_index(type_name(owner)).is_none() {
+                fail p.error("expected a record or enum for an associated constant")
             }
-            p.constant(scope, "")?
+            if p.impl_types.is_empty() { p.constant(scope, "")? }
+            else { p.constant_template(scope)? }
             continue
         }
         let unsafe_fn = trait_name == "" && p.eat("unsafe")
@@ -390,7 +404,7 @@ fn Parser.params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
 }
 
 @derive(Copy)
-enum GenericSite { Item, Trait, Function }
+enum GenericSite { Item, Defaulted, Function }
 
 fn Parser.generic_params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
     p.type_parameters(.Item)?
@@ -452,7 +466,7 @@ fn Parser.type_parameters(mut p: Parser, site: GenericSite) -> Vec<Binding> fail
                 }
             }
             let ty = ""
-            if site is .Trait && p.eat("=") { ty = p.read_type()? }
+            if site is .Defaulted && p.eat("=") { ty = p.read_type()? }
             else if !result.is_empty() && result[result.len()-1].ty != "" {
                 fail p.error("type parameters with defaults must be trailing")
             }
@@ -529,11 +543,15 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             p.imported.push(Binding { name, code: "", ty: "#BorrowTrait" })
             return
         }
+        if part == "marker" && (name == "Send" || name == "Sync" || name == "Sized" || name == "Unpin") {
+            return p.expect(";")?
+        }
         if part == "marker" && name == "PhantomData" {
+            let local = if p.eat("as") { p.ident()? } else { name.clone() }
             p.expect(";")?
-            if p.record(name).is_some() { fail p.error("duplicate PhantomData") }
-            let arg = Binding { name: "T", code: "", ty: "" }
-            p.records.push(Record { name, unit: true, fields: [], generic: [arg], derives: ["Copy", "Clone", "PartialEq"] })
+            if p.record(local).is_some() { fail p.error("duplicate PhantomData") }
+            for alias in p.aliases { if alias.name == local { fail p.error("duplicate import '$local'") } }
+            p.aliases.push(Binding { name: local, code: "T", ty: "#PhantomData<T>" })
             return
         }
         if part == "mem" && name == "MaybeUninit" {
@@ -720,7 +738,7 @@ priv fn Parser.rust_alignment(p: Parser, ty: str, at: lex.Token, depth: u64) -> 
     if ty.starts_with("#MaybeUninit<") {
         return p.rust_alignment(type_args(ty)[0], at, depth+1)?
     }
-    if ty == "()" { return 1 }
+    if ty == "()" || ty.starts_with("#PhantomData<") { return 1 }
     if ty == "&str" || ty == "String" || ty.starts_with("Box<") || ty.starts_with("#Const<") || ty.starts_with("#AddrMut<") || is_ref(ty) { return 8 }
     if p.record(ty) is .Some(i) {
         let record = p.records[i]
@@ -744,6 +762,7 @@ priv fn Parser.rust_alignment(p: Parser, ty: str, at: lex.Token, depth: u64) -> 
 // to equal-width scalar fields, for which field reordering adds no padding.
 fn Parser.rust_width(p: Parser, ty: str, at: lex.Token, depth: u64) -> u64 fails { Diagnostic } {
     if depth > 32 { fail error_at(at, "recursive layout") }
+    if ty.starts_with("#PhantomData<") { return 0 }
     if ty.starts_with("#MaybeUninit<") {
         return p.rust_width(type_args(ty)[0], at, depth+1)?
     }
@@ -788,7 +807,7 @@ fn Parser.rust_width(p: Parser, ty: str, at: lex.Token, depth: u64) -> u64 fails
         "u32" | "i32" | "char" | "f32" => 4u64,
         "u64" | "i64" | "isize" | "usize" | "f64" => 8u64,
         "()" => 0u64,
-        "&str" => 16u64,
+        "i128" | "u128" | "&str" => 16u64,
         "String" => 24u64,
         _ => fail error_at(at, "unsupported Rust layout '$ty'"),
     }

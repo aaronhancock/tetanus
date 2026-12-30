@@ -235,8 +235,7 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
         }
         let value = p.expression(0, suggestion)?
         if expected.starts_with("&dyn ") && is_ref(value.ty) && value.ty != expected {
-            let object = expr("(${value.code}).clone()", pointee(value.ty))
-            value = expr(p.object_value(object, expected[5..expected.len()], at)?, expected)
+            value = p.borrow_object(value, expected, at)?
         }
         if value.ty == "Vec<_>" && expected.starts_with("Vec<") && !unresolved {
             p.infer_vec(value.code, element(expected), at)?
@@ -252,15 +251,19 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
         }
         infer(mut types, pattern, value.ty, at)?
         let ty = p.concrete_type(pattern, types, at)?
-        if !(ty.starts_with("&[") && !ty.contains(";") && is_ref(value.ty) &&
-             element(pointee(ty)) == element(pointee(value.ty))) {
+        let slice_borrow = (shared_slice(ty) && is_ref(value.ty)) ||
+            (mutable_slice(ty) && value.ty.starts_with("&mut ["))
+        if !slice_borrow || element(pointee(ty)) != element(pointee(value.ty)) {
             require_type(at, ty, value.ty)?
         }
         p.check_move(value, at)?
         if ty == "TcpStream" { p.transfer_local(value.code) }
         if split_result(f.result) && mutable_slice(ty) {
             if value.slice_span != "" {
-                if value.slice_span != "tt_full((${value.slice_origin}).len())" {
+                let full = for b in p.locals {
+                    if b.code == value.slice_origin { break slice_bounds(expr(b.code, b.ty)) }
+                } else { "" }
+                if value.slice_span != full {
                     fail error_at(at, "pass a whole mutable local to a split function")
                 }
                 value.code = value.slice_origin.clone()

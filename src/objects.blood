@@ -138,24 +138,53 @@ struct Dispatch {
     arms: Vec<str> = [],
 }
 
+fn Parser.borrow_object(mut p: Parser, value: Expr, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    let inner = pointee(value.ty)
+    let code = copy_borrow(value)
+    // A named shared local has a Blood view type. Cloning the view
+    // itself would not materialize the payload for the tagged union.
+    for b in p.locals {
+        if b.code == value.code && b.shared_owner != "" && p.record(inner).is_some() {
+            code = "(${value.code}).to_owned()"
+        }
+    }
+    let target = p.object_value(expr(code, inner), ty[5..], at)?
+    let roots = borrow_roots(value)
+    for field in p.regions.fields {
+        if field.place == value.code { roots = [value.code.clone()]; break }
+    }
+    Expr { code: target, ty: ty.clone(), roots }
+}
+
+priv fn Parser.object_case(mut p: Parser, path: str, ty: str) -> u64 {
+    for i in 0..p.object_cases.len() {
+        let item = p.object_cases[i]
+        if item.0 == path && item.1 == ty { return i }
+    }
+    p.object_cases.push((path.clone(), ty.clone()))
+    p.object_cases.len()-1
+}
+
 fn Parser.object_value(mut p: Parser, value: Expr, name: str, at: lex.Token) -> str fails { Diagnostic } {
     let (path, markers) = object_bounds(name)
     p.object_context(path, [], true)?
     for required in markers {
         if !p.supports_bound(value.ty, required) { fail error_at(at, "trait object requires $required") }
     }
-    for i in 0..p.trait_impls.len() {
-        if p.match_impl(i, value.ty, path, [], []).is_none() { continue }
-        let index = 0u64
-        while index < p.object_cases.len() {
-            let item = p.object_cases[index]
-            if item.0 == path && item.1 == value.ty { break }
-            index += 1
+    if value.ty.starts_with("dyn ") {
+        let (source, _) = object_bounds(value.ty[4..].clone())
+        if source == path { return value.code.clone() }
+        if !p.bound_includes(value.ty, source, path) { fail error_at(at, "'$path' is not a supertrait of '$source'") }
+        for i in 0..p.upcasts.len() {
+            if p.upcasts[i].0 == source && p.upcasts[i].1 == path { return "tt_upcast_$i(${value.code})" }
         }
-        if index == p.object_cases.len() { p.object_cases.push((path.clone(), value.ty.clone())) }
-        return "Dyn_${type_name(name)}.Case$index(${value.code})"
+        let i = p.upcasts.len()
+        p.upcasts.push((source, path))
+        return "tt_upcast_$i(${value.code})"
     }
-    fail error_at(at, "'${value.ty}' does not implement '$name'")
+    if !p.supports_bound(value.ty, path) { fail error_at(at, "'${value.ty}' does not implement '$name'") }
+    let index = p.object_case(path, value.ty)
+    "Dyn_${type_name(name)}.Case$index(${value.code})"
 }
 
 fn Parser.box_roots(p: Parser, value: Expr) -> Vec<str> {
@@ -213,6 +242,10 @@ priv fn Parser.dynamic_signature(p: Parser, name: str, at: lex.Token) -> (str, R
 }
 
 fn Parser.dynamic_call(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    p.dynamic_invoke(recv, at, false)?
+}
+
+fn Parser.dynamic_invoke(mut p: Parser, recv: Expr, at: lex.Token, ufcs: bool) -> Expr fails { Diagnostic } {
     let ty = pointee(recv.ty)
     let boxed = ty.starts_with("Box<")
     let inner = if boxed { type_args(ty)[0].clone() } else { ty.clone() }
@@ -221,16 +254,16 @@ fn Parser.dynamic_call(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails {
     let args: Vec<str> = []
     if p.cell_mode { args.push("heap") }
     args.push(if boxed { "(${recv.code}).view()" } else { recv.code.clone() })
-    p.expect("(")?
+    if !ufcs { p.expect("(")? }
     for i in 1..signature.params.len() {
-        if i > 1 { p.expect(",")? }
+        if i > 1 || ufcs { p.expect(",")? }
         let param = signature.params[i].ty
         if param.contains("Self") { fail error_at(at, "non-object-safe method argument") }
         let v = p.expression(0, param)?
         require_type(at, param, v.ty)?
         args.push("${mode_for(param)}${v.code}")
     }
-    if signature.params.len() > 1 { let _ = p.eat(",") }
+    if signature.params.len() > 1 || ufcs { let _ = p.eat(",") }
     p.expect(")")?
     let index = 0u64
     while index < p.dispatches.len() {
@@ -250,6 +283,16 @@ fn Parser.dynamic_call(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails {
 // Specializing that body feeds the ordinary lowering queue and may expose
 // more constructors. Visit each (dispatch, constructor) pair once.
 fn Parser.resolve_dispatches(mut p: Parser) fails { Diagnostic } {
+    // Propagate concrete payloads through chains of upcasts before
+    // specializing dispatch. A caller may be defined after the cast.
+    let index = 0u64
+    while index < p.object_cases.len() && !p.upcasts.is_empty() {
+        let (path, owner) = p.object_cases[index].clone()
+        for j in 0..p.upcasts.len() {
+            if p.upcasts[j].0 == path { let _ = p.object_case(p.upcasts[j].1.clone(), owner) }
+        }
+        index += 1
+    }
     for i in 0..p.dispatches.len() {
         let call = p.dispatches[i].clone()
         let args: Vec<str> = []
@@ -301,6 +344,27 @@ fn Parser.object_code(p: Parser) -> str {
         }
         if variants.is_empty() { out.push("\nstruct Dyn_${item.name} {}\n") }
         else { out.push("\nenum Dyn_${item.name} { ${std.text.join(variants, ", ")} }\n") }
+    }
+    for i in 0..p.upcasts.len() {
+        let (from, to) = p.upcasts[i]
+        let target = "Dyn_${type_name(to)}"
+        out.push("\nfn tt_upcast_$i(value: Dyn_${type_name(from)}) -> $target")
+        let arms: Vec<str> = []
+        for j in 0..p.object_cases.len() {
+            let (path, owner) = p.object_cases[j]
+            if type_name(path) != type_name(from) { continue }
+            if path != from {
+                arms.push(".Case$j(_) => tt_uninhabited<$target>()")
+                continue
+            }
+            for k in 0..p.object_cases.len() {
+                if p.object_cases[k].0 == to && p.object_cases[k].1 == owner {
+                    arms.push(".Case$j(payload) => $target.Case$k(payload.clone())")
+                }
+            }
+        }
+        if arms.is_empty() { out.push(" { tt_uninhabited<$target>() }\n") }
+        else { out.push(" { match value { ${std.text.join(arms, ", ")} } }\n") }
     }
     for i in 0..p.dispatches.len() {
         let call = p.dispatches[i]

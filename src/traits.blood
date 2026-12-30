@@ -70,7 +70,7 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
     if p.trait_index(name).is_some() { fail p.error("duplicate trait '$name'") }
     p.owner = "Self"
     let head = p.pos
-    let generic = p.type_parameters(.Trait)?
+    let generic = p.type_parameters(.Defaulted)?
     let lifetimes = p.declared_lifetimes(head)
     let parents: Vec<str> = []
     let parent_lifetimes: Vec<Vec<str>> = []
@@ -221,6 +221,11 @@ priv fn Parser.impl_associated(mut p: Parser, expected: Vec<str>, free: Vec<str>
         p.expect("=")?
         let start = p.pos
         let ty = p.read_type()?
+        // An associated type may forward to a concrete implementation.
+        // Resolve it before substituting Self::Item into method signatures.
+        if p.impl_types.is_empty() && ty.contains("#Projection") {
+            if (try p.concrete_type(ty, [], p.tokens[start])) is .Ok(resolved) { ty = resolved.clone() }
+        }
         for j in start..p.pos {
             let token = p.tokens[j]
             if token.kind == "lifetime" && free.contains(token.text) {
@@ -372,7 +377,7 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
                     if !allowed { fail p.error("implementation adds a method bound '$need'") }
                 }
             }
-            if actual.params.len() != method.params.len() || actual.result != substitute(method.result, names) {
+            if actual.params.len() != method.params.len() || actual.result != p.concrete_type(method.result, names, p.tokens[actual.start])? {
                 fail p.error("wrong signature for '${method.name}'")
             }
             for j in 0..actual.params.len() {
@@ -384,7 +389,7 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
                         fail p.error("trait parameter lifetime arguments do not match Self")
                     }
                 }
-                if actual.params[j].ty != substitute(method.params[j].ty, names) ||
+                if actual.params[j].ty != p.concrete_type(method.params[j].ty, names, p.tokens[actual.start])? ||
                     (actual.params[j].name == "self") != (method.params[j].name == "self") {
                     fail p.error("trait parameter type mismatch")
                 }
@@ -504,12 +509,27 @@ fn Parser.trait_call(mut p: Parser, at: lex.Token, name: str, hint: str) -> Expr
             }
         }
     }
+    if owner.starts_with("dyn ") && p.bound_includes(owner, object_bounds(owner[4..].clone()).0, at.text) {
+        p.expect("(")?
+        let recv = p.expression(0, "")?
+        let method = at.clone()
+        method.text = name.clone()
+        return p.dynamic_invoke(recv, method, true)?
+    }
     let index = p.resolve_method(owner, at.text, name, at)?
     p.invoke(index, at, .None, hint)?
 }
 
 fn Parser.qualified_call(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
     let owner = p.read_type()?
+    if p.eat(">") {
+        p.expect("::")?
+        let method = p.take()?
+        let .Some(i) = p.function("${type_name(owner)}::${method.text}") else {
+            fail error_at(method, "unknown inherent method on '$owner'")
+        }
+        return p.invoke(i, method, .None, hint)?
+    }
     p.expect("as")?
     let interface = p.read_type()?
     p.close_type()?

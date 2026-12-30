@@ -25,7 +25,7 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
         fail p.error("invalid or duplicate enum '$name'")
     }
     let generic = p.pos
-    let params = p.generic_params()?
+    let params = p.type_parameters(.Defaulted)?
     if p.eat("where") { p.where_bounds(mut params)? }
     let lifetimes = p.declared_lifetimes(generic)
     p.expect("{")?
@@ -33,6 +33,7 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
     let multi: Vec<str> = []
     let tags: Vec<i64> = []
     while !p.eat("}") {
+        if p.at("#") && !p.attributes()?.is_empty() { fail p.error("unsupported variant attribute") }
         let member = p.ident()?
         if member == "_" { fail p.error("expected an enum variant name") }
         for previous in variants {
@@ -42,6 +43,7 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
         if p.eat("(") {
             let fields: Vec<str> = []
             while !p.eat(")") {
+                if p.at("#") && !p.attributes()?.is_empty() { fail p.error("unsupported field attribute") }
                 let field = p.field_type(lifetimes, false)?
                 if is_ref(field) && !copy_scalar(pointee(field)) { fail p.error("non-scalar borrowed variant payloads are unsupported") }
                 if type_name(field) == name { fail p.error("recursive enum '$name' needs indirection") }
@@ -56,7 +58,6 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
             }
         }
         if p.at("{") && ty == "" {
-            if !params.is_empty() { fail p.error("generic enum variants require tuple or unit syntax") }
             ty = "__variant_${p.enums.len()}_$member"
             p.record_body(ty, derives)?
             for field in p.records[p.records.len()-1].fields {
@@ -64,7 +65,12 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
                     fail p.error("undeclared lifetime ${field.lifetime}")
                 }
             }
-            p.records[p.records.len() - 1].variant_name = member.clone()
+            let r = p.records.len()-1
+            p.records[r].variant_name = member.clone()
+            if !params.is_empty() {
+                p.records[r].generic = params.clone()
+                ty = compound(ty, [b.name.clone() for b in params])
+            }
         }
         let tag = 0i64
         if p.eat("=") {
@@ -135,6 +141,7 @@ fn Parser.multi_variant(p: Parser, owner: str, name: str) -> bool {
 
 fn Enumeration.arguments(e: Enumeration, ty: str) -> Vec<Binding> {
     let result = e.generic.clone()
+    for i in 0..result.len() { result[i].ty = "" }
     if type_name(ty) == e.name {
         let parts = type_args(ty)
         if parts.len() == result.len() {
@@ -144,23 +151,40 @@ fn Enumeration.arguments(e: Enumeration, ty: str) -> Vec<Binding> {
     result
 }
 
+fn Parser.variant_type(mut p: Parser, e: Enumeration, at: lex.Token) -> str fails { Diagnostic } {
+    p.expect("::")?
+    let parts = p.type_list()?
+    if parts.is_empty() && e.generic.is_empty() { return e.name.clone() }
+    let ty = default_arguments(compound(e.name, parts), e.generic, "")
+    if type_args(ty).len() != e.generic.len() { fail error_at(at, "wrong number of enum type arguments") }
+    ty
+}
+
 // Rust enum constructors can infer parameters from both the destination
 // and the payloads. Never guess a type for a missing alternative.
 fn Parser.variant(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
     let .Some(index) = p.enum_index(at.text) else { fail error_at(at, "unknown enum") }
     let e = p.enums[index].clone()
-    let actual = hint.clone()
-    if p.at("::") && p.tokens[p.pos+1].text == "<" {
-        p.pos += 1
-        let parts = p.type_list()?
-        if parts.len() != e.generic.len() { fail error_at(at, "wrong number of enum type arguments") }
-        actual = compound(e.name, parts)
-    }
+    let explicit = p.at("::") && p.tokens[p.pos+1].text == "<"
+    let actual = if explicit { p.variant_type(e, at)? } else { hint.clone() }
     let member = p.enum_member(at)?
+    if p.at("::") && p.tokens[p.pos+1].text == "<" {
+        if explicit { fail error_at(at, "duplicate enum type arguments") }
+        actual = p.variant_type(e, at)?
+    }
     if e.generic.is_empty() { return p.variant_value(at, member)? }
     let params = e.arguments(actual)
     let payload = ""
-    if member.ty != "" {
+    let roots: Vec<str> = []
+    if p.named_variant(member.ty) {
+        let token = at.clone()
+        token.text = type_name(member.ty)
+        let known = [if b.ty == "" { "_" } else { b.ty.clone() } for b in params]
+        let value = p.construct(token, compound(token.text, known))?
+        infer(mut params, member.ty, value.ty, at)?
+        payload = "(${value.code})"
+        roots = value.roots.clone()
+    } else if member.ty != "" {
         p.expect("(")?
         let multi = e.multi.contains(member.name)
         let fields: Vec<str> = [member.ty.clone()]
@@ -184,7 +208,7 @@ fn Parser.variant(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagn
     }
     let ty = compound(e.name, [param.ty.clone() for param in params])
     p.validate_type(ty)?
-    expr("({ let variant: ${blood_type(ty)} = .${member.code}$payload; variant })", ty)
+    Expr { code: "({ let variant: ${blood_type(ty)} = .${member.code}$payload; variant })", ty, roots }
 }
 
 fn Parser.variant_value(mut p: Parser, at: lex.Token, member: Binding) -> Expr fails { Diagnostic } {

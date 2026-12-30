@@ -88,7 +88,7 @@ edition = "2021"
         # ordinary translation is valid provided it agrees with Cargo.
         result = run(work, driver, "cargo", "emit", "--frozen", *flags, allow_error=True)
         if result.returncode:
-            expected = (b"expected a concrete record for an associated constant" if "--reachable" in flags
+            expected = (b"unsupported import 'core::arch'" if "--reachable" in flags
                         else b"unsupported module item 'extern'")
             assert b"main.rs" in result.stderr and expected in result.stderr, result.stderr
             assert not result.stdout, result.stdout[:220]

@@ -2,7 +2,97 @@ namespace tetanus
 
 // Array lengths are constant contexts. Keep source types until after explicit
 // casts so a u64 literal cannot silently stand in for usize on 64-bit targets.
-struct LengthOperand { n: u64, ty: str = "usize" }
+struct LengthOperand { n: u64, ty: str = "usize", dependent: bool = false, high: u64 = 0 }
+
+// Record a generic initializer in the scope of its inherent impl. Check
+// the expression against the declared bounds once all traits are known.
+fn Parser.constant_template(mut p: Parser, scope: str) fails { Diagnostic } {
+    let name = p.ident()?
+    for entry in p.generic_constants {
+        if entry.1.name == name && p.inherent_heads[entry.0].owner == p.owner {
+            fail p.error("duplicate associated constant '$name'")
+        }
+    }
+    p.expect(":")?
+    p.expect("usize")?
+    p.expect("=")?
+    let start = p.pos
+    p.pos = p.outer_token(start, p.tokens.len()-1, ";")
+    p.expect(";")?
+    p.generic_constants.push((p.inherent_heads.len()-1, Binding { name, ty: "usize", code: "",
+        const_start: start, private_scope: scope.clone() }))
+}
+
+fn Parser.check_constant_templates(mut p: Parser) fails { Diagnostic } {
+    for i in 0..p.generic_constants.len() {
+        let entry = p.generic_constants[i].clone()
+        p.substitutions = p.inherent_heads[entry.0].generic.clone()
+        p.owner = p.inherent_heads[entry.0].owner.clone()
+        p.pos = entry.1.const_start
+        p.length_budget = 4096
+        let at = p.tokens[p.pos].clone()
+        let value = p.length_expr(4, "usize", 0)?
+        require_type(at, "usize", value.ty)?
+        p.expect(";")?
+        p.substitutions.clear()
+        p.owner = ""
+    }
+}
+
+// Resolve T::FIELD only through T's bounds. A concrete witness can
+// implement other traits that declare the same associated constant.
+fn Parser.constant_path(p: Parser, owner: str, field: str, at: lex.Token) -> (str, str) fails { Diagnostic } {
+    for arg in p.substitutions {
+        if arg.name != owner || arg.const_usize { continue }
+        let selected = ""
+        for iface in p.traits {
+            for item in iface.constants {
+                if item.name != field || !p.bound_includes(owner, arg.code, iface.name) { continue }
+                if selected != "" { fail error_at(at, "ambiguous associated constant '$owner::$field'") }
+                selected = iface.name.clone()
+            }
+        }
+        if selected == "" { fail error_at(at, "missing associated constant '$owner::$field' in bounds") }
+        return (arg.ty.clone(), selected)
+    }
+    (owner.clone(), "")
+}
+
+fn Parser.template_length(mut p: Parser, owner: str, field: str, at: lex.Token,
+                          depth: u64) -> Option<LengthOperand> fails { Diagnostic } {
+    if !owner.contains("<") { return .None }
+    for i in 0..p.generic_constants.len() {
+        let entry = p.generic_constants[i].clone()
+        if entry.1.name != field { continue }
+        let head = p.inherent_heads[entry.0]
+        if type_name(head.owner) != type_name(owner) { continue }
+        let types = head.generic.clone()
+        infer(mut types, head.owner, owner, at)?
+        if substitute(head.owner, types) != owner { continue }
+        entry.1.visible(at)?
+        if owner == head.owner && p.owner == owner {
+            return .Some(LengthOperand { n: 0, dependent: true })
+        }
+        for arg in types { p.check_bounds(arg, at)? }
+        let resume = p.pos
+        let previous = move p.substitutions
+        let saved = move p.owner
+        p.substitutions = move types
+        p.owner = owner.clone()
+        p.pos = entry.1.const_start
+        let outer = !p.in_length
+        if outer { p.in_length = true; p.length_budget = 4096 }
+        let result = p.length_expr(4, "usize", depth+1)?
+        if outer { p.in_length = false }
+        require_type(at, "usize", result.ty)?
+        p.expect(";")?
+        p.pos = resume
+        p.substitutions = move previous
+        p.owner = move saved
+        return .Some(result)
+    }
+    .None
+}
 
 priv fn length_binary(op: lex.Token, a: u64, b: u64) -> u64 fails { Diagnostic } {
     match op.text {
@@ -71,13 +161,13 @@ priv fn Parser.length_atom(mut p: Parser, hint: str, depth: u64) -> LengthOperan
     if t.text == "!" {
         let part = p.length_expr(11, hint, depth+1)?
         require_type(t, "usize", part.ty)?
-        return LengthOperand { n: std.u64.MAX ^ part.n }
+        return LengthOperand { n: std.u64.MAX ^ part.n, dependent: part.dependent }
     }
     if t.kind == "num" {
         let value = integer.parse(t.text, hint, false) catch {
             integer.Invalid { message } => fail error_at(t, message),
         }
-        return LengthOperand { n: value.magnitude, ty: value.ty.clone() }
+        return LengthOperand { n: value.magnitude, high: value.high, ty: value.ty.clone() }
     }
     if t.kind == "byte" || t.kind == "char" {
         let byte = t.kind == "byte"
@@ -120,11 +210,24 @@ priv fn Parser.length_atom(mut p: Parser, hint: str, depth: u64) -> LengthOperan
     // Revisit immutable item initializers in the defining impl's scope.
     let owner = if t.text == "Self" { p.owner.clone() } else { t.text.clone() }
     let associated = p.eat("::")
+    if associated && p.at("<") {
+        owner = compound(owner, p.type_list()?)
+        p.expect("::")?
+    }
     let name = if associated { p.ident()? } else { t.text.clone() }
     let index = 0u64
     let ty = ""
     if associated {
-        if p.constant_index(owner, "", name, t)? is .Some(i) {
+        let (concrete, interface) = p.constant_path(owner, name, t)?
+        owner = move concrete
+        if owner == "" {
+            let .Some(id) = p.trait_index(interface) else { fail error_at(t, "missing associated constant") }
+            for item in p.traits[id].constants {
+                if item.name == name { return LengthOperand { n: 0, ty: item.ty.clone(), dependent: true } }
+            }
+        }
+        if p.template_length(owner, name, t, depth)? is .Some(value) { return value }
+        if p.constant_index(owner, interface, name, t)? is .Some(i) {
             index = p.constants[i].const_start
             ty = p.constants[i].ty.clone()
         } else {
@@ -160,6 +263,7 @@ priv fn Parser.length_expr(mut p: Parser, min_prec: u64, hint: str, depth: u64) 
         if op.text == "as" {
             p.expect("usize")?
             lhs.ty = "usize"
+            lhs.high = 0
             continue
         }
         require_type(op, "usize", lhs.ty)?
@@ -167,7 +271,9 @@ priv fn Parser.length_expr(mut p: Parser, min_prec: u64, hint: str, depth: u64) 
         if op.text != "<<" && op.text != ">>" || !integer.valid(rhs.ty) {
             require_type(op, "usize", rhs.ty)?
         }
-        lhs.n = length_binary(op, lhs.n, rhs.n)?
+        if rhs.high != 0 { fail error_at(op, "shift overflow in array length") }
+        if lhs.dependent || rhs.dependent { lhs.dependent = true }
+        else { lhs.n = length_binary(op, lhs.n, rhs.n)? }
     }
     lhs
 }
@@ -181,6 +287,7 @@ fn Parser.array_length(mut p: Parser) -> u64 fails { Diagnostic } {
     let value = p.length_expr(4, "usize", 0)?
     if outer { p.in_length = false }
     require_type(at, "usize", value.ty)?
+    if value.dependent { fail error_at(at, "expected a concrete array length") }
     if value.n > 65536 { fail error_at(at, "expected an array size between 0 and 65536") }
     value.n
 }

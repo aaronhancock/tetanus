@@ -49,15 +49,15 @@ fn choice() -> i32 { 70 }
 fn choice() -> i32 { 69 }
 fn main() { println!("{}", choice()); }
 """, True),
-}
-
-APIS = {
     "itoa": ("1.0.19", """
 fn main() {
     let mut buf = dep::Buffer::new();
     println!("{}", buf.format(-32768i32));
 }
 """, False),
+}
+
+APIS = {
     "memchr": ("2.8.4", """
 fn main() {
     println!("{}", dep::memchr(b'b', b"abc").unwrap());
@@ -100,6 +100,14 @@ fn main() {
     println!("{}", buf.format(n));
     println!("{}", buf.format(18446744073709551615u64));
     println!("{}", buf.format(0u8));
+    println!("{}", buf.format(i128::MIN));
+    println!("{}", buf.format(u128::MAX));
+    println!("{}", buf.format(-128i8));
+    println!("{}", buf.format(65535u16));
+    println!("{}", buf.format(-32768i16));
+    println!("{}", buf.format(4294967295u32));
+    println!("{}", buf.format(123usize));
+    println!("{}", buf.format(-456isize));
 }
 """,
     "memchr": """
@@ -245,7 +253,7 @@ def main():
         for name in names:
             try:
                 exercise(name, args.driver.resolve(), root, env, args.source_only, False)
-                if args.extended and name in APIS:
+                if args.extended and name in EXTRA:
                     exercise(name, args.driver.resolve(), root, env, args.source_only, True)
             except (RuntimeError, AssertionError) as error:
                 print(name, repr(error), flush=True)

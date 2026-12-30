@@ -1,7 +1,6 @@
 namespace tetanus
 
 fn Parser.api_type(mut p: Parser, at: lex.Token) -> str fails { Diagnostic } {
-    if at.text == "itoa::Buffer" { return "#Itoa" }
     if at.text == "smallvec::SmallVec" {
         let args = p.type_list()?
         if args.len() != 1 || !args[0].starts_with("[") || !args[0].contains("; ") {
@@ -125,13 +124,6 @@ priv fn Parser.open_oneshot(mut p: Parser, at: lex.Token, hint: str) -> Expr fai
 }
 
 fn Parser.library_call(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
-    if at.text == "itoa::Buffer" {
-        p.expect("::")?
-        if !p.eat("new") { p.expect("default")? }
-        p.expect("(")?
-        p.expect(")")?
-        return expr("TtItoa {}", "#Itoa")
-    }
     if at.text == "smallvec::SmallVec" { return p.small_vector(at, hint)? }
     if at.text.starts_with("memchr::") { return p.byte_search(at)? }
     if at.text.starts_with("serde_json::") { return p.json_api(at, hint)? }
@@ -143,13 +135,6 @@ fn Parser.library_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails
     let ty = pointee(recv.ty)
     let name = at.text
     p.expect("(")?
-    if ty == "#Itoa" && name == "format" {
-        let v = p.expression(0, "")?
-        if !integer.valid(v.ty) { fail error_at(at, "itoa requires an integer") }
-        p.finish_args()?
-        return Expr { code: "tt_format_integer(mut ${recv.code}, std.text.show(${v.code}))",
-                      ty: "&str", roots: [recv.code.clone()] }
-    }
     if oneshot(ty) {
         let item = type_args(ty)[0]
         if ty.starts_with("#OneTx<") && name == "send" {

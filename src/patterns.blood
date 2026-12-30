@@ -236,8 +236,14 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>)
         }
     } else if p.at("::") {
         require_type(at, type_name(ty), at.text)?
-        let member = p.enum_member(at)?
         let .Some(index) = p.enum_index(at.text) else { fail error_at(at, "unknown enum") }
+        let explicit = p.tokens[p.pos+1].text == "<"
+        if explicit { require_type(at, p.variant_type(p.enums[index].clone(), at)?, ty)? }
+        let member = p.enum_member(at)?
+        if p.at("::") && p.tokens[p.pos+1].text == "<" {
+            if explicit { fail error_at(at, "duplicate enum type arguments") }
+            require_type(at, p.variant_type(p.enums[index].clone(), at)?, ty)?
+        }
         let args = p.enums[index].arguments(ty)
         pattern = if args.is_empty() { "Rs_${at.text}.${member.code}" } else { ".${member.code}" }
         payload = substitute(member.ty, args)

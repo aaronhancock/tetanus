@@ -174,7 +174,60 @@ fn main() {
 }
 """)
     compare(src)
+    write(src, """
+macro_rules! locals {
+    ($($x:ident),*) => { $( let mut $x = $x; $x += 3; )* };
+}
+macro_rules! install {
+    ($name:ident, $offset:expr) => {
+        macro_rules! $name {
+            ($expr:expr) => { $expr + $offset };
+        }
+    };
+}
+install!(first, 5);
+macro_rules! sum {
+    ($v:expr) => { let result = $v; result + $v };
+}
+fn calculated(result: i32) -> i32 { sum!{ result + 1 } }
+macro_rules! source {
+    ($l:lifetime, $type:path) => {
+        fn get<$l>(v: &$l $type) -> &$l $type { v }
+    };
+}
+source!('a, i32);
+fn main() {
+    let i = 3;
+    locals!(i);
+    println!("{} {} {}", first!(i * 2), calculated(i), *get(&i));
+    { install!(second, 3); println!("{}", second!(1)); }
+    println!("{}", first!(1));
+}
+""")
+    compare(src)
+    write(src.parent / "detail.rs", "pub fn value() -> i32 { twice!(1 + 2) }")
+    write(src.parent / "active.rs", """
+choose! { #[path = "detail.rs"] mod details; }
+pub fn number() -> i32 { details::value() }
+""")
+    write(src, """
+#[macro_use]
+#[doc(hidden)]
+pub mod choose {
+    macro_rules! choose {
+        ($($item:item)*) => { $(#[cfg(not(any()))] $item)* };
+    }
+}
+macro_rules! twice { ($e:expr) => { $e + $e }; }
+choose! { pub mod active; #[cfg(any())] mod absent; }
+fn main() { println!("{}", active::number()); }
+""")
+    compare(src)
     for invalid in [
+        "macro_rules! x { ($x:item) => {} } x! { async fn f()->impl async Fn() {} } fn main(){}",
+        "macro_rules! make {()=>{macro_rules! a {()=>{3};}}} make!(); fn main(){make!();a!();}",
+        "macro_rules! x {()=>{let n=2;n}} fn main(){let n=x!();}",
+        "macro_rules! x {($name:ident)=>{let $name = hidden;}} fn main(){let hidden=2; x!(v);}",
         "macro_rules! discard { ($t:tt) => {} } discard!('r#self); fn main(){}",
         "macro_rules! calc { ($n:ident * 2) => { $n * 2 } } fn main(){let n=1;calc!(n * 3);}",
         "macro_rules! opt { ([$($x:ident)?]) => { 0 $(+ $x)? } } fn main(){let n=1;opt!([n n]);}",
@@ -280,6 +333,22 @@ fn main() { println!("no pointer atomics"); }
     run = [driver, "cargo", "run", "--frozen", "--trusted", "--reachable", "--source-only"]
     expected = call("cargo", "run", "--offline", "--quiet")
     assert expected and call(*run) == expected
+    original = src.read_text()
+    write(src, """
+fn observe() -> usize { println!("debug"); 1 }
+fn main() {
+    let _ = helper::active();
+    debug_assert!(observe() > 0);
+    debug_assert_eq!(observe(), 1);
+    debug_assert_ne!(observe(), 0);
+    println!("done");
+}
+""")
+    assert call(*run) == call("cargo", "run", "--offline", "--quiet")
+    assert call(*run, "--release") == call("cargo", "run", "--offline", "--quiet", "--release")
+    write(src, "fn main() { debug_assert!(1u8); }")
+    call(driver, "check", src, reject=b"expected bool")
+    write(src, original)
     if features:
         # Use rustc itself as the reference for both Cargo flag encodings.
         env["RUSTC"] = str(probe)

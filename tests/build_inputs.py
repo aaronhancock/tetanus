@@ -57,29 +57,42 @@ def exercise(work, driver, expand):
 
     # Projection must start only after Cargo has checked the entire dependency.
     library = package(work, "projected", """
-pub fn compute(n: i32) -> i32 { twice(n) + BASE }
+struct Item<T>(T);
+impl<T: Copy> Item<T> {
+    fn get(&self) -> T { self.0 }
+    fn unrelated_method(&self) -> [u8; 65537] { [0; 65537] }
+}
+pub fn compute(n: i32) -> i32 { twice(Item(n).get()) + BASE }
 macro_rules! limits (
     ($ty:ident) => { impl Limit for $ty { const VALUE: i32 = 2; } }
 );
 trait Limit { const VALUE: i32; }
 limits!(u8);
 const BASE: i32 = u8::VALUE;
-macro_rules! twice_value { ($x:expr) => { $x + $x } }
+#[macro_use]
+#[doc(hidden)]
+pub mod math { macro_rules! twice_value { ($x:expr) => { $x + $x } } }
 fn twice(n: i32) -> i32 { twice_value!(n) }
-pub fn unrelated() -> u128 { 0u128 }
+pub fn unrelated() -> [u8; 65537] { [1; 65537] }
 """, lib=True)
     caller = package(work, "projection", 'fn main() { println!("{}", alias::compute(20)); }',
                      '[dependencies]\nalias={package="projected",path="../projected"}')
     cmd = [driver, "cargo", "emit", "--manifest-path", caller]
     call(*cmd, "--reachable", reject=b"--reachable requires --trusted")
-    call(*cmd, reject=b"u128")
+    call(*cmd, reject=b"array size between 0 and 65536")
     compare(caller, b"42\n", "--trusted", "--reachable")
     src = library.parent / "src/lib.rs"
-    write(src, src.read_text().replace("0u128", "bad_dependency_name"))
+    write(src, src.read_text().replace("[1; 65537]", "bad_dependency_name"))
     call(*cmd, "--trusted", "--reachable", reject=b"bad_dependency_name")
-    write(src, src.read_text().replace("bad_dependency_name", "0u128"))
+    write(src, src.read_text().replace("bad_dependency_name", "[1; 65537]"))
+    renamed = package(work, "renamed-lib", """
+extern crate alias as math;
+mod child { pub fn run() -> i32 { math::compute(5) } }
+fn main() { println!("{} {}", math::compute(4), child::run()); }
+""", '[dependencies]\nalias={package="projected",path="../projected"}')
+    compare(renamed, b"10 12\n", "--trusted", "--reachable")
     write(caller.parent / "src/main.rs", "fn main() { let _ = alias::unrelated(); }")
-    call(*cmd, "--trusted", "--reachable", reject=b"u128")
+    call(*cmd, "--trusted", "--reachable", reject=b"array size between 0 and 65536")
 
     package(work, "state", """
 pub static mut COUNT: u32 = 7;
