@@ -187,6 +187,13 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
     if p.trait_index(type_name(trait_name)) is .Some(n) {
         if p.traits[n].unsafe_trait != unchecked { fail p.error("unsafe impl must match an unsafe trait") }
     } else if unchecked { fail p.error("expected a declared unsafe trait") }
+    if (type_name(trait_name) == "PartialEq" || trait_name == "Eq") &&
+        p.trait_index(type_name(trait_name)).is_none() { return p.equality_impl(owner, trait_name)? }
+    if trait_name == "Drop" && p.trait_index("Drop").is_none() { return p.destructor(owner)? }
+    if (trait_name.starts_with("FromIterator<") || trait_name.starts_with("Extend<")) &&
+        p.trait_index(type_name(trait_name)).is_none() {
+        return p.collection_impl(owner, trait_name)?
+    }
     if (trait_name.starts_with("Index<") || trait_name.starts_with("IndexMut<")) &&
         p.trait_index(type_name(trait_name)).is_none() {
         return p.index_impl(owner, trait_name)?
@@ -217,7 +224,8 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
         }
         return p.trait_impl(trait_name, owner, owner_regions, move regions, free)?
     }
-    let marker = (trait_name == "Copy" || trait_name == "Clone") && owner.contains("<")
+    let marker = (trait_name == "Copy" || trait_name == "Clone" || trait_name == "Debug" ||
+                  trait_name == "Display" || trait_name == "Default") && owner.contains("<")
     let start = p.functions.len()
     p.owner = owner.clone()
     p.expect("{")?
@@ -270,13 +278,16 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
     p.impl_types.clear()
     if trait_name == "Display" || trait_name == "Debug" {
         let method = if trait_name == "Debug" { "debug#fmt" } else { "fmt" }
-        let .Some(idx) = p.function("$owner::$method") else { fail p.error("missing fmt method") }
+        let .Some(idx) = p.function("${type_name(owner)}::$method") else { fail p.error("missing fmt method") }
         let f = p.functions[idx]
-        if idx != start || p.functions.len() != start+1 || f.params.len() != 2 || f.params[0].ty != "&$owner" ||
+        if idx != start || p.functions.len() != start+1 || f.generic.len() != parameters.len() ||
+            f.params.len() != 2 || f.params[0].ty != "&$owner" ||
             f.params[1].ty != "&mut Formatter" || f.result != "FmtResult" || f.io {
             fail p.error("expected fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result without direct I/O")
         }
-        p.implements.push("$owner:$trait_name")
+        if marker {
+            p.trait_impls.push(TraitImpl { name: trait_name.clone(), owner: owner.clone(), generic: parameters.clone(), associated: [], methods: [idx] })
+        } else { p.implements.push("$owner:$trait_name") }
     } else if trait_name == "Copy" || trait_name == "Clone" {
         let .Some(index) = p.record(owner) else { fail p.error("expected a local record for '$trait_name'") }
         if p.records[index].derives.contains(trait_name) || p.implements.contains("$owner:$trait_name") {
@@ -296,19 +307,32 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
         } else {
             let .Some(idx) = p.function("${type_name(owner)}::clone") else { fail p.error("missing Clone::clone") }
             let f = p.functions[idx]
-            if idx != start || idx+1 != p.functions.len() || f.generic.len() != parameters.len() ||
+            if idx < start || f.generic.len() != parameters.len() ||
                 f.params.len() != 1 || f.params[0].name != "self" || f.params[0].ty != "&$owner" || f.result != owner {
                 fail p.error("expected fn clone(&self) -> Self")
+            }
+            for j in start..p.functions.len() {
+                if j == idx { continue }
+                let method = p.functions[j]
+                if method.source_name != "clone_from" || method.generic.len() != parameters.len() ||
+                    method.params.len() != 2 || method.params[0].name != "self" ||
+                    method.params[0].ty != "&mut $owner" || method.params[1].ty != "&$owner" ||
+                    method.result != "()" {
+                    fail p.error("expected fn clone_from(&mut self, source: &Self)")
+                }
             }
         }
         if !marker { p.implements.push("$owner:$trait_name") }
     } else if trait_name == "Default" {
-        let .Some(idx) = p.function("$owner::default") else { fail p.error("missing default method") }
+        let .Some(idx) = p.function("${type_name(owner)}::default") else { fail p.error("missing default method") }
         let f = p.functions[idx]
-        if idx != start || p.functions.len() != start+1 || !f.params.is_empty() || f.result != owner {
+        if idx != start || p.functions.len() != start+1 || f.generic.len() != parameters.len() ||
+            !f.params.is_empty() || f.result != owner {
             fail p.error("expected fn default() -> Self")
         }
-        p.implements.push("$owner:Default")
+        if marker {
+            p.trait_impls.push(TraitImpl { name: trait_name.clone(), owner: owner.clone(), generic: parameters.clone(), associated: [], methods: [idx] })
+        } else { p.implements.push("$owner:Default") }
     } else if trait_name != "" { fail p.error("unknown trait '$trait_name'") }
 }
 
@@ -521,7 +545,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
     if origin == "std" && os_module(p.peek()) { return p.os_import()? }
     if p.enum_index(origin) is .Some(i) { return p.import_variants(i)? }
     let part = p.ident()?
-    if standard && (part == "ptr" || part == "cmp") && p.eat(";") {
+    if standard && (part == "ptr" || part == "cmp" || part == "marker") && p.eat(";") {
         p.imported.push(Binding { name: part, code: "", ty: "#StandardModule" })
         return
     }
@@ -590,7 +614,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
         }
         if (part == "pin" && name == "Pin") || (part == "task" && (name == "Context" || name == "Poll")) ||
             (part == "hash" && (name == "Hash" || name == "Hasher")) ||
-            (part == "iter" && (name == "FromIterator" || name == "IntoIterator" || name == "FusedIterator")) ||
+            (part == "iter" && (name == "FromIterator" || name == "Extend" || name == "IntoIterator" || name == "FusedIterator")) ||
             (part == "ops" && (name == "RangeBounds" || name == "Range")) ||
             (part == "slice" && name == "SliceIndex") || (part == "ptr" && name == "NonNull") ||
             (part == "arch" && name == "asm") || (part == "error" && name == "Error") ||
@@ -600,7 +624,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             (part == "num" && (name == "ParseIntError" || name == "ParseFloatError")) ||
             (part == "str" && name == "ParseBoolError") ||
             (part == "char" && name == "ParseCharError") ||
-            (part == "cmp" && (name == "Ordering" || name == "PartialOrd" || name == "Ord")) ||
+            (part == "cmp" && (name == "PartialEq" || name == "Eq" || name == "Ordering" || name == "PartialOrd" || name == "Ord")) ||
             (part == "fmt" && (name == "Display" || name == "Debug" || name == "Formatter")) {
             p.expect(";")?
             return

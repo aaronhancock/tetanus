@@ -8,6 +8,8 @@ struct FieldRegion {
     source: str,
     output: str,
     parameter: u64,
+    contravariant: bool = false,
+    invariant: bool = false,
 }
 
 struct Regions {
@@ -21,6 +23,11 @@ struct Regions {
     edges: Vec<(str, str)> = [],
     inputs: Vec<(str, str)> = [],
     output: str = "",
+}
+
+fn Regions.accepts_field(r: Regions, field: FieldRegion, target: str) -> bool {
+    if field.contravariant { return r.outlives(target, field.source) }
+    r.outlives(field.source, target) && (!field.invariant || r.outlives(target, field.source))
 }
 
 fn Regions.outlives(r: Regions, source: str, target: str) -> bool {
@@ -331,7 +338,7 @@ fn Parser.record_regions(mut p: Parser) {
         let .Some(i) = p.record(pointee(b.ty)) else { continue }
         let record = p.records[i]
         for f in record.fields {
-            if f.lifetime == "" || !tracked_reference(f.ty) { continue }
+            if f.lifetime == "" || (!tracked_reference(f.ty) && !f.ty.starts_with("#PhantomData<")) { continue }
             let source = "'static"
             let parameter = record.lifetimes.len()
             let output = ""
@@ -349,14 +356,16 @@ fn Parser.record_regions(mut p: Parser) {
             }
             // Holding &Record<'a> proves its inner borrows outlive
             // this loan, including an elided &self receiver.
-            if is_ref(b.ty) {
+            let contra = f.ty.starts_with("#PhantomData<#FnPtr<")
+            if is_ref(b.ty) && !contra {
                 for input in p.regions.inputs {
                     if input.0 == b.code { p.regions.edges.push((source.clone(), input.1.clone())) }
                 }
             }
             let place = "${b.code}.${f.code}"
             if shared_slice(f.ty) { place.push(".view_of()") }
-            p.regions.fields.push(FieldRegion { owner: b.code.clone(), place, source, output, parameter })
+            p.regions.fields.push(FieldRegion { owner: b.code.clone(), place, source, output, parameter,
+                contravariant: contra, invariant: f.ty.starts_with("#PhantomData<#AddrMut<") })
         }
     }
 }
@@ -403,7 +412,7 @@ fn Regions.require_record(r: Regions, value: Expr, at: lex.Token) fails { Diagno
         r.require(value, r.error_region, at)?
     }
     for f in r.fields {
-        if f.owner == value.code && f.output != "" && f.output != "'_" && !r.outlives(f.source, f.output) {
+        if f.owner == value.code && f.output != "" && f.output != "'_" && !r.accepts_field(f, f.output) {
             fail error_at(at, "borrowed field does not live long enough for the return type")
         }
     }
@@ -503,7 +512,18 @@ fn Parser.borrow_argument(p: Parser, f: Function, index: u64, v: Expr, at: lex.T
 }
 
 fn Parser.field_lifetime(p: Parser) -> str {
-    if p.at("&") && explicit_lifetime(p.tokens[p.pos+1]) { return p.tokens[p.pos+1].text.clone() }
+    let i = p.pos
+    let width = p.phantom_path(p.peek(), i+1)
+    if width > 0 || (for b in p.aliases { if b.name == p.peek() && b.ty == "#PhantomData<T>" { break true } } else { false }) {
+        i += width+1
+        if p.tokens[i].text != "<" { return "" }
+        i += 1
+        // A function argument reverses the lifetime constraint. A mutable
+        // pointer requires both directions, even in a zero-sized marker.
+        if sequence_at(p.tokens, i, ["fn", "("]) || sequence_at(p.tokens, i, ["*", "mut"]) ||
+            sequence_at(p.tokens, i, ["*", "const"]) { i += 2 }
+    }
+    if p.tokens[i].text == "&" && explicit_lifetime(p.tokens[i+1]) { return p.tokens[i+1].text.clone() }
     ""
 }
 
@@ -541,7 +561,7 @@ fn Parser.check_record_regions(p: Parser, value: Expr, args: Vec<str>, at: lex.T
     for field in p.regions.fields {
         if field.owner != value.code || field.parameter >= args.len() { continue }
         let dest = args[field.parameter]
-        if dest != "'_" && !p.regions.outlives(field.source, dest) {
+        if dest != "'_" && !p.regions.accepts_field(field, dest) {
             fail error_at(at, "borrowed field does not live long enough for the destination type")
         }
     }

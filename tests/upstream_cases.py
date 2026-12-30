@@ -11,6 +11,12 @@ ITEM = "struct Item(i32); "
 LEASE = "struct Lease<'a>(&'a i32); "
 
 VALID = {
+    "marker_variance": ("use std::marker::PhantomData; struct P<'a>(PhantomData<&'a ()>); "
+                        "struct F<'a>(PhantomData<fn(&'a ())>); "
+                        "fn shorten<'a, 'b: 'a>(p:P<'b>)->P<'a>{p} "
+                        "fn widen<'a, 'b: 'a>(p:F<'a>)->F<'b>{p}"),
+    "marker_path": ("use std::marker; struct Tag<T>(marker::PhantomData<T>); "
+                    "fn make()->Tag<u8> { Tag(marker::PhantomData::<u8>) }"),
     "phantom_clone": ("use std::marker::PhantomData; struct Data; "
                       "#[derive(Clone)] struct Tag(PhantomData<Data>);"),
     "async_bound": ("trait A {async fn run<'a,F:FnOnce(&'a i32)>(&'a self, f:F);}"
@@ -33,6 +39,19 @@ VALID = {
     "field_static": SLOT + "fn set<'r>(mut s:Slot<'r>, x:&'static i32){s.value=x;}",
 }
 INVALID = {
+    "marker_invariant": ("use std::marker; struct P<'a>(marker::PhantomData<*mut &'a ()>); "
+                         "fn bad<'a,'b:'a>(p:P<'b>)->P<'a>{p}", "borrowed field"),
+    "marker_reverse": ("use std::marker; struct P<'a>(marker::PhantomData<fn(&'a ())>); "
+                       "fn bad<'a,'b:'a>(p:P<'b>){let _:P<'a>=p;}", "borrowed field"),
+    "eq_overlap": ("struct K<T>(T); impl<T> PartialEq for K<T>{fn eq(&self,_:&Self)->bool{true}} "
+                   "impl PartialEq for K<u8>{fn eq(&self,_:&Self)->bool{true}}", "overlapping"),
+    "eq_no_debug": ("struct A; impl PartialEq for A{fn eq(&self,_:&Self)->bool{true}} "
+                    "fn check(){assert_eq!(A,A);}", "requires Debug"),
+    "eq_without_partial": ("struct A; impl Eq for A {}", "Eq requires PartialEq"),
+    "partial_bad_result": ("struct A; impl PartialEq for A { fn eq(&self, x:&A)->i32 { 0 } }", "invalid comparison signature"),
+    "drop_stricter_bound": ("struct X<T>(T);impl<T:Copy> Drop for X<T>{fn drop(&mut self){}}",
+                            "bound absent"),
+    "drop_specialized": ("struct X<T>(T); impl Drop for X<i32>{fn drop(&mut self){}}", "cannot specialize"),
     "static_capture": ("fn call<F:FnOnce()+'static>(f:F){f()} "
                        "fn go(){let n=3; call(|| println!(\"{}\",n));}", "'static bound"),
     "static_where": ("fn call<F>(f:F) where F:FnOnce()+'static {f()} "
@@ -110,6 +129,56 @@ fn main() {
 
 def run(driver, work):
     runtime = {"drop_order": DROP, "inference": INFERENCE, "boxed": BOXED}
+    runtime["generic_drop"] = """
+use std::fmt::Display;
+struct Tag<T: Display>(T);
+impl<T: Display> Drop for Tag<T> {
+    fn drop(&mut self) { println!("drop {}",self.0); }
+}
+fn main() {
+    let a = Tag(1u32);
+    let b = Tag(true);
+    drop(a);
+    println!("scope");
+}
+"""
+    runtime["custom_equality"] = """
+#[derive(Debug)] struct Key<T>(T, i32);
+impl<T: PartialEq> PartialEq for Key<T> {
+    fn eq(&self, other:&Self)->bool { self.0 == other.0 }
+}
+impl<T: Eq> Eq for Key<T> {}
+impl PartialEq<i32> for Key<i32> {
+    fn eq(&self, other:&i32)->bool { self.0 == *other }
+    fn ne(&self, other:&i32)->bool { println!("ne"); self.0 != *other }
+}
+fn same<T:Eq>(a:T,b:T)->bool { a==b }
+fn main(){
+    let a=Key(7i32,1);
+    let b=Key(7i32,2);
+    assert_eq!(a,b);
+    assert_ne!(a,8i32);
+    assert!(a!=8i32);
+    println!("{} {} {}",a==7i32, a!=b, same(a,b));
+}
+"""
+    runtime["generic_format"] = """
+use std::fmt;
+struct Wrap<T>(T);
+impl<T: Default> Default for Wrap<T> {
+    fn default()->Self { Wrap(T::default()) }
+}
+impl<T: fmt::Debug> fmt::Debug for Wrap<T> {
+    fn fmt(&self, f:&mut fmt::Formatter<'_>)->fmt::Result { write!(f, "Wrap({:?})", self.0) }
+}
+impl<T: fmt::Display> fmt::Display for Wrap<T> {
+    fn fmt(&self, f:&mut fmt::Formatter<'_>)->fmt::Result { write!(f, "show {}", self.0) }
+}
+fn main() {
+    let x: Wrap<i32> = Default::default();
+    println!("{} {:?} {:?}", x, x, Wrap(true));
+}
+"""
     runtime["constant_pattern"] = """
         fn classify(i:i32)->i32 { match i { key => 2, _ => 1 } }
         const key:i32=4;

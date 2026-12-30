@@ -139,24 +139,29 @@ priv fn AsyncPass.builtin(a: AsyncPass, i: u64, end: u64) -> (str, u64) {
     (async_builtin(path), j)
 }
 
-// Recognize factory signatures before deciding whether a method conflicts
-// with an async declaration. Concrete boxed returns additionally require
-// a direct pin operation and may refine an opaque trait return only.
-priv fn AsyncPass.factory(a: AsyncPass, i: u64, last: u64) -> bool {
-    if i+2 >= last || a.ts[i+1].kind != "id" { return false }
-    let params = i+2
-    if a.ts[params].text == "<" {
+priv fn AsyncPass.after_generics(a: AsyncPass, start: u64, last: u64) -> u64 {
+    let params = start
+    if params < last && a.ts[params].text == "<" {
         let depth = 1u64
         params += 1
         while params < last && depth > 0 {
             let token = a.ts[params].text
             if token == "<" { depth += 1 }
             if token == ">" { depth -= 1 }
-            if token == ">>" { if depth < 2 { return false }; depth -= 2 }
-            if token == "{" || token == ";" { return false }
+            if token == ">>" { if depth < 2 { return last }; depth -= 2 }
+            if token == "{" || token == ";" { return last }
             params += 1
         }
     }
+    params
+}
+
+// Recognize factory signatures before deciding whether a method conflicts
+// with an async declaration. Concrete boxed returns additionally require
+// a direct pin operation and may refine an opaque trait return only.
+priv fn AsyncPass.factory(a: AsyncPass, i: u64, last: u64) -> bool {
+    if i+2 >= last || a.ts[i+1].kind != "id" { return false }
+    let params = a.after_generics(i+2, last)
     if params >= last || a.ts[params].text != "(" { return false }
     let arrow = a.mates[params]+1
     if arrow+2 >= last || a.ts[arrow].text != "->" { return false }
@@ -270,7 +275,7 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
         if container != "" && ordinary && !factory {
             synchronous.push(a.ts[i+1].text.clone())
         }
-        if t.text == "impl" && a.ts[i+1].text == "Drop" {
+        if t.text == "impl" && a.ts[a.after_generics(i+1, last)].text == "Drop" {
             fail error_at(t, "custom destructors in async programs require explicit cancellation handling")
         }
         if !factory && (t.text != "async" || a.ts[i+1].text != "fn") { continue }

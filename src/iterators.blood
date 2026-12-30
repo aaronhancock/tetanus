@@ -507,7 +507,11 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
                 }
             } else {
                 output = "Vec<$ty>"
-                if target != "Vec<_>" { require_type(method, target, output)? }
+                if p.record(target).is_some() {
+                    storage = output.clone()
+                    finish = p.collect_record(target, ty, result, method)?
+                    output = target.clone()
+                } else if target != "Vec<_>" { require_type(method, target, output)? }
                 let stored = stored_value(expr(value, ty))
                 steps.push("$inner$result.push($stored)\n")
             }

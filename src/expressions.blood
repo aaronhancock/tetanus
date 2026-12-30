@@ -423,9 +423,9 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         return p.invoke(index, t, .None, hint)?
     }
     if p.os_call(name) { return p.os_expression(t, hint)? }
-    let marker = (name == "core" || name == "std") && sequence_at(p.tokens, p.pos, ["::", "marker", "::", "PhantomData"])
-    if marker { p.pos += 4 }
-    if marker || (for b in p.aliases { if b.name == name && b.ty == "#PhantomData<T>" { break true } } else { false }) {
+    let width = p.phantom_path(name, p.pos)
+    p.pos += width
+    if width > 0 || (for b in p.aliases { if b.name == name && b.ty == "#PhantomData<T>" { break true } } else { false }) {
         if p.eat("::") {
             let args = p.type_list()?
             if args.len() != 1 { fail p.error("PhantomData needs one type argument") }
@@ -440,7 +440,7 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             if b.ty == "#BorrowTrait" { continue }
             if b.ty == "#StandardModule" {
                 if name == "ptr" && p.at("::") { return p.ptr_free_call(hint)? }
-                if p.at("::") { return p.cmp_call(t)? }
+                if name == "cmp" && p.at("::") { return p.cmp_call(t)? }
                 continue
             }
             if b.ty == "#StandardFn" {
@@ -576,6 +576,17 @@ fn Parser.assertion(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
             x = number(token, y.ty, false)?
         }
         let comparison = collection_comparison(x, op, y)
+        if comparison == "" && p.record(pointee(x.ty)).is_some() {
+            // Rust's assert_ne! tests == even if the impl overrides ne.
+            comparison = p.equality_call(x, y, "==", at)?
+            if comparison != "" && op == "!=" { comparison = "!($comparison)" }
+            if comparison == "" && !p.supports_bound(pointee(x.ty), "PartialEq") {
+                fail error_at(at, "assertion requires PartialEq")
+            }
+            if !p.supports_bound(x.ty, "Debug") || !p.supports_bound(y.ty, "Debug") {
+                fail error_at(at, "assertion requires Debug")
+            }
+        }
         if x.ty.starts_with("dyn ") {
             if !p.supports_bound(x.ty, "Debug") { fail error_at(at, "assertion requires Debug") }
             comparison = p.dynamic_equality(x, y, op, at)?

@@ -1,5 +1,13 @@
 namespace tetanus
 
+fn Parser.phantom_path(p: Parser, root: str, pos: u64) -> u64 {
+    if (root == "std" || root == "core") && sequence_at(p.tokens, pos, ["::", "marker", "::", "PhantomData"]) { return 4 }
+    if root == "marker" && sequence_at(p.tokens, pos, ["::", "PhantomData"]) {
+        for b in p.imported { if b.name == root && b.ty == "#StandardModule" { return 2 } }
+    }
+    0
+}
+
 // Types use a single canonical spelling, including in annotations inferred
 // for generic calls. Split only at the current nesting level.
 fn type_args(ty: str) -> Vec<str> {
@@ -205,13 +213,14 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
         return ty
     }
     if p.eat("fn") { return p.pointer_type()? }
+    let width = p.phantom_path(p.peek(), p.pos+1)
+    if width > 0 {
+        p.pos += width+1
+        let args = p.type_list()?
+        if args.len() != 1 { fail p.error("PhantomData needs one type argument") }
+        return compound("#PhantomData", args)
+    }
     if p.at("std") || p.at("core") {
-        if sequence_at(p.tokens, p.pos+1, ["::", "marker", "::", "PhantomData"]) {
-            p.pos += 5
-            let args = p.type_list()?
-            if args.len() != 1 { fail p.error("PhantomData needs one type argument") }
-            return compound("#PhantomData", args)
-        }
         let root = p.take()?
         if !p.standard_family(root.text) { p.pos -= 1 }
     }

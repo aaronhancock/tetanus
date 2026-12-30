@@ -520,7 +520,7 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
             else { p.expect("impl")?; p.impl_block(true)? }
         }
         else if p.eat("impl") {
-            if p.eat("Drop") { p.destructor()? }
+            if p.eat("Drop") { p.expect("for")?; let owner = p.read_type()?; p.destructor(owner)? }
             else if p.at("error") || p.at("Error") { p.error_impl()? }
             else { p.impl_block(false)? }
         }
@@ -547,6 +547,25 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
     p.check_constant_templates()?
     p.pos = end
     if !p.destructors.is_empty() {
+        for name in p.destructors {
+            let .Some(id) = p.function("$name::drop") else { fail p.error("missing drop implementation") }
+            let drop = p.functions[id]
+            if p.record(name) is .Some(index) {
+                if !p.records[index].lifetimes.is_empty() {
+                    fail p.error("Drop on a borrowed record requires lifetime checks through destruction")
+                }
+                let params = p.records[index].generic
+                if params.len() != drop.generic.len() { fail p.error("Drop cannot specialize a type") }
+                for i in 0..params.len() {
+                    if drop.generic[i].code == "" { continue }
+                    for constraint in drop.generic[i].code.split("+") {
+                        if !p.prove_bound(params[i].name, constraint, params, []) {
+                            fail p.error("Drop requires a bound absent from its record")
+                        }
+                    }
+                }
+            } else if !drop.generic.is_empty() { fail p.error("generic Drop requires a local record") }
+        }
         for j in 0..p.functions.len() { p.functions[j].calls.push("drop") }
     }
     for record in p.records {

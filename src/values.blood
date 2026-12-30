@@ -118,6 +118,11 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
     }
     let path = "${at.text}::$name"
     if p.function(path) is .Some(i) { return p.invoke(i, at, .None, hint)? }
+    if name == "from_iter" && p.record(owner).is_some() && p.trait_index("FromIterator").is_none() {
+        let target = if type_name(hint) == owner { hint.clone() } else { owner.clone() }
+        let index = p.resolve_method(target, "", name, at)?
+        return p.invoke(index, at, .None, target)?
+    }
     let (concrete, interface) = if p.at("(") || p.at("::") { (owner.clone(), "") }
         else { p.constant_path(owner, name, at)? }
     if p.template_length(concrete, name, at, 0)? is .Some(value) {
@@ -128,12 +133,13 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         let c = p.constants[i]
         return Expr { code: c.code.clone(), ty: c.ty.clone(), roots: ["#static"] }
     }
+    if name == "default" && at.text == "Default" { p.instantiate_builtin(hint, "Default", "default", at)? }
     if name == "default" && at.text == "Default" && p.implements.contains("$hint:Default") {
         let .Some(i) = p.function("$hint::default") else { fail p.error("missing Default impl") }
         return p.invoke(i, at, .None, hint)?
     }
     if name == "default" && p.trait_index("Default").is_none() {
-        let ty = if owner == "Default" { hint.clone() } else { owner.clone() }
+        let ty = if owner == "Default" { hint.clone() } else { substitute(owner, p.substitutions) }
         if ty != "" && ty != "_" && p.supports_bound(ty, "Default") {
             p.expect("(")?
             p.expect(")")?

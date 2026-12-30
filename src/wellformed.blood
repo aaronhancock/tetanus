@@ -324,6 +324,12 @@ priv fn Parser.check_generic_arguments(p: Parser, f: Function) fails { Diagnosti
 }
 
 fn Parser.check_declarations(p: Parser) fails { Diagnostic } {
+    for rule in p.trait_impls {
+        if rule.name == "Eq" && p.trait_index("Eq").is_none() &&
+            !p.prove_bound(rule.owner, "PartialEq", rule.generic, []) {
+            fail p.error("Eq requires PartialEq")
+        }
+    }
     for item in p.records {
         p.declared_bounds(item.generic)?
         for field in item.fields {

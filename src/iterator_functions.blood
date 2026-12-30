@@ -1,5 +1,51 @@
 namespace tetanus
 
+// The consuming method has its own iterator parameter, independent of the
+// generic arguments on the collection. Keep it until a concrete call.
+fn Parser.collection_impl(mut p: Parser, owner: str, interface: str) fails { Diagnostic } {
+    let args = type_args(interface)
+    if args.len() != 1 { fail p.error("expected a single item type") }
+    let extend = interface.starts_with("Extend<")
+    let name = if extend { "extend" } else { "from_iter" }
+    if p.implements.contains("$owner:$interface") { fail p.error("duplicate implementation of $interface") }
+    p.owner = owner.clone()
+    p.expect("{")?
+    let _ = p.attributes()?
+    p.expect("fn")?
+    if !p.at(name) { fail p.error("expected $name") }
+    let index = p.trait_signature()?
+    let f = p.functions[index]
+    let n = p.impl_types.len()
+    let offset = if extend { 1u64 } else { 0u64 }
+    let expected = if extend { "()" } else { owner.clone() }
+    if f.params.len() != offset+1 || f.result != expected || f.generic.len() != n+1 ||
+        (extend && (f.params[0].name != "self" || f.params[0].ty != "&mut $owner")) ||
+        f.params[offset].ty != f.generic[n].name || f.generic[n].code != "IntoIterator<#AssocItem<${args[0]}>>" {
+        fail p.error("invalid $interface signature")
+    }
+    p.expect("}")?
+    p.implements.push("$owner:$interface")
+    p.trait_impls.push(TraitImpl { name: interface.clone(), owner: owner.clone(), generic: move p.impl_types,
+                                 associated: [], methods: [index] })
+    p.impl_types = []
+    p.owner = ""
+}
+
+fn Parser.collect_record(mut p: Parser, owner: str, item: str, source: str, at: lex.Token) -> str fails { Diagnostic } {
+    let index = p.resolve_method(owner, "FromIterator<$item>", "from_iter", at)?
+    let f = p.functions[index].clone()
+    let types = f.generic.clone()
+    infer(mut types, f.result, owner, at)?
+    infer(mut types, f.params[0].ty, "Vec<$item>", at)?
+    p.resolve_bounds(mut types, at)?
+    let target = p.specialize(f, types, at)?
+    let body = p.functions[target]
+    require_type(at, owner, body.result)?
+    let heap = if p.cell_mode { "heap, " } else { "" }
+    let suffix = if body.io { "?" } else { "" }
+    "${target_fn(body, target)}(${heap}move $source)$suffix"
+}
+
 fn Parser.opaque_type(mut p: Parser) -> str fails { Diagnostic } {
     if !p.eat("Iterator") {
         let direct_return = p.pos >= 2 && (p.tokens[p.pos-2].text == "->" || p.tokens[p.pos-2].text == "=")

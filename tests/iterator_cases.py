@@ -11,6 +11,26 @@ from textwrap import dedent
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAMS = {
+    "custom_collection": """
+use std::iter::FromIterator;
+struct Total(i32);
+impl Extend<i32> for Total {
+    fn extend<I: IntoIterator<Item=i32>>(&mut self, xs:I) { for x in xs { self.0 += x; } }
+}
+impl FromIterator<i32> for Total {
+    fn from_iter<I: IntoIterator<Item=i32>>(xs:I) -> Self {
+        let mut out = Total(0);
+        out.extend(xs);
+        out
+    }
+}
+fn main() {
+    let mut v:Total = (1..5).map(|x|x*2).collect();
+    v.extend([2,3]);
+    let w = Total::from_iter([3,4]);
+    println!("{} {}",v.0,w.0);
+}
+""",
     "repeat": """
         use core::iter::repeat;
         fn main() {
@@ -179,6 +199,26 @@ PROGRAMS = {
 }
 
 REJECTED = {
+    "wrong_collection_item": """
+use std::iter::FromIterator;
+struct Total(i32);
+impl Extend<i32> for Total {
+    fn extend<I: IntoIterator<Item=i32>>(&mut self, xs:I) { for x in xs { self.0 += x; } }
+}
+impl FromIterator<i32> for Total {
+    fn from_iter<I: IntoIterator<Item=i32>>(xs:I) -> Self {
+        let mut out = Total(0);
+        out.extend(xs);
+        out
+    }
+}
+fn main() {
+    let mut v:Total = (1..5).map(|x|x*2).collect();
+    v.extend([true,false]);
+    let w = Total::from_iter([3,4]);
+    println!("{} {}",v.0,w.0);
+}
+""",
     "string_wrong_collection": """
         fn main() {
             let v = vec![1, 2];

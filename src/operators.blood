@@ -1,5 +1,71 @@
 namespace tetanus
 
+fn Parser.equality_impl(mut p: Parser, owner: str, trait_name: str) fails { Diagnostic } {
+    let .Some(idx) = p.record(owner) else { fail p.error("expected a local record for $trait_name") }
+    let args = type_args(trait_name)
+    if args.len() > 1 { fail p.error("expected at most one PartialEq argument") }
+    let other = if args.is_empty() { owner.clone() } else { args[0].clone() }
+    let marker = trait_name == "Eq"
+    let bound = if marker { "Eq" } else { "PartialEq<$other>" }
+    if (marker || owner == other) && p.records[idx].derives.contains(type_name(bound)) {
+        fail p.error("conflicting derived implementation")
+    }
+    for rule in p.trait_impls {
+        if rule.owner == owner && rule.name == bound { fail p.error("duplicate implementation of $bound") }
+    }
+    p.expect("{")?
+    p.owner = owner.clone()
+    let methods: Vec<u64> = []
+    let seen: Vec<str> = []
+    while !p.eat("}") {
+        if marker { fail p.error("Eq does not declare any methods") }
+        let _ = p.attributes()?
+        p.expect("fn")?
+        let name = p.peek().clone()
+        if (name != "eq" && name != "ne") || seen.contains(name) { fail p.error("invalid PartialEq method") }
+        let n = p.trait_signature()?
+        let f = p.functions[n]
+        if f.params.len() != 2 || f.params[0].name != "self" || f.params[0].ty != "&$owner" ||
+            f.params[1].ty != "&$other" || f.result != "bool" || f.generic.len() != p.impl_types.len() {
+            fail p.error("invalid comparison signature")
+        }
+        methods.push(n)
+        seen.push(name)
+    }
+    if !marker && !seen.contains("eq") { fail p.error("missing PartialEq::eq") }
+    p.trait_impls.push(TraitImpl { name: bound, owner: owner.clone(), generic: move p.impl_types,
+                                  associated: [], methods })
+    p.impl_types = []
+    p.owner = ""
+}
+
+fn Parser.equality_call(mut p: Parser, x: Expr, y: Expr, op: str, at: lex.Token) -> str fails { Diagnostic } {
+    let owner = pointee(x.ty)
+    if p.record(owner).is_none() || p.trait_index("PartialEq").is_some() { return "" }
+    if is_ref(x.ty) != is_ref(y.ty) { return "" }
+    let bound = "PartialEq<${pointee(y.ty)}>"
+    let result = ""
+    for j in 0..p.trait_impls.len() {
+        if !p.trait_impls[j].name.starts_with("PartialEq<") { continue }
+        let .Some(map) = p.match_impl(j, owner, bound, [], []) else { continue }
+        if result != "" { fail error_at(at, "ambiguous equality implementation") }
+        let methods = p.trait_impls[j].methods.clone()
+        let index = methods[0]
+        for n in methods {
+            if p.functions[n].source_name == (if op == "!=" { "ne" } else { "eq" }) { index = n }
+        }
+        let f = p.functions[index].clone()
+        let args = map.clone()
+        p.resolve_bounds(mut args, at)?
+        let n = if args.is_empty() { index } else { p.specialize(f, args, at)? }
+        let negate = if op == "!=" && f.source_name == "eq" { "!" } else { "" }
+        let prefix = if p.cell_mode { "heap, " } else { "" }
+        let suffix = if f.io { "?" } else { "" }
+        result = "$negate${target_fn(p.functions[n], n)}($prefix${x.code}, ${y.code})$suffix"
+    }
+    result
+}
+
 // Keep the ordinary expression parser for argument evaluation. Both
 // operands have already been parsed once before operator selection.
 fn Parser.overload(mut p: Parser, lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
@@ -22,9 +88,13 @@ fn Parser.overload(mut p: Parser, lhs: Expr, op: lex.Token, rhs: Expr) -> Expr f
         }
     }
     if precedence(op.text) == 3 && p.record(pointee(lhs.ty)) is .Some(i) {
+        let equality = op.text == "==" || op.text == "!="
+        if equality {
+            let code = p.equality_call(lhs, rhs, op.text, op)?
+            if code != "" { return expr(code, "bool") }
+        }
         require_type(op, lhs.ty, rhs.ty)?
         let record = p.records[i]
-        let equality = op.text == "==" || op.text == "!="
         let bound = if equality { "PartialEq" } else { "PartialOrd" }
         if !record.derives.contains(bound) { fail error_at(op, "type '${record.name}' needs $bound") }
         if equality { return expr("(${lhs.code} ${op.text} ${rhs.code})", "bool") }

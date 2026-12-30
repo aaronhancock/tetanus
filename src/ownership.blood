@@ -1,9 +1,13 @@
 namespace tetanus
 
-fn Parser.destructor(mut p: Parser) fails { Diagnostic } {
-    p.expect("for")?
-    let name = p.ident()?
+fn Parser.destructor(mut p: Parser, name: str) fails { Diagnostic } {
+    let args = type_args(name)
+    if args.len() != p.impl_types.len() { fail p.error("Drop cannot specialize a type") }
+    for i in 0..args.len() {
+        if args[i] != p.impl_types[i].name { fail p.error("Drop requires the original type parameters") }
+    }
     p.expect("{")?
+    let _ = p.attributes()?
     p.expect("fn")?
     if !p.at("drop") { fail p.error("expected drop") }
     p.owner = name.clone()
@@ -13,7 +17,9 @@ fn Parser.destructor(mut p: Parser) fails { Diagnostic } {
     if f.result != "()" || f.params.len() != 1 || f.params[0].ty != "&mut $name" ||
         f.params[0].name != "self" { fail p.error("expected drop(&mut self)") }
     p.expect("}")?
-    p.destructors.push(name)
+    if f.generic.len() != p.impl_types.len() { fail p.error("drop cannot have type parameters") }
+    p.destructors.push(type_name(name))
+    p.impl_types.clear()
 }
 
 // An owned array or vector drops elements in index order, recursively.
@@ -31,17 +37,17 @@ fn Parser.needs_drop(p: Parser, ty: str) -> bool {
     if p.destructors.is_empty() { return false }
     let inner = ty.clone()
     while !inner.is_empty() {
-        if p.destructors.contains(inner) { return true }
+        if p.destructors.contains(type_name(inner)) { return true }
         inner = drop_element(inner)
     }
     false
 }
 
-fn Parser.drop_call(p: Parser, ty: str, code: str, at: lex.Token) -> str fails { Diagnostic } {
+fn Parser.drop_call(mut p: Parser, ty: str, code: str, at: lex.Token) -> str fails { Diagnostic } {
     let loops: Vec<str> = []
     let target = code.clone()
     let inner = ty.clone()
-    while !p.destructors.contains(inner) {
+    while !p.destructors.contains(type_name(inner)) {
         inner = drop_element(inner)
         if inner == "" { fail error_at(at, "missing element destructor") }
         let idx = "drop_index_${loops.len()}"
@@ -51,9 +57,17 @@ fn Parser.drop_call(p: Parser, ty: str, code: str, at: lex.Token) -> str fails {
     if !loops.is_empty() && p.owns_files(inner) {
         fail error_at(at, "collection elements with file resources are unsupported")
     }
-    let .Some(i) = p.function("$inner::drop") else { fail error_at(at, "missing drop implementation") }
+    let .Some(index) = p.function("${type_name(inner)}::drop") else { fail error_at(at, "missing drop implementation") }
+    let template = p.functions[index].clone()
+    let args = template.generic.clone()
+    if !args.is_empty() {
+        infer(mut args, template.owner, inner, at)?
+        p.resolve_bounds(mut args, at)?
+    }
+    let i = if args.is_empty() { index } else { p.specialize(template, args, at)? }
     let f = p.functions[i]
-    let call = "${target_fn(f, i)}(mut $target)"
+    let heap = if p.cell_mode { "heap, " } else { "" }
+    let call = "${target_fn(f, i)}(${heap}mut $target)"
     if f.io { call = "($call catch { _ => { assert false } })" }
     if loops.is_empty() { return call }
     let body = std.text.join(loops, "")
@@ -171,7 +185,7 @@ fn Parser.owns_files(p: Parser, ty: str) -> bool {
     false
 }
 
-fn Parser.drop_slot(p: Parser, ty: str, slot: str, at: lex.Token) -> str fails { Diagnostic } {
+fn Parser.drop_slot(mut p: Parser, ty: str, slot: str, at: lex.Token) -> str fails { Diagnostic } {
     let .Some(i) = p.record(ty) else { fail error_at(at, "expected record with resource fields") }
     let call = p.drop_call(ty, "obj", at)?
     let fields: Vec<str> = []

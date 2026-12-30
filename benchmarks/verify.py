@@ -52,7 +52,7 @@ def main():
         return json.loads((path / (name + ".json")).read_text())
     data = read("samples")
     info = data["info"]
-    if path.name in ("v0.8-results", "v0.9-results", "v0.10-results", "v0.11-results", "v0.12-results", "v0.13-results", "v0.14-results", "v0.15-results") or (path / "seed-control.json").exists():
+    if path.name in ("v0.8-results", "v0.9-results", "v0.10-results", "v0.11-results", "v0.12-results", "v0.13-results", "v0.14-results", "v0.15-results", "v0.16-results") or (path / "seed-control.json").exists():
         seed = read("seed-control")
         modes = ["off", "required"]
         if "previous_sha256" in seed:

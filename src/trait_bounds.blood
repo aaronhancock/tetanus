@@ -17,6 +17,7 @@ fn trait_parts(bound: str) -> (str, Vec<Binding>) {
 
 fn Parser.trait_path(p: Parser, owner: str, bound: str) -> str {
     let base = type_name(bound)
+    if bound == "PartialEq" && p.trait_index(base).is_none() { return "PartialEq<$owner>" }
     let .Some(i) = p.trait_index(base) else { return bound.clone() }
     default_arguments(bound, p.traits[i].generic, owner)
 }
@@ -228,7 +229,9 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
         }
         if bound == "PartialEq<&str>" && ty == "String" { return true }
         if bound == "Default" && (copy_scalar(ty) || ty == "String" || ty.starts_with("Option<") || ty.starts_with("Vec<")) { return true }
-        if bound == "IntoIterator" && (ty.starts_with("Vec<") || (ty.starts_with("[") && !slice_type(ty))) { return true }
+        if type_name(bound) == "IntoIterator" && (ty.starts_with("Vec<") || (ty.starts_with("[") && !slice_type(ty))) {
+            return bound == "IntoIterator" || bound == "IntoIterator<#AssocItem<${element(ty)}>>"
+        }
         if bound == "ToString" && p.builtin_bound(ty, "Display") { return true }
         if bound == "Send" || bound == "Sync" || bound == "Unpin" {
             if ty.starts_with("#PhantomData<") { return p.prove_bound(type_args(ty)[0], bound, assumptions, path) }
@@ -268,7 +271,9 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
                 return true
             }
         }
-        if borrow_method(bound) == "" && bound != "Copy" && bound != "Clone" { return p.builtin_bound(ty, bound) }
+        if borrow_method(bound) == "" && type_name(bound) != "FromIterator" && type_name(bound) != "Extend" &&
+            type_name(bound) != "PartialEq" && bound != "Eq" &&
+            bound != "Copy" && bound != "Clone" && bound != "Debug" && bound != "Display" && bound != "Default" { return p.builtin_bound(ty, bound) }
         if p.builtin_bound(ty, bound) { return true }
     }
     let key = "$ty:$bound"
@@ -315,7 +320,20 @@ fn Parser.validate_impls(p: Parser) fails { Diagnostic } {
     }
     for i in 0..p.trait_impls.len() {
         let entry = p.trait_impls[i]
-        let .Some(j) = p.trait_index(type_name(entry.name)) else { continue }
+        let base = type_name(entry.name)
+        let declared = p.trait_index(base)
+        if declared.is_some() || base == "PartialEq" || base == "Eq" || base == "Extend" || base == "FromIterator" {
+            // Detect overlap when one head is a specialization of the other.
+            for k in 0..i {
+                let other = p.trait_impls[k]
+                if type_name(other.name) != base { continue }
+                if p.match_impl(k, entry.owner, entry.name, entry.generic, []).is_some() ||
+                   p.match_impl(i, other.owner, other.name, other.generic, []).is_some() {
+                    fail p.error("overlapping implementations of '${base}'")
+                }
+            }
+        }
+        let .Some(j) = declared else { continue }
         let item = p.traits[j]
         let map = p.trait_context(entry.owner, entry.name)
         for t in map {
@@ -399,15 +417,6 @@ fn Parser.validate_impls(p: Parser) fails { Diagnostic } {
             if p.trait_index(type_name(parent)) is .Some(k) {
                 let context = p.trait_context(entry.owner, parent)
                 for b in p.traits[k].parents { pending.push(substitute(b, context)) }
-            }
-        }
-        // Detect overlap when one head is a specialization of the other.
-        for k in 0..i {
-            let other = p.trait_impls[k]
-            if type_name(other.name) != item.name { continue }
-            if p.match_impl(k, entry.owner, entry.name, entry.generic, []).is_some() ||
-               p.match_impl(i, other.owner, other.name, other.generic, []).is_some() {
-                fail p.error("overlapping implementations of '${item.name}'")
             }
         }
     }

@@ -400,6 +400,7 @@ REJECT = {
     "loop": ("async fn f() {} fn main() { let p = f(); loop { pollster::block_on(p); } }", "repeating"),
     "capture": ("fn main() { let a = async { 2 }; let b = async move { a.await }; }", "moving"),
     "shadow": ("use pollster::block_on; fn main() { let block_on = |x| 0; block_on(async {}); }", "ambiguous"),
+    "generic_drop": ("struct S<T>(T); impl<T> Drop for S<T> { fn drop(&mut self) {} } async fn f() {} fn main() {}", "destructors"),
     "custom_drop": ("struct S; impl Drop for S { fn drop(&mut self) {} } async fn f() {} fn main() {}", "destructors"),
     "outside": ("async fn f() {} fn main() { f().await; }", "outside"),
     "escaping": ("async fn f() {} fn main() { let x = f(); unknown(x); }", "future must"),

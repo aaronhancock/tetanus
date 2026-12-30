@@ -314,7 +314,27 @@ fn Parser.render(p: Parser, code: str, source: str, spec: literal.Spec,
     p.debug_value(code, ty, spec, depth, at)?
 }
 
-priv fn Parser.format_value(p: Parser, parts: Vec<literal.Part>, move args: Vec<FormatArg>,
+// Resolve conditional implementations only when the concrete owner is known.
+// The renderer and constructor calls can then use their usual lookup paths.
+fn Parser.instantiate_builtin(mut p: Parser, ty: str, interface: str, method: str, at: lex.Token) fails { Diagnostic } {
+    if !ty.contains("<") || p.implements.contains("$ty:$interface") || p.trait_index(interface).is_some() { return }
+    for i in 0..p.trait_impls.len() {
+        let rule = p.trait_impls[i]
+        if rule.name != interface || !rule.accepts(ty) { continue }
+        let .Some(args) = p.match_impl(i, ty, interface, [], []) else {
+            fail error_at(at, "unsatisfied $interface bounds for $ty")
+        }
+        let f = p.functions[rule.methods[0]].clone()
+        let types = args.clone()
+        p.resolve_bounds(mut types, at)?
+        let target = if types.is_empty() { rule.methods[0] } else { p.specialize(f, types, at)? }
+        p.lookup.insert("$ty::$method", target)
+        p.implements.push("$ty:$interface")
+        return
+    }
+}
+
+priv fn Parser.format_value(mut p: Parser, parts: Vec<literal.Part>, move args: Vec<FormatArg>,
                             newline: bool, at: lex.Token) -> str fails { Diagnostic } {
     let pad = "${p.indent()}    "
     let explicit = args.len()
@@ -351,6 +371,8 @@ priv fn Parser.format_value(p: Parser, parts: Vec<literal.Part>, move args: Vec<
             body.push("${pad}std.text.push_$wide(mut formatted, arg$index$cast)\n")
             continue
         }
+        if spec.mode.ends_with("?") { p.instantiate_builtin(ty, "Debug", "debug#fmt", at)? }
+        else { p.instantiate_builtin(ty, "Display", "fmt", at)? }
         let rendered = p.render("arg$index", args[index].value.ty, spec, 0, at)?
         body.push("${pad}formatted.push($rendered)\n")
     }
@@ -395,6 +417,7 @@ fn Parser.debug_macro(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { D
     let _ = p.eat(",")
     p.expect(")")?
     let description = literal.quote("$label ${std.text.join(source, " ")} = ")
+    p.instantiate_builtin(pointee(value.ty), "Debug", "debug#fmt", at)?
     let text = p.render("subject", value.ty, literal.Spec { mode: "?", alternate: true }, 0, at)?
     let init = if is_ref(value.ty) { value.code.clone() } else { stored_value(value) }
     let code = "({ let subject = $init; let log = $description; log.push($text); std.sys.Stdio.eprintln(log); subject })"
