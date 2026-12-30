@@ -35,6 +35,22 @@ if untested:
 
 
 REJECT = {
+    "shared_result": 'fn view(s:&String)->&str{s.as_str()} fn main(){let mut s=String::from("a");let v=view(&s);s.clear();println!("{v}");}',
+    "shared_direct": 'fn main(){let mut s=String::from("a");let v=s.as_str();s.clear();println!("{v}");}',
+    "moved_some": 'fn main(){let s=Some(String::from("a"));if let Some(_val)=s {} println!("{s:?}");}',
+    "missing_unsafe_impl": "unsafe trait T {} impl T for i32 {} fn main(){}",
+    "unsafe_safe_impl": "trait T {} unsafe impl T for i32 {} fn main(){}",
+    "wrong_default": "trait T<A=Self> { fn f(a:A); } impl T for i32 { fn f(a:bool) {} } fn main(){}",
+    "duplicate_default": "trait T<A=Self> {} impl T for i32 {} impl T<i32> for i32 {} fn main(){}",
+    "bad_receiver": "trait T { fn a(self: i32); } fn main() {}",
+    "unknown_associated_owner": "trait T { fn a()->i32; } impl T for i32 { fn a()->i32{1} } fn main(){let a=T::a();}",
+    "unsafe_function": "unsafe fn danger() {} fn main(){danger();}",
+    "unsafe_raw": "fn main(){let n = 2; let r = &raw const n; let x = *r;}",
+    "raw_modify": "fn main(){let n = 2; let r = &raw const n; unsafe{ *r = 3; }}",
+    "moved_concat": 'fn main(){let x=String::from("a"); let y=x+"b"; println!("{x}{y}");}',
+    "unknown_enum_arg": "enum Pick<A,B>{A(A), B(B)} fn main(){ let x = Pick::A(1i32); }",
+    "conflicting_enum_arg": "enum Pair<T>{Both(T,T)} fn main(){ let x = Pair::Both(3i32, true); }",
+    "raw_self": "fn main(){ let r#self = 1; }",
     "missing_main": "fn other() {}",
     "missing_semicolon": "fn main() { let x = 1 let y = x; }",
     "open_comment": "fn main() {} /* unfinished",

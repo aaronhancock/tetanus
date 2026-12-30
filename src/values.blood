@@ -80,7 +80,17 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         return p.invoke(i, at, .None, hint)?
     }
     if name == "from_str" || name == "from" || name == "try_from" { return p.convert_associated(at, name, hint)? }
-    if is_float(at.text) { return scalar_constant(at, name)? }
+    if is_float(at.text) {
+        if !p.eat("(") { return scalar_constant(at, name)? }
+        let v = p.expression(0, at.text)?
+        require_type(at, at.text, v.ty)?
+        if name == "powi" || name == "powf" {
+            p.expect(",")?
+            return p.float_power(v, name)?
+        }
+        p.finish_args()?
+        return scalar_method(v, lex.Token { kind: "id", text: name, line: at.line, col: at.col })?
+    }
     if at.text == "String" && name == "new" {
         p.expect("(")?
         p.expect(")")?
@@ -143,11 +153,16 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         return expr("(${recv.code}).clone()", "PathBuf")
     }
     if os_method(ty, name) { return p.os_member(recv, at, hint)? }
-    if hash_name(type_name(ty)) { return p.hash_member(recv, at)? }
+    if hash_name(type_name(ty)) { return p.hash_member(recv, at, hint)? }
     if p.at("(") && p.function("${type_name(ty)}::$name") is .Some(i) {
         return p.invoke(i, at, .Some(recv.clone()), hint)?
     }
     if p.at("(") && p.has_trait_method(ty, name) { return p.trait_method(recv, at, hint)? }
+    if name == "deref" && p.at("(") && p.project_deref(expr(recv.code, ty), at)? is .Some(inner) {
+        p.expect("(")?
+        p.expect(")")?
+        return expr(inner.code, "&${inner.ty}")
+    }
     if p.at("(") && (name == "into" || name == "try_into") { return p.convert_into(recv, at, hint)? }
     if (p.at("(") || p.at("::")) && standard_method_name(ty, name) && !(ty == "Vec<_>" && name == "push") {
         return p.standard_method(recv, at, hint)?
@@ -165,6 +180,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         }
         fail error_at(at, "no field '$name' on '$ty'")
     }
+    if is_float(ty) && (name == "powi" || name == "powf") { return p.float_power(recv, name)? }
     if option_type(ty) && name != "clone" { return p.option_method(recv, at)? }
     let string = ty == "String" || ty == "&str"
     let vector = ty.starts_with("Vec<")

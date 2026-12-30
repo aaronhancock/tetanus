@@ -1,0 +1,231 @@
+namespace tetanus
+
+// The index returned by Map.ensure/put identifies a slot in the dense
+// values slice. Holding that mutable slice also prevents a rehash while
+// Rust code can still reach the returned reference.
+priv fn Parser.entry_value(mut p: Parser, setup: str, slot: str, ty: str) -> Expr fails { Diagnostic } {
+    let place = expr(slot, "&mut $ty")
+    while p.eat(".") {
+        place = p.member(place, "")?
+        if !place.writable { return expr("({ $setup; ${place.code} })", place.ty) }
+    }
+    // A copied value can escape the block. Assignments and named &mut
+    // bindings use the place directly instead of materializing that copy.
+    Expr { code: "({ $setup; (${place.code}).clone() })", ty: place.ty.clone(),
+           entry_setup: setup.clone(), entry_slot: place.code.clone(), writable: place.writable }
+}
+
+fn Parser.hash_get_mut(mut p: Parser, code: str, key: str, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    let i = p.pos
+    let lookup = "$code.index_of_opt($key)"
+    let slots = "let slots$i = $code.values_view_mut()"
+    if p.at("{") {
+        return Expr { code: lookup, ty: "#get_mut<$ty>", entry_setup: slots, entry_slot: "slots$i" }
+    }
+    p.expect(".")?
+    let method = p.ident()?
+    p.expect("(")?
+    let setup = "let lookup$i = $lookup; "
+    if method == "expect" { setup.push("let _ = ${p.arg_code("&str")?}; ") }
+    else if method != "unwrap" { fail error_at(at, "use if let Some(v), .unwrap() or .expect(...) with get_mut") }
+    p.finish_args()?
+    setup.push("let .Some(pos$i) = lookup$i else { assert false }; $slots")
+    p.entry_value(setup, "slots$i[pos$i]", ty)?
+}
+
+priv fn Parser.entry_default(p: Parser, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    if integer.valid(ty) { return expr("0${blood_type(ty)}", ty) }
+    if is_float(ty) { return expr("0.0$ty", ty) }
+    if ty == "char" { return expr("0u32", ty) }
+    if ty == "bool" { return expr("false", ty) }
+    if ty == "String" || ty == "&str" { return expr("\"\"", ty) }
+    if ty == "()" { return expr("()", ty) }
+    if ty.starts_with("Vec<") {
+        if ty == "Vec<_>" { return expr("Vec.new()", ty) }
+        return expr("Vec.new<${blood_type(element(ty))}>()", ty)
+    }
+    if ty.starts_with("Option<") { return expr("${blood_type(ty)}.None", ty) }
+    if hash_name(type_name(ty)) {
+        let args = [blood_type(t) for t in type_args(ty)]
+        return expr("${hash_target(type_name(ty))}.new<${std.text.join(args, ", ")}>()", ty)
+    }
+    if p.implements.contains("$ty:Default") && p.function("$ty::default") is .Some(i) {
+        let f = p.functions[i]
+        if f.io { fail error_at(at, "default constructor cannot perform I/O here") }
+        return expr("${target_fn(f, i)}()", ty)
+    }
+    fail error_at(at, "provide a map value type with a supported Default implementation")
+}
+
+// Record closure boundaries before lowering the fallback. The fallback
+// determines the type of an unannotated and_modify parameter, but is
+// evaluated *after* the modification when an occupied entry is used.
+priv fn Parser.entry_updates(mut p: Parser, fallback: str) -> (Vec<u64>, str) fails { Diagnostic } {
+    let hint = fallback.clone()
+    let starts: Vec<u64> = []
+    while p.at(".") && p.tokens[p.pos+1].text == "and_modify" {
+        p.pos += 2
+        p.expect("(")?
+        starts.push(p.pos)
+        if p.at("|") && p.tokens[p.pos+1].kind == "id" && p.tokens[p.pos+2].text == ":" {
+            p.pos += 3
+            p.expect("&")?
+            p.expect("mut")?
+            let ty = p.read_type()?
+            require_type(p.tokens[p.pos], hint, ty)?
+            hint = ty
+        }
+        let depth = 1u64
+        while depth > 0 {
+            let token = p.take()?
+            if token.text == "(" { depth += 1 }
+            if token.text == ")" { depth -= 1 }
+            if token.text == "return" || token.text == "break" || token.text == "continue" || token.text == "?" {
+                fail error_at(token, "control transfer in and_modify is unsupported")
+            }
+        }
+    }
+    (starts, hint)
+}
+
+priv fn Parser.modify_entry(mut p: Parser, starts: Vec<u64>, slot: str, ty: str) -> str fails { Diagnostic } {
+    let end = p.pos
+    let out = ""
+    for start in starts {
+        p.pos = start
+        let at = p.tokens[start].clone()
+        p.expect("|")?
+        let name = p.ident()?
+        if p.eat(":") { require_type(at, "&mut $ty", p.read_type()?)? }
+        p.expect("|")?
+        let base = p.locals.len()
+        p.locals.push(Binding { name, code: slot.clone(), ty: "&mut $ty" })
+        let body = p.expression(0, "()")?
+        if assignment(p.peek()) {
+            out.push(p.assign(body)?)
+        } else {
+            require_type(at, "()", body.ty)?
+            out.push(body.code)
+        }
+        out.push("; ")
+        p.finish_args()?
+        p.locals.truncate(base)
+    }
+    p.pos = end
+    out
+}
+
+priv fn Parser.entry_initializer(mut p: Parser, method: str, ty: str, key: Expr,
+                                at: lex.Token) -> Expr fails { Diagnostic } {
+    let hint = if ty == "_" { "" } else { ty.clone() }
+    if method == "or_insert" { return p.expression(0, hint)? }
+    if method == "or_default" { return p.entry_default(ty, at)? }
+    if method != "or_insert_with" && method != "or_insert_with_key" {
+        fail error_at(at, "unsupported entry method '$method'")
+    }
+    if method == "or_insert_with" && p.tokens[p.pos].kind == "id" && p.tokens[p.pos+1].text == "::" {
+        let owner = p.ident()?
+        p.expect("::")?
+        let name = p.ident()?
+        if owner == "String" && name == "new" { return expr("\"\"", "String") }
+        if owner == "Vec" && name == "new" {
+            return p.entry_default(if ty.starts_with("Vec<") { ty.clone() } else { "Vec<_>" }, at)?
+        }
+        if owner == "Default" && name == "default" { return p.entry_default(ty, at)? }
+        if p.function("$owner::$name") is .Some(index) {
+            let f = p.functions[index]
+            if f.params.is_empty() && f.generic.is_empty() && !f.io {
+                return expr("${target_fn(f, index)}()", f.result)
+            }
+        }
+        fail error_at(at, "expected a zero-argument entry constructor")
+    }
+    let param = if method == "or_insert_with_key" { "&${key.ty}" } else { "" }
+    let closure = p.callback(param, hint, true)?
+    let body = closure.body
+    if param == "" { return body.clone() }
+    expr("({ let ${closure.arg} = ${key.code}; ${body.code} })", body.ty)
+}
+
+fn Parser.hash_entry(mut p: Parser, recv: Expr, at: lex.Token, args: Vec<str>) -> Expr fails { Diagnostic } {
+    let id = p.pos
+    let code = recv.code
+    let key = p.expression(0, args[0])?
+    require_type(at, args[0], key.ty)?
+    p.finish_args()?
+    let base = p.locals.len()
+    p.locals.push(Binding { name: "", code: code.clone(), ty: "()", loan_end: std.u64.MAX })
+    let (updates, hint) = p.entry_updates(args[1])?
+    let setup = "let key$id = ${stored_value(key)}; "
+    let method = ""
+    let init = expr("", hint)
+    if p.eat(".") {
+        method = p.ident()?
+        p.expect("(")?
+        init = p.entry_initializer(method, hint, expr("key$id", key.ty), at)?
+        p.finish_args()?
+    } else if updates.is_empty() || !p.at(";") {
+        fail error_at(at, "entry requires an insertion or modification method")
+    }
+    let push = ""
+    if init.ty == "Vec<_>" && p.at(".") && p.tokens[p.pos+1].text == "push" {
+        p.pos += 2
+        p.expect("(")?
+        let value = p.expression(0, "")?
+        p.finish_args()?
+        init.ty = "Vec<${value.ty}>"
+        push = stored_value(value)
+    }
+    let ty = init.ty
+    require_type(at, hint, ty)?
+    if ty == "_" || ty == "Vec<_>" { fail error_at(at, "provide a map value type annotation") }
+    if unknown_hash(pointee(recv.ty)) {
+        let inferred = "HashMap<${key.ty}, $ty>"
+        p.validate_hash(inferred)?
+        let index = for i in 0..p.locals.len() {
+            if p.locals[i].code == code && p.locals[i].ty == recv.ty { break i }
+        } else { fail error_at(at, "collection needs a type annotation") }
+        p.locals[index].ty = inferred.clone()
+    }
+    let update = ""
+    if !updates.is_empty() {
+        let body = p.modify_entry(updates, "existing$id[found$id]", ty)?
+        update = "let existing$id: [${blood_type(ty)}] = $code.values_view_mut(); $body"
+    }
+    p.locals.truncate(base)
+    let index = "pos$id"
+    let occupied = "$code.index_of_opt(key$id) is .Some(found$id)"
+    if method == "" { return expr("({ ${setup}if $occupied { $update } })", "()") }
+    let value = stored_value(init)
+    if method == "or_insert" {
+        if update != "" { setup.push("if $occupied { $update }; ") }
+        setup.push("let init$id: ${blood_type(ty)} = $value; let $index = $code.ensure(move key$id, move init$id); ")
+    } else {
+        setup.push("let $index = if $occupied { ${update}found$id } else { let new$id: ${blood_type(ty)} = $value; $code.put(move key$id, move new$id) }; ")
+    }
+    if push != "" { return expr("({ $setup$code.push_at($index, $push) })", "()") }
+    setup.push("let slots$id = $code.values_view_mut()")
+    p.entry_value(setup, "slots$id[$index]", ty)?
+}
+
+fn Parser.hash_items(mut p: Parser, recv: Expr, args: Vec<str>, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    p.expect(")")?
+    let keys = at.text.ends_with("keys")
+    let owned = at.text.starts_with("into_")
+    let item = if keys { args[0].clone() } else { args[1].clone() }
+    let values = if keys { "keys" } else { "values" }
+    let code = recv.code
+    if at.text == "values_mut" {
+        if !p.at("{") { fail error_at(at, "use values_mut() as a for loop source") }
+        return Expr { code: "values${p.pos}", ty: "&mut [$item]", entry_setup: "let values${p.pos} = $code.values_view_mut()" }
+    }
+    if owned && is_ref(recv.ty) { fail error_at(at, "cannot consume a borrowed HashMap") }
+    let source = if owned { "({ let table = ${stored_value(recv)}; table.$values() })" } else { "$code.${values}_view()" }
+    if p.at("{") {
+        if !owned { return expr(source, "&[$item]") }
+        return Expr { code: "items${p.pos}", ty: "Vec<$item>", entry_setup: "let items${p.pos} = $source" }
+    }
+    let initial = if owned { item.clone() } else { "&$item" }
+    let expected = if hint == "()" { "" } else { hint.clone() }
+    p.iter_chain(source, initial, expected, owned, "")?
+}

@@ -65,11 +65,13 @@ priv fn Parser.cfg_predicate(mut p: Parser, depth: u64) -> bool fails { Diagnost
             literal.Invalid { message } => fail error_at(t, message)
         }
         if key.text == "feature" { return p.features.contains(value) }
+        if p.features.contains("#cfg:${key.text}=${t.text}") { return true }
         return cfg_setting(key, value, true)?
     }
     if !p.eat("(") {
         if key.text == "test" { return p.features.contains("#test") }
         if key.text == "debug_assertions" { return !p.features.contains("#release") }
+        if p.features.contains("#cfg:${key.text}") { return true }
         return cfg_setting(key, "", false)?
     }
     if key.text == "not" {

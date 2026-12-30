@@ -1,0 +1,140 @@
+namespace tetanus
+
+// Match build-script outputs to one exact Cargo package ID. Never look up
+// arbitrary process environment variables while translating env! invocations.
+struct BuildInfo {
+    id: str = "",
+    env: Vec<Binding> = [],
+    cfg: Vec<str> = [],
+    expanded: str = "",
+}
+
+fn BuildInfo.put(mut info: BuildInfo, name: str, value: str) {
+    info.env.push(Binding { name: name.clone(), code: value.clone(), ty: "" })
+}
+
+priv fn script_message(text: str) -> Option<BuildInfo> fails { std.json.Bad } {
+    let doc = std.json.Cursor.new(text)
+    if doc.str_or("reason", "")? != "build-script-executed" { return .None }
+    let info = BuildInfo { id: doc.field("package_id")?.as_str()? }
+    let env = doc.field("env")?
+    while env.next_elem()? is .Some(pair) {
+        info.put(pair.index(0)?.as_str()?, pair.index(1)?.as_str()?)
+    }
+    info.put("OUT_DIR", doc.field("out_dir")?.as_str()?)
+    for name in doc.field("cfgs")?.decode<Vec<str>>()? {
+        info.cfg.push("#cfg:$name")
+    }
+    .Some(info)
+}
+
+fn crate_info(pkg: CargoPackage, target: CargoTarget, builds: Vec<BuildInfo>) -> BuildInfo {
+    let info = BuildInfo {}
+    info.put("CARGO_PKG_NAME", pkg.name)
+    info.put("CARGO_PKG_VERSION", pkg.version)
+    info.put("CARGO_CRATE_NAME", target.name.replace("-", "_"))
+    if target.kind == "bin" { info.put("CARGO_BIN_NAME", target.name) }
+    info.put("CARGO_MANIFEST_DIR", std.path.parent(pkg.manifest) ?? ".")
+    info.put("CARGO_MANIFEST_PATH", pkg.manifest)
+    for b in builds {
+        if b.id == pkg.id {
+            info.cfg = b.cfg.clone()
+            for value in b.env { info.env.push(value.clone()) }
+            break
+        }
+    }
+    info
+}
+
+priv fn build_args(mut cmd: std.sys.Command, request: CargoRequest, job: CargoJob, members: Vec<str>) {
+    let manifest = if !members.is_empty() && request.manifest != "" { request.manifest.clone() }
+        else { job.root.pkg.manifest.clone() }
+    for opt in ["--offline", "--manifest-path", manifest] { std.sys.arg(mut cmd, opt) }
+    if members.is_empty() {
+        std.sys.arg(mut cmd, "-p")
+        std.sys.arg(mut cmd, job.root.pkg.name)
+    }
+    for member in members {
+        std.sys.arg(mut cmd, "-p")
+        std.sys.arg(mut cmd, member)
+    }
+    if request.frozen { std.sys.arg(mut cmd, "--frozen") }
+    else if request.locked { std.sys.arg(mut cmd, "--locked") }
+    if request.release { std.sys.arg(mut cmd, "--release") }
+    if !request.defaults { std.sys.arg(mut cmd, "--no-default-features") }
+    if request.all_features { std.sys.arg(mut cmd, "--all-features") }
+    if !request.features.is_empty() {
+        std.sys.arg(mut cmd, "--features")
+        std.sys.arg(mut cmd, std.text.join(request.features, ","))
+    }
+    if !members.is_empty() {
+        if request.kind != "" {
+            std.sys.arg(mut cmd, "--${request.kind}")
+            if request.name != "" { std.sys.arg(mut cmd, request.name) }
+        }
+        for group in request.groups { std.sys.arg(mut cmd, group) }
+        return
+    }
+    let t = job.target
+    if t.kind == "lib" || t.kind == "rlib" { std.sys.arg(mut cmd, "--lib") }
+    else {
+        std.sys.arg(mut cmd, "--${t.kind}")
+        std.sys.arg(mut cmd, t.name)
+    }
+}
+
+// Cargo supplies validation, script outputs and (optionally) macro expansion.
+// Only Blood builds the program that Tetanus runs or writes to the destination.
+fn prepare_build(request: CargoRequest, job: CargoJob, members: Vec<str>) -> Vec<BuildInfo>
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let builds: Vec<BuildInfo> = []
+    if !request.trusted { return builds }
+    if request.expanded && !members.is_empty() { fail cargo_error("--expand requires one selected package") }
+    if request.expanded && (request.verb == "test" || job.target.kind == "test") {
+        fail cargo_error("--expand cannot translate the rustc-generated test harness")
+    }
+    let .Some(cargo) = std.sys.which("cargo", .BinaryOnly) else { fail cargo_error("missing Cargo") }
+    let cmd = std.sys.command(cargo)
+    std.sys.arg(mut cmd, "check")
+    std.sys.arg(mut cmd, "--message-format=json-render-diagnostics")
+    build_args(mut cmd, request, job, members)
+    if request.verb == "test" && job.target.kind != "test" && job.target.kind != "bench" { std.sys.arg(mut cmd, "--tests") }
+    let result = std.sys.Process.run_status(cmd)?
+    if result.status != (.Code { code: 0 }) {
+        fail cargo_error("cargo check failed: ${result.stderr.trim()}")
+    }
+    for line in result.stdout.split("\n") {
+        if !line.starts_with("{") { continue }
+        let item = script_message(line) catch {
+            std.json.Bad { at, expected, .. } => fail cargo_error("invalid Cargo message at byte $at, expected $expected")
+        }
+        if item is .Some(b) {
+            for other in builds {
+                if b.id == other.id { fail cargo_error("multiple script configurations for one package") }
+            }
+            builds.push(b.clone())
+        }
+    }
+    if request.expanded {
+        let .Some(program) = std.sys.which("cargo-expand", .BinaryOnly) else {
+            fail cargo_error("--expand requires cargo-expand on PATH")
+        }
+        let expand = std.sys.command(program)
+        for flag in ["expand", "--color", "never"] { std.sys.arg(mut expand, flag) }
+        build_args(mut expand, request, job, [])
+        let code = std.sys.Process.run_status(expand)?
+        if code.status != (.Code { code: 0 }) || code.stdout.is_empty() {
+            fail cargo_error("cargo expand failed: ${code.stderr.trim()}")
+        }
+        builds.push(BuildInfo { expanded: code.stdout.clone() })
+    }
+    builds
+}
+
+test "Cargo build output is scoped to the exact resolved package" {
+    let msg = r#"{"reason":"build-script-executed","package_id":"id","cfgs":["own","kind=\"a\""],"env":[["S","hi"]],"out_dir":"generated"}"#
+    let .Some(item) = script_message(msg)? else { assert false; return }
+    assert item.id == "id" && item.cfg == ["#cfg:own", "#cfg:kind=\"a\""]
+    assert item.env[0].code == "hi" && item.env[1].name == "OUT_DIR"
+    assert script_message(r#"{"reason":"compiler-artifact"}"#)?.is_none()
+}

@@ -42,6 +42,7 @@ fn scalar_literal(t: lex.Token, hint: str) -> Expr fails { Diagnostic } {
         let bytes = literal.byte_string(t.text) catch {
             literal.Invalid { message } => fail error_at(t, message)
         }
+        if bytes.is_empty() { return expr("({ let empty: [u8; 0] = []; empty })", "&[u8; 0]") }
         let items: Vec<str> = []
         for b in bytes { items.push("${b}u8") }
         return expr("[${std.text.join(items, ", ")}]", "&[u8; ${bytes.len()}]")
@@ -82,6 +83,14 @@ fn scalar_cast(value: Expr, at: lex.Token, ty: str) -> Expr fails { Diagnostic }
         return expr("($code).to_${integer.target(ty)}()", ty)
     }
     fail error_at(at, "cannot cast '$from' to '$ty'")
+}
+
+fn Parser.float_power(mut p: Parser, v: Expr, name: str) -> Expr fails { Diagnostic } {
+    let ty = pointee(v.ty)
+    let exponent = p.arg_code(if name == "powi" { "i32" } else { ty.clone() })?
+    p.finish_args()?
+    if name == "powi" { return expr("tt_powi_$ty(${v.code}, $exponent)", ty) }
+    expr("std.$ty.pow(${v.code}, $exponent)", ty)
 }
 
 fn scalar_constant(at: lex.Token, name: str) -> Expr fails { Diagnostic } {
@@ -157,6 +166,24 @@ fn scalar_show(code: str, ty: str, debug: bool) -> str {
 // thresholds. Rust Display expands exponents and drops trailing .0 instead.
 fn scalar_support(code: str) -> str {
     let out = format_support(code)
+    for ty in ["f32", "f64"] {
+        if code.contains("tt_powi_$ty(") {
+            let power = r#"
+fn tt_powi_FLOAT(base: FLOAT, exponent: i32) -> FLOAT {
+    let factor = base
+    let n = std.i32.unsigned_abs(exponent)
+    let product = 1.0FLOAT
+    while n > 0 {
+        if (n & 1u32) == 1u32 { product *= factor }
+        n = n >> 1u32
+        if n > 0 { factor *= factor }
+    }
+    if exponent < 0 { 1.0FLOAT / product } else { product }
+}
+"#
+            out.push(power.replace("FLOAT", ty))
+        }
+    }
     if code.contains("tt_display_float(") {
         out.push(r#"
 fn tt_display_float(s: str) -> str {

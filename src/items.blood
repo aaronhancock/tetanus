@@ -70,9 +70,9 @@ fn Parser.alias(mut p: Parser) fails { Diagnostic } {
     p.aliases.push(Binding { name, code: std.text.join(names, ","), ty })
 }
 
-fn Parser.impl_block(mut p: Parser) fails { Diagnostic } {
-    if p.at("Iterator") { return p.iterator_impl()? }
-    if conversion_trait(p.peek()) { return p.conversion_impl()? }
+fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
+    if !unchecked && p.at("Iterator") { return p.iterator_impl()? }
+    if !unchecked && conversion_trait(p.peek()) { return p.conversion_impl()? }
     p.impl_types = p.generic_params()?
     if p.eat("ops") { p.expect("::")? }
     let first = p.read_type()?
@@ -83,6 +83,10 @@ fn Parser.impl_block(mut p: Parser) fails { Diagnostic } {
         p.where_bounds(mut bounds)?
         p.impl_types = move bounds
     }
+    if p.trait_index(type_name(trait_name)) is .Some(n) {
+        if p.traits[n].unsafe_trait != unchecked { fail p.error("unsafe impl must match an unsafe trait") }
+    } else if unchecked { fail p.error("expected a declared unsafe trait") }
+    if trait_name == "Deref" && p.trait_index("Deref").is_none() { return p.deref_impl(owner)? }
     if p.trait_index(type_name(trait_name)).is_some() || type_name(trait_name) == "Add" {
         return p.trait_impl(trait_name, owner)?
     }
@@ -177,10 +181,36 @@ fn Parser.params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
         let borrow = p.eat("&")
         if borrow && p.tokens[p.pos].kind == "lifetime" { let _ = p.take()? }
         let writable = p.eat("mut")
-        if p.eat("self") {
+        if !writable && p.eat("(") {
+            let names: Vec<str> = []
+            while !p.eat(")") {
+                let name = p.ident()?
+                if name != "_" && names.contains(name) { fail p.error("duplicate tuple argument") }
+                names.push(name)
+                if !p.eat(",") { p.expect(")")?; break }
+            }
+            p.expect(":")?
+            let ty = p.read_type()?
+            let tuple = pointee(ty)
+            if borrow != is_ref(ty) || !tuple.starts_with("(") || type_args(tuple).len() != names.len() {
+                fail p.error("mismatched tuple argument pattern")
+            }
+            let pattern = std.text.join(names, ",")
+            params.push(Binding { name: "#tuple:$pattern", ty, code: "v${params.len()}_tuple" })
+        } else if p.eat("self") {
             if p.owner == "" || !params.is_empty() { fail p.error("invalid self parameter") }
             let mode = if !borrow { "" } else if writable { "&mut " } else { "&" }
-            params.push(Binding { name: "self", code: "v0_self", ty: "$mode${p.owner}", writable })
+            let ty = "$mode${p.owner}"
+            if p.eat(":") {
+                if borrow { fail p.error("explicit receiver type requires self") }
+                let receiver = p.read_type()?
+                let inner = if receiver.starts_with("Pin<") { type_args(receiver)[0].clone() } else { receiver.clone() }
+                if pointee(inner) != p.owner || (receiver.starts_with("Pin<") && !is_ref(inner)) {
+                    fail p.error("expected a receiver based on Self")
+                }
+                ty = receiver
+            }
+            params.push(Binding { name: "self", code: "v0_self", ty, writable })
         } else {
             if borrow { fail p.error("expected self after '&'") }
             let arg = p.ident()?
@@ -197,6 +227,10 @@ fn Parser.params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
 }
 
 fn Parser.generic_params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
+    p.type_parameters(false)?
+}
+
+fn Parser.type_parameters(mut p: Parser, defaults: bool) -> Vec<Binding> fails { Diagnostic } {
     let result: Vec<Binding> = []
     if !p.eat("<") { return result }
     while !p.eat(">") {
@@ -220,7 +254,12 @@ fn Parser.generic_params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
                     if !p.eat("+") { break }
                 }
             }
-            result.push(Binding { name, code: std.text.join(bounds, "+"), ty: "" })
+            let ty = ""
+            if defaults && p.eat("=") { ty = p.read_type()? }
+            else if !result.is_empty() && result[result.len()-1].ty != "" {
+                fail p.error("type parameters with defaults must be trailing")
+            }
+            result.push(Binding { name, code: std.text.join(bounds, "+"), ty })
         }
         if !p.eat(",") { p.expect(">")?; break }
     }
@@ -237,9 +276,12 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
     if origin == "std" && (part == "error" || part == "slice" || part == "str" || part == "mem" || part == "fmt" || part == "ops" || part == "iter") && p.eat(";") { return }
     if origin == "std" && p.eat("::") {
         if part == "collections" { return p.hash_import()? }
-        if (part == "fmt" || part == "convert") && p.eat("{") {
+        if (part == "fmt" || part == "convert" || part == "task") && p.eat("{") {
             while !p.eat("}") {
                 let item = p.take()?
+                if part == "task" && item.text != "Context" && item.text != "Poll" {
+                    fail error_at(item, "unsupported task import")
+                }
                 if part == "fmt" && item.text != "self" && item.text != "Display" &&
                     item.text != "Debug" && item.text != "Formatter" { fail error_at(item, "unsupported fmt import") }
                 if part == "convert" && item.text != "From" && item.text != "Into" &&
@@ -257,8 +299,9 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             p.records.push(Record { name, unit: true, fields: [], generic: [arg], derives: ["Copy", "PartialEq"] })
             return
         }
-        if (part == "arch" && name == "asm") || (part == "error" && name == "Error") ||
-            (part == "ops" && name == "Add") || (part == "vec" && name == "IntoIter") ||
+        if (part == "pin" && name == "Pin") || (part == "task" && (name == "Context" || name == "Poll")) ||
+            (part == "arch" && name == "asm") || (part == "error" && name == "Error") ||
+            (part == "ops" && (name == "Add" || name == "Deref")) || (part == "vec" && name == "IntoIter") ||
             (part == "convert" && (name == "From" || name == "Into" || name == "TryFrom" || name == "TryInto")) ||
             (part == "str" && name == "FromStr") ||
             (part == "num" && (name == "ParseIntError" || name == "ParseFloatError")) ||
@@ -321,6 +364,7 @@ fn Parser.drop_value(mut p: Parser) -> Expr fails { Diagnostic } {
     p.expect("(")?
     let v = p.expression(0, "")?
     p.expect(")")?
+    if v.ty.starts_with("Sender<") { return p.drop_sender(v)? }
     if v.ty.starts_with("&") { return expr("({ let _ = ${v.code} })", "()") }
     expr("tt_drop(move ${v.code})", "()")
 }

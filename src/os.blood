@@ -11,7 +11,7 @@ fn os_services(tokens: Vec<lex.Token>) -> str {
     for t in tokens {
         if t.text == "File" || t.text == "fs" || t.text == "read_to_string" { files = true }
         if t.text == "env" { env = true }
-        if t.text == "Command" { process = true }
+        if t.text == "Command" || t.text == "exit" { process = true }
         if t.text == "thread" { threads = true }
         if t.text == "remove_file" || t.text == "remove_dir" { unlink = true }
     }
@@ -51,11 +51,11 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
         let allowed: Vec<str> = match module {
             "fs" => ["File", "OpenOptions", "read_to_string", "read", "write"],
             "path" => ["Path", "PathBuf"],
-            "io" => ["Read", "Write", "BufRead", "BufReader", "Error"],
+            "io" => ["Read", "Write", "BufRead", "BufReader", "Error", "ErrorKind"],
             "process" => ["Command", "Stdio", "Child", "Output", "ExitStatus"],
             "os" => ["unix"],
             "rc" => ["Rc"],
-            "sync" => ["Arc", "mpsc"],
+            "sync" => ["Arc", "Mutex", "mpsc"],
             "mpsc" => ["Sender", "Receiver"],
             "time" => ["Duration"],
             _ => [],
@@ -89,7 +89,7 @@ fn os_type(ty: str) -> bool {
     match ty {
         "Path" | "PathBuf" | "IoError" | "RecvError" | "File" | "Command" | "Output" | "ExitStatus" |
         "PipedChild" | "IoKind" | "Child" | "Duration" | "DirEntry" | "BufReader<File>" | "Lines<BufReader<File>>" => true,
-        _ => (ty.starts_with("Arc<") || ty.starts_with("Rc<") || ty.starts_with("JoinHandle<") ||
+        _ => (ty.starts_with("Arc<") || ty.starts_with("Rc<") || ty.starts_with("JoinHandle<") || ty.starts_with("Mutex<") ||
               ty.starts_with("Sender<") || ty.starts_with("Receiver<")) && type_args(ty).len() == 1,
     }
 }
@@ -106,6 +106,7 @@ fn os_target(ty: str) -> str {
         "Duration" => "std.time.Duration",
         _ => {
             let name = match type_name(ty) {
+                "Mutex" => "std.sync.Mutex",
                 "JoinHandle" => "std.sys.Thread",
                 "Sender" => "std.sync.Sink",
                 "Receiver" => "std.sync.Channel",
@@ -118,8 +119,9 @@ fn os_target(ty: str) -> str {
 
 fn os_cleanup(ty: str) -> str {
     if ty == "PipedChild" { return "tt_reap" }; if ty == "File" { return "std.sys.Fs.close_quiet" }
-    if ty.starts_with("Arc<") || ty.starts_with("Rc<") { return "std.sync.Shared.release" }
-    if ty.starts_with("Sender<") { return "std.sync.Sink.release" }
+    if ty.starts_with("Mutex<") { return "tt_mutex_drop" }
+    if ty.starts_with("Rc<Mutex<") { return "std.sync.Shared.release_mutex" }
+    if ty.starts_with("Rc<") { return "std.sync.Shared.release" }
     ""
 }
 
@@ -130,8 +132,8 @@ fn Parser.os_call(p: Parser, name: str) -> bool {
     if name == "std" { return os_module(item) }
     if name == "String" { return item == "from_utf8_lossy" }
     match name {
-        "Path" | "PathBuf" | "File" | "OpenOptions" | "env" | "fs" | "io" | "unix" |
-        "Command" | "Rc" | "Arc" | "Duration" | "thread" | "mpsc" => true,
+        "Path" | "PathBuf" | "File" | "OpenOptions" | "env" | "fs" | "io" | "unix" | "process" |
+        "Command" | "Rc" | "Arc" | "Mutex" | "Duration" | "thread" | "mpsc" => true,
         _ => false,
     }
 }
@@ -161,6 +163,20 @@ fn Parser.os_expression(mut p: Parser, at: lex.Token, hint: str) -> Expr fails {
         if (os_type(name) || name == "BufReader") && p.eat("::") { base = name.clone(); name = p.ident()? }
     }
     p.expect("(")?
+    if base == "io" && name == "stdin" {
+        p.expect(")")?
+        p.expect(".")?
+        p.expect("read_line")?
+        p.expect("(")?
+        let dest = p.arg_code("&mut String")?
+        p.finish_args()?
+        return expr("(try tt_input_line(mut $dest))", "Result<usize, IoError>")
+    }
+    if base == "process" && name == "exit" {
+        let status = p.arg_code("i32")?
+        p.finish_args()?
+        return expr("({ std.sys.Process.exit(($status).to_u8()); assert false })", "!")
+    }
     if base == "env" && name == "args" {
         p.expect(")")?
         p.expect(".")?
@@ -239,6 +255,15 @@ fn Parser.os_expression(mut p: Parser, at: lex.Token, hint: str) -> Expr fails {
     p.concurrent_call(at, base, name, hint)?
 }
 
+fn Parser.io_kind(mut p: Parser) -> str fails { Diagnostic } {
+    p.expect("::")?
+    let name = p.ident()?
+    let allowed: Vec<str> = ["PermissionDenied", "NotFound", "AlreadyExists", "NotADirectory", "IsADirectory",
+        "InvalidInput", "DirectoryNotEmpty", "TimedOut", "BrokenPipe", "UnexpectedEof", "WouldBlock", "Other"]
+    if !allowed.contains(name) { fail p.error("unsupported I/O error kind '$name'") }
+    literal.quote(name)
+}
+
 fn os_method(ty: str, name: str) -> bool {
     (ty == "char" && name == "to_digit") || os_type(ty) || (string_type(ty) && name == "as_bytes") ||
         (option_type(ty) && name == "expect")
@@ -306,6 +331,11 @@ fn Parser.os_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr
         if name == "to_path_buf" || name == "clone" { return expr("($code).clone()", "PathBuf") }
     }
     if ty == "File" {
+        if name == "read_to_string" && !mutable && code.starts_with("(") && code.ends_with("?") {
+            let dest = p.arg_code("&mut String")?
+            p.finish_args()?
+            return expr("(try tt_read_owned(move ($code), mut $dest))", "Result<usize, IoError>")
+        }
         if !mutable { fail error_at(at, "expected a mutable File") }
         if name == "write_all" {
             let bytes = p.expression(0, "&[u8]")?

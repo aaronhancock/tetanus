@@ -141,6 +141,7 @@ fn Parser.specialize(mut p: Parser, f: Function, args: Vec<Binding>, at: lex.Tok
 
 fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr>, hint: str) -> Expr fails { Diagnostic } {
     let f = p.functions[index].clone()
+    if f.unsafe_fn && p.unsafe_depth == 0 { fail error_at(at, "unsafe function call outside unsafe block") }
     if f.private_scope != "" && f.private_scope != "crate" && at.scope != f.private_scope && !at.scope.starts_with("${f.private_scope}::") {
         fail error_at(at, "private method '${f.source_name}'")
     }
@@ -154,6 +155,7 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
         }
     }
     let args: Vec<str> = []
+    let shared_owner = ""
     if receiver is .Some(v) {
         if f.params.is_empty() || f.params[0].name != "self" { fail error_at(at, "expected a method with self") }
         let ty = f.params[0].ty
@@ -190,6 +192,9 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
              element(pointee(ty)) == element(pointee(value.ty))) {
             require_type(at, ty, value.ty)?
         }
+        if f.borrows_string {
+            shared_owner = if value.shared_owner == "" { value.code.clone() } else { value.shared_owner.clone() }
+        }
         args.push("${mode_for(ty)}${value.code}")
         if !p.eat(",") { p.expect(")")?; break }
     }
@@ -201,5 +206,5 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
     let target = if types.is_empty() { index } else { p.specialize(f, types, at)? }
     let suffix = if f.io { "?" } else { "" }
     let code = target_fn(p.functions[target], target)
-    expr("$code(${std.text.join(args, ", ")})$suffix", p.functions[target].result)
+    Expr { code: "$code(${std.text.join(args, ", ")})$suffix", ty: p.functions[target].result.clone(), shared_owner }
 }

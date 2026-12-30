@@ -1,0 +1,75 @@
+namespace tetanus
+
+// Cargo-expand prints Rust syntax, including generated prelude imports and
+// internal print/format calls. Only recognize complete, balanced call shapes.
+// All other expanded code still goes through the ordinary Rust front end.
+fn sequence_at(ts: Vec<lex.Token>, i: u64, part: Vec<str>) -> bool {
+    if i + part.len() >= ts.len() { return false }
+    for n in 0..part.len() { if ts[i+n].text != part[n] { return false } }
+    true
+}
+
+priv fn expanded_import(name: str, pkg: CargoPackage, edges: Vec<Binding>) -> bool {
+    for e in edges { if e.name == name { return false } }
+    for d in pkg.deps { if d.name == name { return true } }
+    false
+}
+
+fn expanded_tokens(text: str, pkg: CargoPackage, edges: Vec<Binding>) -> Vec<lex.Token> fails { Diagnostic } {
+    let ts = lex.tokenize(text)
+    let mates = local_delimiters(ts)?
+    let out: Vec<lex.Token> = []
+    let skip = Vec.filled<bool>(ts.len(), false)
+    let i = 0u64
+    while i+1 < ts.len() {
+        if skip[i] { i += 1; continue }
+        let t = ts[i]
+        if t.text == "#" {
+            if sequence_at(ts, i, ["#", "!", "[", "feature", "(", "prelude_import", ")", "]"]) {
+                i += 8
+                continue
+            }
+            if sequence_at(ts, i, ["#", "[", "prelude_import", "]", "use", "std", "::", "prelude"]) {
+                while i+1 < ts.len() && ts[i].text != ";" { i += 1 }
+                i += 1
+                continue
+            }
+        }
+        if t.text == "extern" && sequence_at(ts, i, ["extern", "crate", "std", ";"]) {
+            i += 4
+            continue
+        }
+        if t.text == "use" && expanded_import(ts[i+1].text, pkg, edges) {
+            while i+1 < ts.len() && ts[i].text != ";" { i += 1 }
+            i += 1
+            continue
+        }
+        if t.text == "::" {
+            if sequence_at(ts, i, ["::", "alloc", "::", "__export", "::", "must_use", "("]) {
+                skip[mates[i+6]] = true
+                i += 7
+                continue
+            }
+            if i+10 < ts.len() && ts[i+6].text == "(" && ts[i+7].text == "format_args" &&
+                ts[i+8].text == "!" && ts[i+9].text == "(" &&
+                (mates[i+6] == mates[i+9]+1 ||
+                 (mates[i+6] == mates[i+9]+2 && ts[mates[i+9]+1].text == ",")) {
+                let name = if sequence_at(ts, i, ["::", "std", "::", "io", "::", "_print"]) { "print" }
+                    else if sequence_at(ts, i, ["::", "std", "::", "io", "::", "_eprint"]) { "eprint" }
+                    else if sequence_at(ts, i, ["::", "alloc", "::", "fmt", "::", "format"]) { "format" }
+                    else { "" }
+                if name != "" {
+                    out.push(lex.Token { kind: "id", text: name, line: t.line, col: t.col })
+                    if mates[i+6] == mates[i+9]+2 { skip[mates[i+9]+1] = true }
+                    skip[mates[i+6]] = true
+                    i += 8
+                    continue
+                }
+            }
+        }
+        out.push(t.clone())
+        i += 1
+    }
+    out.push(ts[ts.len()-1].clone())
+    expand_groups(out)?
+}

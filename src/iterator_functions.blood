@@ -218,3 +218,98 @@ fn Parser.enumerated_loop(mut p: Parser, start: lex.Token) -> str fails { Diagno
     let body = p.iter_body(start, base)?
     "let $counter = 0u64\n${p.indent()}for $var in ${source.code} { let $idx = $counter; $counter += 1; $body }"
 }
+
+// A reversed inclusive range must yield its upper bound before decrementing.
+// Checking the lower bound first avoids underflow even for MIN..=MIN.
+fn reverse_more(state: str) -> str {
+    "($state.1 > $state.0 || ($state.2 && $state.1 == $state.0))"
+}
+
+fn reverse_step(state: str) -> str {
+    "if $state.2 { $state.2 = false } else { $state.1 -= 1 }"
+}
+
+struct IterPattern { name: str, deref: bool, writable: bool }
+
+// Consume a stored iterator from its current cursor. Moving the iterator
+// transfers ownership of an into_iter() source but keeps iter()'s shared view.
+fn Parser.stored_iter_loop(mut p: Parser, pattern: IterPattern, first: Expr, at: lex.Token) -> str fails { Diagnostic } {
+    let deref = pattern.deref
+    let source = type_args(first.ty)[0]
+    let adapted = first.ty.starts_with("#AdaptedLoop<")
+    let borrowed = (first.ty.starts_with("#Iter<") || adapted) && is_ref(source)
+    let item = if first.ty.starts_with("#Iter<") { element(pointee(source)) }
+        else if borrowed { pointee(source) } else { source.clone() }
+    if deref && !borrowed { fail error_at(at, "reference pattern requires borrowed iterator items") }
+    if deref && !copy_scalar(item) && item != "&str" { fail error_at(at, "cannot copy a borrowed iterator item") }
+    let base = p.locals.len()
+    let var = p.bind(pattern.name, if borrowed && !deref { "&$item" } else { item.clone() }, pattern.writable)
+    let state = "stored_${p.pos}"
+    let body = p.iter_body(at, base)?
+    if adapted { return "${first.code}let $var = ${first.entry_slot}; $body }" }
+    let code = "let $state = move ${first.code}\n${p.indent()}"
+    if first.ty.starts_with("#Reverse<") {
+        return "${code}while ${reverse_more(state)} { ${reverse_step(state)}; let $var = $state.1; $body }"
+    }
+    if first.ty.starts_with("#Range<") { return "${code}for $var in $state.0..$state.1 $body" }
+    if first.ty.starts_with("#Sequence<") {
+        if !copy_scalar(item) && item != "&str" { fail error_at(at, "stored sequences need Copy items") }
+        code.push("while !$state.0.is_empty() && ($state.2 || $state.1 < $state.0.len()) { ")
+        code.push("if $state.1 == $state.0.len() { $state.1 = 0 }; ")
+    } else if first.ty.starts_with("#Iter<") {
+        if source.starts_with("Vec<") {
+            code.push("let skip_$state = $state.1; for $var in move $state.0 { ")
+            code.push("if skip_$state != 0 { skip_$state -= 1; continue }; $body }")
+            return code
+        }
+        code.push("while $state.1 < $state.0.len() { ")
+    } else { fail error_at(at, "unsupported stored iterator adapter") }
+    code.push("let index_$state = $state.1; $state.1 += 1; let $var = $state.0[index_$state]; $body }")
+    code
+}
+
+// Resolve an ordinary unary function, a single-field tuple variant, or
+// ToString's reference receiver. Perform type checks before emitting a call.
+fn Parser.iterator_callback(mut p: Parser, parameter: str, code: str, expected: str) -> Expr fails { Diagnostic } {
+    let at = p.take()?
+    let out = expr("", "")
+    if at.text == "ToString" {
+        p.expect("::")?
+        p.expect("to_string")?
+        if !parameter.starts_with("&") { fail error_at(at, "ToString::to_string expects a reference") }
+        let ty = pointee(parameter)
+        if ty == "&str" || ty == "String" { out = expr("($code).clone()", "String") }
+        else if scalar_type(ty) { out = expr(scalar_show(code, ty, false), "String") }
+        else if integer.valid(ty) || ty == "bool" { out = expr("std.text.show($code)", "String") }
+        else if p.implements.contains("$ty:Display") { out = expr(p.display_value(code, ty, at)?, "String") }
+        else { fail error_at(at, "expected a Display implementation for '$ty'") }
+    } else if p.enum_index(at.text).is_some() {
+        let member = p.enum_member(at)?
+        if member.ty == "" || p.multi_variant(at.text, member.name) || p.named_variant(member.ty) {
+            fail error_at(at, "iterator constructor must take one value")
+        }
+        require_type(at, member.ty, parameter)?
+        out = expr("Rs_${at.text}.${member.code}($code)", at.text)
+    } else {
+        let name = at.text.clone()
+        if p.eat("::") { name.push("::${p.ident()?}") }
+        let .Some(index) = p.function(name) else { fail error_at(at, "unknown iterator callback '$name'") }
+        let f = p.functions[index].clone()
+        if f.unsafe_fn { fail error_at(at, "unsafe function cannot be an iterator callback") }
+        for b in p.locals { if b.name == name { fail error_at(at, "expected an iterator callback function") } }
+        if f.params.len() != 1 { fail error_at(at, "iterator callback must take one argument") }
+        if f.private_scope != "" && f.private_scope != "crate" && at.scope != f.private_scope &&
+            !at.scope.starts_with("${f.private_scope}::") { fail error_at(at, "private iterator callback") }
+        let args = f.generic.clone()
+        infer(mut args, f.params[0].ty, parameter, at)?
+        if expected != "" { infer(mut args, f.result, expected, at)? }
+        require_type(at, substitute(f.params[0].ty, args), parameter)?
+        let i = if args.is_empty() { index } else { p.specialize(f, args, at)? }
+        let suffix = if f.io { "?" } else { "" }
+        out = expr("${target_fn(p.functions[i], i)}(${mode_for(parameter)}$code)$suffix", p.functions[i].result)
+    }
+    let _ = p.eat(",")
+    p.expect(")")?
+    require_type(at, expected, out.ty)?
+    out
+}

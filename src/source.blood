@@ -9,14 +9,15 @@ priv struct SourceFile {
     id: Option<std.sys.FileId>,
 }
 
-priv struct Sources {
+struct Sources {
+    env: Vec<Binding> = [],
     active: Vec<SourceFile> = [],
     inputs: Vec<str> = [],
     root: Option<str> = .None,
     output: Vec<lex.Token> = [],
 }
 
-priv fn read_source(path: str) -> str
+fn read_source(path: str) -> str
     needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
     let text = try { std.sys.Fs.read_text(path)? } catch {
         std.Malformed { at } => fail Diagnostic { line: 1, col: 1, message: "$path: invalid UTF-8 at byte $at" },
@@ -53,7 +54,7 @@ priv fn module_path(dir: str, origin: str, name: lex.Token) -> str
     if a { flat } else { nested }
 }
 
-priv fn Sources.load(mut tree: Sources, path: str, dir: str, features: Vec<str>, depth: u64, at: lex.Token)
+fn Sources.load(mut tree: Sources, path: str, dir: str, features: Vec<str>, depth: u64, at: lex.Token)
     needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
     let resolved = std.path.resolve(path)?
     let stat = std.sys.Fs.stat(resolved)?
@@ -85,9 +86,34 @@ priv fn Sources.scope(mut tree: Sources, ts: Vec<lex.Token>, mut i: u64, dir: st
     let origin = tree.active[tree.active.len()-1].path.clone()
     let custom = ""
     let groups: Vec<str> = []
+    let mates: Vec<u64> = []
     let last = ts.len()-1
     while i < last {
         let t = ts[i]
+        if ts[i+1].text == "!" {
+            let direct = match t.text {
+                "include" | "include_str" | "include_bytes" | "env" | "concat" |
+                "print" | "println" | "eprint" | "eprintln" | "format" | "write" | "writeln" |
+                "assert" | "assert_eq" | "assert_ne" | "panic" | "vec" => true,
+                _ => false,
+            }
+            if !direct && t.kind == "id" {
+                // Unexpanded trees are data. In particular, stringify! must never read files.
+                let start = i
+                let group = if t.text == "macro_rules" { i+3 } else { i+2 }
+                if group < last && closer(ts[group].text) != "" {
+                    if mates.is_empty() { mates = local_delimiters(ts)? }
+                    i = mates[group] + 1
+                    for k in start..i { tree.output.push(ts[k].clone()) }
+                    continue
+                }
+            }
+            if t.text == "include" || t.text == "include_str" || t.text == "include_bytes" ||
+                t.text == "env" || t.text == "concat" {
+                tree.include_macro(ts, mut i, std.path.parent(origin) ?? ".", features, depth)?
+                continue
+            }
+        }
         if groups.is_empty() {
             if inline && t.text == "}" { return }
             if t.text == "#" && i + 2 < last && ts[i+1].text == "[" && ts[i+2].text == "path" {
@@ -150,9 +176,9 @@ priv fn Sources.scope(mut tree: Sources, ts: Vec<lex.Token>, mut i: u64, dir: st
     if custom != "" { fail error_at(ts[last], "$origin: path attribute without module") }
 }
 
-fn load_sources(path: str, features: Vec<str>, mut inputs: Vec<str>) -> Vec<lex.Token>
+fn load_sources(path: str, features: Vec<str>, env: Vec<Binding>, mut inputs: Vec<str>) -> Vec<lex.Token>
     needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
-    let sources = Sources {}
+    let sources = Sources { env: env.clone() }
     let at = lex.Token { kind: "eof", text: "", line: 1, col: 1 }
     sources.load(path, std.path.parent(path) ?? ".", features, 0, at)?
     for item in move sources.inputs { inputs.push(move item) }
@@ -163,7 +189,7 @@ fn load_sources(path: str, features: Vec<str>, mut inputs: Vec<str>) -> Vec<lex.
 // An identifier containing "mod" merely selects the general loader.
 fn translate_file(path: str, mut inputs: Vec<str>) -> str needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
     let text = read_source(path)?
-    if !text.contains("mod") { return translate(text)? }
+    if !text.contains("mod") && !text.contains("include") && !text.contains("concat") && !text.contains("env!") { return translate(text)? }
     let sources = Sources { root: .Some(move text) }
     let at = lex.Token { kind: "eof", text: "", line: 1, col: 1 }
     sources.load(path, std.path.parent(path) ?? ".", [], 0, at)?

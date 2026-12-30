@@ -109,6 +109,7 @@ fn Parser.read_type(mut p: Parser) -> str fails { Diagnostic } {
 }
 
 fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
+    if p.eat("fn") { return p.pointer_type()? }
     if p.at("std") && p.tokens[p.pos+1].text == "::" && p.tokens[p.pos+2].text == "result" {
         p.pos += 3
         p.expect("::")?
@@ -227,8 +228,10 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
     if ty.contains("<") || ty.starts_with("(") {
         let base = type_name(ty)
         if base != "" && base != "Option" && base != "Result" && base != "Vec" && base != "Box" {
-            let .Some(i) = p.record(base) else { fail p.error("unknown generic type '$base'") }
-            if p.records[i].generic.len() != type_args(ty).len() { fail p.error("wrong type argument count") }
+            let count = if p.record(base) is .Some(i) { p.records[i].generic.len() }
+                else if p.enum_index(base) is .Some(i) { p.enums[i].generic.len() }
+                else { fail p.error("unknown generic type '$base'") }
+            if count != type_args(ty).len() { fail p.error("wrong type argument count") }
         }
         for item in type_args(ty) { p.validate_type(item)? }
         return
@@ -248,7 +251,12 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let v = p.expression(0, inner)?
     if p.at("..") || p.at("..=") { return p.iterator_range(v, first, hint)? }
     if p.eat(")") {
-        return Expr { code: "(${v.code})", ty: v.ty.clone(), writable: v.writable }
+        return Expr { code: "(${v.code})", ty: v.ty.clone(), writable: v.writable,
+                      entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone() }
+    }
+    if inner == "&str" && (v.ty == "&String" || v.ty == "&str") {
+        v.ty = "&str"
+        v.code = "(${v.code}).clone()"
     }
     let values: Vec<str> = [v.code.clone()]
     let types: Vec<str> = [v.ty.clone()]
@@ -256,6 +264,10 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     while !p.eat(")") {
         let arg = if values.len() < expected.len() { expected[values.len()].clone() } else { "" }
         let next = p.expression(0, arg)?
+        if arg == "&str" && (next.ty == "&String" || next.ty == "&str") {
+            next.ty = "&str"
+            next.code = "(${next.code}).clone()"
+        }
         values.push(next.code.clone())
         types.push(next.ty.clone())
         if !p.eat(",") { p.expect(")")?; break }
@@ -276,6 +288,11 @@ fn Parser.tuple_let(mut p: Parser) -> str fails { Diagnostic } {
     }
     let hint = if p.eat(":") { p.read_type()? } else { "" }
     p.expect("=")?
+    if p.at("std") && sequence_at(p.tokens, p.pos, ["std", "::", "sync", "::", "mpsc", "::", "channel"]) {
+        p.pos += 4
+    }
+    if hint == "" && names.len() == 2 && p.at("mpsc") && p.pos+2 < p.tokens.len() &&
+        p.tokens[p.pos+2].text == "channel" { hint = p.channel_hint(names[0])? }
     let value = p.expression(0, hint)?
     require_type(at, hint, value.ty)?
     p.expect(";")?
@@ -288,7 +305,8 @@ fn Parser.tuple_let(mut p: Parser) -> str fails { Diagnostic } {
     }
     let binding = "let ${compound("", output)} = ${stored_value(value)}"
     if value.ty.starts_with("(Sender<") && types.len() == 2 && types[1].starts_with("Receiver<") {
-        binding.push("; defer ${output[1]}.release(); defer ${output[0]}.release()")
+        if names.contains("_") { fail error_at(at, "channel endpoints need named bindings") }
+        binding.push("; defer ${output[1]}.release()")
     }
     binding
 }

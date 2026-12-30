@@ -1,22 +1,29 @@
 namespace tetanus
 
-priv const HELP: str = r#"Tetanus 0.3.0 — translate a Rust program into Blood
+priv const HELP: str = r#"Tetanus 0.4.0 — translate a Rust program into Blood
 
 Usage
   tetanus [compile] FILE.rs [-o FILE.blood]   Write Blood next to the input by default
   tetanus emit FILE.rs                        Print Blood to stdout (also -o -)
   tetanus check FILE.rs                       Validate the translation without saving it
   tetanus build FILE.rs -o EXE                Build a native executable with Blood
-  tetanus run FILE.rs                         Build and run without saving an executable
+  tetanus run FILE.rs [-- ARGS...]            Build and run without saving an executable
   tetanus cargo check|test|build|emit|run [options]
 
+Prefix a standalone command with --strict to require rustc validation (Rust 2021).
+
 Cargo options
-  --manifest-path FILE    -p PACKAGE    --workspace    --lib
+  --manifest-path FILE    -p PACKAGE    --workspace    --exclude PACKAGE    --lib
   --bin NAME    --example NAME    --test NAME    --release
+  --bins    --examples    --tests    --all-targets    --bench NAME    --benches (check)
   --features A,B    --all-features    --no-default-features
+  --offline (default)    --locked    --frozen
+  --trusted    Run cargo check including build scripts and procedural macros
+  --expand     Use cargo-expand for the selected target (requires --trusted)
   -o EXE (build)    -- ARGS... (run)
 
 Set BLOOD to override the local or PATH Blood compiler.
+Set TETANUS_CACHE to a private directory to reuse unchanged native executables.
 Set TETANUS_STORE to a private directory to reuse Blood artifacts across builds.
 "#
 
@@ -59,6 +66,11 @@ priv fn parse_cli(args: Vec<str>) -> Invocation fails { UsageError } {
         }
         if action == .Build { fail UsageError { reason: "build needs -o EXE" } }
         return Invocation { action, input }
+    }
+    if action == .Run && args[index+1] == "--" {
+        let rest: Vec<str> = []
+        for i in index+2..args.len() { rest.push(args[i].clone()) }
+        return Invocation { action, input, args: rest }
     }
     if verb == "emit" || action is .Check | .Run {
         fail UsageError { reason: "$verb expects only one input file" }
@@ -122,55 +134,86 @@ priv fn exit_code(status: std.sys.Exit) -> u8 {
 
 priv fn execute(job: Invocation, code: str, compiler: str) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    // Always isolate source discovery. A caller may explicitly reuse Blood's
-    // dependency store. Validation and builds still run on every translation.
+    // Always isolate source discovery. Native cache hits can skip a rebuild.
+    // Check and emit still validate the generated source with Blood.
     let db = if std.sys.Env.var_non_empty("TETANUS_STORE") is .Some(root) {
-        std.path.join(std.path.resolve(root)?, "tetanus-0.3")
+        std.path.join(std.path.resolve(root)?, "tetanus-store-0.4")
     } else { ".store" }
     let tmp = std.r#test.TempDir.with_prefix("tetanus")?
     defer std.r#test.TempDir.close_quiet(move tmp)
-    std.sys.write_text(tmp.join("package.blood")?, converted_package(code))?
-    std.sys.write_text(tmp.join("main.blood")?, code)?
-    let cmd = std.sys.command(compiler)
-    std.sys.in_dir(mut cmd, tmp.path())
-    if job.action is .Build | .Run {
-        std.sys.arg(mut cmd, "build")
-        if job.action == .Build || job.optimized {
-            std.sys.arg(mut cmd, "--release")
-            std.sys.arg(mut cmd, "--opt=3")
-            std.sys.arg(mut cmd, "--lto=off")
+    let native = job.action is .Build | .Run
+    let release = job.action == .Build || job.optimized
+    let cached = if native { artifact_path(code, compiler, release)? } else { "" }
+    let program = tmp.join("program")?
+    let hit = restore_artifact(cached, program)
+    if !hit {
+        std.sys.write_text(tmp.join("package.blood")?, converted_package(code))?
+        std.sys.write_text(tmp.join("main.blood")?, code)?
+        let cmd = std.sys.command(compiler)
+        std.sys.in_dir(mut cmd, tmp.path())
+        if native {
+            std.sys.arg(mut cmd, "build")
+            if release {
+                std.sys.arg(mut cmd, "--release")
+                std.sys.arg(mut cmd, "--opt=3")
+                std.sys.arg(mut cmd, "--lto=off")
+            } else {
+                std.sys.arg(mut cmd, "--dev")
+            }
+            std.sys.arg(mut cmd, "-o")
+            let output = if job.action == .Run || cached != "" { program.clone() } else { std.path.resolve(job.output)? }
+            std.sys.arg(mut cmd, output)
         } else {
-            std.sys.arg(mut cmd, "--dev")
+            std.sys.arg(mut cmd, "check")
         }
-        std.sys.arg(mut cmd, "-o")
-        let output = if job.action == .Run { tmp.join("program")? } else { std.path.resolve(job.output)? }
-        std.sys.arg(mut cmd, output)
-    } else {
-        std.sys.arg(mut cmd, "check")
+        std.sys.arg(mut cmd, "--offline")
+        std.sys.arg(mut cmd, "--db")
+        std.sys.arg(mut cmd, db)
+        let result = std.sys.Process.run_status(cmd)?
+        let status = exit_code(result.status)
+        if status != 0 {
+            std.sys.Stdio.eprintln("tetanus: Blood rejected the translation of ${job.input}")
+            std.sys.Stdio.write_err_bytes(result.stdout)?
+            std.sys.Stdio.write_err_bytes(result.stderr)?
+            return status
+        }
+        if cached != "" { save_artifact(cached, program)? }
     }
-    std.sys.arg(mut cmd, "--offline")
-    std.sys.arg(mut cmd, "--db")
-    std.sys.arg(mut cmd, db)
-    let result = std.sys.Process.run_status(cmd)?
-    let status = exit_code(result.status)
-    if status != 0 {
-        std.sys.Stdio.eprintln("tetanus: Blood rejected the translation of ${job.input}")
-        std.sys.Stdio.write_err_bytes(result.stdout)?
-        std.sys.Stdio.write_err_bytes(result.stderr)?
-        return status
+    if job.action == .Build && cached != "" {
+        let _ = std.sys.Fs.copy_file(program, job.output)?
     }
     if job.action == .Run {
-        let run = std.sys.command(tmp.join("program")?)
+        let run = std.sys.command(program)
         for a in job.args { std.sys.arg(mut run, a) }
-        run.stdout = .Inherit
-        run.stderr = .Inherit
-        return exit_code(std.sys.Process.run_status(run)?.status)
+        let streams = std.sys.SpawnOptions {
+            stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+        }
+        let child = std.sys.spawn_io(run, streams)?
+        return exit_code(child.wait()?)
     }
     if job.action == .Convert {
         if job.output == "-" { std.sys.Stdio.write_out(code)? }
         else { std.sys.write_text(job.output, code)? }
     }
     0
+}
+
+// rustc validates the original program in a scratch directory. Rejection
+// precedes any output creation. The translated program is still checked by Blood.
+priv fn strict_check(path: str) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let name = std.sys.Env.var_non_empty("RUSTC") ?? "rustc"
+    let .Some(rust) = std.sys.which(name, .BinaryOnly) else {
+        std.sys.Stdio.eprintln("tetanus: --strict requires rustc")
+        return 1
+    }
+    let tmp = std.r#test.TempDir.with_prefix("tetanus-check")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let cmd = std.sys.command(rust)
+    for arg in ["--edition=2021", "--crate-name", "tetanus_input", "--emit=metadata", "--out-dir",
+                tmp.path().clone(), "--", path.clone()] { std.sys.arg(mut cmd, arg) }
+    cmd.stderr = .Inherit
+    return exit_code(std.sys.Process.run_status(cmd)?.status)
 }
 
 priv fn drive(job: Invocation) -> u8
@@ -206,12 +249,20 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
             return 0
         }
         if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
-            std.sys.Stdio.write_out("tetanus 0.3.0\n")?
+            std.sys.Stdio.write_out("tetanus 0.4.0\n")?
             return 0
         }
         if !args.is_empty() && args[0] == "cargo" {
             if args.len() == 2 && (args[1] == "-h" || args[1] == "--help") { std.sys.Stdio.write_out(HELP)?; return 0 }
             return cargo_driver(args)?
+        }
+        if !args.is_empty() && args[0] == "--strict" {
+            let rest: Vec<str> = []
+            for i in 1..args.len() { rest.push(args[i].clone()) }
+            let job = parse_cli(rest)?
+            let status = strict_check(job.input)?
+            if status != 0 { return status }
+            return drive(job)?
         }
         drive(parse_cli(args)?)?
     } catch {

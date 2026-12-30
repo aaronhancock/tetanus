@@ -37,9 +37,13 @@ priv fn scan_locals(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64, b
         let k = i
         while k + 1 < end && ts[k].text == "#" && ts[k+1].text == "[" { k = mates[k+1] + 1 }
         if k < end && ts[k].text == "pub" { k += 1 }
+        if k+1 < end && ts[k].text == "unsafe" && (ts[k+1].text == "fn" ||
+            ts[k+1].text == "trait" || ts[k+1].text == "impl") { k += 1 }
         let kind = ts[k].text
         if (kind == "fn" && ts[k+1].kind == "id") || kind == "struct" ||
-            kind == "enum" || kind == "trait" || kind == "impl" {
+            kind == "enum" || kind == "trait" || kind == "impl" ||
+            (block && k+2 < end && ts[k+1].kind == "id" &&
+             ((kind == "const" && ts[k+2].text == ":") || (kind == "type" && ts[k+2].text == "="))) {
             let j = k + 1
             while j < end && ts[j].text != "{" && ts[j].text != ";" {
                 if mates[j] != 0 { j = mates[j] + 1 } else { j += 1 }
@@ -113,6 +117,12 @@ priv fn local_names(ts: Vec<lex.Token>, items: Vec<LocalItem>, mut output: Vec<l
                     fail error_at(ts[j], "unsupported non-call use of local function '$name'")
                 }
                 output[j].text = target.clone()
+            }
+        } else if item.kind == "enum" && (name == "Option" || name == "Result") {
+            // A local enum shadows the implicit prelude import only in its block.
+            let target = "$prefix${item.keyword}_$name"
+            for j in item.scope..item.limit {
+                if ts[j].text == name && ts[j-1].text != "::" { output[j].text = target.clone() }
             }
         } else {
             // Keep source type names for derived Debug. Reject a possible

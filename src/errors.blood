@@ -4,6 +4,7 @@ namespace tetanus
 // erased. A typed error keeps its payload for explicit source() calls.
 fn Parser.box_error(p: Parser, v: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
     let ty = pointee(v.ty)
+    if ty == "IoError" { return expr("std.text.show(${v.code})", "#Error") }
     if parse_error_type(ty) { return expr(parse_error_show(v.code, ty), "#Error") }
     if p.implements.contains("$ty:Error") && p.implements.contains("$ty:Display") {
         return expr(p.display_value(v.code, ty, at)?, "#Error")

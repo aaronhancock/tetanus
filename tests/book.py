@@ -13,9 +13,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def programs():
+def programs(title="rust-by-example", prefix="rbe", default_edition="2021"):
     sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
-    book = (sysroot / "share/doc/rust/html/rust-by-example/print.html").read_text()
+    book = (sysroot / "share/doc/rust/html" / title / "print.html").read_text()
     pattern = r'<h1 id="([^"]+)"|<pre[^>]*><code class="(language-rust[^"]*)">(.*?)</code></pre>'
     chapter = "intro"
     index = 0
@@ -27,8 +27,9 @@ def programs():
         source = unescape(re.sub(r"</?span[^>]*>", "", source))
         if not re.search(r"\bfn\s+main\s*\(", source):
             continue
-        edition = "2015" if "edition2015" in flags else "2021"
-        yield f"rbe_{index:03}", chapter, edition, source
+        marker = re.search(r"edition(2015|2018|2021|2024)", flags)
+        edition = marker[1] if marker else default_edition
+        yield f"{prefix}_{index:03}", chapter, edition, source
 
 
 def check(job):

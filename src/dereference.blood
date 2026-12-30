@@ -1,0 +1,80 @@
+namespace tetanus
+
+// Support immutable Deref implementations that project one field. A native
+// Blood view ties the projected value to the wrapper, so a non-Copy field
+// cannot be moved out through a shared dereference.
+fn Parser.deref_impl(mut p: Parser, owner: str) fails { Diagnostic } {
+    for entry in p.trait_impls {
+        if entry.name == "Deref" && type_name(entry.owner) == type_name(owner) {
+            fail p.error("only one Deref implementation per wrapper is supported")
+        }
+    }
+    p.owner = owner.clone()
+    p.expect("{")?
+    p.expect("type")?
+    p.expect("Target")?
+    p.expect("=")?
+    let target = p.read_type()?
+    p.expect(";")?
+    p.associated_types.push(Binding { name: "Self::Target", code: "", ty: target.clone() })
+    p.expect("fn")?
+    p.expect("deref")?
+    let params = p.params()?
+    if params.len() != 1 || params[0].name != "self" || params[0].ty != "&$owner" {
+        fail p.error("Deref requires a shared &self receiver")
+    }
+    p.expect("->")?
+    let at = p.tokens[p.pos].clone()
+    require_type(at, "&$target", p.read_type()?)?
+    p.expect("{")?
+    let explicit = p.eat("return")
+    p.expect("&")?
+    p.expect("self")?
+    p.expect(".")?
+    let field = p.take()?
+    if field.kind != "id" && field.kind != "num" { fail error_at(field, "expected a field") }
+    if explicit { let _ = p.eat(";") }
+    p.expect("}")?
+    p.expect("}")?
+    let id = p.trait_impls.len()
+    let generic = ["Rs_${b.name}" for b in p.impl_types]
+    let name = if generic.is_empty() { "tt_deref_$id" } else { compound("tt_deref_$id", generic) }
+    p.definitions.push("\nfn $name(root: ${blood_type(owner)}) -> view ${blood_type(target)} from { root } { root.f_${field.text} }\n")
+    p.associated_types[0].code = field.text.clone()
+    p.trait_impls.push(TraitImpl { name: "Deref", owner: owner.clone(), generic: p.impl_types.clone(),
+        associated: p.associated_types.clone(), methods: [] })
+    p.owner = ""
+    p.impl_types.clear()
+    p.associated_types.clear()
+}
+
+fn Parser.project_deref(p: Parser, v: Expr, at: lex.Token) -> Option<Expr> fails { Diagnostic } {
+    for i in 0..p.trait_impls.len() {
+        let entry = p.trait_impls[i]
+        if entry.name != "Deref" || !entry.methods.is_empty() || !entry.accepts(v.ty) || entry.associated.is_empty() { continue }
+        let args = entry.generic.clone()
+        infer(mut args, entry.owner, v.ty, at)?
+        require_type(at, substitute(entry.owner, args), v.ty)?
+        for arg in args { p.check_bounds(arg, at)? }
+        let target = substitute(entry.associated[0].ty, args)
+        let .Some(r) = p.record(v.ty) else { fail error_at(at, "expected a struct wrapper") }
+        let record = p.records[r]
+        let field = for f in record.fields {
+            if f.name == entry.associated[0].code { break f.clone() }
+        } else { fail error_at(at, "unknown field in Deref projection") }
+        require_type(at, target, substitute(field.ty, record.types_for(v.ty)))?
+        return .Some(expr("tt_deref_$i(${v.code})", target))
+    }
+    .None
+}
+
+fn Parser.deref_coercion(p: Parser, v: Expr, hint: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    let value = v.clone()
+    for _ in 0..32 {
+        if "&${value.ty}" == hint { return expr(value.code, hint) }
+        if value.ty == "String" && hint == "&str" { return expr(value.code, hint) }
+        let .Some(next) = p.project_deref(value, at)? else { return expr(v.code, "&${v.ty}") }
+        value = next
+    }
+    fail error_at(at, "deref coercion recursion limit")
+}

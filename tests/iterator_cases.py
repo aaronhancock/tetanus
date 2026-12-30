@@ -1,0 +1,297 @@
+"""Compare iterator and callback lowering and type errors with rustc."""
+
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+from textwrap import dedent
+
+ROOT = Path(__file__).resolve().parents[1]
+
+PROGRAMS = {
+    "mapped_strings": """
+        fn main() {
+            let numbers = vec![-73, 0, 2048];
+            let strings: Vec<String> = numbers.iter().map(|i| i.to_string()).collect();
+            let empty: Vec<i32> = Vec::new();
+            let none = empty.iter().map(|i| i.to_string()).collect::<Vec<String>>();
+            println!("{numbers:?} {strings:?} {none:?}");
+            let labels: Vec<_> = numbers.iter().map(|i| format!("id={i}")).collect();
+            println!("{}", labels.join(" / "));
+        }
+    """,
+    "string_ownership": """
+        fn main() {
+            let tag = String::from("café");
+            let names: Vec<String> = (0..3).map(|_| tag.clone()).collect();
+            let clones: Vec<String> = names.iter().cloned().collect();
+            let filtered: Vec<String> = names.iter().map(|s| s.to_string())
+                .filter(|s| s.len() > 2).collect();
+            let owned: Vec<String> = clones.into_iter().map(|s| s).collect();
+            println!("{tag} {names:?} {filtered:?} {owned:?}");
+        }
+    """,
+    "selected_strings": """
+        fn main() {
+            let values = vec![1, 22, 333];
+            let selected = values.iter().map(|x| x.to_string()).find(|s| s.len() > 1);
+            let words: Vec<String> = values.iter().map(|x| x.to_string()).collect();
+            let first = words.iter().next().cloned();
+            let later = words.iter().find(|&s| s.len() == 3).cloned();
+            println!("{selected:?} {first:?} {later:?} {words:?}");
+        }
+    """,
+    "generic_pointer": """
+        fn add_one(n: i32) -> i32 { n + 1 }
+        fn identity<T>(x: T) -> T { x }
+        fn apply<T>(op: fn(T) -> T, x: T) -> T { op(x) }
+        fn main() {
+            println!("{} {}", apply(add_one, 7), apply::<i32>(identity, 9));
+        }
+    """,
+    "function_pointer": """
+        fn add_one(n: i32) -> i32 { n + 1 }
+        fn twice(f: fn(i32) -> i32, value: i32) -> i32 { f(value) + f(value) }
+        fn apply(x: i32, f: fn(i32) -> i32) -> i32 { f(x) }
+        fn main() {
+            let direct = twice(add_one, 5);
+            let local = |x: i32| x * 3;
+            println!("{} {} {}", direct, twice(local, 3), apply(9, |y| y - 1));
+        }
+    """,
+    "function_pointer_arguments": """
+        fn add(x: i32, y: i32) -> i32 { x + y }
+        fn input() -> i32 { println!("input"); 4 }
+        fn supply() -> i32 { 7 }
+        fn calculate(f: fn(i32, i32) -> i32, n: i32) -> i32 { f(n, n) }
+        fn repeat(f: fn() -> i32) -> i32 { f() * 2 }
+        fn main() { println!("{} {}", calculate(add, input()), repeat(supply)); }
+    """,
+    "reverse": """
+        fn main() {
+            for n in (1..4).rev() { println!("{n}!"); }
+            for n in (0u8..=0).rev() { println!("{n}"); }
+            for n in (254u8..=255).rev() { println!("{n}"); }
+            for n in (-128i8..=-126).rev() { println!("{n}"); }
+            for n in (5..2).rev() { println!("unexpected {n}"); }
+            for n in (4..=2).rev() { println!("unexpected {n}"); }
+            let nums: Vec<i32> = (0..=6).rev().filter(|n| *n % 2 == 0).collect();
+            println!("{nums:?}");
+        }
+    """,
+    "range_cursor": """
+        fn main() {
+            let bounds = 0..5;
+            let mut countdown = bounds.rev();
+            println!("{:?}", countdown.next());
+            for n in countdown {
+                if n == 2 { continue; }
+                println!("{n}");
+            }
+            let mut range = 3..6;
+            println!("{:?}", range.next());
+            for n in range { println!("{n}"); }
+        }
+    """,
+    "stored_iterator": """
+        fn main() {
+            let values = vec![11, 12, 13];
+            let mut it = values.iter();
+            println!("{:?}", it.next());
+            for n in it { println!("Got: {n}"); }
+            let second = values.iter();
+            for &n in second { println!("{}", n * 2); }
+            for value in values.iter() { println!("{value}"); }
+            let mut owned = values.into_iter();
+            println!("{:?}", owned.next());
+            for n in owned { println!("{n}"); }
+        }
+    """,
+    "discarded_map": """
+        fn never(n: &i32) -> i32 { println!("unexpected {n}"); *n }
+        fn main() {
+            let numbers = vec![1, 2, 3];
+            numbers.iter().map(|x| x + 1);
+            numbers.iter().map(never);
+            println!("{numbers:?}");
+        }
+    """,
+    "named_map": """
+        fn square(n: i32) -> i32 { n * n }
+        fn double(n: &i32) -> i32 { *n * 2 }
+        fn identity<T>(item: T) -> T { item }
+        fn main() {
+            let values = vec![2, 3, 4];
+            let doubled: Vec<i32> = values.iter().map(double).collect();
+            let squares: Vec<i32> = (1..5).rev().map(square).map(identity).collect();
+            let strings: Vec<String> = values.iter().map(ToString::to_string).collect();
+            println!("{doubled:?} {squares:?} {strings:?}");
+        }
+    """,
+    "remaining_items": """
+        fn twice(n: &i32) -> i32 { *n * 2 }
+        fn main() {
+            let values = vec![2, 4, 6];
+            let mut it = values.iter();
+            println!("{:?}", it.next());
+            let doubled: Vec<i32> = it.map(twice).collect();
+            let range = 2..6;
+            let sum: i32 = range.map(|n| n + 1).sum();
+            let borrowed = values.iter();
+            for n in borrowed.map(twice) { println!("{n}"); }
+            println!("{doubled:?} {sum}");
+        }
+    """,
+    "variant_map": """
+        fn main() {
+            #[derive(Debug)]
+            enum Status { Value(u32), Stop }
+            let statuses: Vec<Status> = (0u32..4).map(Status::Value).collect();
+            println!("{statuses:?}");
+        }
+    """,
+    "callback_order": """
+        fn visit(x: i32) -> i32 { println!("visit {x}"); x + 10 }
+        fn start() -> i32 { println!("start"); 0 }
+        fn end() -> i32 { println!("end"); 5 }
+        fn main() {
+            (start()..end()).map(visit);
+            for n in (start()..end()).rev().map(visit) {
+                if n == 13 { continue; }
+                if n == 11 { break; }
+                println!("yield {n}");
+            }
+            let values = vec![0, 1, 2, 3];
+            for &n in values.iter().filter(|&&x| x > 1) { println!("{}", n); }
+        }
+    """,
+}
+
+REJECTED = {
+    "string_wrong_collection": """
+        fn main() {
+            let v = vec![1, 2];
+            let out: Vec<i32> = v.iter().map(|n| n.to_string()).collect();
+        }
+    """,
+    "string_capture_move": """
+        fn main() {
+            let tag = String::from("tag");
+            let out: Vec<String> = (0..2).map(|_| tag).collect();
+        }
+    """,
+    "string_borrow_move": """
+        fn main() {
+            let names = vec![String::from("name")];
+            let out: Vec<String> = names.iter().map(|&name| name).collect();
+        }
+    """,
+    "string_deref_move": """
+        fn main() {
+            let names = vec![String::from("name")];
+            let out: Vec<String> = names.iter().map(|name| *name).collect();
+        }
+    """,
+    "string_copied": """
+        fn main() {
+            let names = vec![String::from("name")];
+            let out: Vec<String> = names.iter().copied().collect();
+        }
+    """,
+    "map_unsafe_callback": """
+        unsafe fn raw(x: i32) -> i32 { x }
+        fn main() { let n = (0..3).map(raw).count(); }
+    """,
+    "pointer_wrong_input": """
+        fn g(x: bool) -> i32 { 1 }
+        fn f(op: fn(i32) -> i32) -> i32 { op(2) }
+        fn main() { f(g); }
+    """,
+    "pointer_wrong_output": """
+        fn g(x: i32) -> bool { true }
+        fn f(op: fn(i32) -> i32) -> i32 { op(2) }
+        fn main() { f(g); }
+    """,
+    "pointer_wrong_arity": """
+        fn g(x: i32, y: i32) -> i32 { x + y }
+        fn f(op: fn(i32) -> i32) -> i32 { op(2) }
+        fn main() { f(g); }
+    """,
+    "pointer_capture": """
+        fn f(op: fn(i32) -> i32) -> i32 { op(2) }
+        fn main() { let n = 3; f(|x| x + n); }
+    """,
+    "pointer_unsafe": """
+        unsafe fn raw(x: i32) -> i32 { x }
+        fn f(op: fn(i32) -> i32) -> i32 { op(2) }
+        fn main() { unsafe { f(raw); } }
+    """,
+    "pointer_uncalled_bad_body": "fn f(op: fn(i32) -> i32) -> i32 { op(true) } fn main() {}",
+    "pointer_unbound_return": "fn f(op: fn() -> &i32) { } fn main() {}",
+    "pointer_shadowed": """
+        fn named(x: i32) -> i32 { x }
+        fn f(op: fn(i32) -> i32) -> i32 { op(2) }
+        fn main() { let named = 3; f(named); }
+    """,
+    "wrong_arity": "fn f(x:i32, y:i32)->i32{x+y} fn main(){let n=(1..4).map(f).count();}",
+    "wrong_borrow": "fn f(x:i32)->i32{x} fn main(){let v=vec![1]; let n=v.iter().map(f).count();}",
+    "wrong_variant": "enum S { A(u8) } fn main(){let n=(1u32..4).map(S::A).count();}",
+    "unit_variant": "enum S { A } fn main(){let n=(1..4).map(S::A).count();}",
+    "wrong_receiver": "fn main(){let n=(1..4).map(ToString::to_string).count();}",
+    "range_ref_pattern": "fn main(){for &n in (1..3).rev() {}}",
+}
+
+
+DIAGNOSTICS = {
+    "string_wrong_collection": b"expected Vec<i32>, found Vec<String>",
+    "string_capture_move": b"cannot move a captured String",
+    "string_borrow_move": b"cannot move a String through a borrowed closure pattern",
+    "string_deref_move": b"cannot move a String out of a shared reference",
+    "string_copied": b"String is not Copy",
+}
+
+
+def invoke(command, cwd, env, *, reject=False, diagnostic=None):
+    proc = subprocess.run(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                          capture_output=True, timeout=60)
+    if reject:
+        success = proc.returncode > 0 and b"error" in proc.stderr.lower()
+        if diagnostic is not None and diagnostic not in proc.stderr:
+            raise AssertionError(f"{command!r}: missing {diagnostic!r} in {proc.stderr!r}")
+    else:
+        success = proc.returncode == 0
+    if not success:
+        raise AssertionError(f"{command!r} exit {proc.returncode}\n{proc.stdout!r}\n{proc.stderr!r}")
+    return proc.stdout
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--driver", type=Path, default=ROOT / "tetanus")
+    args = parser.parse_args()
+    driver = args.driver.resolve()
+    blood = os.environ.get("BLOOD") or str(ROOT / ".toolchain/bin/blood")
+    env = dict(os.environ, BLOOD=str(Path(shutil.which(blood) or blood).resolve()))
+    with tempfile.TemporaryDirectory(prefix="tetanus-iter-") as tmp:
+        root = Path(tmp)
+        for name, source in {**PROGRAMS, **REJECTED}.items():
+            path = root / f"{name}.rs"
+            path.write_text(dedent(source).lstrip())
+            exe = root / name
+            reject = name in REJECTED
+            invoke(["rustc", "--edition=2021", path, "-o", exe], root, env, reject=reject)
+            if reject:
+                invoke([driver, "check", path], root, env, reject=True, diagnostic=DIAGNOSTICS.get(name))
+            else:
+                expected = invoke([exe], root, env)
+                actual = invoke([driver, "run", path], root, env)
+                if actual != expected:
+                    raise AssertionError(f"{name}: expected {expected!r}, got {actual!r}")
+            print(f"ok {name}", flush=True)
+    print(f"{len(PROGRAMS)} iterator and callback programs matched and {len(REJECTED)} invalid cases were rejected")
+
+
+if __name__ == "__main__":
+    main()

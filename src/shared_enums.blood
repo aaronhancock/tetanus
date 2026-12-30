@@ -1,0 +1,61 @@
+namespace tetanus
+
+// Shared<T> is linear. An enum containing one must release each owned
+// handle, including when a recursive node loses its last strong reference.
+priv fn shared_handle(ty: str) -> bool {
+    ty.starts_with("Rc<") || ty.starts_with("Arc<")
+}
+
+priv fn shared_fields(payload: str) -> Vec<str> {
+    if payload.starts_with("(") { return type_args(payload) }
+    [payload.clone()]
+}
+
+priv fn owns_shared(item: Enumeration) -> bool {
+    for variant in item.variants {
+        for field in shared_fields(variant.ty) {
+            if shared_handle(field) { return true }
+        }
+    }
+    false
+}
+
+fn Parser.shared_cleanup(p: Parser, ty: str) -> str {
+    if p.enums.is_empty() { return "" }
+    let handle = shared_handle(ty)
+    let inner = if handle { type_args(ty)[0].clone() } else { ty.clone() }
+    if p.enum_index(inner) is .Some(i) && owns_shared(p.enums[i]) {
+        if handle { return "tt_release_$inner" }
+        return "tt_dispose_$inner"
+    }
+    ""
+}
+
+fn Parser.shared_enum_code(p: Parser, item: Enumeration) -> str fails { Diagnostic } {
+    if !owns_shared(item) { return "" }
+    let ty = item.name
+    let out = "\nfn tt_release_$ty(move handle: std.sync.Shared<Rs_$ty>) {\n"
+    out.push("    std.sync.Shared.release_with(move handle, { move node => tt_dispose_$ty(move node) })\n}\n")
+    out.push("\nfn tt_dispose_$ty(move node: Rs_$ty) {\n    match move node {\n")
+    for variant in item.variants {
+        out.push("        .${variant.code}")
+        let cleanup = ""
+        if variant.ty != "" {
+            let parts: Vec<str> = []
+            for field in shared_fields(variant.ty) {
+                if p.destructors.contains(field) { fail p.error("custom drop in shared enum payload is unsupported") }
+                if !shared_handle(field) { parts.push("_"); continue }
+                let name = "handle${parts.len()}"
+                let release = p.shared_cleanup(field)
+                if release == "" { release = "std.sync.Shared.release" }
+                cleanup.push("$release(move $name); ")
+                parts.push(name)
+            }
+            let payload = if variant.ty.starts_with("(") { compound("", parts) } else { parts[0].clone() }
+            out.push("($payload)")
+        }
+        out.push(" => { $cleanup },\n")
+    }
+    out.push("    }\n}\n")
+    out
+}

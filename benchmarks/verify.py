@@ -2,6 +2,7 @@
 import hashlib
 import json
 
+import workspace
 from clone_control import control_programs
 from format_control import BASELINE as STRINGS, variants
 from measure import DRIVER, HERE, ROOT, SOURCES, EXPECTED, digest, results_directory
@@ -81,17 +82,35 @@ def main():
                 f"Translation mismatch for {key}-function chain")
     require(set(cache["cases"]) == {f"{p}-{s}" for p in ("collatz", "strings") for s in ("same", "edited")},
             "Missing store case")
-    for case in cache["cases"].values():
+    require(cache["script"] == digest(HERE / "store.py"), "Changed cache experiment")
+    for key, case in cache["cases"].items():
+        require(case["native_bytes"] > 0 and case["native_entries"] == (1 if key.endswith("same") else 12),
+                "Unexpected native cache entries")
+        require(len(case["build"]["native"]) == 10, "Incomplete native build comparison")
         for stage in ("check", "build"):
             require(case[stage + "_bytes"] > 0, "Missing cache")
             for side in ("fresh", "reuse"):
                 require(len(case[stage][side]) == 10, "Incomplete cache comparison")
     fmt = read("format-control")
-    require(fmt["blood"] == info["blood"] and fmt["baseline"] == digest(STRINGS)
+    require(fmt["script"] == digest(HERE / "format_control.py") and fmt["blood"] == info["blood"] and fmt["baseline"] == digest(STRINGS)
             and fmt["new"] == data["cases"]["strings"]["blood_sha256"], "Mismatched formatting control")
     require(fmt["runs"].keys() == variants(path).keys()
             and all(len(r) == 24 for r in fmt["runs"].values()), "Incomplete formatting comparison")
-    print("Consistent compiler, sources and samples across the six benchmark records")
+    project = read("workspace")
+    require(project["main_sha256"] == digest(path / "samples.json") and project["driver"] == digest(DRIVER)
+            and project["script"] == digest(HERE / "workspace.py") and project["blood"] == info["blood"],
+            "Mismatched workspace measurements")
+    require(project["sources"] == {s: digest(workspace.PROJECT / s) for s in workspace.SOURCES},
+            "Workspace sources changed")
+    require(set(project["stages"]) == set(workspace.STAGES), "Missing workspace stage")
+    for stage, rows in project["stages"].items():
+        expected = [100 + i if stage == "edited" else 32 for i in range(workspace.REPEATS)]
+        require(set(rows) == {"cargo", "tetanus"}, "Missing workspace compiler")
+        for group in rows.values():
+            require([r["offset"] for r in group] == expected and
+                    all(r["wall_ms"] > 0 and r["binary_bytes"] > 0 for r in group),
+                    "Incomplete workspace measurements")
+    print("Consistent compiler, sources and samples across the seven benchmark records")
 
 
 if __name__ == "__main__":

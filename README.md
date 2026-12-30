@@ -6,9 +6,11 @@
 
 Tetanus is an open-source Rust-to-Blood compiler written in [Blood](https://blood-lang.org/). Translate Rust programs into readable Blood source, build native executables, and explore how the two languages handle ownership, types, and errors.
 
-**Version 0.3.0 supports a subset of Rust.** On Apple Silicon, Tetanus passes Blood validation for all 219 standalone programs accepted by rustc in the pinned Rust By Example corpus. Runtime checks cover 203 of those programs. The other 16 contain x86-64 assembly excluded on this target.
+**Version 0.4.0 supports a subset of Rust.** On Apple Silicon, Tetanus passes Blood validation for all 219 standalone programs accepted by rustc in the pinned Rust By Example corpus. Runtime checks cover 203 of those programs. The other 16 contain x86-64 assembly excluded on this target.
 
-[Compatibility report](tests/COVERAGE.md) · [Language coverage](#language-coverage) · [Performance measurements](benchmarks/V03.md) · [MIT license](LICENSE)
+On a separate set of 482 listings from *The Rust Programming Language*, Tetanus translates **333 of 360** valid examples and rejects all 122 that rustc rejects. These are compile checks. The [27 remaining gaps](tests/LANGUAGE.md) include networking, interior mutability, low-level memory operations and boxed closures.
+
+[Rust By Example](tests/COVERAGE.md) · [Rust Book](tests/LANGUAGE.md) · [Language coverage](#language-coverage) · [Performance measurements](benchmarks/V04.md) · [MIT license](LICENSE)
 
 ## Try it
 
@@ -28,7 +30,10 @@ make
 | `./tetanus emit file.rs` | Write the checked Blood source to standard output |
 | `./tetanus check file.rs` | Check without writing a destination file |
 | `./tetanus build file.rs -o program` | Compile an optimized native executable with Blood |
-| `./tetanus run file.rs` | Build a temporary development executable and run it |
+| `./tetanus run file.rs -- arg` | Build a temporary development executable with inherited standard streams and optional arguments |
+| `./tetanus --strict check file.rs` | Require rustc to accept the original Rust 2021 program before translation |
+
+Use `--strict` before any standalone command to add rustc's type and borrow checks. This requires rustc on PATH or in `RUSTC`. A successful check still requires a valid Blood translation. Tetanus uses Blood for every executable it builds.
 
 ### Cargo projects
 
@@ -44,23 +49,47 @@ manifest=examples/cargo/Cargo.toml
 ./tetanus cargo build --manifest-path "$manifest" -o thermometer
 ```
 
-Tetanus reads `cargo metadata --offline --format-version=1 --no-deps`, resolves supported local libraries and translates their Rust tokens with the application. Blood checks and builds the combined program. For a standalone Rust file, the CLI can also follow `mod` declarations and `#[path]` attributes without Cargo.
+Cargo commands default to offline operation. For projects using only local paths, Tetanus normally asks Cargo for workspace metadata without resolving external dependencies. An active external dependency or a lockfile flag requests full offline resolution. This can create or update `Cargo.lock` unless you use `--locked` or `--frozen`. Registry and Git sources must already be available through Cargo's cache or source replacement configuration. Cargo supplies package IDs, library names and aliases. Tetanus translates the selected Rust source, including supported dependencies, into a combined Blood program.
 
-Use `-p` for a package and `--bin`, `--example`, `--lib` or `--test` for a target. Library targets support check and test. Run accepts arguments after `--`. Build defaults to a binary in the package's `target/tetanus` directory. The feature options include `--features a,b`, `--no-default-features` and `--all-features`. The test runner executes supported zero-argument tests sequentially, skips ignored tests, and stops on the first failure. It does not implement doctests or expected panics.
+| Selection | Options |
+| --- | --- |
+| Package | `-p NAME`, repeated `-p` or `--workspace` with optional `--exclude NAME` for check and test |
+| Target | `--bin NAME`, `--example NAME`, `--lib`, `--test NAME` |
+| Groups | `--bins`, `--examples`, `--tests` for check and test, `--bench NAME`, `--benches` and `--all-targets` for check |
+| Features | `--features a,b`, `--no-default-features`, `--all-features` |
+| Lockfile | `--locked`, `--frozen` |
+| Execution | `--release`, `--` followed by program arguments for run |
 
-Only use trusted projects. Active registry or Git dependencies, procedural macros and build scripts are rejected. The driver handles a subset of Cargo's feature and target resolution. It does not reproduce all edition rules, crate boundaries, profiles or packaging semantics. The [Cargo comparison suite](tests/cargo.py) gives runnable examples of target selection, dependency aliases, feature forwarding and error cases.
+Library targets support check and test. Build defaults to a binary in the package's `target/tetanus` directory. The test runner executes supported zero-argument tests sequentially, skips ignored tests and stops on the first failure. Doctests and expected-panic tests remain unsupported. The [Cargo comparison suite](tests/cargo.py) includes offline registry archives, two versions of a crate, a vendored Git dependency, patches and feature selection.
+
+### Build scripts and procedural macros
+
+**Use these options only with trusted projects and dependencies.** Default translation rejects active build scripts and procedural macros. The optional paths below allow Cargo to execute third-party code. Offline flags govern Cargo dependency resolution. They do not sandbox build scripts or macros.
+
+```sh
+./tetanus cargo check --trusted --manifest-path Cargo.toml
+./tetanus cargo emit --trusted --expand --manifest-path Cargo.toml --bin my-app
+```
+
+- `--trusted` runs Cargo's checks, reads per-package build output and passes custom configuration, generated paths and script variables to the translator. For multi-member checks, the selected packages share a Cargo invocation so build scripts see the unified dependency features. Supported inputs include `env!`, `concat!`, `include!`, `include_str!` and `include_bytes!`. The default source loader reads selected Cargo metadata and script variables. It never resolves arbitrary shell variables in `env!`.
+- `--trusted --expand` also requires `cargo-expand` on PATH. Tests use version 1.0.127. Expansion requires a single selected package. The selected target is expanded before translation. Tetanus handles selected expansions, including examples of function-like, attribute and derive macros in [the build input suite](tests/build_inputs.py). Expanded Rust must still fit the translator. Dependency targets are translated separately. Macro-generated harnesses, arbitrary compiler-internal operations and Cargo linker directives are unsupported. With expansion, use a new filename for `-o`.
+- Generated code may embed file contents, build paths and environment values. Review it before sharing. The [tests](tests/build_inputs.py) rebuild generated programs independently with Blood.
 
 ### Repeated builds
 
-For local development, set `TETANUS_STORE` to a private cache directory that you control. Blood can reuse previous validation and compilation artifacts. Tetanus always translates the current input and invokes Blood in a fresh source directory. Keep the cache on trusted storage. It may retain your code and grow across revisions. Leave the variable unset to discard the package store after each invocation.
+Two optional caches address different costs. Point either at a **trusted, private, machine-local directory**. Both may retain sensitive project data and use more disk space as the source changes.
 
 ```sh
 mkdir -p .toolchain
 export TETANUS_STORE="$PWD/.toolchain/dev-cache"
+export TETANUS_CACHE="$PWD/.toolchain/dev-cache"
 ./tetanus check examples/readings.rs
 ./tetanus build examples/readings.rs -o .toolchain/readings
-unset TETANUS_STORE
+./tetanus build examples/readings.rs -o .toolchain/readings
+unset TETANUS_STORE TETANUS_CACHE
 ```
+
+`TETANUS_STORE` reuses Blood's package store across validation and compilation. `TETANUS_CACHE` caches complete native outputs for build and run in a separate directory. Translation and requested Rust checks still run. The native key covers generated source, manifest, release mode, compiler file identities and version, and selected environment settings. On a hit Tetanus verifies a private copy against the recorded digest and skips the Blood build. Check and emit always invoke Blood. Discard the native cache after changing system libraries, toolchain components or the host environment. The digest detects corruption and cannot protect against a writer who controls both files.
 
 The default output path can replace an earlier Tetanus translation with its generated header intact. Use `-o` for a different destination. Explicit output paths may replace an existing file. Keep any hand-edited copy separately. Only run programs you trust.
 
@@ -75,39 +104,41 @@ Install the [official Blood toolchain](https://blood-lang.org/) at version 0.0.2
 ```sh
 make
 make test      # Blood checks, lint, unit tests, and Python 3 compatibility tests
-make compare   # compare against rustc and exercise offline Cargo workspaces
+make compare   # compare with rustc, test Cargo, language features and caches
 make book      # check the installed Rust By Example book, run reviewed examples, write report
-make optimize  # compare v0.1 and v0.3 translation scaling and borrowing
-make bench     # five workloads, formatting control and store reuse in benchmarks/v0.3-results
+make language  # compare the separate Rust Programming Language listings
+make optimize  # compare v0.1 and v0.4 translation scaling and borrowing
+make bench     # five workloads, formatting, caches and Cargo in benchmarks/v0.4-results
 make verify-bench  # verify source, compiler and benchmark hashes after both runs
 ```
 
-The book tests run reviewed programs that use local files, processes and threads in temporary directories. The system tests require a POSIX host with `wc` and `sleep`. The book tests use the rust-docs component from the reference rustc 1.94.1 toolchain. They pin the reviewed runtime examples by SHA-256. Use `python3 tests/book.py --output elsewhere.csv` for a compile-only probe of a different edition of the book.
+The optional expansion tests run when `cargo-expand` is available. Use `python3 tests/build_inputs.py --require-expand` to require them. The book tests run reviewed programs that use local files, processes and threads in temporary directories. The system tests require a POSIX host with `wc` and `sleep`. The book tests use the rust-docs component from the reference rustc 1.94.1 toolchain. They pin the reviewed runtime examples by SHA-256. Use `python3 tests/book.py --output elsewhere.csv` for a compile-only probe of a different edition of the book.
 
-The benchmarks require Python 3.9+, Rust and Blood. The macOS run includes system performance counters. See [measurement details](benchmarks/V03.md#reproduce) for other hosts.
+The benchmarks require Python 3.9+, Rust and Blood. The macOS run includes system performance counters. See [measurement details](benchmarks/V04.md#reproduce) for other hosts.
 
 ## Language coverage
 
 | Area | Implemented |
 | --- | --- |
-| Source | ASCII identifiers, nested comments, UTF-8, escapes, raw strings, byte and character literals, selected `cfg` and `cfg_attr` gates |
+| Source | ASCII and raw identifiers, nested comments, UTF-8, escapes, raw strings, byte and character literals, selected `cfg` and `cfg_attr` gates |
 | Values | Signed and unsigned 8–64 bit integers, 64-bit `usize` and `isize`, floats, booleans, tuples, arrays, shared slices, strings and boxes |
 | Expressions | Arithmetic, casts, short-circuit logic, bit operations, blocks, conditionals, match guards, ranges, or-patterns and selected destructuring |
 | Control flow | Initialized bindings, shadowing, assignments, `return`, `while`, `while let`, `if let`, `let … else`, integer ranges, collection loops and loop values |
-| Functions | Forward calls, recursion, inherent methods, selected generic functions and structs, associated types, selected static and dynamic trait calls, operator overloads and closures |
+| Functions | Forward calls, recursion, inherent methods, selected generic functions, enums and structs, statically known function pointers, associated types, selected static and dynamic trait calls, default type arguments on traits, unsafe trait markers, operator overloads and closures |
 | Data | Named, unit and tuple structs, fieldless and payload enums, explicit integer tags, selected derives and imports, type aliases, file-backed and inline modules and block-local declarations |
-| Library | `Option`, `Result`, `?`, conversion traits, integer parsing, selected `String`, `Vec`, `HashMap` and `HashSet` operations, iterator chains, reference counting, files, paths, processes, threads and channels |
+| Library | `Option`, `Result`, `?`, conversion traits, integer parsing, selected `String`, `Vec`, `HashMap` and `HashSet` operations, iterator chains, reference counting, files, paths, processes, threads, channels, scalar mutex guards, and standard input |
 | Formatting | Selected `Display` and `Debug` implementations, derived Debug, basic precision, width, alignment, positional and named arguments, print and assertion macros |
 | Macros | A subset of `macro_rules!` with multiple arms, expression arguments and repetition, plus `stringify!`, `vec!` and selected built-ins |
+| Async | Local async functions and blocks that finish on their first poll, selected `block_on` calls, ready futures, single-use awaits and declaration-only signatures for selected future and stream traits |
 
-Standalone programs need a `fn main()`. Async execution, general unsafe code, inline assembly, complete trait resolution and the full Rust standard library remain outside the supported subset. Selected calls to Unix libm use checked signatures and an explicit symbol list. For programs with native imports, use `tetanus build` or `tetanus run`. Rebuilding the emitted code independently requires the appropriate Blood manifest permissions, as in the [libm fixture](tests/pass/libm.package.blood).
+Standalone programs need a `fn main()`. Suspending futures, general unsafe code, inline assembly, complete trait resolution and the full Rust standard library remain outside the supported subset. Selected calls to Unix libm and the C integer `abs` function use checked signatures and an explicit symbol list. Tetanus guards against `abs(i32::MIN)` before crossing into C. For programs with native imports, use `tetanus build` or `tetanus run`. Rebuilding the emitted code independently requires the appropriate Blood manifest permissions, as in the [libm fixture](tests/pass/libm.package.blood).
 
 ### Semantic limits
 
-- Tetanus uses local checks and Blood's ownership checker. It lacks Rust's region solver, full type inference, drop analysis and complete macro hygiene. Some invalid Rust can be accepted. Lifetimes on supported signatures are erased. Some references, slice values and captures become copies. Mutable aliases are limited to simple cases. Local closures are expanded at supported call sites. Generic functions are checked on specialization.
-- Methods and traits cover selected signatures. Generic `Display` implementations, collection entry APIs and iterator combinations outside the tested subset can fail. Map and set hashing uses Blood's deterministic implementation. Rust's randomized hashing behavior is absent.
-- Some iterator chains materialize values earlier than Rust. Erased errors can retain only their display text. Raw pointer operations are limited to bounded reads. A dropped unit-returning thread handle is joined at program shutdown, which can extend execution.
-- Integer overflow, cast edge cases, unusual Unicode formatting, panics and error reporting may differ. Rust unwinding is absent. Use explicit types for ambiguous literals, run rustc on important inputs, and compare behavior on representative data. A successful translation alone does not establish Rust validity.
+- Tetanus uses local checks and Blood's ownership checker. It lacks Rust's region solver, full type inference, drop analysis and complete macro hygiene. Some invalid Rust can be accepted. Tetanus checks selected lifetime declarations, ambiguous returned references and borrows of local strings before erasing lifetimes. Some references, slice values and captures become copies. Mutable aliases are limited to simple cases. Local closures are expanded at supported call sites. Generic functions are checked on specialization.
+- Methods and traits cover selected signatures. HashMap entry updates, mutable lookups, reversed ranges, iterator callbacks and immutable `Deref` projections cover selected forms. Generic `Display` implementations and resuming stored iterator adapters can fail. Map and set hashing uses Blood's deterministic implementation. Rust's randomized hashing behavior is absent.
+- Some iterator chains materialize values earlier than Rust. Erased errors can retain only their display text. Raw pointer operations are limited to bounded reads and direct scalar places. Mutex guards must remain local. Formatting a mutex alongside a temporary lock can show its value where Rust shows a locked state. Key evaluation counts can vary between sorting implementations. A dropped unit-returning thread handle is joined at program shutdown, which can extend execution.
+- Integer overflow, cast edge cases, unusual Unicode formatting, panics and error reporting may differ. Rust unwinding is absent. The `dbg!` label uses line and column numbers without the source path. Use explicit types for ambiguous literals, run rustc on important inputs, and compare behavior on representative data. A successful translation alone does not establish Rust validity.
 
 ## Implementation
 

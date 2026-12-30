@@ -17,20 +17,22 @@ fn standard_method_name(ty: str, name: str) -> bool {
         return match name {
             "trim" | "trim_start" | "trim_end" | "trim_matches" | "is_ascii" | "eq_ignore_ascii_case" |
             "to_ascii_uppercase" | "to_ascii_lowercase" | "to_owned" | "is_char_boundary" |
-            "chars" | "bytes" | "lines" | "split" | "split_whitespace" | "parse" |
+            "chars" | "bytes" | "lines" | "split" | "split_whitespace" | "split_ascii_whitespace" | "parse" |
             "strip_prefix" | "strip_suffix" | "contains" | "starts_with" | "ends_with" |
-            "find" | "rfind" | "replace" | "repeat" => true,
-            "push" | "pop" | "insert" | "insert_str" | "remove" | "truncate" => ty == "String",
+            "find" | "rfind" | "replace" | "repeat" | "split_once" | "rsplit_once" => true,
+            "push" | "pop" | "insert" | "insert_str" | "remove" | "truncate" | "split_off" |
+            "make_ascii_uppercase" | "make_ascii_lowercase" | "reserve" => ty == "String",
             _ => false,
         }
     }
     let vector = ty.starts_with("Vec<")
     if !vector && !ty.starts_with("[") { return false }
     match name {
-        "contains" | "swap" | "sort" | "sort_unstable" | "reverse" | "binary_search" |
+        "contains" | "swap" | "sort" | "sort_unstable" | "sort_by_key" | "reverse" | "binary_search" |
         "get" | "first" | "last" | "to_vec" => true,
         "push" | "pop" | "remove" | "insert" | "swap_remove" | "reserve" |
-        "truncate" | "dedup" | "join" | "extend" => vector,
+        "truncate" | "dedup" | "join" | "extend" | "extend_from_slice" | "append" |
+        "resize" | "split_off" | "retain" => vector,
         _ => false,
     }
 }
@@ -79,7 +81,8 @@ priv fn Parser.text_items(mut p: Parser, code: str, at: lex.Token, hint: str) ->
         "bytes" => "std.bytes.of_str($code)",
         "lines" => "tt_lines($code)",
         "split" => "tt_split($code, ${p.needle()?})",
-        _ => "tt_words($code)",
+        "split_ascii_whitespace" => "tt_words($code, true)",
+        _ => "tt_words($code, false)",
     }
     if name == "split" { p.finish_args()? } else { p.expect(")")? }
     if p.at("{") { return expr(source, "[$ty]") }
@@ -153,7 +156,7 @@ priv fn Parser.string_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str
             require_type(at, "&[char]", v.ty)?
             return expr("tt_trim_set($code, ${v.code})", "&str")
         }
-        "chars" | "bytes" | "lines" | "split" | "split_whitespace" => {
+        "chars" | "bytes" | "lines" | "split" | "split_whitespace" | "split_ascii_whitespace" => {
             return p.text_items(code, at, hint)?
         }
         "is_ascii" | "to_ascii_uppercase" | "to_ascii_lowercase" | "to_owned" |
@@ -175,6 +178,12 @@ priv fn Parser.string_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str
             p.finish_args()?
             return expr("std.text.$name($code, $arg)", if name == "repeat" { "String" } else { "bool" })
         }
+        "split_once" | "rsplit_once" => {
+            let sep = p.needle()?
+            p.finish_args()?
+            let reverse = name == "rsplit_once"
+            return expr("tt_split_once($code, $sep, $reverse)", "Option<(&str, &str)>")
+        }
         "find" | "rfind" | "strip_prefix" | "strip_suffix" | "replace" |
         "starts_with" | "ends_with" | "contains" => {
             let arg = p.needle()?
@@ -193,6 +202,11 @@ priv fn Parser.string_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str
         _ => {}
     }
     if !recv.writable && !recv.ty.starts_with("&mut ") { fail error_at(at, "'$name' requires a mutable String") }
+    if name == "make_ascii_uppercase" || name == "make_ascii_lowercase" {
+        p.expect(")")?
+        let op = if name == "make_ascii_uppercase" { "ascii_upper_str" } else { "ascii_lower_str" }
+        return expr("({ $code = std.text.$op($code) })", "()")
+    }
     if name == "pop" { p.expect(")")?; return expr("tt_pop(mut $code)", "Option<char>") }
     if name == "push" {
         let c = p.arg_code("char")?
@@ -208,6 +222,8 @@ priv fn Parser.string_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str
         return expr("tt_insert(mut $code, $index, $text)", "()")
     }
     p.finish_args()?
+    if name == "split_off" { return expr("tt_text_split_off(mut $code, $index)", "String") }
+    if name == "reserve" { return expr("std.text.reserve(mut $code, $index)", "()") }
     if name == "truncate" { return expr("tt_truncate(mut $code, $index)", "()") }
     expr("tt_remove(mut $code, $index)", "char")
 }
@@ -257,7 +273,8 @@ fn Parser.standard_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -
         }
         return expr(value, "Option<&$item>")
     }
-    if !recv.writable && !recv.ty.starts_with("&mut ") { fail error_at(at, "'$name' requires a mutable collection") }
+    let mutable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
+    if !mutable { fail error_at(at, "'$name' requires a mutable collection") }
     if name == "sort" || name == "sort_unstable" || name == "reverse" || name == "dedup" || name == "pop" {
         p.expect(")")?
         if name == "pop" { return expr("$code.try_pop()", "Option<$item>") }
@@ -265,15 +282,46 @@ fn Parser.standard_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -
         if name == "reverse" { return expr("tt_reverse(mut $code)", "()") }
         return expr("std.slice.$name(mut $code)", "()")
     }
+    if name == "retain" || name == "sort_by_key" {
+        let expected = if name == "retain" { "bool" } else { "" }
+        let cb = p.callback("&$item", expected, true)?
+        require_type(at, expected, cb.body.ty)?
+        p.finish_args()?
+        let closure = "{ ${cb.arg} => ${cb.body.code} }"
+        if name == "retain" { return expr("$code.retain($closure)", "()") }
+        if vector { return expr("({ let xs = $code.view_of_mut(); tt_sort_by_key(mut xs, $closure) })", "()") }
+        return expr("tt_sort_by_key(mut $code, $closure)", "()")
+    }
+    if name == "append" {
+        let other = p.arg_code("&mut $ty")?
+        p.finish_args()?
+        return expr("tt_append(mut $code, mut $other)", "()")
+    }
+    if name == "extend_from_slice" {
+        let other = p.arg_code("&[$item]")?
+        p.finish_args()?
+        return expr("$code.append_move(tt_vec($other))", "()")
+    }
     if name == "push" || name == "extend" {
         let expected = if name == "push" { item.clone() } else { ty.clone() }
         let value = p.expression(0, expected)?
+        if name == "extend" && value.ty.starts_with("[") {
+            require_type(at, item, element(value.ty))?
+            p.finish_args()?
+            return expr("$code.append_move(tt_vec(${value.code}))", "()")
+        }
         require_type(at, expected, value.ty)?
         p.finish_args()?
         let call = if name == "push" { "push" } else { "append_move" }
         return expr("$code.$call(${stored_value(value)})", "()")
     }
     let i = p.arg_code("usize")?
+    if name == "resize" {
+        p.expect(",")?
+        let fill = p.arg_code(item)?
+        p.finish_args()?
+        return expr("tt_resize(mut $code, $i, move $fill)", "()")
+    }
     if name == "swap" {
         p.expect(",")?
         let j = p.arg_code("usize")?
@@ -289,6 +337,7 @@ fn Parser.standard_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -
         return expr("($code.insert($i, ${stored_value(value)}) catch { _ => { assert false } })", "()")
     }
     p.finish_args()?
+    if name == "split_off" { return expr("tt_vec_split_off(mut $code, $i)", ty) }
     if name == "truncate" || name == "reserve" { return expr("$code.$name($i)", "()") }
     expr("($code.$name($i) catch { _ => { assert false } })", item)
 }
@@ -425,6 +474,71 @@ fn tt_trim(s: str, left: bool, right: bool) -> str {
 }
 "#)
     }
+    if code.contains("tt_split_once(") {
+        out.push(r#"
+fn tt_split_once(s: str, sep: str, reverse: bool) -> Option<(str, str)> {
+    let pos = if reverse { (try s.rfind(sep)).ok() } else { (try s.find(sep)).ok() }
+    let .Some(i) = pos else { return .None }
+    .Some((s[..i].clone(), s[i+sep.len()..].clone()))
+}
+"#)
+    }
+    if code.contains("tt_text_split_off(") {
+        out.push(r#"
+fn tt_text_split_off(mut s: str, i: u64) -> str {
+    assert std.text.is_char_boundary(s, i)
+    let tail = s[i..].clone()
+    s = s[..i].clone()
+    tail
+}
+"#)
+    }
+    if code.contains("tt_vec_split_off(") {
+        out.push(r#"
+fn tt_vec_split_off<T: std.Clone>(mut v: Vec<T>, i: u64) -> Vec<T> {
+    assert i <= v.len()
+    let tail = v[i..].to_vec()
+    v.truncate(i)
+    tail
+}
+"#)
+    }
+    // Rust sort_by_key evaluates the key for each comparison. Keep equal
+    // keys in input order and avoid allocating keys for small collections.
+    if code.contains("tt_sort_by_key(") {
+        out.push(r#"
+fn tt_sort_by_key<T, K: std.Ord>(mut xs: [T], key: |T| -> K) {
+    if xs.len() < 2 { return }
+    if xs.len() > 20 {
+        std.slice.sort_by(mut xs, { a, b => std.num.by_key(a, b, key) })
+        return
+    }
+    for i in 1u64..xs.len() {
+        let j = i
+        while j > 0 && std.num.by_key(xs[j], xs[j - 1], key) is .Less {
+            std.slice.swap(mut xs, j, j - 1)
+            j -= 1
+        }
+    }
+}
+"#)
+    }
+    if code.contains("tt_append(") {
+        out.push(r#"
+fn tt_append<T: std.Storable>(mut v: Vec<T>, mut other: Vec<T>) {
+    let tail = std.mem.replace(mut other, Vec.new<T>())
+    v.append_move(move tail)
+}
+"#)
+    }
+    if code.contains("tt_resize(") {
+        out.push(r#"
+fn tt_resize<T: std.Clone>(mut v: Vec<T>, n: u64, move fill: T) {
+    if n < v.len() { v.truncate(n) }
+    while v.len() < n { v.push(fill.clone()) }
+}
+"#)
+    }
     if code.contains("tt_chars(") {
         out.push(r#"
 fn tt_chars(s: str) -> Vec<u32> {
@@ -436,11 +550,14 @@ fn tt_chars(s: str) -> Vec<u32> {
     }
     if code.contains("tt_words(") {
         out.push(r#"
-fn tt_words(s: str) -> Vec<str> {
+fn tt_words(s: str, ascii: bool) -> Vec<str> {
     let words: Vec<str> = []
     let start = 0u64
     for (i, c) in s.char_indices() {
-        if std.text.is_whitespace(c) {
+        let cp: u32 = c
+        let whitespace = if ascii { cp == 32 || cp == 9 || cp == 10 || cp == 12 || cp == 13 }
+            else { std.text.is_whitespace(c) }
+        if whitespace {
             if start < i { words.push(s[start..i].clone()) }
             start = i + std.text.decode_char(s, i).len
         }

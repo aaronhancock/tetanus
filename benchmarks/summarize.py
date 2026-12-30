@@ -9,6 +9,8 @@ from measure import results_directory
 RESULTS = results_directory()
 DATA = json.loads((RESULTS / "samples.json").read_text())
 CASES = DATA["cases"]
+ANALYSIS = {"results": "REPORT.md", "v0.2-results": "PROGRESS.md",
+            "v0.3-results": "V03.md"}.get(RESULTS.name, "V04.md")
 SIDES = {"rust": "Rust", "tetanus": "Tetanus", "emit": "Emit", "blood": "Blood only"}
 LABELS = {"functions": "Startup", "collatz": "Collatz", "recursion": "Fibonacci",
           "sieve": "Sieve", "strings": "Strings"}
@@ -35,7 +37,7 @@ def table(columns, rows, nlabels=1):
 
 def summary_csv():
     with (RESULTS / "summary.csv").open("w", newline="") as handle:
-        writer = csv.writer(handle)
+        writer = csv.writer(handle, lineterminator="\n")
         writer.writerow(["program", "phase", "side", "metric", "count", "minimum",
                          "q1", "median", "q3", "maximum"])
         for name, case in CASES.items():
@@ -128,7 +130,7 @@ def main():
         "On macOS the first three columns after Path come from four additional time -l launches per side. "
         "An em dash marks an unavailable counter. The other columns use the main run samples.", counters(),
         "[Source measurements](samples.json) · [Metric summary](summary.csv) · "
-        + ("[Analysis](../REPORT.md)" if RESULTS.name == "results" else "[Analysis](../V03.md)"),
+        + f"[Analysis](../{ANALYSIS})",
     ]
     (RESULTS / "tables.md").write_text("\n\n".join(parts) + "\n")
 

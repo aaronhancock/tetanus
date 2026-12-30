@@ -130,6 +130,17 @@ priv fn Parser.debug_value(p: Parser, code: str, ty: str, spec: literal.Spec,
     let end = if pretty { debug_indent(depth) } else { "" }
     let sep = if pretty { "," } else { ", " }
     let tail = if pretty { ",$end" } else { "" }
+    if ty.starts_with("HashMap<") {
+        let args = type_args(ty)
+        let key = p.render("table$depth.keys_view()[idx$depth]", args[0], inner, depth+1, at)?
+        let value = p.render("table$depth.values_view()[idx$depth]", args[1], inner, depth+1, at)?
+        let result = "({ let table$depth = $code; let $tmp = \"{\"; for idx$depth in 0u64..table$depth.len() { "
+        result.push("if idx$depth != 0 { $tmp.push(${literal.quote(sep)}) }; $tmp.push(${literal.quote(line)}); ")
+        result.push("$tmp.push($key); $tmp.push(\": \"); $tmp.push($value) }; ")
+        if pretty { result.push("if !table$depth.is_empty() { $tmp.push(${literal.quote(tail)}) }; ") }
+        result.push("$tmp.push(\"}\"); $tmp })")
+        return result
+    }
     let set = ty.starts_with("HashSet<")
     let item = if set { type_args(ty)[0].clone() } else { element(ty) }
     if !item.is_empty() {
@@ -158,13 +169,16 @@ priv fn Parser.debug_value(p: Parser, code: str, ty: str, spec: literal.Spec,
         result.push("})")
         return result
     }
-    if p.enum_index(ty) is .Some(index) {
+    if p.enum_index(type_name(ty)) is .Some(index) {
         let e = p.enums[index]
         if !e.derives.contains("Debug") { fail error_at(at, "'$ty' requires #[derive(Debug)]") }
         let result = "(match $code { "
         let name = "payload$depth"
-        for member in e.variants {
-            let tag = "Rs_$ty.${member.code}"
+        let params = e.arguments(ty)
+        for raw in e.variants {
+            let member = raw.clone()
+            member.ty = substitute(raw.ty, params)
+            let tag = if params.is_empty() { "Rs_$ty.${member.code}" } else { ".${member.code}" }
             if member.ty.is_empty() {
                 result.push("$tag => ${literal.quote(member.name)}, ")
             } else if p.named_variant(member.ty) {
@@ -222,6 +236,15 @@ priv fn Parser.render(p: Parser, code: str, source: str, spec: literal.Spec,
                       depth: u64, at: lex.Token) -> str fails { Diagnostic } {
     if depth > 32 { fail error_at(at, "format nesting limit reached") }
     let ty = pointee(source)
+    if mutex_item(ty) != "" {
+        if spec.mode != "?" || spec.alternate { fail error_at(at, "mutex formatting requires {:?}") }
+        let method = if ty.starts_with("Mutex<") { "try_with" } else { "try_with_mutex" }
+        let data = p.render("locked", mutex_item(ty), spec, depth+1, at)?
+        let prefix = literal.quote("Mutex { data: ")
+        let suffix = literal.quote(", poisoned: false, .. }")
+        let unavailable = literal.quote(literal.quote("<locked>"))
+        return "({ let text = $prefix; text.push(($code).$method({ mut locked => $data }) ?? $unavailable); text.push($suffix); text })"
+    }
     if ty == "RecvError" { return literal.quote("RecvError") }
     if ty == "IoKind" { return code.clone() }
     if ty == "IoError" { return "std.text.show($code)" }
@@ -288,6 +311,15 @@ priv fn Parser.format_value(p: Parser, parts: Vec<literal.Part>, move args: Vec<
                 "u32" => 10u64, "i32" => 11u64, _ => 20u64,
             }
         }
+        // Append plain decimal digits into the final buffer. More complex
+        // formats still use the general renderer for padding and prefixes.
+        if integer.valid(ty) && spec.mode == "" && spec.width == "" && spec.precision == "" && !spec.plus {
+            let target = integer.target(ty)
+            let wide = if target.starts_with("i") { "i64" } else { "u64" }
+            let cast = if target == wide { "" } else { ".to_$wide()" }
+            body.push("${pad}std.text.push_$wide(mut formatted, arg$index$cast)\n")
+            continue
+        }
         let rendered = p.render("arg$index", args[index].value.ty, spec, 0, at)?
         body.push("${pad}formatted.push($rendered)\n")
     }
@@ -299,7 +331,9 @@ priv fn Parser.format_value(p: Parser, parts: Vec<literal.Part>, move args: Vec<
     let out = "({\n"
     for i in 0..args.len() {
         if !args[i].used { fail error_at(at, "unused format argument $i") }
-        out.push("${pad}let arg$i = ${args[i].value.code}\n")
+        let ty = pointee(args[i].value.ty)
+        let view_type = if mutex_item(ty) != "" { ": view ${blood_type(ty)}" } else { "" }
+        out.push("${pad}let arg$i$view_type = ${args[i].value.code}\n")
     }
     if decimal && capacity >= 24 && capacity <= 4096 {
         out.push("${pad}let formatted: str = std.text.with_capacity($capacity)\n")
@@ -308,6 +342,24 @@ priv fn Parser.format_value(p: Parser, parts: Vec<literal.Part>, move args: Vec<
     if newline { out.push("${pad}formatted.push(\"\\n\")\n") }
     out.push("${pad}formatted\n${p.indent()}})")
     out
+}
+
+// Keep the value alive, format a borrow of it, and return it exactly once.
+// Avoid embedding the machine-specific source path in a generated executable.
+fn Parser.debug_macro(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    p.expect("(")?
+    let label = "[${at.line}:${at.col}]"
+    if p.eat(")") { return expr("std.sys.Stdio.eprintln(${literal.quote(label)})", "()") }
+    let start = p.pos
+    let value = p.expression(0, hint)?
+    let source = [p.tokens[i].text.clone() for i in start..p.pos]
+    let _ = p.eat(",")
+    p.expect(")")?
+    let description = literal.quote("$label ${std.text.join(source, " ")} = ")
+    let text = p.render("subject", value.ty, literal.Spec { mode: "?", alternate: true }, 0, at)?
+    let init = if is_ref(value.ty) { value.code.clone() } else { stored_value(value) }
+    let code = "({ let subject = $init; let log = $description; log.push($text); std.sys.Stdio.eprintln(log); subject })"
+    expr(code, value.ty)
 }
 
 fn Parser.format_macro(mut p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic } {
@@ -371,6 +423,9 @@ fn Parser.display_value(p: Parser, code: str, ty: str, at: lex.Token) -> str fai
 test "decimal slots reserve a bounded initial capacity without changing formatting" {
     let fixed = translate(r#"fn main() { let n = 7u64; println!("number: {n}"); }"#)?
     assert fixed.contains("std.text.with_capacity(28)")
+    assert fixed.contains("std.text.push_u64(mut formatted, arg0)")
+    assert translate(r#"fn main() { println!("{}", -128i8); }"#)?.contains("arg0.to_i64()")
+    assert !translate(r#"fn main() { println!("{:+}", 3u64); }"#)?.contains("push_u64")
     assert !translate(r#"fn main() { println!("{}", 3u8); }"#)?.contains("std.text.with_capacity")
     assert !translate(r#"fn main() { println!("{:100}", 3u64); }"#)?.contains("std.text.with_capacity")
 }

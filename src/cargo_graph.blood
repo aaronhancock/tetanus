@@ -10,7 +10,7 @@ struct CrateNode {
     edges: Vec<Binding> = [],
 }
 
-priv fn CargoPackage.feature(pkg: CargoPackage, name: str) -> bool {
+fn CargoPackage.feature(pkg: CargoPackage, name: str) -> bool {
     for f in pkg.features { if f.name == name { return true } }
     false
 }
@@ -29,6 +29,17 @@ fn CrateNode.expand(mut node: CrateNode) {
     let i = 0u64
     while i < node.features.len() {
         let name = node.features[i].clone()
+        // A strong dep/feature request also enables an optional dependency's
+        // same-named feature when present. A weak dep?/feature never does.
+        let j = name.find("/") ?? name.len()
+        if j < name.len() {
+            let key = name[..j].clone()
+            if !node.features.contains(key) && node.pkg.feature(key) {
+                for d in node.pkg.deps {
+                    if d.key == key && d.optional { node.features.push(key.clone()); break }
+                }
+            }
+        }
         for f in node.pkg.features {
             if f.name == name {
                 for val in f.values {
@@ -56,28 +67,106 @@ priv fn dep_active(dep: CargoDep, features: Vec<str>) -> bool fails { Diagnostic
     }
     if !dep.optional { return true }
     for val in features {
-        let n = val.replace("-", "_")
-        if n == "dep:${dep.name}" || n.starts_with("${dep.name}/") { return true }
+        if val == "dep:${dep.key}" || val.starts_with("${dep.key}/") { return true }
     }
     false
 }
 
-priv fn dependency(packages: Vec<CargoPackage>, dep: CargoDep) -> CargoPackage
-    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
-    if dep.path.is_empty() {
-        fail cargo_error("dependency '${dep.name}' requires a registry or Git source. Only local path dependencies are supported")
+struct CargoImport {
+    pkg: CargoPackage,
+    alias: str,
+}
+
+priv fn import_name(pkg: CargoPackage, dep: CargoDep) -> str {
+    if !dep.renamed {
+        for t in pkg.targets {
+            if t.kind == "lib" || t.kind == "rlib" || t.kind == "proc-macro" { return t.name.clone() }
+        }
     }
-    let file = std.path.resolve(std.path.join(dep.path, "Cargo.toml"))?
-    for pkg in packages { if pkg.manifest == file { return pkg.clone() } }
-    for pkg in cargo_metadata(file)? { if pkg.manifest == file { return pkg.clone() } }
+    dep.name.clone()
+}
+
+priv fn path_dependency(packages: Vec<CargoPackage>, dep: CargoDep) -> CargoImport
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    // Preserve Cargo's workspace spelling across symlinks such as macOS
+    // /var -> /private/var. Re-querying via a canonical path changes its ID.
+    let declared = std.path.join(dep.path, "Cargo.toml")
+    for pkg in packages {
+        if pkg.manifest == declared { return CargoImport { pkg: pkg.clone(), alias: import_name(pkg, dep) } }
+    }
+    let file = std.path.resolve(declared)?
+    for pkg in packages {
+        if std.path.resolve(pkg.manifest)? == file { return CargoImport { pkg: pkg.clone(), alias: import_name(pkg, dep) } }
+    }
+    for pkg in cargo_metadata(declared)? {
+        if std.path.resolve(pkg.manifest)? == file { return CargoImport { pkg: pkg.clone(), alias: import_name(pkg, dep) } }
+    }
     fail cargo_error("could not find dependency manifest '$file'")
+}
+
+// Cargo computes package identity, including patch/source replacement and
+// renamed crates. Match the active declaration to that exact resolved edge.
+// Never fall back to choosing the first package of a given name or version.
+priv fn resolved_dependency(resolution: CargoResolution, owner: CargoPackage, dep: CargoDep) -> CargoImport
+    fails { Diagnostic } {
+    for parent in resolution.nodes {
+        if parent.id != owner.id { continue }
+        for link in parent.deps {
+            if link.kind != dep.kind || link.target != dep.target { continue }
+            if dep.renamed && link.name != dep.name { continue }
+            for pkg in resolution.packages {
+                if pkg.id != link.id || pkg.name != dep.package || import_name(pkg, dep) != link.name { continue }
+                return CargoImport { pkg: pkg.clone(), alias: link.name.clone() }
+            }
+        }
+    }
+    fail cargo_error("no matching Cargo resolution for '${owner.name}' dependency '${dep.name}'")
+}
+
+// Cargo metadata resolves all workspace members, including dev-only paths.
+// Restrict feature propagation to this target's edges and check each enabled
+// feature against Cargo's resolution so inactive dev dependencies cannot leak.
+priv fn check_features(resolution: CargoResolution, node: CrateNode) fails { Diagnostic } {
+    for selected in resolution.nodes {
+        if selected.id != node.pkg.id { continue }
+        for name in node.features {
+            if name.contains("/") || name.starts_with("dep:") || selected.features.contains(name) { continue }
+            fail cargo_error("feature '${node.pkg.name}/$name' absent from Cargo resolution")
+        }
+        return
+    }
+    fail cargo_error("package '${node.pkg.name}' absent from Cargo resolution")
+}
+
+// Share features, never aliases or imports, across selected workspace members.
+fn merge_features(mut merged: Vec<CrateNode>, graph: Vec<CrateNode>) {
+    for node in graph {
+        let existing = for i in 0..merged.len() {
+            if merged[i].pkg.id == node.pkg.id { break i }
+        } else { merged.len() }
+        if existing == merged.len() {
+            merged.push(CrateNode { pkg: node.pkg.clone(), features: node.features.clone() })
+        } else {
+            for name in node.features {
+                if !merged[existing].features.contains(name) { merged[existing].features.push(name.clone()) }
+            }
+        }
+    }
+}
+
+priv fn shared_features(merged: Vec<CrateNode>, pkg: CargoPackage) -> Vec<str> {
+    for node in merged { if node.pkg.id == pkg.id { return node.features.clone() } }
+    []
 }
 
 // Revisit an existing node when another parent enables new features.
 // A shared library is translated only once even through multiple aliases.
-fn crate_graph(packages: Vec<CargoPackage>, root: CrateNode, dev: bool) -> Vec<CrateNode>
+fn crate_graph(packages: Vec<CargoPackage>, root: CrateNode, dev: bool, request: CargoRequest,
+               merged: Vec<CrateNode>, mut resolution: CargoResolution) -> Vec<CrateNode>
     needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if request.locked && resolution.nodes.is_empty() { resolution = cargo_resolution(root.pkg.manifest, request)? }
     let nodes: Vec<CrateNode> = [root.clone()]
+    for name in shared_features(merged, root.pkg) { nodes[0].enable(name)? }
     let pending: Vec<u64> = [0u64]
     let cursor = 0u64
     while cursor < pending.len() {
@@ -86,33 +175,45 @@ fn crate_graph(packages: Vec<CargoPackage>, root: CrateNode, dev: bool) -> Vec<C
         nodes[index].expand()
         let node = nodes[index].clone()
         for t in node.pkg.targets {
-            if t.kind == "custom-build" || t.kind == "proc-macro" {
+            if (t.kind == "custom-build" && !request.trusted) || t.kind == "proc-macro" {
                 fail cargo_error("${node.pkg.name} uses unsupported '${t.kind}'. No build scripts or plugins are executed")
             }
         }
         for dep in node.pkg.deps {
             if dep.kind != "normal" && !(dep.kind == "dev" && dev && index == 0) { continue }
             if !dep_active(dep, node.features)? { continue }
-            let pkg = dependency(packages, dep)?
+            if dep.path.is_empty() && resolution.nodes.is_empty() {
+                resolution = cargo_resolution(root.pkg.manifest, request)?
+            }
+            let imported = if resolution.nodes.is_empty() {
+                path_dependency(packages, dep)?
+            } else { resolved_dependency(resolution, node.pkg, dep)? }
+            let pkg = imported.pkg
+            if for t in pkg.targets { if t.kind == "proc-macro" { break true } } else { false } {
+                if !request.expanded {
+                    fail cargo_error("${pkg.name} is a proc-macro dependency. Expansion requires --trusted --expand")
+                }
+                continue
+            }
             if pkg.library().is_none() { fail cargo_error("dependency '${dep.name}' needs an ordinary library target") }
             let id = for i in 0..nodes.len() {
-                if nodes[i].pkg.manifest == pkg.manifest { break i }
+                if nodes[i].pkg.id == pkg.id { break i }
             } else { nodes.len() }
             let fresh = id == nodes.len()
             if fresh {
-                if id > 256 { fail cargo_error("local dependency graph exceeds 256 packages") }
-                nodes.push(CrateNode { pkg: pkg.clone() })
+                if id > 256 { fail cargo_error("dependency graph exceeds 256 packages") }
+                nodes.push(CrateNode { pkg: pkg.clone(), features: shared_features(merged, pkg) })
             }
             if id == index { fail cargo_error("cyclic dependency '${pkg.name}'") }
             let name = "__tetanus_crate_$id"
             let known = false
             for edge in nodes[index].edges {
-                if edge.name == dep.name {
+                if edge.name == imported.alias {
                     if edge.code != name { fail cargo_error("conflicting dependency alias '${dep.name}'") }
                     known = true
                 }
             }
-            if !known { nodes[index].edges.push(Binding { name: dep.name.clone(), code: name, ty: "" }) }
+            if !known { nodes[index].edges.push(Binding { name: imported.alias.clone(), code: name, ty: "" }) }
             let before = nodes[id].features.len()
             if dep.defaults && pkg.feature("default") { nodes[id].enable("default")? }
             for val in dep.features { nodes[id].enable(val)? }
@@ -120,12 +221,15 @@ fn crate_graph(packages: Vec<CargoPackage>, root: CrateNode, dev: bool) -> Vec<C
                 let val = v.clone()
                 let j = val.find("/") ?? val.len()
                 if j < val.len() {
-                    let prefix = val[..j].clone().replace("-", "_")
-                    if prefix == dep.name || prefix == "${dep.name}?" { nodes[id].enable(val[j+1..val.len()].clone())? }
+                    let prefix = val[..j].clone()
+                    if prefix == dep.key || prefix == "${dep.key}?" { nodes[id].enable(val[j+1..val.len()].clone())? }
                 }
             }
             if fresh || before != nodes[id].features.len() { pending.push(id) }
         }
+    }
+    if !resolution.nodes.is_empty() {
+        for node in nodes { check_features(resolution, node)? }
     }
     // Reject ordinary cycles even when Cargo --no-deps did not resolve them.
     let complete: Vec<str> = []

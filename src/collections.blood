@@ -4,9 +4,14 @@ namespace tetanus
 // order unspecified. Borrowed iteration uses paired key and value views.
 fn hash_name(name: str) -> bool { name == "HashMap" || name == "HashSet" }
 fn hash_target(name: str) -> str { if name == "HashMap" { "Map" } else { "Set" } }
-fn unknown_hash(ty: str) -> bool { ty == "HashMap<_, _>" || ty == "HashSet<_>" }
+fn unknown_hash(ty: str) -> bool {
+    if !ty.starts_with("HashMap<") && !ty.starts_with("HashSet<") { return false }
+    let args = type_args(ty)
+    return args.contains("_") || args.contains("Vec<_>")
+}
 
 fn Parser.hash_import(mut p: Parser) fails { Diagnostic } {
+    if p.eat("*") { p.expect(";")?; return }
     let grouped = p.eat("{")
     let names: Vec<str> = []
     while true {
@@ -47,6 +52,7 @@ fn Parser.hash_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fail
         ty = compound(base, args)
         p.expect("::")?
     }
+    if type_args(ty).len() != (if map { 2u64 } else { 1u64 }) { fail p.error("wrong type arguments for $base") }
     if !unknown_hash(ty) { p.validate_hash(ty)? }
     let name = p.ident()?
     p.expect("(")?
@@ -55,8 +61,7 @@ fn Parser.hash_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fail
         p.expect("[")?
         let code = ""
         while !p.eat("]") {
-            let expected = if unknown_hash(ty) { "" }
-                else if map { compound("", type_args(ty)) } else { type_args(ty)[0].clone() }
+            let expected = if map { compound("", type_args(ty)) } else { type_args(ty)[0].clone() }
             let v = p.expression(0, expected)?
             require_type(at, expected, v.ty)?
             if map && (!v.ty.starts_with("(") || type_args(v.ty).len() != 2) {
@@ -109,18 +114,20 @@ fn Parser.hash_index(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { D
     expr("({ let .Some(v) = (${recv.code}).lookup($key) else { assert false }; v })", args[1])
 }
 
-fn Parser.hash_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+fn Parser.hash_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
     let ty = pointee(recv.ty)
     let map = type_name(ty) == "HashMap"
     let args = type_args(ty)
     let name = at.text
     let code = recv.code
     let writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
-    if !writable && (name == "insert" || name == "remove" || name == "clear" || name == "reserve") {
+    if !writable && (name == "insert" || name == "remove" || name == "clear" || name == "reserve" ||
+        name == "entry" || name == "get_mut" || name == "values_mut") {
         fail error_at(at, "'$name' requires a mutable binding")
     }
     if !unknown_hash(ty) { p.validate_hash(ty)? }
     p.expect("(")?
+    if map && name == "entry" { return p.hash_entry(recv, at, args)? }
     if name == "insert" {
         let values: Vec<str> = []
         let types: Vec<str> = []
@@ -145,9 +152,18 @@ fn Parser.hash_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { 
         return expr("$code.insert(${values[0]})", "bool")
     }
     if unknown_hash(ty) { fail error_at(at, "add a collection type annotation or insert a value first") }
-    if name == "len" || name == "is_empty" || name == "clear" || name == "clone" {
+    if map && name == "get_mut" {
+        let key = p.hash_key(at, args[0])?
+        p.finish_args()?
+        return p.hash_get_mut(code, key, args[1], at)?
+    }
+    if map && (name == "keys" || name == "values" || name == "values_mut" ||
+        name == "into_values" || name == "into_keys") {
+        return p.hash_items(recv, args, at, hint)?
+    }
+    if name == "len" || name == "is_empty" || name == "clear" || name == "clone" || name == "capacity" {
         p.expect(")")?
-        let result = match name { "len" => "usize", "is_empty" => "bool", "clear" => "()", _ => ty.clone() }
+        let result = match name { "len" | "capacity" => "usize", "is_empty" => "bool", "clear" => "()", _ => ty.clone() }
         return expr("($code).$name()", result)
     }
     if name == "reserve" {

@@ -28,10 +28,13 @@ fn binary(lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
     }
     let ty = if prec >= 4 { pointee(lhs.ty) } else { lhs.ty.clone() }
     let other = if prec >= 4 { pointee(rhs.ty) } else { rhs.ty.clone() }
+    if ty == "IoKind" && other == ty && (op.text == "==" || op.text == "!=") {
+        return expr("(${lhs.code} ${op.text} ${rhs.code})", "bool")
+    }
     if scalar_type(ty) { return scalar_binary(expr(lhs.code, ty), op, expr(rhs.code, other))? }
     let code = "(${lhs.code} ${op.text} ${rhs.code})"
-    if op.text == "+" && ty == "String" && rhs.ty == "&str" {
-        return expr("({ let joined = ${lhs.code}; joined.push(${rhs.code}); joined })", "String")
+    if op.text == "+" && lhs.ty == "String" && (rhs.ty == "&str" || rhs.ty == "&String") {
+        return expr("({ let joined = move ${lhs.code}; joined.push(${rhs.code}); joined })", "String")
     }
     if prec != 7 { require_type(op, ty, other)? }
     if prec <= 2 {
@@ -132,6 +135,17 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     }
     if name == "&&" { let v = p.expression(11, pointee(pointee(hint)))?; return expr(v.code, "&&${v.ty}") }
     if name == "&" {
+        if p.at("raw") && (p.tokens[p.pos+1].text == "const" || p.tokens[p.pos+1].text == "mut") {
+            p.pos += 1
+            let mutable = p.take()?.text == "mut"
+            let place = p.take()?
+            let local = p.local(place.text, place)?
+            if !copy_scalar(local.ty) || (mutable && !local.writable) || p.at(".") || p.at("[") {
+                fail error_at(place, "raw borrows require a scalar local with the requested access")
+            }
+            let tag = if mutable { "#RawMut" } else { "#RawConst" }
+            return expr(local.code, "$tag<${local.ty}>")
+        }
         let exclusive = p.eat("mut")
         if !exclusive && hint.starts_with("#Const<") {
             let item = type_args(hint)[0]
@@ -141,14 +155,18 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         }
         let v = p.expression(11, pointee(hint))?
         if exclusive && !v.writable { fail error_at(t, "cannot mutably borrow an immutable binding") }
-        if !exclusive && v.ty == "String" && hint == "&str" {
-            return expr(v.code, "&str")
+        if !exclusive && hint.starts_with("&") && !hint.starts_with("&mut ") {
+            return p.deref_coercion(v, hint, t)?
         }
         let ty = if exclusive { "&mut ${v.ty}" } else { "&${v.ty}" }
         return expr(v.code, ty)
     }
     if name == "*" {
         let v = p.expression(11, "")?
+        if v.ty.starts_with("#RawConst<") || v.ty.starts_with("#RawMut<") {
+            if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
+            return Expr { code: v.code.clone(), ty: type_args(v.ty)[0].clone(), writable: v.ty.starts_with("#RawMut<") }
+        }
         if v.ty.starts_with("#Const<") || v.ty.starts_with("#Ptr<") {
             if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
             let code = if v.ty.starts_with("#Ptr<") { "(${v.code})[0]" } else { v.code.clone() }
@@ -157,8 +175,10 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         if v.ty.starts_with("Box<") {
             return Expr { code: "(${v.code}).view()", ty: type_args(v.ty)[0].clone(), writable: v.writable, box_place: v.code.clone() }
         }
+        if !is_ref(v.ty) && p.project_deref(v, t)? is .Some(inner) { return inner }
         if !is_ref(v.ty) { fail error_at(t, "cannot dereference '${v.ty}'") }
-        return Expr { code: v.code.clone(), ty: pointee(v.ty), writable: v.ty.starts_with("&mut ") }
+        return Expr { code: v.code.clone(), ty: pointee(v.ty), writable: v.ty.starts_with("&mut "),
+                      entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone() }
     }
     if name == "try" && p.eat("!") {
         p.expect("(")?
@@ -170,7 +190,7 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     if name == "Self" && !p.owner.is_empty() {
         let owner = lex.Token { kind: "id", text: p.owner.clone(), line: t.line, col: t.col }
         if p.at("::") {
-            if p.enum_index(owner.text).is_some() { return p.variant(owner)? }
+            if p.enum_index(owner.text).is_some() { return p.variant(owner, hint)? }
             return p.associated(owner, hint)?
         }
         if p.record(owner.text) is .Some(i) && (p.records[i].tuple || p.records[i].unit) {
@@ -195,6 +215,7 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                 else if hint.is_empty() { "" } else { "<${blood_type(hint)}>" }
             return expr("tt_panic$ty($text)", "!")
         }
+        if name == "dbg" { return p.debug_macro(t, hint)? }
         if name == "vec" {
             p.expect("[")?
             return p.collection(t, hint, true)?
@@ -225,6 +246,17 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     }
     if option_variant(name) { return p.option_constructor(t, hint)? }
     if p.at("::") {
+        if name == "ErrorKind" { return expr(p.io_kind()?, "IoKind") }
+        if name == "std" && is_float(p.tokens[p.pos+1].text) {
+            p.pos += 1
+            let ty = p.take()?.text
+            p.expect("::")?
+            p.expect("consts")?
+            p.expect("::")?
+            let key = p.ident()?
+            if key != "PI" && key != "TAU" { fail error_at(t, "unsupported floating point constant") }
+            return expr("std.$ty.$key", ty)
+        }
         if name == "std" && p.tokens[p.pos+1].text == "collections" {
             p.pos += 2
             p.expect("::")?
@@ -235,10 +267,10 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         if name == "std" || name == "mem" { return p.memory_operation(t)? }
         for alias in p.aliases {
             if alias.name == name && p.enum_index(alias.ty).is_some() {
-                return p.variant(lex.Token { kind: "id", text: alias.ty.clone(), line: t.line, col: t.col })?
+                return p.variant(lex.Token { kind: "id", text: alias.ty.clone(), line: t.line, col: t.col }, hint)?
             }
         }
-        if p.enum_index(name).is_some() && p.function("$name::${p.tokens[p.pos+1].text}").is_none() { return p.variant(t)? }
+        if p.enum_index(name).is_some() && p.function("$name::${p.tokens[p.pos+1].text}").is_none() { return p.variant(t, hint)? }
         return p.associated(t, hint)?
     }
     if p.record(name) is .Some(i) && (p.records[i].tuple || p.records[i].unit) {

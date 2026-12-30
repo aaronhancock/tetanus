@@ -4,7 +4,7 @@ namespace tetanus
 // binding of an owned value transfers ownership, even if the new name is dead.
 fn stored_value(v: Expr) -> str {
     if v.ty == "&str" || v.ty.starts_with("&[u8;") { return "(${v.code}).clone()" }
-    if copy_scalar(v.ty) || v.ty.starts_with("[") {
+    if (!v.ty.starts_with("&mut ") && copy_scalar(pointee(v.ty))) || v.ty.starts_with("[") {
         return v.code.clone()
     }
     "move ${v.code}"
@@ -41,17 +41,47 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     if hint == "" && (p.at("None") || at.kind == "num") && p.tokens[p.pos+1].text == ";" {
         hint = p.next_context(name)
     }
+    if hint == "" && p.at("(") && p.tokens[p.pos+1].kind == "num" {
+        let inferred = p.next_context(name)
+        if inferred.starts_with("(") { hint = inferred }
+    }
     let value = p.expression(0, hint)?
     if p.at("..") { value = p.stored_range(value, at)? }
     if !(hint == "Vec<_>" && value.ty.starts_with("Vec<")) { require_type(at, hint, value.ty)? }
+    if p.eat("else") {
+        // An identifier pattern is irrefutable. The else arm must still typecheck and diverge.
+        let unreachable = p.block("!")?
+        if unreachable.ty != "!" { fail error_at(at, "let-else branch must diverge") }
+    }
     p.expect(";")?
+    if !value.entry_setup.is_empty() && value.ty.starts_with("&mut ") {
+        if by_ref { fail error_at(at, "cannot add another borrow to a map entry") }
+        if name != "_" {
+            p.locals.push(Binding { name, code: value.entry_slot.clone(), ty: value.ty.clone() })
+        }
+        return value.entry_setup.clone()
+    }
     if name == "_" { return "let _ = ${value.code}" }
     if by_ref {
         if writable && !value.writable { fail error_at(at, "expected mutable value") }
         value.ty = if writable { "&mut ${value.ty}" } else { "&${value.ty}" }
     }
     if value.ty.starts_with("&mut ") { return p.exclusive_binding(name, value, at)? }
+    if value.ty.starts_with("#RawMut<") || value.ty.starts_with("#RawConst<") {
+        if writable { fail error_at(at, "reassigning raw pointers is unsupported") }
+        p.locals.push(Binding { name, code: value.code.clone(), ty: value.ty.clone() })
+        return "// raw borrow of a scalar place"
+    }
     let code = p.bind(name, value.ty, writable)
+    if value.ty == "&str" || value.ty == "&String" {
+        // Blood may store a copy of a slice. Keep the Rust owner read-only
+        // while a named shared result is still used in this block.
+        let owner = if value.shared_owner == "" { value.code.clone() } else { value.shared_owner.clone() }
+        let i = p.locals.len()-1
+        let last = p.last_local_use(name)
+        p.locals[i].shared_owner = owner
+        p.locals[i].loan_end = last
+    }
     if value.ty.starts_with("#Ptr<") { return "let $code = ${value.code}" }
     if value.ty.starts_with("#Const<") { return "let $code: view ${blood_type(value.ty)} = ${value.code}" }
     if p.destructors.contains(value.ty) {
@@ -62,15 +92,23 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         let call = p.drop_call(value.ty, code, at)?
         return "let $code = move ${value.code}; let live_$code = true; defer { if live_$code { $call } }"
     }
+    if value.ty == "Result<File, IoError>" && !p.later_use(name) {
+        return "let $code = move ${value.code}; defer { if move $code is .Ok(file) { std.sys.Fs.close_quiet(move file) } }"
+    }
     if value.ty == "File" && p.transfers_file(name) { return "let $code = move ${value.code}" }
-    if os_cleanup(value.ty) != "" {
-        return "let $code: ${blood_type(value.ty)} = ${stored_value(value)}; defer ${os_cleanup(value.ty)}(move $code)"
+    let cleanup = if value.ty.starts_with("Arc<") { "" } else { p.shared_cleanup(value.ty) }
+    if cleanup == "" { cleanup = os_cleanup(value.ty) }
+    if cleanup != "" {
+        return "let $code: ${blood_type(value.ty)} = ${stored_value(value)}; defer $cleanup(move $code)"
     }
     if iterator_type(value.ty) { return iterator_binding(code, value) }
     if value.ty == "Vec<_>" && value.code == "Vec.new()" && p.services.contains("Threads") {
         return "let $code = Vec.new_linear()"
     }
     if value.ty == "Vec<_>" || unknown_hash(value.ty) { return "let $code = ${value.code}" }
+    if value.ty == "&String" && value.code.contains("[") {
+        return "let $code: str = (${value.code}).clone()"
+    }
     if value.ty == "&Path" { return "let $code: str = ${value.code}" }
     if value.ty == "&&str" { return "let $code: str = (${value.code}).clone()" }
     if is_ref(value.ty) && !value.ty.starts_with("&[u8;") {
@@ -83,6 +121,20 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     "let $code: ${blood_type(value.ty)} = ${stored_value(value)}"
 }
 
+priv fn Parser.later_use(p: Parser, name: str) -> bool {
+    let depth = 0u64
+    for i in p.pos..p.tokens.len() {
+        let t = p.tokens[i]
+        if t.text == "}" {
+            if depth == 0 { return false }
+            depth -= 1
+        }
+        if t.text == "{" { depth += 1 }
+        if t.text == name || (t.kind == "str" && t.text.contains("{$name")) { return true }
+    }
+    false
+}
+
 fn assignment(op: str) -> bool {
     match op {
         "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" => true,
@@ -93,12 +145,21 @@ fn assignment(op: str) -> bool {
 fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     let op = p.take()?
     if !lhs.writable { fail error_at(op, "assignment requires a mutable binding or field") }
+    if op.text == "+=" && lhs.ty == "String" && lhs.entry_setup.is_empty() {
+        let append = p.arg_code("&str")?
+        return "${lhs.code}.push($append)"
+    }
     if op.text != "=" && !integer.valid(lhs.ty) && !is_float(lhs.ty) {
         fail error_at(op, "unsupported compound assignment on ${lhs.ty}")
     }
     let rhs = p.expression(0, lhs.ty)?
     if op.text != "=" && integer.valid(lhs.ty) { require_type(op, lhs.ty, pointee(rhs.ty))? }
     else { require_type(op, lhs.ty, rhs.ty)? }
+    if !lhs.entry_setup.is_empty() {
+        // Rust evaluates the RHS before resolving the destination for
+        // assignment and for built-in numeric compound assignment.
+        return "({ let assigned = ${stored_value(rhs)}; ${lhs.entry_setup}; ${lhs.entry_slot} ${op.text} assigned })"
+    }
     if lhs.box_place != "" {
         if op.text != "=" { fail error_at(op, "compound assignment through a box is unsupported") }
         return "${lhs.box_place}.set(${stored_value(rhs)})"
@@ -108,9 +169,14 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
 
 fn Parser.block(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     p.expect("{")?
+    p.block_tail(hint)?
+}
+
+fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     if p.depth >= 96 { fail p.error("block nesting limit reached") }
     let base = p.locals.len()
     let imports = p.imported.len()
+    let handles: Vec<(u64, u64)> = []
     p.depth += 1
     let pad = p.indent()
     let out = "{\n"
@@ -123,7 +189,19 @@ fn Parser.block(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         if at.kind == "eof" { fail p.error("expected '}'") }
         out.push(pad)
         if p.eat("let") {
+            if p.guard_binding() {
+                let critical = p.guard_scope(hint)?
+                out.push(critical.code)
+                ty = critical.ty.clone()
+                break
+            }
+            let before = p.locals.len()
             out.push(p.let_statement()?)
+            for j in before..p.locals.len() {
+                if p.locals[j].ty.starts_with("Sender<") || p.locals[j].ty.starts_with("Arc<") {
+                    handles.push((j, out.len()))
+                }
+            }
         } else if p.eat("return") {
             let value = if p.at(";") || p.at("}") { expr("", "()") }
                 else { p.expression(0, p.result.clone())? }
@@ -153,9 +231,16 @@ fn Parser.block(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         } else {
             let value = p.expression(0, hint)?
             if value.ty == "JoinHandle<()>" && p.at(";") {
+                // Complete main-scope workers before releasing resources they
+                // can still use, such as a receiver dropped on return.
+                if p.depth == 1 && p.active_receiver() {
+                    out.push("defer { for job in move std.mem.take(mut tt_background) { job.join() } }; ")
+                }
                 value = expr("tt_background.push_linear(move ${value.code})", "()")
             }
-            if assignment(p.peek()) {
+            if !value.entry_setup.is_empty() && p.eat(";") {
+                out.push(value.entry_setup)
+            } else if assignment(p.peek()) {
                 out.push(p.assign(value)?)
                 if !p.at("}") { p.expect(";")? }
             } else if p.at("}") {
@@ -178,6 +263,7 @@ fn Parser.block(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     for i in base..p.locals.len() {
         if p.locals[i].ty == "Vec<_>" || unknown_hash(p.locals[i].ty) { fail p.error("could not infer collection type") }
     }
+    if !handles.is_empty() { out = p.release_handles(out, handles) }
     p.locals.truncate(base)
     p.imported.truncate(imports)
     p.depth -= 1
@@ -203,7 +289,12 @@ fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {
         let first_token = p.tokens[p.pos].clone()
         let first = p.expression(0, "")?
         if p.at("..") && p.tokens[p.pos+1].text == "{" { return p.open_range_loop(name, first, first_token)? }
+        if first.ty.starts_with("Receiver<") {
+            if deref { fail error_at(start, "receivers yield owned messages") }
+            return p.receiver_loop(name, first, start, writable)?
+        }
         if first.ty.starts_with("#UserIter<") { return p.user_iter_loop(name, first, start)? }
+        if iterator_type(first.ty) { return p.stored_iter_loop(IterPattern { name, deref, writable }, first, start)? }
         if p.at("..") || p.at("..=") {
             let op = p.take()?
             if !integer.valid(first.ty) { fail error_at(start, "range must use integers") }
@@ -229,6 +320,7 @@ fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {
             let index = p.bind(name, bound, writable)
             let mode = if exclusive { "mut " } else if first.ty.starts_with("Vec<") { "move " } else { "" }
             header = "for $index in $mode${first.code}"
+            if first.entry_setup != "" { header = "${first.entry_setup}; $header" }
         }
     }
     p.loops += 1

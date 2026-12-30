@@ -11,6 +11,7 @@ struct Closure {
     used: bool = false,
     writable: bool = false,
     target: u64 = std.u64.MAX,
+    signature_only: bool = false,
     once: bool = false,
     taken: bool = false,
 }
@@ -112,8 +113,12 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
         code.push("let ${param.code} = ${v.code}; ")
         locals.push(move param)
     }
-    let _ = p.eat(",")
+    if !f.params.is_empty() { let _ = p.eat(",") }
     p.expect(")")?
+    if f.signature_only {
+        p.closures[index].used = true
+        return expr("callback_result", f.result)
+    }
     p.inline_closure(index, move locals, move code, at, hint)?
 }
 
@@ -144,6 +149,10 @@ fn callable_type(ty: str) -> bool {
 fn Parser.bound_name(mut p: Parser) -> str fails { Diagnostic } {
     if !p.at("Fn") && !p.at("FnMut") && !p.at("FnOnce") { return p.read_type()? }
     let name = p.ident()?
+    p.callback_signature(name)?
+}
+
+priv fn Parser.callback_signature(mut p: Parser, name: str) -> str fails { Diagnostic } {
     p.expect("(")?
     let types: Vec<str> = []
     while !p.eat(")") {
@@ -154,7 +163,75 @@ fn Parser.bound_name(mut p: Parser) -> str fails { Diagnostic } {
     compound(name, types)
 }
 
+fn Parser.pointer_type(mut p: Parser) -> str fails { Diagnostic } {
+    let signature = p.callback_signature("#FnPtr")?
+    let args = type_args(signature)
+    if args[args.len()-1].contains("&") { fail p.error("borrowed function pointer results require lifetime checking") }
+    for arg in args {
+        if arg.contains("#FnPtr<") || arg.contains("&mut ") { fail p.error("unsupported function pointer signature") }
+    }
+    signature
+}
+
+fn pointer_wrapper(f: Function) -> bool {
+    for b in f.params { if b.ty.starts_with("#FnPtr<") { return true } }
+    false
+}
+
+priv fn pointer_signature(f: Function) -> str {
+    let types = [b.ty.clone() for b in f.params]
+    types.push(f.result.clone())
+    compound("#FnPtr", types)
+}
+
+// Infer a wrapper's type parameters from a leading concrete function item,
+// or take explicit arguments when the callback itself requires inference.
+priv fn Parser.pointer_instance(mut p: Parser, f: Function, at: lex.Token) -> u64 fails { Diagnostic } {
+    let args = f.generic.clone()
+    if p.eat("::") {
+        let explicit = p.type_list()?
+        if explicit.len() != args.len() { fail error_at(at, "wrong type argument count") }
+        for i in 0..args.len() {
+            if explicit[i] != "_" { args[i].ty = explicit[i].clone() }
+        }
+    }
+    if f.params[0].ty.starts_with("#FnPtr<") && p.at("(") && p.function(p.tokens[p.pos+1].text) is .Some(i) {
+        let target = p.functions[i]
+        if target.generic.is_empty() { infer(mut args, f.params[0].ty, pointer_signature(target), at)? }
+    }
+    p.specialize(f, args, at)?
+}
+
+// Rust type checks the wrapper even if it has no callers. Check each indirect
+// call against a signature-only closure. This pass emits no placeholder code.
+fn Parser.validate_pointer_wrapper(mut p: Parser, f: Function) -> str fails { Diagnostic } {
+    if f.result.contains("&") { fail p.error("borrowed callback wrapper results require lifetime checking") }
+    if f.owner != "" || !f.generic.is_empty() || f.unsafe_fn { fail p.error("unsupported function pointer wrapper") }
+    let found = false
+    for i in 0..f.params.len() {
+        let param = f.params[i]
+        if !param.ty.starts_with("#FnPtr<") { p.validate_type(param.ty)?; continue }
+        if found { fail p.error("expected a single function pointer parameter") }
+        found = true
+        let args = type_args(param.ty)
+        let params: Vec<Binding> = []
+        for ty in args { p.validate_type(ty)? }
+        for n in 0..args.len()-1 {
+            params.push(Binding { name: "_", code: "arg_$n", ty: args[n].clone() })
+        }
+        p.locals[i].ty = "#closure${p.closures.len()}"
+        p.closures.push(Closure { captures: [], params, result: args[args.len()-1].clone(),
+                                  start: f.start, end: f.end, signature_only: true })
+    }
+    let mark = p.split_tokens.len()
+    let body = p.block(f.result)?
+    p.restore_tokens(mark)
+    require_type(p.tokens[f.end-1], f.result, body.ty)?
+    ""
+}
+
 fn callback_function(f: Function) -> bool {
+    if pointer_wrapper(f) { return true }
     for b in f.generic { if callable_type(b.code) { return true } }
     false
 }
@@ -174,13 +251,24 @@ priv fn Parser.constrain_callback(mut p: Parser, index: u64, signature: str, at:
 // Specialize a callback wrapper at the call site. No runtime code pointer is
 // needed: calls through the parameter resolve to a known function or closure.
 fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token) -> Expr fails { Diagnostic } {
-    if f.generic.len() != 1 || f.owner != "" { fail error_at(at, "expected one callback parameter type") }
+    let pointer = pointer_wrapper(f)
+    if pointer && !f.generic.is_empty() {
+        let i = p.pointer_instance(f, at)?
+        let concrete = p.functions[i].clone()
+        return p.invoke_callback(concrete, at)?
+    }
+    if f.owner != "" || (!pointer && f.generic.len() != 1) {
+        fail error_at(at, "expected one callback parameter type")
+    }
     for i in f.start..f.end {
         if p.tokens[i].text == "return" || p.tokens[i].text == "?" {
             fail error_at(p.tokens[i], "early return in inlined callback wrapper is unsupported")
         }
     }
-    let bound = f.generic[0]
+    let bound = if pointer {
+        let sig = for b in f.params { if b.ty.starts_with("#FnPtr<") { break b.ty.clone() } } else { "" }
+        Binding { name: sig.clone(), code: sig, ty: "" }
+    } else { f.generic[0].clone() }
     let params = f.params.clone()
     let code = "({ "
     let call = std.u64.MAX
@@ -208,12 +296,24 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token) -> Expr fai
             call = j
         } else if p.function(token.text) is .Some(j) {
             let _ = p.take()?
-            let function = p.functions[j]
-            if !function.generic.is_empty() { fail error_at(token, "expected concrete callback") }
+            let function = p.functions[j].clone()
+            for b in p.locals { if b.name == token.text { fail error_at(token, "expected a callable argument") } }
+            if function.unsafe_fn { fail error_at(token, "unsafe function cannot be a safe callback") }
+            let target = j
+            if !function.generic.is_empty() {
+                if !pointer { fail error_at(token, "expected concrete callback") }
+                let args = function.generic.clone()
+                infer(mut args, pointer_signature(function), bound.code, token)?
+                target = p.specialize(function, args, token)?
+                function = p.functions[target].clone()
+            }
             call = p.closures.len()
             p.closures.push(Closure { captures: [], params: function.params.clone(), result: function.result.clone(),
-                                      start: function.start, end: function.end, target: j })
+                                      start: function.start, end: function.end, target })
         } else { fail error_at(token, "expected a closure or function") }
+        if pointer && !p.closures[call].captures.is_empty() {
+            fail error_at(token, "a capturing closure cannot coerce to a function pointer")
+        }
         p.constrain_callback(call, bound.code, token)?
         params[i].ty = "#closure$call"
         if type_name(bound.code) == "FnMut" && !params[i].writable { fail error_at(token, "FnMut needs a mutable parameter") }
@@ -224,10 +324,12 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token) -> Expr fai
     let writable = p.closures[call].writable
     let once = p.closures[call].once
     if once && type_name(bound.code) != "FnOnce" { fail error_at(at, "expected a reusable closure") }
-    p.closures[call].writable = type_name(bound.code) != "Fn"
+    p.closures[call].writable = !pointer && type_name(bound.code) != "Fn"
     p.closures[call].once = type_name(bound.code) == "FnOnce"
     let resume = p.pos
     let locals = p.locals.clone()
+    let substitutions = p.substitutions.clone()
+    if pointer { p.substitutions = f.supplied.clone() }
     p.locals = move params
     p.pos = f.start
     let mark = p.split_tokens.len()
@@ -236,6 +338,7 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token) -> Expr fai
     require_type(at, f.result, body.ty)?
     p.pos = resume
     p.locals = move locals
+    p.substitutions = move substitutions
     p.closures[call].writable = writable
     p.closures[call].once = once
     if !once {

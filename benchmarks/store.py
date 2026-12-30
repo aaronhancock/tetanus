@@ -1,4 +1,4 @@
-"""Measure Tetanus with and without opt-in retention of the Blood package store."""
+"""Measure fresh builds, Blood store reuse and native cache reuse with the same edits."""
 from datetime import datetime, timezone
 import json
 import os
@@ -16,7 +16,7 @@ def main():
         raise SystemExit("Refresh primary results before comparing package stores.")
     blood = tool("BLOOD", LOCAL if LOCAL.exists() else "blood").resolve()
     data = dict(started=datetime.now(timezone.utc).isoformat(), blood=output(blood, "--version"),
-                driver=info["tetanus_sha256"], main_sha256=digest(results / "samples.json"), cases={})
+                script=digest(Path(__file__)), driver=info["tetanus_sha256"], main_sha256=digest(results / "samples.json"), cases={})
     with tempfile.TemporaryDirectory(prefix="tetanus-reuse-") as tmp:
         base = Path(tmp)
         cache = base / "cache"
@@ -24,6 +24,7 @@ def main():
         env = dict(os.environ, BLOOD=str(blood), BLOOD_TOOLCHAIN="local", BLOOD_CALLS="off",
                    XDG_CACHE_HOME=str(cache))
         env.pop("TETANUS_STORE", None)
+        env.pop("TETANUS_CACHE", None)
         for program in ("collatz", "strings"):
             original = HERE / "programs" / (program + ".rs")
             if digest(original) != json.loads((results / "samples.json").read_text())["cases"][program]["rust_sha256"]:
@@ -42,13 +43,26 @@ def main():
                 for action in ("check", "build"):
                     rows = case[action] = {"fresh": [], "reuse": []}
                     store = work / ("store-" + action)
+                    native = work / "native"
+                    if action == "build":
+                        rows["native"] = []
                     for i in range(-2, 10):
                         # Each edit yields new observable output, including the two warm-ups.
                         extra = "" if scenario == "same" else f"revision {i}"
                         path.write_text(src if not extra else head + f'    println!("{extra}");\n}}\n')
                         expected = EXPECTED[program].encode() + ((extra + "\n").encode() if extra else b"")
-                        for side in (["fresh", "reuse"] if i % 2 == 0 else ["reuse", "fresh"]):
-                            active = env if side == "fresh" else dict(env, TETANUS_STORE=str(store))
+                        # Rotate all six orders for the three-way comparison, including warm-ups.
+                        order = list(rows)
+                        k = i % len(order)
+                        order = order[k:] + order[:k]
+                        if i % 2 and action == "build":
+                            order.reverse()
+                        for side in order:
+                            active = env
+                            if side == "reuse":
+                                active = dict(env, TETANUS_STORE=str(store))
+                            elif side == "native":
+                                active = dict(env, TETANUS_CACHE=str(native))
                             command = [DRIVER, action, path]
                             if action == "build":
                                 binary.unlink(missing_ok=True)
@@ -61,6 +75,11 @@ def main():
                     print(key, action, *(round(median(x["wall_ms"] for x in v), 2) for v in rows.values()),
                           flush=True)
                     case[action + "_bytes"] = sum(x.stat().st_size for x in store.rglob("*") if x.is_file())
+                    if action == "build":
+                        case["native_bytes"] = sum(x.stat().st_size for x in native.rglob("*") if x.is_file())
+                        case["native_entries"] = len(list(native.rglob("*.digest")))
+                        if case["native_entries"] != (1 if scenario == "same" else 12):
+                            raise RuntimeError("Unexpected number of distinct native cache entries")
                     if not case[action + "_bytes"]:
                         raise RuntimeError("Store not populated")
     data["ended"] = datetime.now(timezone.utc).isoformat()

@@ -2,6 +2,7 @@ namespace tetanus
 
 struct Enumeration {
     name: str,
+    generic: Vec<Binding> = [],
     variants: Vec<Binding>,
     derives: Vec<str> = [],
     multi: Vec<str> = [],
@@ -24,7 +25,6 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
         fail p.error("invalid or duplicate enum '$name'")
     }
     let params = p.generic_params()?
-    if !params.is_empty() { fail p.error("generic user enums are unsupported") }
     p.expect("{")?
     let variants: Vec<Binding> = []
     let multi: Vec<str> = []
@@ -41,7 +41,7 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
             while !p.eat(")") {
                 let field = p.read_type()?
                 if is_ref(field) && !copy_scalar(pointee(field)) { fail p.error("non-scalar borrowed variant payloads are unsupported") }
-                if field == name { fail p.error("recursive enum '$name' needs indirection") }
+                if type_name(field) == name { fail p.error("recursive enum '$name' needs indirection") }
                 fields.push(field)
                 if !p.eat(",") { p.expect(")")?; break }
             }
@@ -53,6 +53,7 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
             }
         }
         if p.at("{") && ty == "" {
+            if !params.is_empty() { fail p.error("generic enum variants require tuple or unit syntax") }
             ty = "__variant_${p.enums.len()}_$member"
             p.record_body(ty, derives)?
             p.records[p.records.len() - 1].variant_name = member.clone()
@@ -74,7 +75,7 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
         variants.push(Binding { name: member.clone(), code: "V_$member", ty })
         if !p.eat(",") { p.expect("}")?; break }
     }
-    p.enums.push(Enumeration { name, variants, multi, tags, derives: derives.clone() })
+    p.enums.push(Enumeration { name, generic: params, variants, multi, tags, derives: derives.clone() })
 }
 
 fn Parser.enum_code(p: Parser) -> str fails { Diagnostic } {
@@ -85,16 +86,23 @@ fn Parser.enum_code(p: Parser) -> str fails { Diagnostic } {
         if item.derives.contains("Copy") { traits.push("Copy") }
         if item.derives.contains("PartialEq") { traits.push("Eq") }
         if !traits.is_empty() { out.push("\n@derive(${std.text.join(traits, ", ")})") }
-        out.push("\nenum Rs_${item.name} {\n")
+        let suffix = if item.generic.is_empty() { "" } else {
+            let names = ["Rs_${arg.name}" for arg in item.generic]
+            "<${std.text.join(names, ", ")}>"
+        }
+        let check = item.generic.clone()
+        for i in 0..check.len() { check[i].ty = "()" }
+        out.push("\nenum Rs_${item.name}$suffix {\n")
         for member in item.variants {
             out.push("    ${member.code}")
             if member.ty != "" {
-                p.validate_type(member.ty)?
+                p.validate_type(substitute(member.ty, check))?
                 out.push("(${blood_type(member.ty)})")
             }
             out.push(",\n")
         }
         out.push("}\n")
+        out.push(p.shared_enum_code(item)?)
     }
     out
 }
@@ -117,9 +125,58 @@ fn Parser.multi_variant(p: Parser, owner: str, name: str) -> bool {
     p.enums[i].multi.contains(name)
 }
 
-fn Parser.variant(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
+fn Enumeration.arguments(e: Enumeration, ty: str) -> Vec<Binding> {
+    let result = e.generic.clone()
+    if type_name(ty) == e.name {
+        let parts = type_args(ty)
+        if parts.len() == result.len() {
+            for i in 0..parts.len() { if parts[i] != "_" { result[i].ty = parts[i].clone() } }
+        }
+    }
+    result
+}
+
+// Rust enum constructors can infer parameters from both the destination
+// and the payloads. Never guess a type for a missing alternative.
+fn Parser.variant(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let .Some(index) = p.enum_index(at.text) else { fail error_at(at, "unknown enum") }
+    let e = p.enums[index].clone()
+    let actual = hint.clone()
+    if p.at("::") && p.tokens[p.pos+1].text == "<" {
+        p.pos += 1
+        let parts = p.type_list()?
+        if parts.len() != e.generic.len() { fail error_at(at, "wrong number of enum type arguments") }
+        actual = compound(e.name, parts)
+    }
     let member = p.enum_member(at)?
-    p.variant_value(at, member)?
+    if e.generic.is_empty() { return p.variant_value(at, member)? }
+    let params = e.arguments(actual)
+    let payload = ""
+    if member.ty != "" {
+        p.expect("(")?
+        let multi = e.multi.contains(member.name)
+        let fields: Vec<str> = [member.ty.clone()]
+        if multi { fields = type_args(member.ty) }
+        let values: Vec<str> = []
+        for field in fields {
+            if !values.is_empty() { p.expect(",")? }
+            let expected = substitute(field, params)
+            let value = p.expression(0, expected)?
+            infer(mut params, field, value.ty, at)?
+            require_type(at, substitute(field, params), value.ty)?
+            values.push(stored_value(value))
+        }
+        let _ = p.eat(",")
+        p.expect(")")?
+        let args = if multi { compound("", values) } else { values[0].clone() }
+        payload = "($args)"
+    }
+    for param in params {
+        if param.ty == "" { fail error_at(at, "cannot infer enum parameter '${param.name}'") }
+    }
+    let ty = compound(e.name, [param.ty.clone() for param in params])
+    p.validate_type(ty)?
+    expr("({ let variant: ${blood_type(ty)} = .${member.code}$payload; variant })", ty)
 }
 
 fn Parser.variant_value(mut p: Parser, at: lex.Token, member: Binding) -> Expr fails { Diagnostic } {
@@ -155,7 +212,7 @@ fn Parser.variant_value(mut p: Parser, at: lex.Token, member: Binding) -> Expr f
 
 // 'if let' and 'while let' put the pattern before its subject. Parse the
 // subject first so bindings acquire their types and never leak into the RHS.
-priv fn Parser.let_guard(mut p: Parser) -> str fails { Diagnostic } {
+priv fn Parser.let_guard(mut p: Parser) -> (str, str) fails { Diagnostic } {
     p.expect("let")?
     let begin = p.pos
     while !p.at("=") {
@@ -167,21 +224,45 @@ priv fn Parser.let_guard(mut p: Parser) -> str fails { Diagnostic } {
     let end = p.pos
     p.pos = begin
     let checks: Vec<str> = []
-    let pattern = p.match_pattern(subject.ty, mut checks)?
+    // Map lookups match on the slot index. Only borrow the actual value
+    // in the successful arm, leaving the map available in the else branch.
+    let mutable = subject.ty.starts_with("#get_mut<")
+    let ty = if mutable { "Option<&mut ${type_args(subject.ty)[0]}>" } else { subject.ty.clone() }
+    let base = p.locals.len()
+    let pattern = p.match_pattern(ty, mut checks)?
+    let prelude = ""
+    if mutable && pattern != ".None" && pattern != ".Some(_)" {
+        if p.locals.len() != base+1 || pattern != ".Some(${p.locals[base].code})" {
+            fail p.error("get_mut requires a single Some(value) binding")
+        }
+        let index = p.locals[base].code.clone()
+        p.locals[base].ty = type_args(ty)[0].clone()
+        p.locals[base].code = "${subject.entry_slot}[$index]"
+        prelude = "${subject.entry_setup}; "
+    }
     p.expect("=")?
     p.pos = end
-    let result = "(${subject.code}) is $pattern"
+    // Matching an owned string or vector by value transfers the payload.
+    // A wildcard or a ref pattern leaves the original container available.
+    let transfer = false
+    if !is_ref(ty) && !mutable {
+        for i in base..p.locals.len() {
+            let bound = p.locals[i].ty
+            if bound == "String" || bound.starts_with("Vec<") { transfer = true }
+        }
+    }
+    let result = if transfer { "move (${subject.code}) is $pattern" } else { "(${subject.code}) is $pattern" }
     for condition in checks { result.push(" && $condition") }
-    result
+    (result, prelude)
 }
 
 fn Parser.if_let(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let at = p.take()?
     let base = p.locals.len()
-    let cond = p.let_guard()?
+    let (cond, prelude) = p.let_guard()?
     let yes = p.block(hint)?
     p.locals.truncate(base)
-    let code = "if $cond ${yes.code}"
+    let code = "if $cond {$prelude${yes.code[1..]}"
     let ty = "()"
     if p.eat("else") {
         let expected = if hint == "" && yes.ty != "!" { yes.ty.clone() } else { hint.clone() }
@@ -197,13 +278,13 @@ fn Parser.if_let(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
 
 fn Parser.while_let(mut p: Parser, at: lex.Token) -> str fails { Diagnostic } {
     let base = p.locals.len()
-    let cond = p.let_guard()?
+    let (cond, prelude) = p.let_guard()?
     p.loops += 1
     let body = p.block("()")?
     p.loops -= 1
     p.locals.truncate(base)
     require_type(at, "()", body.ty)?
-    "while $cond ${body.code}"
+    "while $cond {$prelude${body.code[1..]}"
 }
 
 fn Parser.match_arm(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
@@ -222,7 +303,9 @@ fn Parser.match_arm(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         if p.loops == 0 { fail p.error("loop control outside a loop") }
         return expr(p.take()?.text, "!")
     }
-    p.expression(0, hint)?
+    let lhs = p.expression(0, hint)?
+    if assignment(p.peek()) { return expr("({ ${p.assign(lhs)?} })", "()") }
+    lhs
 }
 
 fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {

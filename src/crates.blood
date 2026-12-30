@@ -1,6 +1,6 @@
 namespace tetanus
 
-priv fn append_fragment(mut out: Vec<lex.Token>, code: str) {
+fn append_fragment(mut out: Vec<lex.Token>, code: str) {
     for t in move lex.tokenize(code) {
         if t.kind != "eof" { out.push(move t) }
     }
@@ -108,12 +108,13 @@ priv fn append_crate(mut out: Vec<lex.Token>, ts: Vec<lex.Token>, edges: Vec<Bin
     if module != "" { append_fragment(mut out, "}") }
 }
 
-priv fn crate_source(path: str, features: Vec<str>, testing: bool, release: bool, mut inputs: Vec<str>) -> Vec<lex.Token>
+priv fn crate_source(path: str, features: Vec<str>, testing: bool, release: bool, info: BuildInfo, mut inputs: Vec<str>) -> Vec<lex.Token>
     needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
     let cfg = features.clone()
     if testing { cfg.push("#test") }
     if release { cfg.push("#release") }
-    let ts = load_sources(path, cfg, mut inputs)?
+    for v in info.cfg { cfg.push(v.clone()) }
+    let ts = load_sources(path, cfg, info.env, mut inputs)?
     if for t in ts { if t.text == "macro_rules" || t.text == "stringify" { break true } } else { false } {
         ts = expand_macros(ts)?
     }
@@ -122,8 +123,7 @@ priv fn crate_source(path: str, features: Vec<str>, testing: bool, release: bool
     ts
 }
 
-@derive(Copy)
-struct CargoMode { testing: bool, release: bool }
+struct CargoMode { testing: bool, release: bool, build: Vec<BuildInfo>, expanded: bool }
 
 fn cargo_tokens(nodes: Vec<CrateNode>, target: CargoTarget, mode: CargoMode, mut inputs: Vec<str>) -> Vec<lex.Token>
     needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
@@ -137,12 +137,18 @@ fn cargo_tokens(nodes: Vec<CrateNode>, target: CargoTarget, mode: CargoMode, mut
         let node = nodes[i]
         if node.pkg.library() is .Some(lib) {
             let name = "__tetanus_crate_$i"
-            let ts = crate_source(lib.path, node.features, false, release, mut inputs)?
+            let ts = crate_source(lib.path, node.features, false, release, crate_info(node.pkg, lib, mode.build), mut inputs)?
             append_crate(mut out, ts, node.edges, name)?
             if i == 0 { edges.push(Binding { name: lib.name.clone(), code: name, ty: "" }) }
         }
     }
-    let ts = crate_source(target.path, nodes[0].features, testing, release, mut inputs)?
+    let pkg = nodes[0].pkg
+    let ts = if mode.expanded {
+        inputs.push(target.path.clone())
+        expanded_tokens(mode.build[mode.build.len()-1].expanded, pkg, edges)?
+    } else {
+        crate_source(target.path, nodes[0].features, testing, release, crate_info(pkg, target, mode.build), mut inputs)?
+    }
     append_crate(mut out, ts, edges, "")?
     if library && !testing { append_fragment(mut out, "fn main() {}") }
     out.push(ts[ts.len()-1].clone())

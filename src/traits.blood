@@ -5,9 +5,11 @@ struct Requirement {
     params: Vec<Binding>,
     result: str,
     fallback: Option<u64> = .None,
+    asynchronous: bool = false,
 }
 
 struct Interface {
+    unsafe_trait: bool,
     name: str,
     generic: Vec<Binding>,
     associated: Vec<str>,
@@ -51,10 +53,11 @@ priv fn Parser.trait_signature(mut p: Parser) -> u64 fails { Diagnostic } {
     index
 }
 
-fn Parser.trait_item(mut p: Parser) fails { Diagnostic } {
+fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
     let name = p.ident()?
     if p.trait_index(name).is_some() { fail p.error("duplicate trait '$name'") }
-    let generic = p.generic_params()?
+    p.owner = "Self"
+    let generic = p.type_parameters(true)?
     let parents: Vec<str> = []
     if p.eat(":") {
         while true {
@@ -63,7 +66,6 @@ fn Parser.trait_item(mut p: Parser) fails { Diagnostic } {
         }
     }
     p.expect("{")?
-    p.owner = "Self"
     let methods: Vec<Requirement> = []
     let associated: Vec<str> = []
     while !p.eat("}") {
@@ -74,6 +76,7 @@ fn Parser.trait_item(mut p: Parser) fails { Diagnostic } {
             p.expect(";")?
             continue
         }
+        let asynchronous = p.eat("async")
         p.expect("fn")?
         let start = p.pos
         let mark = p.split_tokens.len()
@@ -81,6 +84,11 @@ fn Parser.trait_item(mut p: Parser) fails { Diagnostic } {
         for other in methods { if key == other.name { fail p.error("duplicate trait method") } }
         let params = p.params()?
         let result = if p.eat("->") { p.read_type()? } else { "()" }
+        if asynchronous && p.eat("where") {
+            let bounds: Vec<Binding> = [Binding { name: "Self", code: "", ty: "" }]
+            p.where_bounds(mut bounds)?
+        }
+        if asynchronous && !p.at(";") { fail p.error("async default bodies are unsupported") }
         let fallback: Option<u64> = .None
         if !p.eat(";") {
             // Register a generic template so the normal effect analysis
@@ -91,10 +99,10 @@ fn Parser.trait_item(mut p: Parser) fails { Diagnostic } {
             fallback = .Some(p.trait_signature()?)
             p.impl_types.clear()
         }
-        methods.push(Requirement { name: key, params, result, fallback })
+        methods.push(Requirement { name: key, params, result, fallback, asynchronous })
     }
     p.owner = ""
-    p.traits.push(Interface { name, generic, associated, parents, methods })
+    p.traits.push(Interface { name, generic, associated, parents, methods, unsafe_trait })
 }
 
 priv fn Parser.impl_associated(mut p: Parser, expected: Vec<str>) fails { Diagnostic } {
@@ -149,12 +157,25 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str) fails { Diagnostic } 
         let .Some(i) = p.trait_index(base) else { fail p.error("unknown trait '$base'") }
         let item = p.traits[i].clone()
         let args = type_args(name)
-        if args.len() != item.generic.len() { fail p.error("wrong generic arity for '$base'") }
+        if args.len() > item.generic.len() { fail p.error("wrong generic arity for '$base'") }
         p.impl_associated(item.associated)?
         let mapping = p.associated_types.clone()
         mapping.push(Binding { name: "Self", code: "", ty: owner.clone() })
-        for n in 0..args.len() {
-            mapping.push(Binding { name: item.generic[n].name.clone(), code: "", ty: args[n].clone() })
+        for n in 0..item.generic.len() {
+            let param = item.generic[n]
+            if n >= args.len() {
+                if param.ty == "" { fail p.error("missing type argument for '$base'") }
+                args.push(substitute(param.ty, mapping))
+            }
+            mapping.push(Binding { name: param.name.clone(), code: "", ty: args[n].clone() })
+        }
+        // Treat an omitted trailing default and its explicit spelling as the same impl.
+        if !args.is_empty() {
+            let canonical = "$owner:${compound(base, args)}"
+            if canonical != key {
+                if p.implements.contains(canonical) { fail p.error("duplicate impl of '$name'") }
+                p.implements.push(canonical)
+            }
         }
         while !p.eat("}") {
             let _ = p.attributes()?
@@ -162,6 +183,7 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str) fails { Diagnostic } 
             methods.push(p.trait_signature()?)
         }
         for method in item.methods {
+            if method.asynchronous { fail p.error("async trait implementations are unsupported") }
             let found: Option<u64> = .None
             for n in methods { if p.functions[n].source_name == method.name { found = .Some(n) } }
             if found.is_none() && method.fallback is .Some(idx) {
@@ -251,11 +273,25 @@ fn Parser.trait_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> E
     p.invoke(index, at, .Some(recv.clone()), hint)?
 }
 
+priv fn mentions_self(ty: str) -> bool {
+    if ty == "Self" { return true }
+    if is_ref(ty) { return mentions_self(pointee(ty)) }
+    if ty.starts_with("[") { return mentions_self(element(ty)) }
+    for arg in type_args(ty) { if mentions_self(arg) { return true } }
+    false
+}
+
 fn Parser.trait_call(mut p: Parser, at: lex.Token, name: str, hint: str) -> Expr fails { Diagnostic } {
     let owner = ""
     if p.trait_index(at.text) is .Some(i) {
         for method in p.traits[i].methods {
-            if method.name == name && method.result == "Self" && hint != "()" { owner = hint.clone() }
+            if method.name != name { continue }
+            let inferable = mentions_self(method.result)
+            for param in method.params { if mentions_self(param.ty) { inferable = true } }
+            if !inferable {
+                fail error_at(at, "cannot infer Self for '${at.text}::$name', use <Type as ${at.text}>::$name")
+            }
+            if method.result == "Self" && hint != "()" { owner = hint.clone() }
         }
     }
     let index = p.resolve_method(owner, at.text, name, at)?

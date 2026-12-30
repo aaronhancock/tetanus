@@ -4,26 +4,35 @@ namespace tetanus
 // foreign symbol or relying on a user-provided ABI is not supported.
 priv const MATH_SYMBOLS: str = "sin sinf cos cosf tan tanf sqrt sqrtf exp expf log logf hypot hypotf atan2 atan2f pow powf csin csinf ccos ccosf ctan ctanf csqrt csqrtf cexp cexpf clog clogf"
 
+priv const ABS_DECL: str = "    fn abs(x0: i32) -> i32 = \"abs\"\n"
+
 struct ForeignFn {
     name: str,
     at: lex.Token,
     params: Vec<Binding>,
     result: str,
+    safe: bool,
 }
 
 fn Parser.extern_block(mut p: Parser, attributes: Vec<str>) fails { Diagnostic } {
-    if !attributes.contains("libm") { fail p.error("only #[link(name = \"m\")] is supported") }
-    if !(std.os.target() is .MacOs | .Linux) { fail p.error("libm requires a native Unix target") }
-    let _ = p.eat("unsafe")
+    if !(std.os.target() is .MacOs | .Linux) { fail p.error("native C calls require a Unix target") }
+    let unsafe_extern = p.eat("unsafe")
     p.expect("extern")?
     let _ = p.eat("\"C\"")
     p.expect("{")?
     while !p.eat("}") {
         let _ = p.eat("pub")
+        let safe = p.eat("safe")
+        if (safe || p.eat("unsafe")) && !unsafe_extern {
+            fail p.error("a qualified foreign function requires unsafe extern")
+        }
         p.expect("fn")?
         let at = p.tokens[p.pos].clone()
         let name = p.ident()?
-        if !MATH_SYMBOLS.split(" ").contains(name) { fail error_at(at, "unsupported libm function '$name'") }
+        if name != "abs" {
+            if !MATH_SYMBOLS.split(" ").contains(name) { fail error_at(at, "unsupported native function '$name'") }
+            if !attributes.contains("libm") { fail error_at(at, "math functions require #[link(name = \"m\")]") }
+        }
         for previous in p.foreign {
             if previous.name == name { fail error_at(at, "duplicate declaration of '$name'") }
         }
@@ -31,11 +40,15 @@ fn Parser.extern_block(mut p: Parser, attributes: Vec<str>) fails { Diagnostic }
         p.expect("->")?
         let result = p.read_type()?
         p.expect(";")?
-        p.foreign.push(ForeignFn { name, at, params, result })
+        if name == "abs" && (params.len() != 1 || params[0].ty != "i32" || result != "i32") {
+            fail error_at(at, "C abs requires fn abs(input: i32) -> i32")
+        }
+        p.foreign.push(ForeignFn { name, at, params, result, safe })
     }
 }
 
-priv fn Parser.math_signature(p: Parser, f: ForeignFn) -> str fails { Diagnostic } {
+priv fn Parser.native_signature(p: Parser, f: ForeignFn) -> str fails { Diagnostic } {
+    if f.name == "abs" { return ABS_DECL }
     let single = f.name.ends_with("f")
     let base = if single { f.name[0..f.name.len()-1].clone() } else { f.name.clone() }
     let precision = if single { "f32" } else { "f64" }
@@ -67,26 +80,51 @@ fn Parser.foreign_code(p: Parser) -> str fails { Diagnostic } {
     let out = "\nextern service TtLibm {\n"
     for f in p.foreign {
         if p.function(f.name).is_some() { fail error_at(f.at, "duplicate function '${f.name}'") }
-        out.push(p.math_signature(f)?)
+        out.push(p.native_signature(f)?)
     }
     out.push("}\n")
     out
 }
 
+// A stored closure may be specialized inside a caller's unsafe block.
+// Only unsafe blocks surrounding the original call authorize native access.
+priv fn Parser.native_unsafe(p: Parser) -> bool {
+    let depth = 0u64
+    let i = p.pos
+    while i > 0 {
+        i -= 1
+        let token = p.tokens[i].text
+        if token == "}" { depth += 1 }
+        if token == "{" {
+            if depth > 0 { depth -= 1 }
+            else if i > 0 && p.tokens[i-1].text == "unsafe" { return true }
+        }
+    }
+    false
+}
+
 fn Parser.foreign_call(mut p: Parser, index: u64, at: lex.Token) -> Expr fails { Diagnostic } {
-    if p.unsafe_depth == 0 { fail error_at(at, "calling an extern function requires an unsafe block") }
     let f = p.foreign[index].clone()
+    for local in p.locals {
+        if local.name == f.name { fail error_at(at, "local binding shadows native function '${f.name}'") }
+    }
+    if !f.safe && !p.native_unsafe() { fail error_at(at, "calling '${f.name}' requires an unsafe block") }
     let args: Vec<str> = []
     p.expect("(")?
     for param in f.params {
         if !args.is_empty() { p.expect(",")? }
         let value = p.expression(0, param.ty)?
         require_type(at, param.ty, value.ty)?
-        let mode = if is_float(param.ty) { "" } else { "move " }
+        let mode = if copy_scalar(param.ty) { "" } else { "move " }
         args.push("$mode${value.code}")
     }
     let _ = p.eat(",")
     p.expect(")")?
+    if f.name == "abs" {
+        // C abs(INT_MIN) is undefined. Evaluate the argument once, then
+        // trap before entering C if its positive magnitude cannot fit.
+        return expr("({ let input: i32 = ${args[0]}; assert input != std.i32.MIN; TtLibm.abs(input) })", "i32")
+    }
     expr("TtLibm.${f.name}(${std.text.join(args, ", ")})", f.result)
 }
 
@@ -99,7 +137,11 @@ fn converted_package(code: str) -> str {
         for name in MATH_SYMBOLS.split(" ") {
             if code.contains("\n    fn $name(") { symbols.push(literal.quote(name)) }
         }
-        manifest.push(", ffi: Ffi { symbols: [${std.text.join(symbols, ", ")}], common: Link { libs: [\"m\"] } }")
+        let math = !symbols.is_empty()
+        if code.contains("\n$ABS_DECL") { symbols.push(literal.quote("abs")) }
+        manifest.push(", ffi: Ffi { symbols: [${std.text.join(symbols, ", ")}]")
+        if math { manifest.push(", common: Link { libs: [\"m\"] }") }
+        manifest.push(" }")
     } else if code.contains("std.os.Libc") {
         for line in code.split("\n") {
             if line.starts_with("pub fn main()") && line.contains("std.os.Libc") {
@@ -112,7 +154,7 @@ fn converted_package(code: str) -> str {
     manifest
 }
 
-test "foreign imports reject unknown symbols, wrong signatures, and safe calls" {
+test "foreign imports reject unknown symbols, wrong signatures, and unguarded unsafe calls" {
     for source in [
         r##"#[link(name = "other")] extern { fn sin(x: f64) -> f64; } fn main() {}"##,
         r##"#[link(name = "m")] extern { fn unknown(x: f64) -> f64; } fn main() {}"##,
@@ -127,6 +169,9 @@ test "foreign imports reject unknown symbols, wrong signatures, and safe calls" 
 test "manifest grants only actual imports" {
     let package = converted_package("\nextern service TtLibm {\n    fn sin(x0: f64) -> f64 = \"sin\"\n}\n")
     assert package.contains("symbols: [\"sin\"]")
+    let native = converted_package("\nextern service TtLibm {\n$ABS_DECL}\n")
+    assert native.contains("symbols: [\"abs\"]")
+    assert !native.contains("libs:")
     assert !converted_package("let text = \"needs { std.os.Libc }\"").contains("Ffi")
     assert converted_package("\npub fn main() needs { std.os.Libc } { }").contains("Ffi {}")
 }

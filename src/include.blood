@@ -1,0 +1,109 @@
+namespace tetanus
+
+// This pass runs after cfg filtering and relative to the physical source
+// containing the invocation. No shell expansion or environment inheritance.
+priv fn source_arg(ts: Vec<lex.Token>, mut i: u64, env: Vec<Binding>, depth: u64) -> str fails { Diagnostic } {
+    let t = ts[i]
+    if depth > 64 { fail error_at(t, "source macro nesting limit reached") }
+    if t.kind == "str" {
+        i += 1
+        return literal.decode(t.text) catch { literal.Invalid { message } => fail error_at(t, message) }
+    }
+    if (t.text != "env" && t.text != "concat") || ts[i+1].text != "!" || ts[i+2].text != "(" {
+        fail error_at(t, "expected a string, env! or concat! argument")
+    }
+    i += 3
+    let value = ""
+    let count = 0u64
+    while ts[i].text != ")" {
+        value.push(source_arg(ts, mut i, env, depth+1)?)
+        count += 1
+        if ts[i].text != "," { break }
+        i += 1
+    }
+    if ts[i].text != ")" { fail error_at(ts[i], "expected ')' in source macro") }
+    i += 1
+    if t.text == "concat" { return value }
+    if count != 1 { fail error_at(t, "env! expects one variable name") }
+    let j = env.len()
+    while j > 0 {
+        j -= 1
+        if env[j].name == value { return env[j].code.clone() }
+    }
+    fail error_at(t, "env! value '$value' is unavailable. Only Cargo metadata and build outputs are supported")
+}
+
+priv fn source_string(t: lex.Token, value: str) -> lex.Token {
+    let text = ""
+    std.text.push_quoted(mut text, value)
+    lex.Token { kind: "str", text, line: t.line, col: t.col }
+}
+
+fn Sources.include_macro(mut tree: Sources, ts: Vec<lex.Token>, mut i: u64, base: str,
+                         features: Vec<str>, depth: u64)
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let t = ts[i].clone()
+    if t.text == "concat" || t.text == "env" {
+        let value = source_arg(ts, mut i, tree.env, 0)?
+        tree.output.push(source_string(t, value))
+        return
+    }
+    let close = closer(ts[i+2].text)
+    if close == "" { fail error_at(t, "expected include! arguments") }
+    i += 3
+    let path = source_arg(ts, mut i, tree.env, 0)?
+    if ts[i].text == "," { i += 1 }
+    if ts[i].text != close { fail error_at(ts[i], "expected one include path") }
+    i += 1
+    if path.is_empty() || path.contains("\0") { fail error_at(t, "invalid include path") }
+    let file = std.path.join(base, path)
+    if t.text == "include" {
+        let start = tree.output.len()
+        tree.load(file, std.path.parent(file) ?? ".", features, depth+1, t)?
+        if tree.output.len() == start { return }
+        // Item imports belong directly in their enclosing scope. An expression
+        // forms one operand, even when the included file contains an operator.
+        let items: Vec<str> = ["#", "pub", "fn", "impl", "struct", "enum", "type", "mod",
+                               "trait", "use", "const", "static", "extern", "macro_rules"]
+        if !items.contains(tree.output[start].text) {
+            let body = tree.output[start..tree.output.len()].to_vec()
+            tree.output.truncate(start)
+            append_fragment(mut tree.output, "(")
+            for token in body { tree.output.push(token.clone()) }
+            append_fragment(mut tree.output, ")")
+        }
+        return
+    }
+    let resolved = std.path.resolve(file)?
+    if std.sys.Fs.stat(resolved)?.kind != .File { fail error_at(t, "expected a regular include file") }
+    tree.inputs.push(resolved.clone())
+    if t.text == "include_str" {
+        tree.output.push(source_string(t, read_source(resolved)?))
+    } else {
+        let bytes = std.sys.Fs.read(resolved)?
+        if bytes.len() > 65536 { fail error_at(t, "include_bytes! exceeds 64 KiB") }
+        let text = "b\""
+        for b in bytes {
+            text.push("\\x")
+            let hi = std.enc.hex_digit_lower((b >> 4u8).to_u64())
+            let lo = std.enc.hex_digit_lower((b & 15u8).to_u64())
+            if hi < 128 && lo < 128 { text.push_byte(hi); text.push_byte(lo) }
+        }
+        text.push("\"")
+        tree.output.push(lex.Token { kind: "bytes", text, line: t.line, col: t.col })
+    }
+}
+
+test "include macros preserve relative origins, dollar signs and disabled inputs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("demo/parts")?
+        std.sys.write_text("demo/main.rs", r#"#[cfg(any())] include!("bad.rs"); include!(concat!("parts/", "value.rs")); fn main() { println!("{}", value()); }"#)?
+        std.sys.write_text("demo/parts/value.rs", r#"fn value() -> &'static str { include_str!("text") }"#)?
+        std.sys.write_text("demo/parts/text", "a$$b\n\"")?
+        let paths: Vec<str> = []
+        let tokens = load_sources("demo/main.rs", [], [], mut paths)?
+        assert paths.len() == 3
+        let n = for t in tokens { if t.kind == "str" { break t.text.clone() } } else { "" }
+        assert literal.decode(n)? == "a$$b\n\""
+    }
+}

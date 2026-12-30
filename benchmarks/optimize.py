@@ -47,6 +47,7 @@ def main():
         env = dict(os.environ, BLOOD=str(blood), BLOOD_CALLS="off", BLOOD_TOOLCHAIN="local",
                    XDG_CACHE_HOME=str(cache))
         env.pop("TETANUS_STORE", None)
+        env.pop("TETANUS_CACHE", None)
         old = base / "original"
         (old / "src").mkdir(parents=True)
         with ZipFile(ARCHIVE) as archive:

@@ -1,0 +1,123 @@
+namespace tetanus
+
+// Find the producer's argument type in a lookahead parser. The real pass
+// still checks every send, including those on other cloned producers.
+fn Parser.channel_hint(p: Parser, sender: str) -> str fails { Diagnostic } {
+    let aliases: Vec<str> = [sender.clone()]
+    let start = p.pos
+    let depth = 0u64
+    for i in start..p.tokens.len() {
+        let word = p.tokens[i].text
+        if word == "{" { depth += 1 }
+        if word == "}" {
+            if depth == 0 { break }
+            depth -= 1
+        }
+        if !aliases.contains(word) || i+4 >= p.tokens.len() || p.tokens[i+1].text != "." { continue }
+        let method = p.tokens[i+2].text
+        if method == "clone" && p.tokens[i-1].text == "=" && p.tokens[i-3].text == "let" {
+            aliases.push(p.tokens[i-2].text.clone())
+        }
+        if method == "send" && p.tokens[i+3].text == "(" {
+            let probe = p.clone()
+            let ty = probe.channel_payload(i+4, start, 0)?
+            return "(Sender<$ty>, Receiver<$ty>)"
+        }
+    }
+    ""
+}
+
+priv fn Parser.channel_payload(mut p: Parser, at: u64, start: u64, depth: u64) -> str fails { Diagnostic } {
+    if depth >= 32 { fail error_at(p.tokens[at], "channel type inference reached its nesting limit") }
+    if p.tokens[at].kind == "id" {
+        let name = p.tokens[at].text.clone()
+        let i = at
+        while i > start+1 {
+            i -= 1
+            if p.tokens[i].text != name { continue }
+            if p.tokens[i-1].text == "for" && p.tokens[i+1].text == "in" {
+                let ty = p.channel_payload(i+2, start, depth+1)?
+                if integer.valid(ty) { return ty }
+                let item = element(ty)
+                if item != "" { return item }
+                fail error_at(p.tokens[at], "cannot infer channel type from iterator")
+            }
+            if p.tokens[i-1].text == "let" || (p.tokens[i-1].text == "mut" && p.tokens[i-2].text == "let") {
+                if p.tokens[i+1].text == ":" { p.pos = i+2; return p.read_type()? }
+                if p.tokens[i+1].text == "=" && i+2 < at { return p.channel_payload(i+2, start, depth+1)? }
+            }
+        }
+    }
+    p.pos = at
+    let value = p.expression(0, "")?
+    value.ty
+}
+
+fn Parser.release_handle(p: Parser, local: Binding) -> str {
+    if local.ty.starts_with("Arc<") {
+        let custom = p.shared_cleanup(local.ty)
+        if custom != "" { return "$custom(move ${local.code})" }
+        if local.ty.starts_with("Arc<Mutex<") { return "${local.code}.release_mutex()" }
+    }
+    "${local.code}.release()"
+}
+
+// Defer a release at the declaration, except when the handle has already
+// been transferred or explicitly dropped. Retaining a parent-side clone
+// would keep receivers waiting for an extra producer that never sends.
+fn Parser.release_handles(p: Parser, code: str, handles: Vec<(u64, u64)>) -> str {
+    let out = ""
+    let prev = 0u64
+    for (index, pos) in handles {
+        let local = p.locals[index]
+        if local.ty == "#dropped" { continue }
+        out.push(code[prev..pos])
+        out.push("; defer ${p.release_handle(local)}")
+        prev = pos
+    }
+    out.push(code[prev..code.len()])
+    out
+}
+
+fn Parser.drop_sender(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
+    for i in 0..p.locals.len() {
+        if p.locals[i].code != value.code { continue }
+        p.locals[i].ty = "#dropped"
+        return expr("${value.code}.release()", "()")
+    }
+    fail p.error("drop requires a local sender")
+}
+
+fn Parser.receiver_loop(mut p: Parser, name: str, rx: Expr, at: lex.Token, writable: bool) -> str fails { Diagnostic } {
+    let ty = type_args(rx.ty)[0]
+    let base = p.locals.len()
+    let receiver = for i in 0..base { if p.locals[i].code == rx.code { break i } }
+        else { fail error_at(at, "receiver loops require an owned local") }
+    p.locals[receiver].ty = "#dropped"
+    let item = p.bind(name, ty, writable)
+    p.loops += 1
+    p.breaks.push("()")
+    let body = p.block("()")?
+    p.breaks.truncate(p.breaks.len()-1)
+    p.loops -= 1
+    p.locals.truncate(base)
+    require_type(at, "()", body.ty)?
+    // IntoIterator takes ownership. An early break must disconnect all
+    // producers now, even if the receiver's allocation lives to scope exit.
+    "{ defer ${rx.code}.close(); while true { let .Ok($item) = move (try ${rx.code}.recv()) else { break }; ${body.code} } }"
+}
+
+fn Parser.active_receiver(p: Parser) -> bool {
+    for b in p.locals { if b.ty.starts_with("Receiver<") { return true } }
+    false
+}
+
+test "channel inference requires a message and preserves sender moves" {
+    let cases = [
+        "let (tx, rx) = mpsc::channel();",
+        "let (tx, rx) = mpsc::channel(); tx.send(3).unwrap(); tx.send(false).unwrap();",
+        "let (tx, rx) = mpsc::channel(); tx.send(3).unwrap(); drop(tx); tx.send(4).unwrap();",
+        "let (tx, rx) = mpsc::channel(); thread::spawn(move || { tx.send(3).unwrap(); }); tx.send(4).unwrap();",
+    ]
+    for body in cases { assert (try translate("use std::sync::mpsc; use std::thread; fn main() { $body }")).is_err() }
+}

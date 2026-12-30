@@ -1,10 +1,12 @@
 namespace tetanus
 
-priv struct CargoRequest {
+struct CargoRequest {
     verb: str,
     manifest: str = "",
-    package: str = "",
+    packages: Vec<str> = [],
+    excluded: Vec<str> = [],
     kind: str = "",
+    groups: Vec<str> = [],
     name: str = "",
     output: str = "",
     workspace: bool = false,
@@ -12,13 +14,17 @@ priv struct CargoRequest {
     all_features: bool = false,
     features: Vec<str> = [],
     release: bool = false,
+    locked: bool = false,
+    frozen: bool = false,
+    trusted: bool = false,
+    expanded: bool = false,
     args: Vec<str> = [],
 }
 
 priv fn cargo_cli(args: Vec<str>) -> CargoRequest fails { Diagnostic } {
     let verbs: Vec<str> = ["run", "check", "test", "emit", "build"]
     if args.len() < 2 || !verbs.contains(args[1]) {
-        fail cargo_error("expected check, testing, run, build or emit after cargo")
+        fail cargo_error("expected check, test, run, build or emit after cargo")
     }
     let c = CargoRequest { verb: args[1].clone() }
     let i = 2u64
@@ -30,11 +36,22 @@ priv fn cargo_cli(args: Vec<str>) -> CargoRequest fails { Diagnostic } {
             while i < args.len() { c.args.push(args[i].clone()); i += 1 }
             break
         }
-        if k == "--workspace" { c.workspace = true; continue }
+        if k == "--workspace" || k == "--all" { c.workspace = true; continue }
         if k == "--no-default-features" { c.defaults = false; continue }
         if k == "--all-features" { c.all_features = true; continue }
         if k == "--release" { c.release = true; continue }
         if k == "--offline" { continue }
+        if k == "--locked" { c.locked = true; continue }
+        if k == "--frozen" { c.frozen = true; c.locked = true; continue }
+        if k == "--trusted" { c.trusted = true; continue }
+        if k == "--expand" { c.expanded = true; continue }
+        if k == "--all-targets" || k == "--benches" || k == "--bins" || k == "--examples" || k == "--tests" {
+            if c.verb != "check" && (c.verb != "test" || k == "--all-targets" || k == "--benches") {
+                fail cargo_error("unsupported target group '$k' for ${c.verb}")
+            }
+            c.groups.push(k.clone())
+            continue
+        }
         if k == "--lib" {
             if c.kind != "" { fail cargo_error("choose a single target") }
             c.kind = "lib"
@@ -44,82 +61,196 @@ priv fn cargo_cli(args: Vec<str>) -> CargoRequest fails { Diagnostic } {
         let v = args[i].clone()
         i += 1
         if k == "--manifest-path" { c.manifest = v.clone() }
-        else if k == "-p" || k == "--package" { c.package = v.clone() }
+        else if k == "-p" || k == "--package" { c.packages.push(v.clone()) }
+        else if k == "--exclude" { c.excluded.push(v.clone()) }
         else if k == "-o" { c.output = v.clone() }
         else if k == "--features" || k == "-F" {
             for f in v.replace(",", " ").split(" ") { if f != "" { c.features.push(f.clone()) } }
-        } else if k == "--bin" || k == "--example" || k == "--test" {
+        } else if k == "--bin" || k == "--example" || k == "--test" || k == "--bench" {
             if c.kind != "" { fail cargo_error("choose a single target") }
             c.kind = k.replace("--", "")
             c.name = v.clone()
         } else { fail cargo_error("unsupported option '$k'") }
     }
+    if c.kind != "" && !c.groups.is_empty() { fail cargo_error("choose named targets or target groups") }
+    if c.expanded && !c.trusted { fail cargo_error("--expand requires --trusted") }
     if c.output != "" && (c.verb != "build" || c.output == "-") { fail cargo_error("-o requires build and a file path") }
-    if c.workspace && (c.package != "" || (c.verb != "check" && c.verb != "test")) {
+    if c.kind == "bench" && c.verb != "check" { fail cargo_error("--bench requires check") }
+    if !c.excluded.is_empty() && !c.workspace { fail cargo_error("--exclude requires --workspace") }
+    if c.packages.len() > 1 && c.verb != "check" && c.verb != "test" {
+        fail cargo_error("select a single package for this command")
+    }
+    if c.workspace && (!c.packages.is_empty() || (c.verb != "check" && c.verb != "test")) {
         fail cargo_error("--workspace is for check or test without -p")
     }
-    if c.kind == "test" && c.verb != "test" { fail cargo_error("select integration tests with cargo test --test NAME") }
+    if c.kind == "test" && c.verb != "test" && c.verb != "check" {
+        fail cargo_error("select integration tests with cargo test or check --test NAME")
+    }
     if c.kind == "lib" && (c.verb == "run" || c.verb == "build" || c.verb == "emit") {
         fail cargo_error("library targets support check and test. Select a binary for native builds")
     }
     c
 }
 
-priv struct CargoJob {
+struct CargoJob {
     root: CrateNode,
     target: CargoTarget,
+    testing: bool,
+    requested: Vec<str>,
+}
+
+// A workspace-wide feature may belong to a single member. Resolve a qualified
+// feature against the selected package or the original dependency key, before
+// normalizing hyphens for Rust imports. Diagnose unmatched flags after all roots.
+priv fn member_features(pkg: CargoPackage, requested: Vec<str>, mut matched: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in requested {
+        let feature = f.clone()
+        let j = f.find("/") ?? f.len()
+        if j < f.len() {
+            let key = f[..j].clone()
+            if key == pkg.name {
+                feature = f[j+1..f.len()].clone()
+                if !pkg.feature(feature) { continue }
+            } else {
+                let found = for dep in pkg.deps {
+                    if dep.key == key || "${dep.key}?" == key { break true }
+                } else { false }
+                if !found { continue }
+            }
+        } else if !pkg.feature(f) { continue }
+        out.push(feature.clone())
+        if !matched.contains(f) { matched.push(f.clone()) }
+    }
+    out
 }
 
 priv fn cargo_jobs(c: CargoRequest, packages: Vec<CargoPackage>) -> Vec<CargoJob> fails { Diagnostic } {
     let jobs: Vec<CargoJob> = []
     let multi = c.verb == "test" || c.verb == "check"
+    let all = c.groups.contains("--all-targets")
+    let matched: Vec<str> = []
+    let selected = false
+    for name in c.packages {
+        let found = for pkg in packages { if name == pkg.name { break true } } else { false }
+        if !found { fail cargo_error("no matching package '$name'") }
+    }
     for pkg in packages {
-        if c.package != "" && c.package != pkg.name { continue }
-        if c.package == "" && !c.workspace && !pkg.default_member { continue }
+        if c.excluded.contains(pkg.name) { continue }
+        if !c.packages.is_empty() && !c.packages.contains(pkg.name) { continue }
+        if c.packages.is_empty() && !c.workspace && !pkg.default_member { continue }
+        selected = true
         let node = CrateNode { pkg: pkg.clone() }
         for f in pkg.features {
             if c.all_features || (c.defaults && f.name == "default") { node.enable(f.name)? }
         }
-        for f in c.features { node.enable(f)? }
+        let requested = member_features(pkg, c.features, mut matched)
+        for f in requested { node.enable(f)? }
         node.expand()
         for t in pkg.targets {
+            if t.kind == "proc-macro" && (c.kind == "lib" || (c.kind == "" && multi)) {
+                fail cargo_error("cannot translate a proc-macro target '${pkg.name}'")
+            }
             let kind = if t.kind == "rlib" { "lib" } else { t.kind.clone() }
+            if kind == "custom-build" { continue }
+            let normal = false
+            let harness = false
             if c.kind != "" {
                 if kind != c.kind || (c.name != "" && t.name != c.name) { continue }
-            } else if multi {
-                if kind != "lib" && kind != "bin" && !(kind == "test" && c.verb == "test") { continue }
-            } else {
-                if kind != "bin" || (pkg.default_run != "" && pkg.default_run != t.name) { continue }
-            }
+                harness = c.verb == "test" || kind == "test" || kind == "bench"
+                normal = !harness
+            } else if !c.groups.is_empty() {
+                let direct = (kind == "bin" && (all || c.groups.contains("--bins"))) ||
+                    (kind == "example" && (all || c.groups.contains("--examples"))) || (kind == "lib" && all)
+                normal = direct && c.verb == "check"
+                harness = (direct && c.verb == "test") || (t.test_enabled && (all || c.groups.contains("--tests"))) ||
+                    ((all || c.groups.contains("--benches")) && (kind == "bench" || kind == "lib" || kind == "bin"))
+            } else if c.verb == "test" { harness = t.test_enabled }
+            else if c.verb == "check" { normal = kind == "lib" || kind == "bin" }
+            else { normal = kind == "bin" && (pkg.default_run == "" || pkg.default_run == t.name) }
+            if !normal && !harness { continue }
             let disabled = false
             for f in t.required_features {
                 if node.features.contains(f) { continue }
                 if c.kind != "" { fail cargo_error("target '${t.name}' requires feature '$f'") }
                 disabled = true
             }
-            if !disabled { jobs.push(CargoJob { root: node.clone(), target: t.clone() }) }
+            if disabled { continue }
+            for testing in [false, true] {
+                if (testing && harness) || (!testing && normal) {
+                    jobs.push(CargoJob { root: node.clone(), target: t.clone(), testing, requested: requested.clone() })
+                }
+            }
         }
     }
-    if jobs.is_empty() { fail cargo_error("no matching supported Cargo target in package selection '${c.package}'") }
+    for f in c.features {
+        if !matched.contains(f) { fail cargo_error("no selected package has feature '$f'") }
+    }
+    if jobs.is_empty() && (!selected || c.kind != "" || (c.groups.is_empty() && c.verb != "test")) {
+        fail cargo_error("no matching supported Cargo target in package selection '${std.text.join(c.packages, ", ")}'")
+    }
     if jobs.len() != 1 && !multi { fail cargo_error("multiple targets. Choose -p PACKAGE --bin NAME") }
     jobs
+}
+
+priv fn shared_workspace_features(packages: Vec<CargoPackage>, jobs: Vec<CargoJob>, request: CargoRequest,
+                                  mut resolution: CargoResolution) -> Vec<CrateNode>
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let merged: Vec<CrateNode> = []
+    if jobs.is_empty() { return merged }
+    let several = for j in jobs { if j.root.pkg.id != jobs[0].root.pkg.id { break true } } else { false }
+    if !several { return merged }
+    let seen: Vec<str> = []
+    for j in jobs {
+        if seen.contains(j.root.pkg.id) { continue }
+        seen.push(j.root.pkg.id.clone())
+        let dev = for other in jobs {
+            if j.root.pkg.id == other.root.pkg.id && (other.testing || other.target.kind == "example") { break true }
+        } else { false }
+        let graph = crate_graph(packages, j.root, dev, request, [], mut resolution)?
+        merge_features(mut merged, graph)
+    }
+    merged
 }
 
 fn cargo_driver(args: Vec<str>) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Diagnostic, std.sys.IoError } {
     let request = cargo_cli(args)?
+    // Macro expansion erases the origin of included data and generated
+    // modules. An explicit output cannot be assumed unrelated to these inputs.
+    if request.expanded && request.output != "" && std.sys.Fs.exists(request.output)? {
+        fail cargo_error("refusing to replace an existing -o path with --expand. Choose a new path")
+    }
     let packages = cargo_metadata(request.manifest)?
     let jobs = cargo_jobs(request, packages)?
+    let resolution = CargoResolution {}
+    if jobs.is_empty() && request.locked { let _ = cargo_resolution(request.manifest, request)? }
+    let merged = shared_workspace_features(packages, jobs, request, mut resolution)?
+    // A dependency can receive features from more than one workspace member.
+    // Its build script must see the same union as its translated Rust source.
+    let shared: Vec<BuildInfo> = []
+    if request.trusted && !merged.is_empty() {
+        let members: Vec<str> = []
+        for j in jobs {
+            if !members.contains(j.root.pkg.name) { members.push(j.root.pkg.name.clone()) }
+        }
+        shared = prepare_build(request, jobs[0], members)?
+    }
     let action = match request.verb {
         "build" => Action.Build, "check" => Action.Check, "emit" => Action.Convert, _ => Action.Run,
     }
-    let testing = request.verb == "test"
     for j in jobs {
         let target = j.target.clone()
-        let graph = crate_graph(packages, j.root, testing || target.kind == "example")?
+        let testing = j.testing
+        let graph = crate_graph(packages, j.root, testing || target.kind == "example", request, merged, mut resolution)?
+        let local = request.clone()
+        local.features = j.requested.clone()
+        if testing { local.verb = "test" }
+        let build = if merged.is_empty() { prepare_build(local, j, [])? } else { shared.clone() }
         let inputs = [node.pkg.manifest.clone() for node in graph]
         let code = try {
-            let ts = cargo_tokens(graph, target, CargoMode { testing, release: request.release }, mut inputs)?
+            let mode = CargoMode { testing, release: request.release, build, expanded: request.expanded }
+            let ts = cargo_tokens(graph, target, mode, mut inputs)?
             translate_tokens(move ts)?
         } catch {
             Diagnostic { line, col, message } => {
@@ -141,6 +272,12 @@ fn cargo_driver(args: Vec<str>) -> u8
         }
         if action == .Build && (output.ends_with(".rs") || output.ends_with(".toml") || output.ends_with(".lock")) {
             fail cargo_error("refusing to replace project sources or manifests")
+        }
+        if request.expanded && action == .Build && std.sys.Fs.exists(output)? {
+            let stat = std.sys.Fs.stat(output)?
+            if request.output != "" || stat.kind != .File || stat.nlink != 1 {
+                fail cargo_error("refusing to replace existing or linked expansion output")
+            }
         }
         let job = Invocation { action, output, inputs, input: target.path.clone(), args: request.args.clone(), optimized: request.release }
         let status = finish(job, code)?

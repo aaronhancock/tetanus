@@ -227,6 +227,22 @@ pub fn tokenize(source: str) -> Vec<Token> {
         } else if c.eat("/*") {
             if c.block_comment() { continue }
             error = "unterminated block comment"
+        } else if b == 'r' && c.peek(1) == '#' && ident_start(c.peek(2)) {
+            c.bump()
+            c.bump()
+            c.word()
+            let name = source[start+2..c.pos]
+            if name == "self" || name == "Self" || name == "crate" || name == "super" || name == "_" {
+                error = "invalid raw identifier"
+            } else {
+                if name.starts_with("__tt_raw_") {
+                    tokens.push(Token { kind: "error", text: "reserved raw identifier prefix", line, col })
+                    break
+                }
+                let spelling = if tetanus.reserved(name) { "__tt_raw_$name" } else { name.clone() }
+                tokens.push(Token { kind: "id", text: spelling, line, col })
+                continue
+            }
         } else if b == '"' || (b == 'r' && (c.peek(1) == '#' || c.peek(1) == '"')) {
             kind = "str"
             error = c.string(b == 'r')
@@ -242,6 +258,7 @@ pub fn tokenize(source: str) -> Vec<Token> {
         } else if ident_start(b) {
             kind = "id"
             c.word()
+            if source[start..c.pos].starts_with("__tt_raw_") { error = "reserved raw identifier prefix" }
             if c.peek(0) == '"' || c.peek(0) == '#' {
                 error = "unsupported literal prefix"
             }

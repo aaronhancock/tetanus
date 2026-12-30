@@ -9,11 +9,12 @@ priv fn iter_scalar(ty: str) -> bool {
 // Keep a cursor next to either an owned collection or a shared view. A
 // short-circuiting consumer advances the cursor past the item it returned.
 fn iterator_type(ty: str) -> bool {
-    ty.starts_with("#Iter<") || ty.starts_with("#Range<") || ty.starts_with("#Sequence<")
+    ty.starts_with("#Iter<") || ty.starts_with("#Range<") || ty.starts_with("#Sequence<") ||
+        ty.starts_with("#Reverse<") || ty.starts_with("#Adapter<") || ty.starts_with("#AdaptedLoop<")
 }
 
 fn iterator_binding(code: str, value: Expr) -> str {
-    if value.ty.starts_with("#Range<") || value.ty.starts_with("#Sequence<") {
+    if !value.ty.starts_with("#Iter<") {
         return "let $code = move ${value.code}"
     }
     let source = type_args(value.ty)[0]
@@ -22,6 +23,53 @@ fn iterator_binding(code: str, value: Expr) -> str {
 }
 
 fn Parser.resume_iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
+    if recv.ty.starts_with("#Adapter<") { fail p.error("chain a stored adapter directly to its consumer") }
+    if recv.ty.starts_with("#Range<") && p.eat("rev") {
+        p.expect("(")?
+        p.expect(")")?
+        let ty = type_args(recv.ty)[0]
+        let value = "({ let bounds = move ${recv.code}; (bounds.0, bounds.1, false) })"
+        return p.reverse_range(value, ty, hint)?
+    }
+    if recv.ty.starts_with("#Reverse<") {
+        if p.eat("next") {
+            if !recv.writable { fail p.error("expected a mutable iterator") }
+            p.expect("(")?
+            p.expect(")")?
+            let state = recv.code
+            let ty = type_args(recv.ty)[0]
+            let code = "({ let found: Option<${blood_type(ty)}> = .None; if ${reverse_more(state)} { "
+            code.push("${reverse_step(state)}; found = .Some($state.1) }; found })")
+            return expr(code, "Option<$ty>")
+        }
+        p.pos -= 1
+        return p.reverse_range(recv.code, type_args(recv.ty)[0], hint)?
+    }
+    let consuming = match p.peek() {
+        "map" | "filter" | "filter_map" | "take_while" | "copied" | "cloned" |
+        "sum" | "product" | "count" | "collect" | "partition" => true,
+        _ => false,
+    }
+    if consuming && (recv.ty.starts_with("#Iter<") || recv.ty.starts_with("#Range<")) {
+        // Adapters take self by value. Transfer the remaining cursor into a
+        // fresh place rather than requiring a mutable binding at the call site.
+        let state = "remaining_${p.pos}"
+        let source = type_args(recv.ty)[0]
+        p.pos -= 1
+        let lowered = if recv.ty.starts_with("#Range<") {
+            let range = RangeInput { bounds: "($state.0, $state.1)" }
+            p.lower_chain("$state.0..$state.1", source, hint, false, "", range)?
+        } else {
+            let item = element(pointee(source))
+            if !is_ref(source) && !iter_scalar(item) { fail p.error("expected Copy items in stored adapter") }
+            let ty = if is_ref(source) { "&$item" } else { item.clone() }
+            p.iter_chain("$state.0", ty, hint, false, "$state.1")?
+        }
+        let setup = "let $state = move ${recv.code}; "
+        lowered.code = if lowered.ty.starts_with("#AdaptedLoop<") { "$setup${lowered.code}" }
+            else { "({ $setup${lowered.code} })" }
+        return lowered
+    }
     if recv.ty.starts_with("#Sequence<") || recv.ty.starts_with("#Range<") {
         return p.sequence_consumer(recv, hint)?
     }
@@ -72,7 +120,7 @@ fn Parser.iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnos
         // A plain iterator used directly as a for loop's source.
         return expr(recv.code, if borrowed { "&$base" } else { base.clone() })
     }
-    if !iter_scalar(item) && !option_type(item) && !item.starts_with("JoinHandle<") { fail error_at(method, "unsupported iterator item type '$item'") }
+    if item != "String" && !iter_scalar(item) && !option_type(item) && !item.starts_with("JoinHandle<") { fail error_at(method, "unsupported iterator item type '$item'") }
     let ty = if borrowed { "&$item" } else { item.clone() }
     let consume = !borrowed && base.starts_with("Vec<")
     if p.at(".") && p.tokens[p.pos+1].text == "enumerate" {
@@ -108,7 +156,23 @@ fn Parser.iterator_range(mut p: Parser, lower: Expr, first: lex.Token, hint: str
     }
     require_type(op, start.ty, end.ty)?
     p.expect(")")?
-    p.iter_chain("${start.code}${op.text}${end.code}", start.ty, hint, false, "")?
+    if op.text == ".." && !p.at(".") {
+        return expr("(${start.code}, ${end.code})", "#Range<${start.ty}>")
+    }
+    if p.at(".") && p.tokens[p.pos+1].text == "rev" {
+        p.pos += 2
+        p.expect("(")?
+        p.expect(")")?
+        let inclusive = op.text == "..="
+        return p.reverse_range("(${start.code}, ${end.code}, $inclusive)", start.ty, hint)?
+    }
+    let bounds = "(${start.code}, ${end.code})"
+    p.lower_chain("${start.code}${op.text}${end.code}", start.ty, hint, false, "", RangeInput { bounds })?
+}
+
+priv fn Parser.reverse_range(mut p: Parser, bounds: str, item: str, hint: str) -> Expr fails { Diagnostic } {
+    if p.at(".") { return p.lower_chain(bounds, item, hint, false, "", RangeInput { reverse: true })? }
+    expr(bounds, "#Reverse<$item>")
 }
 
 // These scalar references share the underlying loop value. Retain the Rust
@@ -125,6 +189,7 @@ priv fn Parser.iter_closure(mut p: Parser, parameter: str, code: str, expected: 
         require_type(method, expected, body.ty)?
         return body
     }
+    if !p.at("|") { return p.iterator_callback(parameter, code, expected)? }
     p.expect("|")?
     let ty = parameter.clone()
     let refs = if p.eat("&&") { 2u64 } else if p.eat("&") {
@@ -133,6 +198,7 @@ priv fn Parser.iter_closure(mut p: Parser, parameter: str, code: str, expected: 
     for _ in 0..refs {
         if !is_ref(ty) { fail p.error("closure pattern expects a borrowed value") }
         ty = pointee(ty)
+        if ty == "String" { fail p.error("cannot move a String through a borrowed closure pattern") }
     }
     let name = p.ident()?
     if p.eat(":") {
@@ -156,7 +222,20 @@ priv fn Parser.iter_closure(mut p: Parser, parameter: str, code: str, expected: 
         }
     }
     require_type(p.tokens[start], expected, body.ty)?
-    if !iter_scalar(body.ty) && !option_type(body.ty) { fail error_at(p.tokens[start], "unsupported closure result '${body.ty}'") }
+    if body.ty == "String" {
+        if is_ref(parameter) && body.code == code {
+            fail error_at(p.tokens[start], "cannot move a String out of a shared reference. Use .clone()")
+        }
+        // map may call its closure repeatedly. A String owned by the parent
+        // must be cloned explicitly before it can leave the closure.
+        for b in p.locals {
+            if b.ty == "String" && b.code == body.code {
+                fail error_at(p.tokens[start], "cannot move a captured String from an iterator closure. Use .clone()")
+            }
+        }
+    } else if !iter_scalar(body.ty) && !option_type(body.ty) {
+        fail error_at(p.tokens[start], "unsupported closure result '${body.ty}'")
+    }
     let _ = p.eat(",")
     p.expect(")")?
     body
@@ -195,8 +274,15 @@ priv fn Parser.iter_target(mut p: Parser, method: lex.Token, hint: str) -> str f
 }
 
 
+priv struct RangeInput { bounds: str = "", reverse: bool = false }
+
 fn Parser.iter_chain(mut p: Parser, source: str, initial: str, hint: str,
                           consume: bool, cursor: str) -> Expr fails { Diagnostic } {
+    p.lower_chain(source, initial, hint, consume, cursor, RangeInput {})?
+}
+
+priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
+                           consume: bool, cursor: str, range: RangeInput) -> Expr fails { Diagnostic } {
     let input = "item${p.pos}"
     let start = p.pos
     let result = "result${p.pos}"
@@ -224,6 +310,24 @@ fn Parser.iter_chain(mut p: Parser, source: str, initial: str, hint: str,
             finish = "(move $result, 0u64, false)"
             break
         }
+        if p.at("{") && p.pos > start {
+            // The for body is the consumer. Splice it directly into this loop
+            // so break/continue control the original source and its callbacks.
+            output = "#AdaptedLoop<$ty>"
+            break
+        }
+        if p.at(";") && p.pos > start {
+            // A discarded lazy adapter evaluates its source, never its callback.
+            // Keep a distinct type so later use of an unsupported stored
+            // adapter fails before any eager computation can be emitted.
+            p.depth -= 2
+            p.iter_append(start, source)?
+            let mode = if consume { "move " } else { "" }
+            let discarded = if source == "" { cursor.clone() }
+                else if !range.bounds.is_empty() { range.bounds.clone() }
+                else { "$mode$source" }
+            return expr("({ let _ = $discarded })", "#Adapter<$ty>")
+        }
         if !p.eat(".") { fail p.error("expected a terminal iterator method such as .count()") }
         let method = p.take()?
         let name = method.text
@@ -232,7 +336,8 @@ fn Parser.iter_chain(mut p: Parser, source: str, initial: str, hint: str,
             value = "mapped${p.pos}"
             ty = body.ty.clone()
             if name == "map" {
-                steps.push("${inner}let $value = ${body.code}\n")
+                let mapped = if ty == "String" { stored_value(body) } else { body.code.clone() }
+                steps.push("${inner}let $value = $mapped\n")
                 continue
             }
             if !ty.starts_with("Option<") { fail error_at(method, "'$name' expects an Option result") }
@@ -257,6 +362,12 @@ fn Parser.iter_chain(mut p: Parser, source: str, initial: str, hint: str,
             ty = pointee(ty)
             p.expect("(")?
             p.expect(")")?
+            if ty == "String" {
+                if name == "copied" { fail error_at(method, "String is not Copy. Use .cloned()") }
+                let cloned = "cloned${p.pos}"
+                steps.push("${inner}let $cloned = ($value).clone()\n")
+                value = cloned
+            }
             continue
         }
         if name == "position" || name == "find" || name == "next" {
@@ -273,15 +384,25 @@ fn Parser.iter_chain(mut p: Parser, source: str, initial: str, hint: str,
                 steps.push("${inner}if ${body.code} { $result = .Some(index_$input); break }\n")
                 steps.push("${inner}index_$input += 1u64\n")
             } else {
-                if !iter_scalar(pointee(ty)) { fail error_at(method, "'$name' expects scalar items") }
+                let string = pointee(ty) == "String"
+                if !string && !iter_scalar(pointee(ty)) { fail error_at(method, "'$name' expects scalar items") }
+                let borrowed = is_ref(ty)
                 if is_ref(ty) && p.at(".") && (p.tokens[p.pos+1].text == "copied" || p.tokens[p.pos+1].text == "cloned") {
+                    if string && p.tokens[p.pos+1].text == "copied" {
+                        fail error_at(p.tokens[p.pos+1], "String is not Copy. Use .cloned()")
+                    }
                     p.pos += 2
                     p.expect("(")?
                     p.expect(")")?
                     ty = pointee(ty)
                 }
+                if string && is_ref(ty) { fail error_at(method, "use .cloned() to own the selected String") }
+                if string && !borrowed && cursor != "" && value == input {
+                    fail error_at(method, "cannot move an owned String from an indexed iterator")
+                }
                 output = "Option<$ty>"
-                let found = if pointee(ty) == "&str" { "$value.clone()" } else { value.clone() }
+                let found = if pointee(ty) == "&str" || (string && borrowed) { "$value.clone()" }
+                    else if string { "move $value" } else { value.clone() }
                 steps.push("${inner}if ${body.code} { $result = .Some($found); break }\n")
             }
             break
@@ -372,11 +493,16 @@ fn Parser.iter_chain(mut p: Parser, source: str, initial: str, hint: str,
     p.depth -= 2
     p.iter_append(start, source)?
     if storage.is_empty() { storage = output.clone() }
-    let out = "({\n$setup${pad}let $result: ${blood_type(storage)} = $init\n"
+    let for_loop = output.starts_with("#AdaptedLoop<")
+    let out = if for_loop { "" } else { "({\n$setup${pad}let $result: ${blood_type(storage)} = $init\n" }
     // Blood needs an owned place for consuming iteration, even for vec![...].
     if consume { out.push("${pad}let owned_$input = move $source\n") }
     let sequence = if consume { "move owned_$input" } else { source.clone() }
-    if source == "" {
+    if range.reverse {
+        let state = "bounds_$input"
+        out.push("${pad}let $state = move $source\n${pad}while ${reverse_more(state)} {\n")
+        out.push("$inner${reverse_step(state)}\n${inner}let $input = $state.1\n")
+    } else if source == "" {
         out.push("${pad}let counter_$input = $cursor\n${pad}while true {\n")
         out.push("${inner}let $input = counter_$input\n${inner}counter_$input += 1\n")
     } else if cursor == "" {
@@ -384,6 +510,10 @@ fn Parser.iter_chain(mut p: Parser, source: str, initial: str, hint: str,
     } else {
         out.push("${pad}while $cursor < $source.len() {\n")
         out.push("${inner}let $input = $source[$cursor]\n$inner$cursor += 1u64\n")
+    }
+    if for_loop {
+        out.push(steps)
+        return Expr { code: out, ty: output, entry_slot: value }
     }
     out.push("$steps$pad}\n$pad$finish\n${p.indent()}})")
     expr(out, output)

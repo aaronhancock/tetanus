@@ -181,6 +181,7 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>)
     }
     let at = p.take()?
     if reserved(at.text) { fail error_at(at, "expected a pattern") }
+    if ty == "IoKind" && at.text == "ErrorKind" { return p.io_kind()? }
     if p.record(at.text) is .Some(r) && p.at("{") {
         require_type(at, at.text, type_name(ty))?
         return p.field_pattern(ty, r, mut checks)?
@@ -216,10 +217,12 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>)
             payload = type_args(ty)[index].clone()
         }
     } else if p.at("::") {
-        require_type(at, ty, at.text)?
+        require_type(at, type_name(ty), at.text)?
         let member = p.enum_member(at)?
-        pattern = "Rs_${at.text}.${member.code}"
-        payload = member.ty.clone()
+        let .Some(index) = p.enum_index(at.text) else { fail error_at(at, "unknown enum") }
+        let args = p.enums[index].arguments(ty)
+        pattern = if args.is_empty() { "Rs_${at.text}.${member.code}" } else { ".${member.code}" }
+        payload = substitute(member.ty, args)
         tuple = p.multi_variant(at.text, member.name)
     } else {
         for b in p.imported {

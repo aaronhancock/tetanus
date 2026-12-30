@@ -72,6 +72,21 @@ fn Parser.child_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails {
 
 fn os_support(code: str) -> str {
     let result = concurrency_support(code)
+    if code.contains("tt_input_line(") {
+        // Consume no bytes beyond a newline. Later calls see the rest of the
+        // stream, including a possible final line without a trailing newline.
+        result.push(r#"
+fn tt_input_line(mut dest: str) -> u64 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in_max(mut data, 1)? != 0 {
+        if data.byte(data.len()-1) == '\n' { break }
+    }
+    let text = data.into_str() catch { _ => fail std.sys.io(.Invalid, "") }
+    dest.push(text)
+    text.len()
+}
+"#)
+    }
     if code.contains("tt_digit(") {
         result.push(r#"
 fn tt_digit(cp: u32, radix: u32) -> Option<u32> {
@@ -107,6 +122,10 @@ fn tt_read_text(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError }
         std.Malformed {} => fail std.sys.io(.Invalid, path),
         e => fail e,
     }
+}
+fn tt_read_owned(move file: std.os.Fd, mut dest: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    defer std.sys.Fs.close_quiet(move file)
+    tt_read_fd(file, mut dest)?
 }
 fn tt_read_fd(file: std.os.Fd, mut dest: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
     let data = std.bytes.Bytes.new()

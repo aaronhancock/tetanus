@@ -5,10 +5,14 @@ struct CargoTarget {
     path: str,
     kind: str,
     required_features: Vec<str>,
+    test_enabled: bool = true,
 }
 
 struct CargoDep {
     name: str,
+    key: str,
+    package: str,
+    renamed: bool,
     path: str,
     optional: bool,
     kind: str,
@@ -24,6 +28,8 @@ struct CargoFeature {
 
 struct CargoPackage {
     name: str,
+    id: str = "",
+    version: str = "",
     manifest: str,
     edition: str,
     targets: Vec<CargoTarget>,
@@ -45,6 +51,7 @@ priv fn metadata_targets(mut targets: std.json.Cursor) -> Vec<CargoTarget> fails
             path: t.field("src_path")?.as_str()?,
             kind: t.field("kind")?.index(0)?.as_str()?,
             required_features: required,
+            test_enabled: if t.opt_field("test")? is .Some(flag) { flag.as_bool()? } else { true },
         })
     }
     out
@@ -54,9 +61,13 @@ priv fn metadata_deps(mut deps: std.json.Cursor) -> Vec<CargoDep> fails { std.js
     let out: Vec<CargoDep> = []
     while deps.next_elem()? is .Some(d) {
         let package = d.field("name")?.as_str()?
-        let name = d.str_or("rename", package)?.replace("-", "_")
+        let alias = d.str_or("rename", "")?
+        let key = if alias == "" { package.clone() } else { alias.clone() }
         out.push(CargoDep {
-            name,
+            name: key.replace("-", "_"),
+            key,
+            package,
+            renamed: alias != "",
             path: d.str_or("path", "")?,
             optional: d.field("optional")?.as_bool()?,
             kind: d.str_or("kind", "normal")?,
@@ -91,25 +102,74 @@ priv fn metadata_packages(json: str) -> Vec<CargoPackage> fails { std.json.Bad }
         let features = pkg.field("features")?
         out.push(CargoPackage {
             name: pkg.field("name")?.as_str()?,
+            id: pkg.str_or("id", "")?,
+            version: pkg.str_or("version", "")?,
             manifest: pkg.field("manifest_path")?.as_str()?,
             edition: pkg.field("edition")?.as_str()?,
             targets: metadata_targets(mut targets)?,
             deps: metadata_deps(mut deps)?,
             features: metadata_features(mut features)?,
-            default_member: defaults.contains(pkg.field("id")?.as_str()?),
+            default_member: defaults.contains(pkg.str_or("id", "")?),
             default_run: pkg.str_or("default_run", "")?,
         })
     }
     out
 }
 
-fn cargo_metadata(manifest: str) -> Vec<CargoPackage>
+// Each dependency in resolve.nodes is a Rust import name plus an opaque
+// package ID. One edge can represent both a normal and a dev dependency.
+struct CargoLink {
+    name: str,
+    id: str,
+    kind: str,
+    target: str,
+}
+
+struct CargoResolvedNode {
+    id: str,
+    deps: Vec<CargoLink>,
+    features: Vec<str>,
+}
+
+struct CargoResolution {
+    packages: Vec<CargoPackage> = [],
+    nodes: Vec<CargoResolvedNode> = [],
+}
+
+priv fn resolved_metadata(json: str) -> CargoResolution fails { std.json.Bad } {
+    let nodes = std.json.Cursor.new(json).field("resolve")?.field("nodes")?
+    let result = CargoResolution { packages: metadata_packages(json)? }
+    while nodes.next_elem()? is .Some(n) {
+        let links: Vec<CargoLink> = []
+        let deps = n.field("deps")?
+        while deps.next_elem()? is .Some(d) {
+            let kinds = d.field("dep_kinds")?
+            while kinds.next_elem()? is .Some(k) {
+                links.push(CargoLink {
+                    name: d.field("name")?.as_str()?,
+                    id: d.field("pkg")?.as_str()?,
+                    kind: k.str_or("kind", "normal")?,
+                    target: k.str_or("target", "")?,
+                })
+            }
+        }
+        result.nodes.push(CargoResolvedNode {
+            id: n.field("id")?.as_str()?,
+            deps: links,
+            features: n.field("features")?.decode<Vec<str>>()?,
+        })
+    }
+    result
+}
+
+priv fn metadata_command(manifest: str, flags: Vec<str>) -> str
     needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
     let .Some(cargo) = std.sys.which("cargo", .BinaryOnly) else {
         fail Diagnostic { line: 1, col: 1, message: "cargo is required to read Cargo.toml" }
     }
     let cmd = std.sys.command(cargo)
-    for arg in ["metadata", "--offline", "--format-version=1", "--no-deps"] { std.sys.arg(mut cmd, arg) }
+    for arg in ["metadata", "--offline", "--format-version=1"] { std.sys.arg(mut cmd, arg) }
+    for flag in flags { std.sys.arg(mut cmd, flag) }
     if manifest != "" {
         std.sys.arg(mut cmd, "--manifest-path")
         std.sys.arg(mut cmd, manifest)
@@ -118,9 +178,36 @@ fn cargo_metadata(manifest: str) -> Vec<CargoPackage>
     if result.status != (.Code { code: 0 }) {
         fail Diagnostic { line: 1, col: 1, message: "cargo metadata failed: ${result.stderr.trim()}" }
     }
-    metadata_packages(result.stdout) catch {
+    result.stdout
+}
+
+// The initial read avoids lockfile changes and cache requirements for ordinary
+// path projects. It also identifies the selected member before enabling features.
+fn cargo_metadata(manifest: str) -> Vec<CargoPackage>
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let json = metadata_command(manifest, ["--no-deps"])?
+    metadata_packages(json) catch {
         std.json.Bad { at, expected, .. } => fail Diagnostic {
             line: 1, col: 1, message: "invalid cargo metadata at byte $at, expected $expected",
+        },
+    }
+}
+
+fn cargo_resolution(manifest: str, request: CargoRequest) -> CargoResolution
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let flags: Vec<str> = []
+    if request.frozen { flags.push("--frozen") }
+    else if request.locked { flags.push("--locked") }
+    if !request.defaults { flags.push("--no-default-features") }
+    if request.all_features { flags.push("--all-features") }
+    if !request.features.is_empty() {
+        flags.push("--features")
+        flags.push(std.text.join(request.features, ","))
+    }
+    let json = metadata_command(manifest, flags)?
+    resolved_metadata(json) catch {
+        std.json.Bad { at, expected, .. } => fail Diagnostic {
+            line: 1, col: 1, message: "invalid cargo resolution at byte $at, expected $expected",
         },
     }
 }

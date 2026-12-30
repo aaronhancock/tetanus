@@ -1,11 +1,15 @@
-"""Compare local Cargo workspaces and test harnesses against Cargo offline."""
+"""Compare workspaces, offline dependency resolution and tests against Cargo."""
 
 import argparse
+import hashlib
+import io
+import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 from textwrap import dedent
 
@@ -23,6 +27,111 @@ def package(root, name, source, extra=""):
     write(manifest, f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n{extra}')
     write(folder / "src/main.rs", source)
     return manifest
+
+
+def publish(registry, name, version, source, *, extra="", features=None, deps=(), build=None):
+    """Publish actual .crate archives and Cargo local-registry index entries."""
+    stem = f"{name}-{version}"
+    archive = registry / f"{stem}.crate"
+    features = features or {}
+    manifest = f'[package]\nname="{name}"\nversion="{version}"\nedition="2021"\n{extra}\n'
+    manifest += "[features]\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in features.items())
+    files = {"Cargo.toml": manifest, "src/lib.rs": dedent(source)}
+    if build is not None:
+        files["build.rs"] = build
+    registry.mkdir(exist_ok=True, parents=True)
+    with tarfile.open(archive, "w:gz") as tar:
+        for path, data in files.items():
+            contents = data.encode()
+            entry = tarfile.TarInfo(f"{stem}/{path}")
+            entry.size = len(contents)
+            tar.addfile(entry, io.BytesIO(contents))
+    record = dict(name=name, vers=version, deps=deps, cksum=hashlib.sha256(archive.read_bytes()).hexdigest(),
+                  features=features, yanked=False)
+    # All fixture crate names have at least four characters.
+    index = registry / "index" / name[:2] / name[2:4] / name
+    index.parent.mkdir(exist_ok=True, parents=True)
+    with index.open("a") as handle:
+        handle.write(json.dumps(record) + "\n")
+
+
+def offline_sources(root, env):
+    registry = root / "registry"
+    git_url = "https://example.invalid/tetanus-lib"
+    vendor = root / "vendor"
+    write(Path(env["CARGO_HOME"]) / "config.toml", f"""
+        [source.crates-io]
+        replace-with = "fixture-registry"
+        [source.fixture-registry]
+        local-registry = {json.dumps(str(registry))}
+        [source.git-library]
+        git = "{git_url}"
+        replace-with = "vendored"
+        [source.vendored]
+        directory = {json.dumps(str(vendor))}
+    """)
+    # Cargo accepts a lock-pinned Git source and an offline directory replacement.
+    # The real metadata must still report its git+ ID and custom library name.
+    dep = vendor / "git-score"
+    write(dep / "Cargo.toml", """
+        [package]
+        name = "git-score"
+        version = "0.1.0"
+        edition = "2021"
+        [lib]
+        name = "totals"
+    """)
+    write(dep / "src/lib.rs", "pub fn value() -> i32 { 41 }\n")
+    checksums = {f: hashlib.sha256((dep / f).read_bytes()).hexdigest() for f in ("Cargo.toml", "src/lib.rs")}
+    write(dep / ".cargo-checksum.json", json.dumps(dict(files=checksums, package=None)))
+    git_app = package(root, "git-app", 'fn main() { println!("{}", totals::value() + 1); }\n',
+                      f'[dependencies]\ngit-score = {{ git = "{git_url}" }}\n')
+    write(git_app.parent / "Cargo.lock", f"""
+        version = 4
+        [[package]]
+        name = "git-app"
+        version = "0.1.0"
+        dependencies = ["git-score"]
+        [[package]]
+        name = "git-score"
+        version = "0.1.0"
+        source = "git+{git_url}#{'1' * 40}"
+    """)
+    for major in (1, 2):
+        publish(registry, "score-unit", f"{major}.0.0", f"""
+            pub fn value() -> i32 {{
+                if cfg!(feature = "plus") {{ {major * 10} }} else {{ {major} }}
+            }}
+        """, features={"plus": []})
+    publish(registry, "score-wrap", "1.0.0", "pub fn value() -> i32 { inner::value() }\n",
+            extra='[dependencies]\ninner = { package = "score-unit", version = "1" }',
+            deps=[dict(name="inner", package="score-unit", req="^1", kind="normal", optional=False,
+                       features=[], default_features=True, target=None)])
+    app = package(root, "cached-app", """
+        #[cfg(feature="modern")]
+        fn second() -> i32 { modern::value() }
+        #[cfg(not(feature="modern"))]
+        fn second() -> i32 { 0 }
+        fn main() {
+            println!("{} {} {}", legacy::value(), second(), score_wrap::value());
+        }
+    """, """
+        [dependencies]
+        legacy = { package = "score-unit", version = "1" }
+        modern = { package = "score-unit", version = "2", optional = true }
+        score-wrap = "1"
+        [dev-dependencies]
+        legacy = { package = "score-unit", version = "1", features = ["plus"] }
+        [features]
+        default = ["new"]
+        new = ["modern"]
+        bonus = ["legacy/plus", "modern?/plus"]
+    """)
+    write(app.parent / "tests/registry.rs", """
+        #[test]
+        fn dev_feature() { assert_eq!(legacy::value(), 10); }
+    """)
+    return app, git_app
 
 
 def workspace(root):
@@ -53,7 +162,10 @@ def workspace(root):
         mod tests {
             use super::*;
             #[test]
-            fn dep_unit() { assert_eq!(adjust(2), 3); }
+            fn dep_unit() {
+                let expected = if cfg!(feature = "bonus") { 12 } else { 3 };
+                assert_eq!(adjust(2), expected);
+            }
         }
     """)
     write(dep / "src/arithmetic.rs", """
@@ -77,6 +189,7 @@ def workspace(root):
         default = ["double"]
         double = []
         extra = ["scoring/bonus"]
+        verify_shared = []
         local = []
         broken = []
         missing = []
@@ -127,8 +240,13 @@ def workspace(root):
     write(app / "src/tests.rs", """
         use super::*;
 
+        #[cfg(not(feature = "verify_shared"))]
         #[test]
         fn lib_unit() { assert_eq!(score(5), 11); }
+
+        #[cfg(feature = "verify_shared")]
+        #[test]
+        fn shared_member_feature() { assert_eq!(score(5), 20); }
 
         #[test]
         #[ignore = "not part of the normal test run"]
@@ -210,6 +328,20 @@ def exercise(root, driver, env):
         return rust
 
     compare("workspace check", "check", "--workspace")
+    compare("multiple package names", "test", *select, "--package", "score-base", "--lib",
+            "--features", "verify_shared,score-base/bonus", test_name="shared_member_feature")
+    compare("one missing among selected packages", "check", "-p", "no-such-package", *select,
+            reject=True, diagnostic=b"no-such-package")
+    compare("exclude workspace member", "test", "--workspace", "--exclude", "counter-cli", "--lib",
+            test_name="dep_unit")
+    compare("exclude requires workspace", "check", "--exclude", "counter-cli", reject=True,
+            diagnostic=b"workspace")
+    compare("features on different workspace members", "check", "--workspace", "--locked",
+            "--features", "local,score-base/bonus")
+    compare("selected member features reach renamed workspace dependencies", "test", "--lib",
+            "--workspace", "--features", "verify_shared,score-base/bonus", test_name="shared_member_feature")
+    compare("unknown workspace feature", "check", "--workspace", "--features", "unknown", reject=True,
+            diagnostic=b"unknown")
     compare("library selection", "check", *select, "--lib")
     compare("renamed dependency", "check", "-p", "score-base", "--lib")
     args = ("two words", "--flag", "café")
@@ -217,6 +349,8 @@ def exercise(root, driver, env):
                         expected='score 11 ["two words", "--flag", "café"]\n'.encode())
     compare("features propagate to dependency", "run", *select, "--bin", "counter-cli",
             "--features", "local,extra", expected=b"score 120 []\n")
+    compare("qualified member and dependency features", "run", "--features",
+            "counter-cli/local,scoring/bonus", expected=b"score 120 []\n")
     compare("no default features", "run", *select, "--no-default-features", expected=b"score 6 []\n")
     compare("example", "run", *select, "--example", "demo", "--features", "local",
             expected=b"demo 109\n")
@@ -233,9 +367,53 @@ def exercise(root, driver, env):
             diagnostic=b"ignored_case.*ignored")
     compare("dependency unit tests", "test", "-p", "score-base", "--lib", test_name="dep_unit")
     compare("binary unit tests", "test", *select, "--bin", "counter-cli", test_name="binary_unit")
+    compare("check a test target", "check", *select, "--test", "api")
     compare("integration test", "test", *select, "--test", "api", test_name="integration_api")
     compare("failed assertion", "test", *select, "--lib", "--features", "broken", reject=True,
             test_name="deliberate_failure", diagnostic=b"failed|assertion|panic")
+
+    targets = package(root, "groups", """
+        fn main() {}
+        #[test]
+        fn main_case() { assert_eq!(3, 3); }
+    """, """
+        [[bin]]
+        name = "manual"
+        test = false
+        [[test]]
+        name = "disabled"
+        test = false
+    """)
+    write(targets.parent / "src/bin/manual.rs", """
+        fn main() {}
+        #[test]
+        fn forced_bin() { assert_eq!(3, 9); }
+    """)
+    write(targets.parent / "examples/display.rs", """
+        fn main() {}
+        #[test]
+        fn example_case() { assert_eq!(4, 4); }
+    """)
+    write(targets.parent / "tests/disabled.rs", """
+        #[test]
+        fn forced_integration() { panic!("explicit target ran"); }
+    """)
+    write(targets.parent / "benches/measure.rs", "#[test] fn bench_body() { assert!(true); }\n")
+    compare("all target groups", "check", "--all-targets", file=targets)
+    compare("named bench check", "check", "--bench", "measure", file=targets)
+    compare("all benches check", "check", "--benches", file=targets)
+    write(targets.parent / "benches/measure.rs", "#[test] fn bench_body() { missing_bench(); }\n")
+    compare("bench failures included", "check", "--benches", file=targets, reject=True, diagnostic=b"missing_bench")
+    compare("bench failures excluded", "check", "--bins", file=targets)
+    compare("test=false skips implicit targets", "test", "--tests", file=targets, test_name="main_case")
+    compare("explicit --bins overrides test=false", "test", "--bins", file=targets, reject=True,
+            test_name="forced_bin")
+    compare("example test group", "test", "--examples", file=targets, test_name="example_case")
+    compare("explicit integration overrides test=false", "test", "--test", "disabled", file=targets,
+            reject=True, test_name="forced_integration")
+    write(targets.parent / "tests/invalid.rs", "#[test] fn invalid() { absent_function(); }\n")
+    compare("all targets checks integration bodies", "check", "--all-targets", file=targets,
+            reject=True, diagnostic=b"absent_function")
 
     # Cargo has no stable build -o. Compare the selected native artifacts.
     build = ["build", "--manifest-path", manifest, *select, "--bin", "other"]
@@ -253,6 +431,21 @@ def exercise(root, driver, env):
     print("ok selected binary build", flush=True)
 
     if driver:
+        plain = package(root, "standalone", "fn main() {}\n")
+        invoke([driver, "cargo", "check", "--offline", "--manifest-path", plain], root, env)
+        if (plain.parent / "Cargo.lock").exists():
+            raise AssertionError("default path-only checking wrote Cargo.lock")
+        passed += 1
+        print("ok lockfile-free default path check", flush=True)
+        compare("locked empty example group", "check", "--locked", "--examples", file=plain,
+                reject=True, diagnostic=b"lock")
+        refused = invoke([driver, "cargo", "check", "--expand", "--manifest-path", plain],
+                         root, env, reject=True)
+        if b"--trusted" not in refused.stderr:
+            raise AssertionError("macro expansion was not gated by --trusted")
+        passed += 1
+        print("ok expansion requires explicit trust", flush=True)
+
         emitted = invoke([driver, "cargo", "emit", "--manifest-path", manifest, *select, "--bin",
                           "counter-cli"], root, env)
         if b"namespace converted" not in emitted.stdout or b"pub fn main()" not in emitted.stdout:
@@ -290,6 +483,66 @@ def exercise(root, driver, env):
             raise AssertionError("the unsupported build script was executed")
         passed += 1
         print(f"ok {case.parent.name} build script remained inactive", flush=True)
+
+    cached, pinned = offline_sources(root, env)
+    registry = root / "registry"
+    lock = cached.parent / "Cargo.lock"
+    compare("missing lockfile", "check", "--locked", file=cached, reject=True, diagnostic=b"lock")
+    if lock.exists():
+        raise AssertionError("--locked wrote a missing lockfile")
+    compare("registry aliases, two versions and transitive dependencies", "run", file=cached,
+            expected=b"1 2 1\n")
+    original = lock.read_bytes()
+    if b"registry+" not in original:
+        raise AssertionError("registry fixture did not resolve registry source IDs")
+    publish(registry, "score-unit", "1.1.0", "pub fn value() -> i32 { 99 }\n", features={"plus": []})
+    compare("lock pin and shared feature unification", "run", "--locked", "--features", "bonus",
+            file=cached, expected=b"10 20 10\n")
+    compare("weak features leave optional crates disabled", "run", "--frozen", "--no-default-features",
+            "--features", "bonus", file=cached, expected=b"10 0 10\n")
+    compare("strong dependency feature enables the implicit optional feature", "run", "--locked",
+            "--no-default-features", "--features", "modern/plus", file=cached, expected=b"1 20 1\n")
+    compare("registry dev features in integration tests", "test", "--test", "registry", "--locked",
+            file=cached, test_name="dev_feature")
+    if lock.read_bytes() != original:
+        raise AssertionError("locked resolution changed Cargo.lock")
+    write(cached, cached.read_text().replace('version = "0.1.0"', 'version = "0.1.1"'))
+    compare("stale lockfile", "check", "--frozen", file=cached, reject=True, diagnostic=b"lock")
+    if lock.read_bytes() != original:
+        raise AssertionError("failed frozen resolution rewrote Cargo.lock")
+    compare("vendored Git source and custom library name", "run", "--frozen", file=pinned, expected=b"42\n")
+    patch = root / "local-patch"
+    write(patch / "Cargo.toml", '[package]\nname="score-unit"\nversion="1.3.0"\nedition="2021"\n')
+    write(patch / "src/lib.rs", "pub fn value() -> i32 { 77 }\n")
+    patched = package(root, "patched-app", 'fn main() { println!("{}", patched::value()); }\n', """
+        [dependencies]
+        patched = { package = "score-unit", version = "1" }
+        [patch.crates-io]
+        score-unit = { path = "../local-patch" }
+    """)
+    compare("registry dependency overridden by path", "run", file=patched, expected=b"77\n")
+    missing = package(root, "missing-registry", "fn main() {}\n", '[dependencies]\nnot-cached = "1"\n')
+    compare("offline registry miss", "check", file=missing, reject=True, diagnostic=b"not-cached")
+    unpinned = package(root, "missing-git", "fn main() {}\n",
+                       '[dependencies]\nabsent = { git = "https://example.invalid/absent" }\n')
+    compare("offline Git miss", "check", file=unpinned, reject=True, diagnostic=b"offline")
+
+    # No compilation of the guarded sources, including in the reference toolchain.
+    publish(registry, "has-build", "1.0.0", "pub fn value() -> i32 { 1 }\n",
+            build=(guarded.parent / "build.rs").read_text())
+    publish(registry, "has-plugin", "1.0.0", "extern crate proc_macro;\n",
+            extra="[lib]\nproc-macro = true")
+    for dep, detail in (("has-build", b"custom-build"), ("has-plugin", b"proc-macro")):
+        case = package(root, f"guard-{dep}", "fn main() {}\n", f'[dependencies]\n{dep} = "1"\n')
+        invoke(["cargo", "metadata", "--offline", "--format-version=1", "--manifest-path", case], root, env)
+        if driver:
+            result = invoke([driver, "cargo", "check", "--manifest-path", case], root, env, reject=True)
+            if detail not in result.stderr:
+                raise AssertionError(f"missing diagnostic for {dep}: {result.stderr!r}")
+        if any(root.rglob("build-script-ran")):
+            raise AssertionError("a registry build script was executed")
+        passed += 1
+        print(f"ok registry {dep} remained inactive", flush=True)
     return passed
 
 

@@ -12,6 +12,7 @@ struct Binding {
     ty: str,
     writable: bool = false,
     loan_end: u64 = 0,
+    shared_owner: str = "",
     private_scope: str = "",
 }
 
@@ -22,6 +23,8 @@ struct Function {
     start: u64,
     end: u64,
     io: bool = false,
+    unsafe_fn: bool = false,
+    borrows_string: bool = false,
     calls: Vec<str>,
     owner: str = "",
     generic: Vec<Binding> = [],
@@ -84,6 +87,9 @@ struct Expr {
     writable: bool = false,
     block_like: bool = false,
     box_place: str = "",
+    shared_owner: str = "",
+    entry_setup: str = "",
+    entry_slot: str = "",
     literal_num: str = "",
 }
 
@@ -132,7 +138,7 @@ fn Parser.ident(mut p: Parser) -> str fails { Diagnostic } {
     t.text
 }
 
-fn reserved(s: str) -> bool {
+pub fn reserved(s: str) -> bool {
     match s {
         "as" | "break" | "const" | "continue" | "crate" | "else" | "enum" |
         "extern" | "false" | "fn" | "for" | "if" | "impl" | "in" | "let" |
@@ -158,12 +164,16 @@ fn Parser.local(p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic 
         let b = p.locals[i]
         if b.name == name && name != "_" {
             if b.ty == "#dropped" { fail error_at(at, "use after drop") }
+            let writable = b.writable
             for j in i+1..p.locals.len() {
+                if p.locals[j].loan_end >= p.pos && p.locals[j].shared_owner == b.code {
+                    writable = false
+                }
                 if p.locals[j].loan_end >= p.pos && p.locals[j].code == b.code {
                     fail error_at(at, "cannot use '$name' while it is exclusively borrowed")
                 }
             }
-            return Expr { code: b.code.clone(), ty: b.ty.clone(), writable: b.writable }
+            return Expr { code: b.code.clone(), ty: b.ty.clone(), writable, shared_owner: b.shared_owner.clone() }
         }
     }
     for b in p.constants {
@@ -223,8 +233,13 @@ fn Parser.signature(mut p: Parser) fails { Diagnostic } {
         for existing in generic { if existing.name == arg.name { fail p.error("duplicate type parameter") } }
         generic.push(arg.clone())
     }
+    let arguments = p.pos
     let params = p.params()?
+    let arrow = p.pos
     let result = if p.eat("->") { p.read_type()? } else { "()" }
+    if result.contains("&") { p.check_elision(arguments, arrow, params)? }
+    let borrows_string = result == "&str" && params.len() == 1 &&
+        (params[0].ty == "&String" || params[0].ty == "&str") && p.tokens[arrow+2].text != "'static"
     if p.eat("where") { p.where_bounds(mut generic)? }
     if is_ref(result) && (result.starts_with("&mut ") || (generic.is_empty() && !copy_scalar(pointee(result)))) {
         fail p.error("only shared references to scalar values may be returned")
@@ -268,10 +283,12 @@ fn Parser.signature(mut p: Parser) fails { Diagnostic } {
                 }
             }
         }
+        if t.text == "stdin" && p.at("(") { io = true }
         if p.at("!") && (t.text == "print" || t.text == "println" ||
-            t.text == "eprint" || t.text == "eprintln" || t.text == "panic" || t.text == "unreachable") { io = true }
+            t.text == "eprint" || t.text == "eprintln" || t.text == "dbg" || t.text == "panic" || t.text == "unreachable") { io = true }
     }
-    p.register(Function { name, params, result, start, end: p.pos, io, calls, source_name, generic, owner: p.owner.clone() })
+    if result == "&str" { p.check_return_view(start, params)? }
+    p.register(Function { name, params, result, start, end: p.pos, io, calls, source_name, generic, borrows_string, owner: p.owner.clone() })
 }
 
 fn Parser.structure(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
@@ -284,14 +301,17 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
         name == "_" || name == "String" || name == "Vec" || name == "bool" {
         fail p.error("invalid or duplicate struct '$name'")
     }
+    let begin = p.pos
     let generic = p.generic_params()?
+    let lifetimes = p.declared_lifetimes(begin)
+    let variant = name.starts_with("__variant_")
     let mut_fields: Vec<Binding> = []
     let unit = p.eat(";")
     if unit || p.eat("(") {
         if !unit {
             while !p.eat(")") {
                 let private_scope = if p.eat("pub") { "" } else { p.tokens[p.pos].scope.clone() }
-                let ty = p.read_type()?
+                let ty = p.field_type(lifetimes, variant)?
                 let num = mut_fields.len()
                 mut_fields.push(Binding { name: "$num", code: "f_$num", ty, private_scope })
                 if !p.eat(",") { p.expect(")")?; break }
@@ -310,7 +330,7 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
             if prev.name == field { fail p.error("duplicate field '$field'") }
         }
         p.expect(":")?
-        let ty = p.read_type()?
+        let ty = p.field_type(lifetimes, variant)?
         if is_ref(ty) && !copy_scalar(pointee(ty)) { fail p.error("non-scalar borrowed fields are unsupported") }
         fields.push(Binding { name: field.clone(), code: "f_$field", ty, private_scope })
         if !p.eat(",") { p.expect("}")?; break }
@@ -325,6 +345,13 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
         let derives = p.attributes()?
         let _ = p.eat("pub")
         if p.eat("fn") { p.signature()? }
+        else if p.at("unsafe") && p.tokens[p.pos+1].text == "fn" {
+            p.pos += 2
+            p.signature()?
+            let index = p.functions.len()-1
+            if p.functions[index].name == "main" { fail p.error("main cannot be unsafe") }
+            p.functions[index].unsafe_fn = true
+        }
         else if p.at("extern") || (p.at("unsafe") && p.tokens[p.pos+1].text == "extern") {
             p.extern_block(derives)?
         }
@@ -335,11 +362,15 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
                 while !p.eat(";") { let _ = p.take()? }
             } else { p.import_item()? }
         }
-        else if p.eat("trait") { p.trait_item()? }
+        else if p.eat("trait") { p.trait_item(false)? }
+        else if p.eat("unsafe") {
+            if p.eat("trait") { p.trait_item(true)? }
+            else { p.expect("impl")?; p.impl_block(true)? }
+        }
         else if p.eat("impl") {
             if p.eat("Drop") { p.destructor()? }
             else if p.at("error") || p.at("Error") { p.error_impl()? }
-            else { p.impl_block()? }
+            else { p.impl_block(false)? }
         }
         else if p.eat("const") || p.eat("static") { p.constant()? }
         else if p.eat("type") { p.alias()? }
@@ -365,8 +396,20 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     p.owner = sig.owner.clone()
     p.substitutions = sig.supplied.clone()
     p.locals = sig.params.clone()
+    for arg in sig.params {
+        if !arg.name.starts_with("#tuple:") { continue }
+        let names = arg.name[7..arg.name.len()].clone().split(",")
+        let parts = type_args(pointee(arg.ty))
+        for j in 0..names.len() {
+            if names[j] == "_" { continue }
+            if !copy_scalar(parts[j]) { fail p.error("tuple argument patterns need scalar elements") }
+            for b in p.locals { if b.name == names[j] { fail p.error("duplicate tuple argument") } }
+            p.locals.push(Binding { name: names[j].clone(), code: "${arg.code}.$j", ty: parts[j].clone() })
+        }
+    }
     p.closures.clear()
     p.validate_type(sig.result)?
+    if pointer_wrapper(sig) { return p.validate_pointer_wrapper(sig)? }
     if is_ref(sig.result) && !copy_scalar(pointee(sig.result)) { fail p.error("unsupported return borrow") }
     let args: Vec<str> = []
     for b in sig.params {
@@ -412,6 +455,7 @@ pub fn translate(source: str) -> str fails { Diagnostic } {
 fn translate_tokens(move tokens: Vec<lex.Token>) -> str fails { Diagnostic } {
     let cfg = false
     let macros = false
+    let asynchronous = false
     let modules = false
     let nested = false
     let braces = 0u64
@@ -420,13 +464,15 @@ fn translate_tokens(move tokens: Vec<lex.Token>) -> str fails { Diagnostic } {
         if t.text == "{" { braces += 1 }
         if t.text == "}" && braces > 0 { braces -= 1 }
         if braces > 0 && (t.text == "fn" || t.text == "struct" || t.text == "enum" ||
-            t.text == "impl" || t.text == "trait") { nested = true }
+            t.text == "impl" || t.text == "trait" || t.text == "const" || t.text == "type") { nested = true }
         if t.text == "cfg" || t.text == "cfg_attr" || t.text == "test" { cfg = true }
         if t.text == "macro_rules" || t.text == "stringify" { macros = true }
+        if t.text == "async" || t.text == "await" || t.text == "block_on" { asynchronous = true }
         if t.text == "mod" { modules = true }
     }
     if cfg { tokens = resolve_cfg(tokens)? }
     if macros { tokens = expand_macros(tokens)? }
+    if asynchronous { tokens = lower_async(tokens)? }
     if modules { tokens = resolve_modules(expand_groups(tokens)?)? }
     if nested { tokens = lift_items(tokens)? }
     let services = os_services(tokens)

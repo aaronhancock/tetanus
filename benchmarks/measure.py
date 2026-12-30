@@ -16,7 +16,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-DEFAULT_RESULTS = HERE / "v0.3-results"
+DEFAULT_RESULTS = HERE / "v0.4-results"
 DRIVER = ROOT / "tetanus"
 LOCAL = ROOT / ".toolchain/bin/blood"
 SOURCES = [ROOT / "tests/pass/functions.rs", *sorted((HERE / "programs").glob("*.rs"))]
@@ -207,6 +207,7 @@ def main():
         env = dict(os.environ, BLOOD=str(blood), BLOOD_TOOLCHAIN="local", BLOOD_CALLS="off",
                    XDG_CACHE_HOME=str(cache))
         env.pop("TETANUS_STORE", None)
+        env.pop("TETANUS_CACHE", None)
         for source in SOURCES:
             print(f"{source.stem}: starting", flush=True)
             report["cases"][source.stem] = trial(source, rust, blood, temp, env, options)

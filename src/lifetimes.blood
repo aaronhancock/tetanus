@@ -1,0 +1,145 @@
+namespace tetanus
+
+// The canonical type representation erases lifetimes. Inspect a declaration's
+// original tokens while its type boundaries are still available.
+priv fn explicit_lifetime(t: lex.Token) -> bool {
+    t.kind == "lifetime" && t.text != "'_"
+}
+
+fn Parser.field_type(mut p: Parser, declared: Vec<str>, variant: bool) -> str fails { Diagnostic } {
+    let begin = p.pos
+    let ty = p.read_type()?
+    for i in begin..p.pos {
+        let token = p.tokens[i]
+        // References in a function pointer have their own elision rules.
+        if token.text == "fn" { break }
+        if token.text != "&" { continue }
+        let name = p.tokens[i+1]
+        if !explicit_lifetime(name) {
+            fail error_at(token, "borrowed field needs an explicit lifetime, such as &'a or &'static")
+        }
+        if !variant && name.text != "'static" && !declared.contains(name.text) {
+            fail error_at(name, "undeclared lifetime ${name.text}")
+        }
+    }
+    ty
+}
+
+fn Parser.declared_lifetimes(p: Parser, begin: u64) -> Vec<str> {
+    let names: Vec<str> = []
+    for i in begin..p.pos {
+        let t = p.tokens[i]
+        if t.kind == "lifetime" && (p.tokens[i-1].text == "<" || p.tokens[i-1].text == ",") {
+            names.push(t.text.clone())
+        }
+    }
+    names
+}
+
+fn Parser.check_elision(p: Parser, begin: u64, arrow: u64, params: Vec<Binding>) fails { Diagnostic } {
+    if !params.is_empty() && params[0].name == "self" && is_ref(params[0].ty) { return }
+    let output = for i in arrow..p.pos {
+        if p.tokens[i].text == "fn" { return }
+        if p.tokens[i].text == "&" && !explicit_lifetime(p.tokens[i+1]) { break i }
+    } else { return }
+    let inputs = 0u64
+    for i in begin..arrow {
+        let t = p.tokens[i]
+        if t.text == "fn" || t.text == "Fn" || t.text == "FnMut" || t.text == "FnOnce" { return }
+        if t.text == "&" {
+            // Tuple patterns can destructure a reference on the left of ':'.
+            if p.tokens[i+1].text == "(" && (p.tokens[i-1].text == "(" || p.tokens[i-1].text == ",") { continue }
+            inputs += 1
+        }
+        if t.kind == "lifetime" && p.tokens[i-1].text != "&" { inputs += 1 }
+    }
+    // An omitted lifetime on a named input type can be the source of
+    // the output borrow. The type may be declared later in this file.
+    if inputs == 0 {
+        for param in params {
+            if !copy_scalar(param.ty) && param.ty != "String" { return }
+        }
+    }
+    if inputs != 1 { fail error_at(p.tokens[output], "missing lifetime specifier for borrowed return type") }
+}
+
+// Reject direct returns of a view into an owned String. Only track simple
+// outer bindings. Resolving aliases and nested control flow requires regions.
+fn Parser.check_return_view(p: Parser, start: u64, params: Vec<Binding>) fails { Diagnostic } {
+    let depth = 0u64
+    let tail = start + 1
+    let owners = Map.new<str, bool>()
+    for param in params { if param.ty == "String" { owners.insert(param.name.clone(), true) } }
+    for i in start+1..p.pos-1 {
+        let t = p.tokens[i]
+        if t.text == "{" { depth += 1 }
+        if t.text == "}" { depth -= 1 }
+        if depth != 0 { continue }
+        if t.text == "let" {
+            let n = if p.tokens[i+1].text == "mut" { i+2 } else { i+1 }
+            if n+2 >= p.pos || p.tokens[n].kind != "id" { continue }
+            let sep = p.tokens[n+1].text
+            let owned = (sep == ":" && p.tokens[n+2].text == "String") ||
+                (sep == "=" && n+4 < p.pos && ((p.tokens[n+2].text == "String" && p.tokens[n+3].text == "::") ||
+                (p.tokens[n+2].text == "format" && p.tokens[n+3].text == "!")))
+            owners.insert(p.tokens[n].text.clone(), owned)
+        }
+        if t.text == ";" || t.text == "}" { tail = i + 1 }
+        if t.text != "return" && tail != i { continue }
+        let v = if t.text == "return" { i+1 } else { i }
+        let borrow = p.tokens[v].text == "&"
+        let receiver = if borrow { v+1 } else { v }
+        if receiver+1 >= p.pos || !(owners.lookup(p.tokens[receiver].text) ?? false) { continue }
+        let end = receiver+1
+        if borrow {
+            if p.tokens[end].text == "[" {
+                while end < p.pos-1 && p.tokens[end].text != "]" { end += 1 }
+                end += 1
+            }
+        } else {
+            if v+5 >= p.pos || p.tokens[v+1].text != "." || p.tokens[v+3].text != "(" ||
+                p.tokens[v+4].text != ")" { continue }
+            let op = p.tokens[v+2].text
+            if op != "as_str" && op != "trim" && op != "trim_start" && op != "trim_end" { continue }
+            end = v+5
+        }
+        if end == p.pos-1 || (end < p.pos && t.text == "return" && p.tokens[end].text == ";") {
+            fail error_at(p.tokens[receiver], "cannot return a string slice borrowed from local storage")
+        }
+    }
+}
+
+test "borrowed record fields require a declared or static lifetime" {
+    for src in [
+        "struct Bad(&str); fn main() {}",
+        "struct Bad { label: &str } fn main() {}",
+        "struct Bad<'a> { label: &'b str } fn main() {}",
+        "struct Bad<'a> { label: Option<&str> } fn main() {}",
+        "struct Bad { label: &'_ str } fn main() {}",
+    ] { assert (try translate(src)).is_err() }
+    let _ = translate("struct Tag<'a>(&'a str); struct Data { s: &'static str } fn main() {}")?
+}
+
+test "output lifetime elision requires a unique input or a shared receiver" {
+    for src in [
+        "fn bad(x: &str, y: &str) -> &str { x } fn main() {}",
+        "fn bad(x: &str, y: &str) -> &'_ str { y } fn main() {}",
+        "fn bad() -> &str { \"x\" } fn main() {}",
+        "fn bad(x: &i32, y: &i32) -> &i32 { x } fn main() {}",
+        "fn bad(x: &str, y: &str) -> Option<&str> { Some(x) } fn main() {}",
+    ] { assert (try translate(src)).is_err() }
+    let _ = translate("fn first<'a>(x: &'a str, y: &str) -> &'a str { x } fn main() {}")?
+    let _ = translate("struct S; impl S { fn f(&self, x: &str) -> &str { \"ok\" } } fn main() {}")?
+    let _ = translate("fn f() -> &'static str { \"ok\" } fn main() {}")?
+    let _ = translate("fn f(x: &str) -> &str { x } fn main() {}")?
+}
+
+test "returning a view into local string storage is rejected" {
+    for src in [
+        "fn f<'a>() -> &'a str { let s = String::from(\"test\"); s.as_str() } fn main() {}",
+        "fn f(s: String) -> &'static str { return s.trim(); } fn main() {}",
+        "fn f<'a>(s: String) -> &'a str { &s } fn main() {}",
+        "fn f<'a>(s: String) -> &'a str { &s[1..] } fn main() {}",
+    ] { assert (try translate(src)).is_err() }
+    let _ = translate("fn f<'a>() -> &'a str { \"static\" } fn main() {}")?
+}
