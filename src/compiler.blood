@@ -127,6 +127,7 @@ struct Parser {
     box_io: bool = false,
     indirect: bool = false,
     initializer: u64 = 0,
+    iterator_join: u64 = 0,
     panic_tests: bool = false,
     linear_records: Vec<str> = [],
     result: str = "()",
@@ -477,6 +478,7 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
         if p.eat(";") { continue }
         let derives = p.attributes()?
         let _ = p.eat("pub")
+        if derives.contains("repr(transparent)") && !p.at("struct") { fail p.error("expected a transparent struct") }
         if p.eat("fn") { p.signature()? }
         else if p.at("const") && p.tokens[p.pos+1].text == "fn" {
             p.pos += 2
@@ -492,7 +494,15 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
         else if p.at("extern") || (p.at("unsafe") && p.tokens[p.pos+1].text == "extern") {
             p.extern_block(derives)?
         }
-        else if p.eat("struct") { p.structure(derives)? }
+        else if p.eat("struct") {
+            p.structure(derives)?
+            if derives.contains("repr(transparent)") {
+                let record = p.records[p.records.len()-1]
+                if record.fields.len() != 1 || derives.contains("repr(C)") || (for attr in derives { if attr.starts_with("align:") { break true } } else { false }) {
+                    fail p.error("transparent layout requires a single field and no other representation")
+                }
+            }
+        }
         else if p.eat("union") {
             let at = p.tokens[p.pos].clone()
             for d in derives {
@@ -727,6 +737,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     let cfg = false
     let macros = false
     let asynchronous = false
+    let ordering = false
     let lifetime_lint = false
     let modules = false
     let nested = false
@@ -740,6 +751,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
             t.text == "impl" || t.text == "trait" || t.text == "const" || t.text == "type") { nested = true }
         if t.text == "cfg" || t.text == "cfg_attr" || t.text == "test" { cfg = true }
         if t.text == "macro_rules" || t.text == "stringify" { macros = true }
+        if t.text == "cmp" || t.text == "partial_cmp" { ordering = true }
         if t.text == "async" || t.text == "await" || t.text == "block_on" || t.text == "poll_fn" { asynchronous = true }
         // Flat imports such as use crate::Enum::* belong to the enum
         // parser. Qualified expressions also need the module resolver.
@@ -763,6 +775,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         }
     }
     let p = Parser { cell_mode, services, panic_tests, indirect, tokens, functions: [], records: [], enums: [], locals: [] }
+    if ordering { p.install_ordering() }
     if release { p.features.push("#release") }
     p.collect()?
     p.resolve_opaque()?

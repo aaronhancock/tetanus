@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 from statistics import geometric_mean, median, quantiles
 
+from seed_control import baseline_store
 from measure import DEFAULT_RESULTS, EXPECTED, HERE, RUST_FLAGS, BLOOD_FLAGS
 
 
@@ -75,7 +76,7 @@ def report(path):
             or info["seed"] != "required" or info["project_cache"] is not False
             or seed["tetanus_sha256"] != info["tetanus_sha256"]
             or seed.get("previous_sha256") != base["tetanus_sha256"]
-            or seed.get("previous_seed_sha256") != base["seed_sha256"]
+            or not baseline_store(seed, base)
             or seed.get("previous_seed_mode") != "required"
             or seed["blood_sha256"] != info["blood_sha256"] or seed["blood_sha256"] != base["blood_sha256"]):
         raise ValueError("Use the pinned host, workloads, compiler settings and measured 0.6 baseline")
@@ -113,7 +114,7 @@ Ratios use Tetanus as the numerator. Smaller values are better. A dash means the
 
 {table(["Workload", *(s[0] for s in TARGETS)], table_rows)}
 
-The 0.6 comparisons use twelve rounds of the [interleaved control](seed-control.json), with each release using its own verified installation store. The Rust comparisons use the [main experiment](samples.json). Each fresh project starts without any project data. Both experiments run and check each binary. Peak RSS is the median of the observed per-invocation peaks.
+{"The original 0.6 driver re-prepared its installation store. All query records matched the archived store. The installation identity, preparation process ID and scratch paths differ. " if "reprepared_from" in seed else ""}The 0.6 comparisons use twelve rounds of the [interleaved control](seed-control.json), with each release using its own verified installation store. The Rust comparisons use the [main experiment](samples.json). Each fresh project starts without any project data. Both experiments run and check each binary. Peak RSS is the median of the observed per-invocation peaks.
 
 ## Variation
 

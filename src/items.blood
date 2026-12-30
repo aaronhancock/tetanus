@@ -21,6 +21,13 @@ fn Parser.attributes(mut p: Parser) -> Vec<str> fails { Diagnostic } {
             result.push("libm")
         } else if name == "repr" {
             p.expect("(")?
+            if p.eat("transparent") {
+                let _ = p.eat(",")
+                p.expect(")")?
+                p.expect("]")?
+                result.push("repr(transparent)")
+                continue
+            }
             if p.eat("C") {
                 result.push("repr(C)")
                 if !p.eat(",") || p.at(")") {
@@ -127,8 +134,11 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
     if !unchecked && conversion_trait(p.peek()) { return p.conversion_impl()? }
     let outer_lifetimes = p.declared_lifetimes(params_start)
     let head = p.pos
-    if !unchecked && (p.at("Iterator") || p.at("DoubleEndedIterator")) && p.impl_types.is_empty() {
+    if !unchecked && (p.at("Iterator") || p.at("DoubleEndedIterator")) && p.trait_index(p.peek()).is_none() {
         return p.iterator_impl(outer_lifetimes)?
+    }
+    if !unchecked && (p.at("std") || p.at("core")) && sequence_at(p.tokens, p.pos+1, ["::", "iter", "::", "FusedIterator"]) {
+        p.pos += 4
     }
     if p.eat("ops") { p.expect("::")? }
     let first = p.read_type()?
@@ -187,8 +197,17 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
     if p.trait_index(type_name(trait_name)) is .Some(n) {
         if p.traits[n].unsafe_trait != unchecked { fail p.error("unsafe impl must match an unsafe trait") }
     } else if unchecked { fail p.error("expected a declared unsafe trait") }
-    if (type_name(trait_name) == "PartialEq" || trait_name == "Eq") &&
-        p.trait_index(type_name(trait_name)).is_none() { return p.equality_impl(owner, trait_name)? }
+    if (type_name(trait_name) == "PartialEq" || type_name(trait_name) == "PartialOrd" || trait_name == "Eq" || trait_name == "Ord") &&
+        p.trait_index(type_name(trait_name)).is_none() { return p.comparison_impl(owner, trait_name)? }
+    if (trait_name == "ExactSizeIterator" || trait_name == "FusedIterator") && p.trait_index(trait_name).is_none() {
+        if !p.prove_bound(owner, "Iterator", p.impl_types, []) { fail p.error("$trait_name requires Iterator") }
+        p.expect("{")?
+        p.expect("}")?
+        p.trait_impls.push(TraitImpl { name: trait_name, owner, generic: move p.impl_types, associated: [], methods: [] })
+        p.impl_types = []
+        return
+    }
+    if trait_name == "Hash" && p.trait_index("Hash").is_none() { return p.hash_impl(owner)? }
     if trait_name == "Drop" && p.trait_index("Drop").is_none() { return p.destructor(owner)? }
     if (trait_name.starts_with("FromIterator<") || trait_name.starts_with("Extend<")) &&
         p.trait_index(type_name(trait_name)).is_none() {
@@ -204,7 +223,7 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
     if (trait_name == "Deref" || trait_name == "DerefMut") && p.trait_index(trait_name).is_none() {
         return p.deref_impl(owner, trait_name)?
     }
-    if p.trait_index(type_name(trait_name)).is_some() || type_name(trait_name) == "Add" {
+    if p.trait_index(type_name(trait_name)).is_some() || type_name(trait_name) == "Add" || trait_name == "IntoIterator" {
         let regions = Regions { inputs: [], owner_args: p.type_lifetimes(head) }
         p.outlives_edges(mut regions, params_start, p.pos)
         // Only the trait and self type identify an impl. An associated
@@ -540,7 +559,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
     let origin = p.ident()?
     p.expect("::")?
     let standard = origin == "std" || origin == "core"
-    if standard && (p.at("{") || ((p.at("io") || p.at("cmp") || p.at("mem") || p.at("ops") || p.at("borrow")) && p.pos+2 < p.tokens.len() &&
+    if standard && (p.at("{") || ((p.at("io") || p.at("hash") || p.at("cmp") || p.at("mem") || p.at("ops") || p.at("borrow")) && p.pos+2 < p.tokens.len() &&
         p.tokens[p.pos+2].text == "{")) { return p.standard_group()? }
     if origin == "std" && os_module(p.peek()) { return p.os_import()? }
     if p.enum_index(origin) is .Some(i) { return p.import_variants(i)? }
@@ -605,6 +624,18 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             p.aliases.push(Binding { name: local, code: "T", ty: "#PhantomData<T>" })
             return
         }
+        if part == "hash" && (name == "Hash" || name == "Hasher") {
+            p.expect(";")?
+            p.imported.push(Binding { name, code: "", ty: "#HashTrait" })
+            return
+        }
+        if part == "cmp" && name == "Ordering" {
+            p.install_ordering()
+            let local = if p.eat("as") { p.ident()? } else { name.clone() }
+            p.expect(";")?
+            p.aliases.push(Binding { name: local, code: "", ty: "TtOrdering" })
+            return
+        }
         if part == "mem" && name == "MaybeUninit" {
             let local = if p.eat("as") { p.ident()? } else { name.clone() }
             p.expect(";")?
@@ -613,7 +644,6 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             return
         }
         if (part == "pin" && name == "Pin") || (part == "task" && (name == "Context" || name == "Poll")) ||
-            (part == "hash" && (name == "Hash" || name == "Hasher")) ||
             (part == "iter" && (name == "FromIterator" || name == "Extend" || name == "IntoIterator" || name == "FusedIterator")) ||
             (part == "ops" && (name == "RangeBounds" || name == "Range")) ||
             (part == "slice" && name == "SliceIndex") || (part == "ptr" && name == "NonNull") ||
@@ -624,7 +654,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             (part == "num" && (name == "ParseIntError" || name == "ParseFloatError")) ||
             (part == "str" && name == "ParseBoolError") ||
             (part == "char" && name == "ParseCharError") ||
-            (part == "cmp" && (name == "PartialEq" || name == "Eq" || name == "Ordering" || name == "PartialOrd" || name == "Ord")) ||
+            (part == "cmp" && (name == "PartialEq" || name == "Eq" || name == "PartialOrd" || name == "Ord")) ||
             (part == "fmt" && (name == "Display" || name == "Debug" || name == "Formatter")) {
             p.expect(";")?
             return

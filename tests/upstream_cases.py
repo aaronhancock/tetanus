@@ -11,6 +11,11 @@ ITEM = "struct Item(i32); "
 LEASE = "struct Lease<'a>(&'a i32); "
 
 VALID = {
+    "module_mut_ref": ("mod m { pub struct Key(i32); "
+                       "pub fn read<'a>(x:&'a mut Key)->i32{x.0} }"),
+    "generic_hash": ("use std::hash::{Hash,Hasher}; struct Key<T>(T); "
+                     "impl<T:Hash> Hash for Key<T> {fn hash<H:Hasher>(&self,h:&mut H){self.0.hash(h)}} "
+                     "fn need<T:Hash>(_:T){} fn check(){need(Key(1i32));}"),
     "marker_variance": ("use std::marker::PhantomData; struct P<'a>(PhantomData<&'a ()>); "
                         "struct F<'a>(PhantomData<fn(&'a ())>); "
                         "fn shorten<'a, 'b: 'a>(p:P<'b>)->P<'a>{p} "
@@ -39,10 +44,21 @@ VALID = {
     "field_static": SLOT + "fn set<'r>(mut s:Slot<'r>, x:&'static i32){s.value=x;}",
 }
 INVALID = {
+    "bad_transparent": ("#[repr(transparent)] struct Pair(i32,i32);", "transparent layout"),
+    "bad_hash": ("use std::hash::{Hash,Hasher}; struct Key; "
+                 "impl Hash for Key {fn hash<H:Hasher>(&self,h:&H){}}", "invalid Hash signature"),
     "marker_invariant": ("use std::marker; struct P<'a>(marker::PhantomData<*mut &'a ()>); "
                          "fn bad<'a,'b:'a>(p:P<'b>)->P<'a>{p}", "borrowed field"),
     "marker_reverse": ("use std::marker; struct P<'a>(marker::PhantomData<fn(&'a ())>); "
                        "fn bad<'a,'b:'a>(p:P<'b>){let _:P<'a>=p;}", "borrowed field"),
+    "partial_ord_no_eq": ("struct X; impl PartialOrd for X {"
+                          "fn partial_cmp(&self,_:&Self)->Option<std::cmp::Ordering>{None}}",
+                          "PartialOrd requires PartialEq"),
+    "ord_no_partial": ("#[derive(PartialEq,Eq)] struct X; impl Ord for X {"
+                       "fn cmp(&self,_:&Self)->std::cmp::Ordering{std::cmp::Ordering::Equal}}",
+                       "Ord requires Eq and PartialOrd"),
+    "partial_ord_bad_result": ("#[derive(PartialEq)] struct X; impl PartialOrd for X {"
+                               "fn partial_cmp(&self,_:&Self)->bool{false}}", "invalid comparison signature"),
     "eq_overlap": ("struct K<T>(T); impl<T> PartialEq for K<T>{fn eq(&self,_:&Self)->bool{true}} "
                    "impl PartialEq for K<u8>{fn eq(&self,_:&Self)->bool{true}}", "overlapping"),
     "eq_no_debug": ("struct A; impl PartialEq for A{fn eq(&self,_:&Self)->bool{true}} "
@@ -140,6 +156,38 @@ fn main() {
     let b = Tag(true);
     drop(a);
     println!("scope");
+}
+"""
+    runtime["transparent"] = """
+#[repr(transparent)] struct Word(u32);
+fn main(){ println!("{} {}",std::mem::size_of::<Word>(),std::mem::align_of::<Word>()); }
+"""
+    runtime["custom_ordering"] = """
+use std::cmp::Ordering;
+#[derive(PartialEq,Eq)] struct Key(i32);
+impl PartialOrd for Key {
+    fn partial_cmp(&self, other:&Self)->Option<Ordering>{Some(self.cmp(other))}
+    fn lt(&self, other:&Self)->bool{println!("lt");self.0>other.0}
+}
+impl Ord for Key {
+    fn cmp(&self, other:&Self)->Ordering{other.0.cmp(&self.0)}
+}
+fn main(){
+    let a=Key(2);let b=Key(1);
+    println!("{} {} {} {}", a<b,a<=b,a>b,a>=b);
+    println!("{}", a.cmp(&b)==Ordering::Less);
+    println!("{}", (0.0f64/0.0f64).partial_cmp(&1.0f64).is_none());
+}
+"""
+    runtime["unordered"] = """
+use core::cmp;
+#[derive(PartialEq)] struct X(i32);
+impl PartialOrd for X {
+    fn partial_cmp(&self,other:&Self)->Option<cmp::Ordering>{None}
+}
+fn main(){
+    let a=X(1);let b=X(2);
+    println!("{} {} {} {}",a<b,a<=b,a>b,a>=b);
 }
 """
     runtime["custom_equality"] = """

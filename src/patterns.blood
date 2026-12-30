@@ -198,6 +198,10 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>)
         return tmp
     }
     let at = p.take()?
+    if p.ordering_path(at.text) { at.text = "TtOrdering" }
+    if ty == "TtOrdering" && p.at("::") {
+        for alias in p.aliases { if alias.name == at.text && alias.ty == ty { at.text = ty.clone(); break } }
+    }
     if p.standard_family(at.text) { at = p.take()? }
     if reserved(at.text) { fail error_at(at, "expected a pattern") }
     if ty == "IoKind" && at.text == "ErrorKind" { return p.io_kind()? }

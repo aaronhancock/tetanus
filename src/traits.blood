@@ -258,7 +258,10 @@ priv fn Parser.default_method(mut p: Parser, index: u64, mapping: Vec<Binding>) 
         if t.name == "Self" { continue }
         let bounds: Vec<str> = []
         for b in t.code.split("+") { bounds.push(substitute(b, mapping)) }
-        generic.push(Binding { name: t.name.clone(), code: std.text.join(bounds, "+"), ty: "" })
+        let param = t.clone()
+        param.code = std.text.join(bounds, "+")
+        param.ty = ""
+        generic.push(param)
     }
     item.generic = move generic
     item.result = substitute(item.result, mapping)
@@ -274,7 +277,28 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
     p.expect("{")?
     p.owner = owner.clone()
     let methods: Vec<u64> = []
-    if base == "Add" && p.trait_index(base).is_none() {
+    if base == "IntoIterator" && p.trait_index(base).is_none() {
+        if p.record(pointee(owner)).is_none() { fail p.error("expected a local IntoIterator type, found $owner") }
+        p.impl_associated(["Item", "IntoIter"], free)?
+        let iter = p.associated_types[0].ty.clone()
+        let item = p.associated_types[1].ty.clone()
+        if p.associated_types[0].name == "Self::Item" {
+            iter = p.associated_types[1].ty.clone()
+            item = p.associated_types[0].ty.clone()
+        }
+        if !p.prove_bound(iter, "Iterator<#AssocItem<$item>>", p.impl_types, []) {
+            fail p.error("IntoIter must implement Iterator with the declared Item")
+        }
+        let _ = p.attributes()?
+        p.expect("fn")?
+        if !p.at("into_iter") { fail p.error("expected into_iter") }
+        let index = p.trait_signature()?
+        let f = p.functions[index]
+        if f.params.len() != 1 || f.params[0].name != "self" || f.params[0].ty != owner ||
+            f.generic.len() != p.impl_types.len() || f.result != iter { fail p.error("invalid IntoIterator signature") }
+        methods.push(index)
+        p.expect("}")?
+    } else if base == "Add" && p.trait_index(base).is_none() {
         p.impl_associated(["Output"], free)?
         p.expect("fn")?
         if !p.at("add") { fail p.error("expected add method") }

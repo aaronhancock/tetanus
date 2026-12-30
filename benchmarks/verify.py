@@ -8,6 +8,7 @@ from blood_stages import ROUNDS, STAGES
 import workspace
 from clone_control import control_programs
 from format_control import BASELINE as STRINGS, variants
+from seed_control import baseline_store
 from measure import DRIVER, HERE, ROOT, SOURCES, EXPECTED, digest, results_directory
 from optimize import ARCHIVE, BASELINE, CHAINS, chain_source
 
@@ -52,13 +53,13 @@ def main():
         return json.loads((path / (name + ".json")).read_text())
     data = read("samples")
     info = data["info"]
-    if path.name in ("v0.8-results", "v0.9-results", "v0.10-results", "v0.11-results", "v0.12-results", "v0.13-results", "v0.14-results", "v0.15-results", "v0.16-results", "v0.17-results") or (path / "seed-control.json").exists():
+    if path.name in ("v0.8-results", "v0.9-results", "v0.10-results", "v0.11-results", "v0.12-results", "v0.13-results", "v0.14-results", "v0.15-results", "v0.16-results", "v0.17-results", "v0.18-results") or (path / "seed-control.json").exists():
         seed = read("seed-control")
         modes = ["off", "required"]
         if "previous_sha256" in seed:
             old = json.loads((HERE / "v0.6-results/samples.json").read_text())
             base = json.loads((HERE / "v0.6-results/seed-control.json").read_text())
-            require(seed["previous_seed_mode"] == "required" and seed["previous_seed_sha256"] == base["seed_sha256"]
+            require(seed["previous_seed_mode"] == "required" and baseline_store(seed, base)
                     and seed["blood_sha256"] == base["blood_sha256"], "Baseline seed or toolchain changed")
             require(seed["previous_sha256"] == old["info"]["tetanus_sha256"], "Different previous compiler")
             profile = read("blood-stages")

@@ -11,6 +11,58 @@ from textwrap import dedent
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAMS = {
+    "generic_custom_iterator": """
+        struct Repeat<T>{value:T,left:usize}
+        impl<T:Copy> Iterator for Repeat<T>{
+            type Item=T;
+            fn next(&mut self)->Option<T>{
+                if self.left==0 {None} else {self.left-=1;Some(self.value)}
+            }
+        }
+        impl<T:Copy> DoubleEndedIterator for Repeat<T> {
+            fn next_back(&mut self)->Option<T>{self.next()}
+        }
+        impl<T:Copy> ExactSizeIterator for Repeat<T>{}
+        impl<T:Copy> std::iter::FusedIterator for Repeat<T>{}
+        struct Times<T>(T);
+        impl<T:Copy> IntoIterator for Times<T>{
+            type Item=T;
+            type IntoIter=Repeat<T>;
+            fn into_iter(self)->Self::IntoIter{Repeat{value:self.0,left:2}}
+        }
+        fn main(){
+            for x in Times(9i32){println!("{}",x);}
+            let mut it=Repeat{value:4i32,left:3};
+            println!("{}",it.next_back().unwrap());
+            for x in it {println!("{}",x);}
+            for x in (Repeat{value:5u32,left:4}).skip(1).take(2) {println!("{}",x);}
+        }
+    """,
+    "borrowed_iterator_argument": """
+        fn static_count<I: Iterator<Item=&'static i32>>(it:I)->usize { it.count() }
+        trait Count {
+            fn count_units<'a, I: Iterator<Item=&'a ()>>(&self, it:I)->usize {
+                let selected = it.filter(|_| true);
+                selected.count()
+            }
+        }
+        struct Counter;
+        impl Count for Counter {}
+        fn main() {
+            let xs = vec![(), (), ()];
+            println!("{} {}", Counter.count_units(xs.iter()), xs.len());
+        }
+    """,
+    "owned_iterator_argument": """
+        fn total<I: Iterator<Item=i32>>(it:I)->i32 {
+            let twice = it.map(|n| n * 2);
+            twice.sum()
+        }
+        fn main() {
+            let v = vec![2, 4, 7];
+            println!("{}", total(v.into_iter()));
+        }
+    """,
     "custom_collection": """
 use std::iter::FromIterator;
 struct Total(i32);
@@ -199,6 +251,40 @@ fn main() {
 }
 
 REJECTED = {
+    "iterator_missing_copy": """
+        struct S<T>(T);
+        impl<T:Copy> Iterator for S<T> {
+            type Item=T;
+            fn next(&mut self)->Option<T>{None}
+        }
+        fn main(){for _ in S(String::from("x")) {}}
+    """,
+    "exact_size_without_iterator": """
+        struct S; impl ExactSizeIterator for S {} fn main(){}
+    """,
+    "iterator_item_mismatch": """
+        struct S;
+        struct It;
+        impl Iterator for It {type Item=u8;fn next(&mut self)->Option<u8>{None}}
+        impl IntoIterator for S {type Item=i32;type IntoIter=It;fn into_iter(self)->It{It}}
+        fn main(){}
+    """,
+    "iterator_static_item": """
+        fn count<I: Iterator<Item=&'static i32>>(it:I)->usize { it.count() }
+        fn main(){let xs=vec![1,2,3]; count(xs.iter());}
+    """,
+    "iterator_static_source": """
+        fn count<I: Iterator + 'static>(it:I)->usize { it.count() }
+        fn main(){let xs=vec![1,2,3]; count(xs.iter());}
+    """,
+    "iterator_reference_mismatch": """
+        fn count<I: Iterator<Item=i32>>(it:I)->usize { it.count() }
+        fn main(){let xs=vec![1,2,3]; count(xs.iter());}
+    """,
+    "iterator_wrong_item": """
+        fn count<I: Iterator<Item=bool>>(it:I)->usize { it.count() }
+        fn main(){let xs=vec![1,2,3]; count(xs.into_iter());}
+    """,
     "wrong_collection_item": """
 use std::iter::FromIterator;
 struct Total(i32);

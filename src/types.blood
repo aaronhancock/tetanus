@@ -97,6 +97,11 @@ fn blood_type(ty: str) -> str {
     if ty.starts_with("#OneTx<") { return "std.sync.Sink<${blood_type(type_args(ty)[0])}>" }
     if ty.starts_with("#OneRx<") { return "std.sync.Channel<${blood_type(type_args(ty)[0])}>" }
     if ty == "!" || ty.starts_with("#PhantomData<") { return "()" }
+    if ty.starts_with("#Iter<") {
+        let source = type_args(ty)[0]
+        let mode = if is_ref(source) { "view " } else { "" }
+        return "($mode${blood_type(source)}, u64)"
+    }
     if ty.starts_with("#Sequence<") { return "(Vec<${blood_type(type_args(ty)[0])}>, u64, bool)" }
     if ty == "()" || ty == "bool" { return ty.clone() }
     if ty == "String" || ty == "&str" || ty == "Formatter" { return "str" }
@@ -220,8 +225,9 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
         if args.len() != 1 { fail p.error("PhantomData needs one type argument") }
         return compound("#PhantomData", args)
     }
-    if p.at("std") || p.at("core") {
+    if p.at("std") || p.at("core") || p.at("cmp") {
         let root = p.take()?
+        if p.ordering_path(root.text) { p.install_ordering(); return "TtOrdering" }
         if !p.standard_family(root.text) { p.pos -= 1 }
     }
     if p.eat("*") {
@@ -248,6 +254,14 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
         if p.nested_bound != "" { fail p.error("multiple anonymous types in one parameter are unsupported") }
         p.nested_bound = bound
         return p.nested_argument.clone()
+    }
+    if (p.at("std") || p.at("core")) && sequence_at(p.tokens, p.pos+1, ["::", "slice", "::"]) { p.pos += 2 }
+    if p.at("slice") && (sequence_at(p.tokens, p.pos+1, ["::", "Iter"]) || sequence_at(p.tokens, p.pos+1, ["::", "IterMut"])) {
+        p.pos += 2
+        let mode = if p.take()?.text == "IterMut" { "&mut " } else { "&" }
+        let args = p.type_list()?
+        if args.len() != 1 { fail p.error("slice iterator requires one element type") }
+        return "#SliceIter<$mode${args[0]}>"
     }
     if p.at("iter") && p.tokens[p.pos+1].text == "::" { return p.concrete_iterator_type()? }
     if p.eat("(") {
@@ -396,6 +410,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
         if arg == "str" || arg.starts_with("#FnPtr<") { return }
         return p.validate_type(arg)?
     }
+    if ty.starts_with("#Iter<") { return p.validate_type(type_args(ty)[0])? }
     if ty.starts_with("#Sequence<") { return p.validate_type(type_args(ty)[0])? }
     if ty.starts_with("#Callable") {
         let n = std.num.parse_u64(ty[9..]) ?? std.u64.MAX

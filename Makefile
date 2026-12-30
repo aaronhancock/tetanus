@@ -70,7 +70,7 @@ book: tetanus
 	python3 tests/book_runtime.py
 	python3 tests/coverage.py
 
-bench optimize verify-bench goals: BENCH_RESULTS ?= benchmarks/v0.17-results
+bench optimize verify-bench goals: BENCH_RESULTS ?= benchmarks/v0.18-results
 
 progress: tetanus
 	python3 tests/upstream.py --all-standalone --no-regressions
@@ -92,7 +92,7 @@ bench: tetanus
 optimize: tetanus
 	python3 benchmarks/optimize.py "$(BENCH_RESULTS)"
 	python3 benchmarks/clone_control.py "$(BENCH_RESULTS)"
-	python3 benchmarks/seed_control.py "$(BENCH_RESULTS)" $(if $(PREVIOUS_DRIVER),--previous "$(PREVIOUS_DRIVER)")
+	python3 benchmarks/seed_control.py "$(BENCH_RESULTS)" $(if $(PREVIOUS_DRIVER),--previous "$(PREVIOUS_DRIVER)" $(if $(filter 1,$(REPREPARED)),--reprepared))
 ifneq ($(PREVIOUS_DRIVER),)
 	python3 benchmarks/blood_stages.py "$(BENCH_RESULTS)" --previous "$(PREVIOUS_DRIVER)"
 	python3 benchmarks/targets.py "$(BENCH_RESULTS)" --write

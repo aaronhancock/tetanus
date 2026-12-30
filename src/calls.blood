@@ -86,6 +86,7 @@ fn Parser.builtin_bound(p: Parser, ty: str, bound: str) -> bool {
     if is_ref(ty) { return p.supports_bound(pointee(ty), bound) }
     if p.record(ty) is .Some(i) && p.records[i].derives.contains(bound) { return true }
     if p.enum_index(ty) is .Some(i) && p.enums[i].derives.contains(bound) { return true }
+    if bound == "Hash" { return (copy_scalar(ty) && !is_float(ty)) || ty == "&str" || ty == "String" }
     if bound == "Display" { return (copy_scalar(ty) && ty != "()") || ty == "&str" || ty == "String" }
     if bound != "Copy" && bound != "Clone" && bound != "Debug" && bound != "PartialEq" &&
         bound != "PartialOrd" && bound != "Eq" && bound != "Ord" { return false }
@@ -110,6 +111,9 @@ fn Parser.check_bounds(p: Parser, arg: Binding, at: lex.Token) fails { Diagnosti
     if !(arg.relaxed_size && arg.ty == "str") { p.validate_type(arg.ty)? }
     if !arg.relaxed_size && !sized_type(arg.ty) {
         fail error_at(at, "type argument '${arg.ty}' must be Sized")
+    }
+    if arg.static_bound && arg.ty.starts_with("#Iter<&") {
+        fail error_at(at, "borrowed iterator does not satisfy a static bound")
     }
     if arg.code == "" { return }
     if arg.ty.starts_with("dyn ") {

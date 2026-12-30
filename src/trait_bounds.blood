@@ -18,7 +18,7 @@ fn trait_parts(bound: str) -> (str, Vec<Binding>) {
 fn Parser.trait_path(p: Parser, owner: str, bound: str) -> str {
     let base = type_name(bound)
     if bound == "Add" && p.trait_index(base).is_none() { return "Add<$owner>" }
-    if bound == "PartialEq" && p.trait_index(base).is_none() { return "PartialEq<$owner>" }
+    if (bound == "PartialEq" || bound == "PartialOrd") && p.trait_index(base).is_none() { return "$base<$owner>" }
     let .Some(i) = p.trait_index(base) else { return bound.clone() }
     default_arguments(bound, p.traits[i].generic, owner)
 }
@@ -234,8 +234,18 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
         if bound.starts_with("PartialEq<") && bound == "PartialEq<$ty>" {
             return p.prove_bound(ty, "PartialEq", assumptions, path)
         }
+        if bound == "PartialOrd<$ty>" { return p.prove_bound(ty, "PartialOrd", assumptions, path) }
         if bound == "PartialEq<&str>" && ty == "String" { return true }
         if bound == "Default" && (copy_scalar(ty) || ty == "String" || ty.starts_with("Option<") || ty.starts_with("Vec<")) { return true }
+        if type_name(bound) == "Iterator" && ty.starts_with("#SliceIter<") {
+            return bound == "Iterator" || bound == "Iterator<#AssocItem<${type_args(ty)[0]}>>"
+        }
+        if type_name(bound) == "Iterator" && ty.starts_with("#Iter<") {
+            let source = type_args(ty)[0]
+            let item = element(pointee(source))
+            let prefix = if is_ref(source) { "&" } else { "" }
+            return bound == "Iterator" || bound == "Iterator<#AssocItem<$prefix$item>>"
+        }
         if type_name(bound) == "IntoIterator" && (ty.starts_with("Vec<") || (ty.starts_with("[") && !slice_type(ty))) {
             return bound == "IntoIterator" || bound == "IntoIterator<#AssocItem<${element(ty)}>>"
         }
@@ -278,8 +288,9 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
                 return true
             }
         }
-        if type_name(bound) != "Add" && borrow_method(bound) == "" && type_name(bound) != "FromIterator" && type_name(bound) != "Extend" &&
-            type_name(bound) != "PartialEq" && bound != "Eq" &&
+        if type_name(bound) != "Iterator" && type_name(bound) != "IntoIterator" && bound != "DoubleEndedIterator" && bound != "ExactSizeIterator" && bound != "FusedIterator" &&
+            type_name(bound) != "Add" && bound != "Hash" && borrow_method(bound) == "" && type_name(bound) != "FromIterator" && type_name(bound) != "Extend" &&
+            type_name(bound) != "PartialEq" && bound != "Eq" && type_name(bound) != "PartialOrd" && bound != "Ord" &&
             bound != "Copy" && bound != "Clone" && bound != "Debug" && bound != "Display" && bound != "Default" { return p.builtin_bound(ty, bound) }
         if p.builtin_bound(ty, bound) { return true }
     }
@@ -329,7 +340,8 @@ fn Parser.validate_impls(p: Parser) fails { Diagnostic } {
         let entry = p.trait_impls[i]
         let base = type_name(entry.name)
         let declared = p.trait_index(base)
-        if declared.is_some() || base == "PartialEq" || base == "Eq" || base == "Extend" || base == "FromIterator" {
+        if declared.is_some() || base == "IntoIterator" || base == "ExactSizeIterator" || base == "FusedIterator" ||
+            base == "PartialEq" || base == "Eq" || base == "PartialOrd" || base == "Ord" || base == "Hash" || base == "Extend" || base == "FromIterator" {
             // Detect overlap when one head is a specialization of the other.
             for k in 0..i {
                 let other = p.trait_impls[k]
@@ -442,6 +454,14 @@ fn Parser.associated_bound(mut p: Parser) -> str fails { Diagnostic } {
             if aliases.contains(key) { fail p.error("duplicate associated-type binding") }
             aliases.push(key.clone())
             p.expect("=")?
+            let static_item = false
+            if name == "Iterator" && key == "Item" && p.at("&") && p.trait_index(name).is_none() {
+                let label = p.tokens[p.pos+1]
+                if label.kind != "lifetime" || label.text == "'_" {
+                    fail error_at(label, "borrowed iterator item requires an explicit lifetime")
+                }
+                static_item = label.text == "'static"
+            }
             let nested = p.at("impl")
             let ty = p.read_type()?
             // A nested impl Trait in a return type constrains the associated
@@ -449,6 +469,10 @@ fn Parser.associated_bound(mut p: Parser) -> str fails { Diagnostic } {
             if nested {
                 if ty.contains("+") { fail p.error("unsupported compound associated bound") }
                 args.push("#Assoc$key<#Opaque<$ty>>")
+            } else if static_item {
+                // Keep this obligation distinct after read_type erases the
+                // region. A borrowed local cursor cannot prove it.
+                args.push("#Assoc$key<#Static<$ty>>")
             } else { args.push("#Assoc$key<$ty>") }
         } else {
             if !aliases.is_empty() { fail p.error("type arguments must precede associated-type bindings") }

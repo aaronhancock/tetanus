@@ -1,5 +1,35 @@
 namespace tetanus
 
+// Retain the generic method for specialization. A custom Hash impl cannot
+// use the field-wise Blood derive used by native collection keys.
+fn Parser.hash_impl(mut p: Parser, owner: str) fails { Diagnostic } {
+    for name in ["Hash", "Hasher"] {
+        let known = for b in p.imported { if b.ty == "#HashTrait" && b.name == name { break true } } else { false }
+        if !known || p.trait_index(name).is_some() { fail p.error("expected a standard $name import") }
+    }
+    let .Some(i) = p.record(owner) else { fail p.error("expected a local record for Hash") }
+    if p.records[i].derives.contains("Hash") { fail p.error("conflicting derived implementation") }
+    p.owner = owner.clone()
+    p.expect("{")?
+    let _ = p.attributes()?
+    p.expect("fn")?
+    if !p.at("hash") { fail p.error("expected Hash::hash") }
+    let index = p.trait_signature()?
+    let f = p.functions[index]
+    let n = p.impl_types.len()
+    if f.generic.len() != n+1 || f.generic[n].code != "Hasher" || f.result != "()" ||
+        f.params.len() != 2 || f.params[0].name != "self" || f.params[0].ty != "&$owner" ||
+        f.params[1].ty != "&mut ${f.generic[n].name}" {
+        fail p.error("invalid Hash signature")
+    }
+    p.expect("}")?
+    p.trait_impls.push(TraitImpl { name: "Hash", owner: owner.clone(), generic: move p.impl_types,
+                                  associated: [], methods: [index] })
+    p.impl_types = []
+    p.owner = ""
+}
+
+
 // Blood Map and Set preserve insertion order until removal. Rust leaves the
 // order unspecified. Borrowed iteration uses paired key and value views.
 fn hash_name(name: str) -> bool { name == "HashMap" || name == "HashSet" }

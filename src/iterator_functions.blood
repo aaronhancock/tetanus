@@ -168,12 +168,20 @@ fn Parser.iterator_impl(mut p: Parser, lifetimes: Vec<str>) fails { Diagnostic }
         if arg != "'_" && arg != "'static" && !lifetimes.contains(arg) { fail p.error("undeclared iterator lifetime") }
     }
     if args.len() != p.records[record].lifetimes.len() { fail p.error("wrong iterator lifetime count") }
+    if p.eat("where") {
+        let bounds = p.impl_types.clone()
+        p.where_bounds(mut bounds)?
+        p.impl_types = move bounds
+    }
     if p.implements.contains("$owner:$interface") { fail p.error("duplicate $interface implementation") }
     p.expect("{")?
     let item = if reverse {
-        if !p.implements.contains("$owner:Iterator") { fail p.error("expected an Iterator implementation") }
-        let .Some(idx) = p.function("$owner::next") else { fail p.error("missing Iterator::next") }
-        type_args(p.functions[idx].result)[0].clone()
+        if !p.prove_bound(owner, "Iterator", p.impl_types, []) { fail p.error("expected an Iterator implementation") }
+        let .Some(idx) = p.function("${type_name(owner)}::next") else { fail p.error("missing Iterator::next") }
+        let f = p.functions[idx]
+        let map = f.generic.clone()
+        infer(mut map, f.owner, owner, p.tokens[start])?
+        substitute(type_args(f.result)[0], map)
     } else {
         p.expect("type")?
         p.expect("Item")?
@@ -200,22 +208,46 @@ fn Parser.iterator_impl(mut p: Parser, lifetimes: Vec<str>) fails { Diagnostic }
             _ => fail p.error("unsupported Iterator method '${f.source_name}'"),
         }
         if f.params.len() != 1 || f.params[0].name != "self" || f.params[0].ty != receiver ||
-            f.result != result || !f.generic.is_empty() {
+            f.result != result || f.generic.len() != p.impl_types.len() {
             fail p.error("invalid Iterator::${f.source_name} signature")
         }
     }
     if !next { fail p.error("missing required $interface method") }
     p.implements.push("$owner:$interface")
+    let associated: Vec<Binding> = []
+    if !reverse { associated.push(Binding { name: "Self::Item", code: "", ty: item.clone() }) }
+    p.trait_impls.push(TraitImpl { owner, name: interface, generic: move p.impl_types, associated, methods: [] })
+    p.impl_types = []
     p.owner = ""
     p.iterator_item = ""
 }
 
+fn Parser.into_iterator(mut p: Parser, source: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    p.check_move(source, at)?
+    let i = p.resolve_method(source.ty, "IntoIterator", "into_iter", at)?
+    let f = p.functions[i].clone()
+    let args = f.generic.clone()
+    infer(mut args, f.owner, source.ty, at)?
+    p.resolve_bounds(mut args, at)?
+    let idx = if args.is_empty() { i } else { p.specialize(f, args, at)? }
+    let prefix = if p.cell_mode { "heap, " } else { "" }
+    let suffix = if f.io { "?" } else { "" }
+    if !p.copy_capture(source.ty) { p.transfer_local(source.code) }
+    expr("${target_fn(p.functions[idx], idx)}(${prefix}move ${source.code})$suffix", p.functions[idx].result)
+}
+
+fn Parser.user_iterator(p: Parser, ty: str) -> bool {
+    p.record(ty).is_some() && p.function("${type_name(ty)}::next").is_some() && p.supports_bound(ty, "Iterator")
+}
+
 fn Parser.custom_iterator(p: Parser, left: Expr) -> bool {
     (p.at("take") || p.at("skip")) &&
-        (left.ty.starts_with("#UserIter<") || p.implements.contains("${left.ty}:Iterator"))
+        (left.ty.starts_with("#UserIter<") || p.user_iterator(left.ty))
 }
 
 fn Parser.adapt_iterator(mut p: Parser, left: Expr) -> Expr fails { Diagnostic } {
+    p.check_move(left, p.tokens[p.pos])?
+    if !p.copy_capture(left.ty) { p.transfer_local(left.code) }
     let source = left.ty.clone()
     let skip = "0u64"
     let take = "std.u64.MAX"
@@ -258,15 +290,25 @@ priv fn Parser.iter_body(mut p: Parser, start: lex.Token, base: u64) -> str fail
     body.code
 }
 
-fn Parser.user_iter_loop(mut p: Parser, name: str, first: Expr, start: lex.Token) -> str fails { Diagnostic } {
+fn Parser.user_iter_loop(mut p: Parser, name: str, writable: bool, first: Expr, start: lex.Token) -> str fails { Diagnostic } {
     let owner = type_args(first.ty)[0]
-    let .Some(idx) = p.function("$owner::next") else { fail error_at(start, "unknown Iterator implementation") }
+    let .Some(index) = p.function("${type_name(owner)}::next") else { fail error_at(start, "unknown Iterator implementation") }
+    let idx = index
+    if !p.functions[index].generic.is_empty() {
+        let generic = p.functions[index].clone()
+        let map = generic.generic.clone()
+        infer(mut map, generic.owner, owner, start)?
+        p.resolve_bounds(mut map, start)?
+        idx = p.specialize(generic, map, start)?
+    }
+    if p.needs_drop(owner) { fail error_at(start, "iterator destruction on early exit is unsupported") }
     let f = p.functions[idx]
     let item = type_args(f.result)[0]
     let base = p.locals.len()
-    let var = p.bind(name, item, false)
+    let var = p.bind(name, item, writable)
     let state = "iter_${p.pos}"
-    let next = "${target_fn(f, idx)}(mut $state.0)"
+    let prefix = if p.cell_mode { "heap, " } else { "" }
+    let next = "${target_fn(f, idx)}(${prefix}mut $state.0)"
     if f.io { next.push("?") }
     let body = p.iter_body(start, base)?
     let code = "let $state = ${first.code}\n${p.indent()}while $state.2 != 0 { "

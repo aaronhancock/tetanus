@@ -451,7 +451,8 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
         let function_use = after == "(" || after == "::"
         // A variable, parameter, method or field can share a function's spelling.
         // Only a call or a declaration belongs to the function namespace here.
-        let mut_binding = before == "mut" && (i < 2 || (ts[i-2].text != "&" && ts[i-2].text != "raw"))
+        let lifetime_ref = i >= 3 && ts[i-2].kind == "lifetime" && ts[i-3].text == "&"
+        let mut_binding = before == "mut" && !lifetime_ref && (i < 2 || (ts[i-2].text != "&" && ts[i-2].text != "raw"))
         if j == i && !declaration && (target.kind == "mod" ||
             (callable_name(target.kind, target.target) && !function_use) || after == ":" || before == "let" || mut_binding) {
             output.push(t.clone()); i += 1; continue

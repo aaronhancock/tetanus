@@ -397,6 +397,7 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         let at = p.tokens[p.pos].clone()
         if at.kind == "eof" { fail p.error("expected '}'") }
         out.push(pad)
+        if p.at("let") { p.join_iterator_tail() }
         if p.eat("let") {
             if p.guard_binding() {
                 let critical = p.guard_scope(hint)?
@@ -569,7 +570,20 @@ fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {
             if deref { fail error_at(start, "receivers yield owned messages") }
             return p.receiver_loop(name, first, start, writable)?
         }
-        if first.ty.starts_with("#UserIter<") { return p.user_iter_loop(name, first, start)? }
+        if p.at("{") && p.record(first.ty).is_some() && p.supports_bound(first.ty, "IntoIterator") {
+            first = p.into_iterator(first, start)?
+        }
+        if p.at("{") && p.user_iterator(first.ty) {
+            p.check_move(first, start)?
+            if deref { fail error_at(start, "unsupported iterator reference pattern") }
+            if !p.copy_capture(first.ty) { p.transfer_local(first.code) }
+            let source = expr("(move ${first.code}, 0u64, std.u64.MAX)", "#UserIter<${first.ty}>")
+            return p.user_iter_loop(name, writable, source, start)?
+        }
+        if first.ty.starts_with("#UserIter<") {
+            if deref { fail error_at(start, "unsupported iterator reference pattern") }
+            return p.user_iter_loop(name, writable, first, start)?
+        }
         if iterator_type(first.ty) { return p.stored_iter_loop(IterPattern { name, deref, writable }, first, start)? }
         if p.at("..") || p.at("..=") {
             let op = p.take()?

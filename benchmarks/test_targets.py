@@ -2,10 +2,31 @@
 
 import unittest
 
+from seed_control import baseline_store, store_fingerprint, V1_CONTENT
 from targets import evaluate, ratios
 
 
 class TargetTests(unittest.TestCase):
+    def test_reprepared_control(self):
+        base = {"seed_sha256": "a" * 64}
+        run = {"previous_seed_sha256": "b" * 64}
+        self.assertFalse(baseline_store(run, base))
+        run.update(reprepared_from=base["seed_sha256"], previous_store_content=V1_CONTENT)
+        self.assertTrue(baseline_store(run, base))
+        run["previous_store_content"] = "c" * 64
+        self.assertFalse(baseline_store(run, base))
+        files = {"k2/owner.info": b"1 check\n", "k2/HEAD": b"query"}
+        for suffix in (b"one", b"two"):
+            root = b"/seed.blood-tmp-" + suffix
+            files["k2-cache/checkout-root.main"] = root
+            files["k2-cache/checkout-store.main"] = root + b"/db"
+            if suffix == b"one":
+                digest = store_fingerprint(files)
+            else:
+                self.assertEqual(digest, store_fingerprint(files))
+        files["k2/HEAD"] = b"changed"
+        self.assertNotEqual(digest, store_fingerprint(files))
+
     def test_bounds(self):
         good = {str(i): [0.89, 2.45, 1.1, 0.92, 1, 1.1, 1] for i in range(5)}
         self.assertFalse(evaluate(good)[1])

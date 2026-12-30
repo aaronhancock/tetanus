@@ -117,7 +117,7 @@ priv fn Parser.declared_bounds(p: Parser, env: Vec<Binding>) fails { Diagnostic 
                 p.declared_type(subject, env, "", 0)?
                 if subject.contains("#Projection") {
                     let standard: Vec<str> = ["Clone","Copy","Debug","Eq","Ord","PartialEq","PartialOrd",
-                        "Sized","Send","Sync","Display","ToString","Default","From","Into","Iterator","Deref","AsRef"]
+                        "Hash","Sized","Send","Sync","Display","ToString","Default","From","Into","Iterator","Deref","AsRef"]
                     if p.trait_index(type_name(bound)).is_none() && !standard.contains(type_name(bound)) {
                         fail p.error("unknown trait '$bound' on associated type")
                     }
@@ -325,6 +325,14 @@ priv fn Parser.check_generic_arguments(p: Parser, f: Function) fails { Diagnosti
 
 fn Parser.check_declarations(p: Parser) fails { Diagnostic } {
     for rule in p.trait_impls {
+        if rule.name == "Ord" && p.trait_index("Ord").is_none() &&
+            (!p.prove_bound(rule.owner, "Eq", rule.generic, []) || !p.prove_bound(rule.owner, "PartialOrd", rule.generic, [])) {
+            fail p.error("Ord requires Eq and PartialOrd")
+        }
+        if type_name(rule.name) == "PartialOrd" && p.trait_index("PartialOrd").is_none() &&
+            !p.prove_bound(rule.owner, "PartialEq<${type_args(rule.name)[0]}>", rule.generic, []) {
+            fail p.error("PartialOrd requires PartialEq")
+        }
         if rule.name == "Eq" && p.trait_index("Eq").is_none() &&
             !p.prove_bound(rule.owner, "PartialEq", rule.generic, []) {
             fail p.error("Eq requires PartialEq")

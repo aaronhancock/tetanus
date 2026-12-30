@@ -207,6 +207,7 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     if p.at("loop") { return p.loop_value(hint)? }
     if p.at("match") { return p.match_expr(hint)? }
     let t = p.take()?
+    if p.ordering_path(t.text) { t.text = "TtOrdering" }
     if t.kind == "async_send" {
         p.check_async_send(t)?
         if t.text == "#await" { return p.prefix(hint)? }
@@ -437,7 +438,7 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     if name == "drop" && p.at("(") { return p.drop_value()? }
     for b in p.imported {
         if b.name == name {
-            if b.ty == "#BorrowTrait" { continue }
+            if b.ty == "#BorrowTrait" || b.ty == "#HashTrait" { continue }
             if b.ty == "#StandardModule" {
                 if name == "ptr" && p.at("::") { return p.ptr_free_call(hint)? }
                 if name == "cmp" && p.at("::") { return p.cmp_call(t)? }
@@ -578,7 +579,7 @@ fn Parser.assertion(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
         let comparison = collection_comparison(x, op, y)
         if comparison == "" && p.record(pointee(x.ty)).is_some() {
             // Rust's assert_ne! tests == even if the impl overrides ne.
-            comparison = p.equality_call(x, y, "==", at)?
+            comparison = p.comparison_call(x, y, "==", at)?
             if comparison != "" && op == "!=" { comparison = "!($comparison)" }
             if comparison == "" && !p.supports_bound(pointee(x.ty), "PartialEq") {
                 fail error_at(at, "assertion requires PartialEq")

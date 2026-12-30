@@ -1,6 +1,8 @@
 """Compare fresh release builds with and without the installed empty Blood store."""
 
 import argparse
+from hashlib import sha256
+import re
 from datetime import datetime, timezone
 from itertools import permutations
 import json
@@ -9,7 +11,33 @@ from pathlib import Path
 from statistics import median
 import tempfile
 
+from blood_stages import load_store
 from measure import DEFAULT_RESULTS, DRIVER, EXPECTED, LOCAL, ROOT, SOURCES, digest, measure, output, tool
+
+
+# Computed from the original v0.6-results/seed-control.json installation.
+V1_CONTENT = "74e618be2bcb07e6950f499e633cdcc6879e7c1fe853c4ee5fd1a14767ca4dd3"
+
+
+def store_fingerprint(files):
+    """Check all v1 content except the prepare process ID and its temporary directory."""
+    state = files.copy()
+    if not re.fullmatch(rb"[0-9]+ check\n", state.pop("k2/owner.info")):
+        raise ValueError("Unexpected v1 store owner")
+    root = state.pop("k2-cache/checkout-root.main")
+    if (not re.search(rb"seed[.]blood-tmp-[a-z0-9-]+$", root)
+            or state.pop("k2-cache/checkout-store.main") != root + b"/db"):
+        raise ValueError("Unexpected v1 checkout")
+    rows = [(name, sha256(value).hexdigest()) for name, value in sorted(state.items())]
+    return sha256(json.dumps(rows).encode()).hexdigest()
+
+
+def baseline_store(data, original):
+    if data.get("previous_seed_sha256") == original["seed_sha256"]:
+        return True
+    return (data.get("reprepared_from") == original["seed_sha256"]
+            and data.get("previous_store_content") == V1_CONTENT
+            and bool(re.fullmatch("[a-f0-9]{64}", data.get("previous_seed_sha256", ""))))
 
 
 def main():
@@ -17,6 +45,7 @@ def main():
     parser.add_argument("results", nargs="?", type=Path, default=DEFAULT_RESULTS)
     parser.add_argument("--driver", type=Path, default=DRIVER)
     parser.add_argument("--previous", type=Path, help="include the original measured 0.6 driver")
+    parser.add_argument("--reprepared", action="store_true", help="check a freshly prepared 0.6 store against archived query content")
     parser.add_argument("--rounds", type=int, default=12)
     parser.add_argument("--warmups", type=int, default=2)
     args = parser.parse_args()
@@ -43,7 +72,10 @@ def main():
         previous_seed = previous.parent / ".toolchain/tetanus-seed/v1"
         data.update(previous_sha256=digest(previous), previous_seed_sha256=digest(previous_seed),
                     previous_seed_mode="required")
-        if (data["previous_seed_sha256"] != original["seed_sha256"] or
+        if args.reprepared:
+            files = load_store(previous_seed, data["previous_seed_sha256"], 1)
+            data.update(reprepared_from=original["seed_sha256"], previous_store_content=store_fingerprint(files))
+        if (not baseline_store(data, original) or
                 data["blood_sha256"] != original["blood_sha256"]):
             raise SystemExit("Use the original 0.6 seed and Blood toolchain")
         if data["previous_sha256"] != json.loads(baseline.read_text())["info"]["tetanus_sha256"]:

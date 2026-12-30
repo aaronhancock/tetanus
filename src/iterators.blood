@@ -3,7 +3,7 @@ namespace tetanus
 // Chains are consumed in one loop. Each map has its own local so a following
 // filter or terminal reads a value without repeating any side effects.
 priv fn iter_scalar(ty: str) -> bool {
-    integer.valid(ty) || scalar_type(ty) || ty == "bool" || ty == "&str"
+    integer.valid(ty) || scalar_type(ty) || ty == "bool" || ty == "()" || ty == "&str"
 }
 
 // Keep a cursor next to either an owned collection or a shared view. A
@@ -17,9 +17,7 @@ fn iterator_binding(code: str, value: Expr) -> str {
     if !value.ty.starts_with("#Iter<") {
         return "let $code = move ${value.code}"
     }
-    let source = type_args(value.ty)[0]
-    let mode = if is_ref(source) { "view " } else { "" }
-    "let $code: ($mode${blood_type(source)}, u64) = move ${value.code}"
+    "let $code: ${blood_type(value.ty)} = move ${value.code}"
 }
 
 fn Parser.resume_iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
@@ -162,7 +160,7 @@ fn Parser.iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnos
     if consume && p.at(".") && p.tokens[p.pos+1].text == "chain" {
         return p.chain_iterators(recv, item)?
     }
-    if p.at(";") || (p.at(")") && consume) {
+    if p.at(";") || ((p.at(")") || p.at(",")) && (consume || borrowed)) {
         let source = if borrowed { "&$base" } else { base.clone() }
         let mode = if consume { "move " } else { "" }
         return expr("($mode${recv.code}, 0u64)", "#Iter<$source>")
@@ -302,6 +300,27 @@ priv fn Parser.iter_target(mut p: Parser, method: lex.Token, hint: str) -> str f
 }
 
 
+// A named adapter followed immediately by its sole consuming tail call
+// can run in the same loop. Leave the token positions intact for diagnostics.
+fn Parser.join_iterator_tail(mut p: Parser) {
+    let name = if p.tokens[p.pos+1].text == "mut" { p.pos+2 } else { p.pos+1 }
+    if name+6 >= p.tokens.len() || p.tokens[name].kind != "id" || p.tokens[name].text == "_" ||
+        p.tokens[name+1].text != "=" || p.tokens[name+3].text != "." { return }
+    let source = p.tokens[name+2]
+    if source.kind != "id" { return }
+    let adapter = p.tokens[name+4].text
+    if adapter != "filter" && adapter != "map" && adapter != "filter_map" && adapter != "take_while" { return }
+    let .Ok(v) = try p.local(source.text, source) else { return }
+    if !v.ty.starts_with("#Iter<") && !v.ty.starts_with("#Range<") { return }
+    let end = p.outer_token(name+4, p.tokens.len(), ";")
+    if end+6 >= p.tokens.len() || p.tokens[end+1].text != p.tokens[name].text || p.tokens[end+2].text != "." ||
+        !sequence_at(p.tokens, end+4, ["(", ")", "}"]) { return }
+    let terminal = p.tokens[end+3].text
+    if terminal != "count" && terminal != "sum" && terminal != "product" { return }
+    p.iterator_join = end
+    p.pos = name+2
+}
+
 priv struct RangeInput { bounds: str = "", reverse: bool = false, socket: bool = false }
 
 fn Parser.socket_lines(mut p: Parser, fd: str, hint: str) -> Expr fails { Diagnostic } {
@@ -348,6 +367,10 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
             // so break/continue control the original source and its callbacks.
             output = "#AdaptedLoop<$ty>"
             break
+        }
+        if p.pos == p.iterator_join && p.at(";") {
+            p.pos += 2
+            p.iterator_join = 0
         }
         if p.at(";") && p.pos > start {
             // A discarded lazy adapter evaluates its source, never its callback.
