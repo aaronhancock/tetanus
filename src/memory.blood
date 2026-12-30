@@ -7,6 +7,14 @@ fn integer_pointer(ty: str) -> bool {
 }
 
 fn pointer_cast(v: Expr, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    if backed_ptr(v.ty) || place_ptr(v.ty) {
+        if !ty.starts_with("#Const<") && !ty.starts_with("#AddrMut<") {
+            fail error_at(at, "backed pointers cannot be converted to integer addresses")
+        }
+        let value = v.clone()
+        value.ty = pointer_hint(ty, v, at)?
+        return value
+    }
     if ty.starts_with("#Const<") || ty.starts_with("#AddrMut<") {
         let tag = if ty.starts_with("#Const<") { "#AddrConst" } else { "#AddrMut" }
         let result = "$tag<${type_args(ty)[0]}>"
@@ -74,22 +82,21 @@ fn Parser.slice_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails {
         if name == "addr" { return expr(recv.code, "usize") }
         fail error_at(at, "integer address has no known backing allocation")
     }
-    if recv.ty.starts_with("#BoundMut<") {
-        if name != "add" { fail error_at(at, "unsupported bounded pointer method") }
-        if p.unsafe_depth == 0 { fail error_at(at, "pointer addition requires unsafe") }
-        let offset = p.arg_code("usize")?
-        p.finish_args()?
-        return Expr { code: "tt_advance(${recv.code}, $offset)", ty: recv.ty.clone(),
-                      slice_origin: recv.slice_origin.clone() }
+    if backed_ptr(recv.ty) || place_ptr(recv.ty) { return p.ptr_method(recv, at)? }
+    let root = slice_root(recv)
+    if name == "as_ptr" || name == "as_mut_ptr" {
+        let mutable = name == "as_mut_ptr"
+        if mutable && !(if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }) {
+            fail error_at(at, "as_mut_ptr requires a mutable collection")
+        }
+        p.check_backing(root, at)?
+        p.expect(")")?
+        let tag = if mutable { "#BoundMut" } else { "#BoundConst" }
+        return Expr { code: "tt_cursor(${slice_bounds(recv)})", ty: "$tag<$item>", slice_origin: root }
     }
     let writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
     if !writable { fail error_at(at, "'$name' requires a mutable collection") }
-    let root = slice_root(recv)
     p.check_backing(root, at)?
-    if name == "as_mut_ptr" {
-        p.expect(")")?
-        return Expr { code: slice_bounds(recv), ty: "#BoundMut<$item>", slice_origin: root }
-    }
     if name == "as_mut_slice" {
         p.expect(")")?
         return Expr { code: recv.code.clone(), ty: "&mut [$item]", slice_origin: root,
@@ -183,10 +190,12 @@ fn memory_support(code: str) -> str {
         // integer. The generated program traps before making a view.
         out.push("\nfn tt_no_storage<T>(_address: u64, _len: u64) -> [T] { assert false }\n")
     }
-    if code.contains("tt_full(") || code.contains("TtSpan") {
+    if code.contains("tt_full(") || code.contains("TtSpan") || code.contains("tt_cursor(") {
         out.push(r#"
 @derive(Copy)
-struct TtSpan { start: u64, end: u64 }
+struct TtSpan { start: u64, end: u64, lower: u64 = 0 }
+
+fn tt_cursor(r: TtSpan) -> TtSpan { TtSpan { start: r.start, end: r.end, lower: r.start } }
 
 fn tt_full(n: u64) -> TtSpan { TtSpan { start: 0, end: n } }
 
@@ -196,7 +205,8 @@ fn tt_subrange(r: TtSpan, lo: u64, hi: u64) -> TtSpan {
 }
 
 fn tt_advance(r: TtSpan, n: u64) -> TtSpan {
-    tt_subrange(r, n, r.end - r.start)
+    assert n <= r.end - r.start
+    TtSpan { start: r.start+n, end: r.end, lower: r.lower }
 }
 
 fn tt_take(r: TtSpan, n: u64) -> TtSpan {
@@ -220,5 +230,6 @@ fn tt_split_span(r: TtSpan, mid: u64) -> (TtSpan, TtSpan) {
 }
 "#)
     }
+    out.push(pointer_support(code))
     out
 }

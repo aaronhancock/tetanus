@@ -18,6 +18,7 @@ struct CargoRequest {
     frozen: bool = false,
     trusted: bool = false,
     expanded: bool = false,
+    reachable: bool = false,
     args: Vec<str> = [],
     no_run: bool = false,
     filters: TestFilters = TestFilters {},
@@ -53,6 +54,7 @@ priv fn cargo_cli(args: Vec<str>) -> CargoRequest fails { Diagnostic } {
         if k == "--locked" { c.locked = true; continue }
         if k == "--frozen" { c.frozen = true; c.locked = true; continue }
         if k == "--trusted" { c.trusted = true; continue }
+        if k == "--reachable" { c.reachable = true; continue }
         if k == "--expand" { c.expanded = true; continue }
         if k == "--all-targets" || k == "--benches" || k == "--bins" || k == "--examples" || k == "--tests" {
             if c.verb != "check" && c.verb != "test" {
@@ -82,6 +84,7 @@ priv fn cargo_cli(args: Vec<str>) -> CargoRequest fails { Diagnostic } {
         } else { fail cargo_error("unsupported option '$k'") }
     }
     if c.kind != "" && !c.groups.is_empty() { fail cargo_error("choose named targets or target groups") }
+    if c.reachable && !c.trusted { fail cargo_error("--reachable requires --trusted") }
     if c.expanded && !c.trusted { fail cargo_error("--expand requires --trusted") }
     if c.output != "" && (c.verb != "build" || c.output == "-") { fail cargo_error("-o requires build and a file path") }
     if c.kind == "bench" && c.verb != "check" && c.verb != "test" { fail cargo_error("--bench requires check or test") }
@@ -275,7 +278,7 @@ fn cargo_driver(args: Vec<str>) -> u8
         let inputs = [node.pkg.manifest.clone() for node in graph]
         let panics: Vec<PanicTest> = []
         let code = try {
-            let mode = CargoMode { testing, release: request.release, build, expanded: request.expanded }
+            let mode = CargoMode { testing, release: request.release, build, expanded: request.expanded, reachable: request.reachable }
             let ts = cargo_tokens(graph, target, mode, request.filters, mut panics, mut inputs)?
             translate_mode(move ts, !panics.is_empty())?
         } catch {

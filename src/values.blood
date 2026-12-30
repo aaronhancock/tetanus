@@ -42,11 +42,11 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         if p.unsafe_depth == 0 { fail error_at(at, "from_raw_parts requires unsafe") }
         p.expect("(")?
         let base = p.expression(0, "")?
-        if !base.ty.starts_with("#Ptr<") { fail error_at(at, "from_raw_parts requires a bounded collection pointer") }
+        if !backed_ptr(base.ty) { fail error_at(at, "from_raw_parts requires a bounded collection pointer") }
         p.expect(",")?
         let len = p.arg_code("usize")?
         p.finish_args()?
-        return expr("(${base.code})[0..$len]", "&[${type_args(base.ty)[0]}]")
+        return expr("tt_view(${base.slice_origin}, tt_take(${base.code}, $len))", "&[${type_args(base.ty)[0]}]")
     }
     if at.text == "str" && p.eat("from_utf8") {
         p.expect("(")?
@@ -114,6 +114,7 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         if !ty_hint.starts_with("Vec<") || element(ty_hint) == "_" { return expr("Vec.new()", "Vec<_>") }
         return expr("Vec.new<${blood_type(element(ty_hint))}>()", ty_hint)
     }
+    if at.text == "char" && name == "MAX" { return expr("1114111u32", "char") }
     if integer.valid(at.text) && (name == "MAX" || name == "MIN") {
         return expr("std.${integer.target(at.text)}.$name", at.text)
     }
@@ -148,16 +149,16 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
             return p.invoke(i, at, .Some(value), hint)?
         }
     }
-    if p.at("(") && (integer_pointer(ty) || ty.starts_with("#BoundMut<") ||
-        (element(ty) != "" && (name == "as_mut_ptr" || name == "split_at_mut" ||
+    if p.at("(") && (integer_pointer(ty) || backed_ptr(ty) || place_ptr(ty) ||
+        (element(ty) != "" && (name == "as_mut_ptr" || name == "as_ptr" || name == "split_at_mut" ||
             (name == "as_mut_slice" && ty.starts_with("Vec<"))))) {
         return p.slice_method(recv, at)?
     }
-    if ty.starts_with("Vec<") && (name == "as_ptr" || name == "as_slice") {
+    if ty.starts_with("Vec<") && name == "as_slice" {
         p.expect("(")?
         p.expect(")")?
         let elem = element(ty)
-        let out = if name == "as_ptr" { "#Ptr<$elem>" } else { "&[$elem]" }
+        let out = "&[$elem]"
         return expr("(${recv.code}).view_of()", out)
     }
     if name == "into" && hint == "PathBuf" && string_type(ty) {
@@ -202,7 +203,8 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
                             }
                         }
                     }
-                    return Expr { code: "$code.f_$name", ty: substitute(f.ty, p.records[i].types_for(ty)), writable }
+                    let roots: Vec<str> = if f.lifetime == "'static" { ["#static"] } else { borrow_roots(recv) }
+                    return Expr { code: "$code.f_$name", ty: substitute(f.ty, p.records[i].types_for(ty)), writable, roots }
                 }
             }
         }

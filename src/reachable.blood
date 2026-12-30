@@ -1,0 +1,141 @@
+namespace tetanus
+
+// Optional source projection for a direct dependency of a Cargo-checked
+// target. This is an over-approximation by spelling, not a type resolver.
+// Never slice the application, indirect dependencies or shared imports.
+priv struct ReachItem {
+    start: u64,
+    end: u64,
+    name: str,
+    owner: str,
+    import: bool = false,
+}
+
+priv fn mention_names(mut names: Vec<str>, ts: Vec<lex.Token>, start: u64, end: u64) {
+    for j in start..end {
+        if ts[j].kind == "id" && !names.contains(ts[j].text) { names.push(ts[j].text.clone()) }
+    }
+}
+
+// Keep each original span (including derives) intact. Delimiters inside a
+// signature, import tree or macro argument do not terminate a declaration.
+priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
+                   owner: str, mut items: Vec<ReachItem>) fails { Diagnostic } {
+    let i = start
+    while i < end {
+        if ts[i].text == ";" { i += 1; continue }
+        if i+2 < end && ts[i].text == "#" && ts[i+1].text == "!" && ts[i+2].text == "[" {
+            let attr = ts[i+3].text
+            if attr == "allow" || attr == "deny" || attr == "warn" || attr == "forbid" || attr == "doc" {
+                i = mates[i+2]+1
+                continue
+            }
+            fail error_at(ts[i], "unsupported crate attribute in --reachable dependency")
+        }
+        let begin = i
+        while i+1 < end && ts[i].text == "#" && ts[i+1].text == "[" { i = mates[i+1]+1 }
+        if i < end && ts[i].text == "pub" {
+            i += 1
+            if i < end && ts[i].text == "(" { i = mates[i]+1 }
+        }
+        while i+1 < end && (ts[i].text == "unsafe" || ts[i].text == "async" ||
+            (ts[i].text == "const" && ts[i+1].text == "fn")) { i += 1 }
+        if i+1 >= end { fail error_at(ts[begin], "incomplete item in dependency") }
+        let keyword = i
+        let kind = ts[i].text
+        let name = ts[i+1].text.clone()
+        let block = end
+        if kind == "static" && name == "mut" && i+2 < end { name = ts[i+2].text.clone() }
+        if kind == "macro_rules" && i+2 < end { name = ts[i+2].text.clone() }
+        else if ts[i+1].text == "!" { name = kind.clone() }
+        while i < end {
+            if ts[i].text == ";" { i += 1; break }
+            if ts[i].text == "{" && kind != "use" && kind != "const" && kind != "static" && kind != "type" {
+                block = i
+                i = mates[i]+1
+                break
+            }
+            if mates[i] > i { i = mates[i]+1 } else { i += 1 }
+        }
+        if kind == "impl" && block < end && block == keyword+2 && owner == "" {
+            // Retain the wrapper around just the selected inherent methods.
+            items.push(ReachItem { start: begin, end: block+1, name: name.clone(), owner: "" })
+            reach_items(ts, mates, block+1, i-1, name, mut items)?
+            items.push(ReachItem { start: i-1, end: i, name: name.clone(), owner: "" })
+            continue
+        }
+        if kind == "impl" {
+            // Keep trait implementations as a unit when their type is live.
+            let head = keyword+1
+            if ts[head].text == "<" {
+                let depth = 1i64
+                head += 1
+                while head < block && depth > 0 {
+                    if ts[head].text == "<" { depth += 1 }
+                    if ts[head].text == ">" { depth -= 1 }
+                    if ts[head].text == ">>" { depth -= 2 }
+                    head += 1
+                }
+                if head < block { name = ts[head].text.clone() }
+            }
+            for j in head..block {
+                if ts[j].text == "where" { break }
+                if ts[j].text == "for" && j+1 < block {
+                    let k = j+1
+                    if ts[k].text == "&" { k += 1 }
+                    if k < block && ts[k].text.starts_with("'") { k += 1 }
+                    if k < block && ts[k].text == "mut" { k += 1 }
+                    if k < block { name = ts[k].text.clone() }
+                }
+            }
+            if name == "<" || name == "&" { name = "*" }
+        }
+        if kind == "use" { name = ts[i-2].text.clone() }
+        items.push(ReachItem { start: begin, end: i, name, owner: owner.clone(), import: kind == "use" })
+    }
+}
+
+priv fn reachable_items(ts: Vec<lex.Token>, wanted: Vec<str>) -> Vec<lex.Token> fails { Diagnostic } {
+    let items: Vec<ReachItem> = []
+    reach_items(ts, local_delimiters(ts)?, 0, ts.len()-1, "", mut items)?
+    let names = wanted.clone()
+    let keep = Vec.filled<bool>(items.len(), false)
+    loop {
+        let before = names.len()
+        for i in 0..items.len() {
+            if keep[i] { continue }
+            let item = items[i]
+            if item.owner != "" && !names.contains(item.owner) { continue }
+            if item.import && item.name == "}" {
+                let used = for j in item.start..item.end {
+                    if (ts[j+1].text == "," || ts[j+1].text == "}") &&
+                        (names.contains(ts[j].text) || ts[j].text == "*") { break true }
+                } else { false }
+                if !used { continue }
+            } else if item.name != "*" && !names.contains(item.name) { continue }
+            keep[i] = true
+            mention_names(mut names, ts, item.start, item.end)
+        }
+        if before == names.len() { break }
+    }
+    let out: Vec<lex.Token> = []
+    for i in 0..items.len() {
+        if keep[i] {
+            for j in items[i].start..items[i].end { out.push(ts[j].clone()) }
+        }
+    }
+    out.push(ts[ts.len()-1].clone())
+    out
+}
+
+priv fn direct_import(nodes: Vec<CrateNode>, module: str) -> str {
+    let alias = ""
+    for i in 0..nodes.len() {
+        for edge in nodes[i].edges {
+            if edge.code != module { continue }
+            if i != 0 || alias != "" { return "" }
+            alias = edge.name.clone()
+        }
+    }
+    alias
+}

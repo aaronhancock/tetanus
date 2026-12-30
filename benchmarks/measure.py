@@ -16,7 +16,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-DEFAULT_RESULTS = HERE / "v0.5-results"
+DEFAULT_RESULTS = HERE / "v0.6-results"
 DRIVER = ROOT / "tetanus"
 LOCAL = ROOT / ".toolchain/bin/blood"
 SOURCES = [ROOT / "tests/pass/functions.rs", *sorted((HERE / "programs").glob("*.rs"))]
@@ -129,7 +129,9 @@ def trial(source, rust, blood, temp, env, options):
             "build": {k: [] for k in commands}, "run": {k: [] for k in bins},
             "counters": {k: [] for k in bins}}
     # Warm shared toolchain and object caches. Every subsequent build gets
-    # an empty local store, fresh output, and no rustc incremental state.
+    # a new local store, fresh output, and no rustc incremental state.
+    # Tetanus may start from its installed empty-project check. Direct
+    # Blood starts from scratch. seed_control.py isolates the difference.
     measure(commands["emit"], work, env)
     initial = generated.read_bytes()
     for i in range(-options.warmups, options.builds):
@@ -208,6 +210,7 @@ def main():
                    XDG_CACHE_HOME=str(cache))
         env.pop("TETANUS_STORE", None)
         env.pop("TETANUS_CACHE", None)
+        env.pop("TETANUS_SEED", None)
         for source in SOURCES:
             print(f"{source.stem}: starting", flush=True)
             report["cases"][source.stem] = trial(source, rust, blood, temp, env, options)

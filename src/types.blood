@@ -112,6 +112,20 @@ fn Parser.read_type(mut p: Parser) -> str fails { Diagnostic } {
 }
 
 fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
+    if p.eat("<") {
+        let at = p.tokens[p.pos].clone()
+        let owner = p.read_type()?
+        p.expect("as")?
+        let trait_name = p.read_type()?
+        p.close_type()?
+        p.expect("::")?
+        let field = p.ident()?
+        let projected = "#Projection$field<$owner, $trait_name>"
+        if for f in p.functions { if f.start < p.pos && p.pos < f.end { break true } } else { false } {
+            return p.concrete_type(projected, p.substitutions, at)?
+        }
+        return projected
+    }
     if p.eat("fn") { return p.pointer_type()? }
     if p.at("std") && p.tokens[p.pos+1].text == "::" && p.tokens[p.pos+2].text == "result" {
         p.pos += 3
@@ -197,6 +211,13 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
         if name == "Result" { return "FmtResult" }
         if name != "Formatter" && name != "Display" && name != "Debug" { fail p.error("unsupported fmt type") }
     }
+    if p.eat("::") {
+        let at = p.tokens[p.pos].clone()
+        let field = p.ident()?
+        let projected = "#Projection$field<$name>"
+        if !p.substitutions.is_empty() { return p.concrete_type(projected, p.substitutions, at)? }
+        return projected
+    }
     if name == "Formatter" && p.at("<") {
         let args = p.type_list()?
         if !args.is_empty() { fail p.error("expected a lifetime argument") }
@@ -276,7 +297,7 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let v = p.expression(0, inner)?
     if p.at("..") || p.at("..=") { return p.iterator_range(v, first, hint)? }
     if p.eat(")") {
-        return Expr { code: "(${v.code})", ty: v.ty.clone(), writable: v.writable,
+        return Expr { code: "(${v.code})", ty: v.ty.clone(), writable: v.writable, roots: v.roots.clone(),
                       entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone(),
                       cell_guard: v.cell_guard.clone(), cell_owned: v.cell_owned,
                       static_slot: v.static_slot.clone(), slice_origin: v.slice_origin.clone(), slice_span: v.slice_span.clone() }

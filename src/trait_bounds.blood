@@ -1,0 +1,279 @@
+namespace tetanus
+
+// Keep associated-type equalities inside the trait's argument list distinct
+// from positional parameters and from a where clause's subject.
+fn trait_parts(bound: str) -> (str, Vec<Binding>) {
+    if !bound.contains("#Assoc") { return (bound.clone(), []) }
+    let plain: Vec<str> = []
+    let aliases: Vec<Binding> = []
+    for part in type_args(bound) {
+        if part.starts_with("#Assoc") {
+            aliases.push(Binding { name: "Self::${type_name(part)[6..]}", code: "", ty: type_args(part)[0].clone() })
+        } else { plain.push(part.clone()) }
+    }
+    let name = type_name(bound)
+    (if plain.is_empty() { name.clone() } else { compound(name, plain) }, aliases)
+}
+
+fn Parser.trait_path(p: Parser, owner: str, bound: str) -> str {
+    let base = type_name(bound)
+    let .Some(i) = p.trait_index(base) else { return bound.clone() }
+    let params = p.traits[i].generic
+    let args = type_args(bound)
+    if args.len() >= params.len() { return bound.clone() }
+    let map: Vec<Binding> = [Binding { name: "Self", code: "", ty: owner.clone() }]
+    for k in 0..params.len() {
+        if k == args.len() {
+            if params[k].ty == "" { return bound.clone() }
+            args.push(substitute(params[k].ty, map))
+        }
+        map.push(Binding { name: params[k].name.clone(), code: "", ty: args[k].clone() })
+    }
+    compound(base, args)
+}
+
+// Infer a substitution for an impl head and require exact reconstruction.
+// Inference is permissive when constructors differ, so the second check
+// is essential (e.g. Wrap<Vec<T>> cannot implement a trait for Wrap<i32>).
+fn Parser.match_impl(p: Parser, impl_index: u64, owner: str, bound: str,
+                     assumptions: Vec<Binding>, path: Vec<str>) -> Option<Vec<Binding>> {
+    let rule = p.trait_impls[impl_index]
+    if bound != "" && type_name(rule.name) != type_name(bound) { return .None }
+    if !rule.accepts(owner) { return .None }
+    let (plain, aliases) = trait_parts(bound)
+    let types = rule.generic.clone()
+    let at = p.tokens[0]
+    if (try infer(mut types, rule.owner, owner, at)).is_err() { return .None }
+    let head = p.trait_path(rule.owner, rule.name)
+    let wanted = p.trait_path(owner, plain)
+    if wanted != "" && (try infer(mut types, head, wanted, at)).is_err() { return .None }
+    if substitute(rule.owner, types) != owner || (wanted != "" && substitute(head, types) != wanted) { return .None }
+    for alias in aliases {
+        let found = false
+        for b in rule.associated {
+            if alias.name == b.name && substitute(b.ty, types) == alias.ty { found = true }
+        }
+        if !found { return .None }
+    }
+    for t in types {
+        // Method argument inference may still supply a parameter that only
+        // occurs on the trait side of the head (e.g. impl<T,U> F<T> for U).
+        if t.ty == "" && bound == "" { continue }
+        if t.ty == "" { return .None }
+        if t.code == "" { continue }
+        for rule_bound in t.code.split("+") {
+            let (subject, required) = constraint_parts(t, rule_bound, types)
+            if !p.prove_bound(subject, required, assumptions, path) { return .None }
+        }
+    }
+    .Some(types)
+}
+
+fn constraint_parts(t: Binding, raw: str, types: Vec<Binding>) -> (str, str) {
+    let pos = raw.find("=") ?? raw.len()
+    if pos != raw.len() {
+        return (substitute(raw[..pos].clone(), types), substitute(raw[pos+1..].clone(), types))
+    }
+    (t.ty.clone(), substitute(raw, types))
+}
+
+priv fn Parser.trait_context(p: Parser, owner: str, bound: str) -> Vec<Binding> {
+    let result: Vec<Binding> = [Binding { name: "Self", code: "", ty: owner.clone() }]
+    let .Some(i) = p.trait_index(type_name(bound)) else { return result }
+    let args = type_args(p.trait_path(owner, bound))
+    let declared = p.traits[i].generic
+    if declared.len() != args.len() { return result }
+    for k in 0..args.len() {
+        result.push(Binding { name: declared[k].name.clone(), code: declared[k].code.clone(), ty: args[k].clone() })
+    }
+    result
+}
+
+// Follow supertraits without inferring an arbitrary implementation from a
+// method name. Repeated nodes in a diamond are visited only once.
+fn Parser.bound_includes(p: Parser, owner: str, given: str, need: str) -> bool {
+    let work: Vec<str> = [given.clone()]
+    let seen: Vec<str> = []
+    let i = 0u64
+    while i < work.len() && i < 256 {
+        let step = work[i].clone()
+        i += 1
+        if seen.contains(step) || step.len() > 4096 { continue }
+        seen.push(step.clone())
+        let (plain, _) = trait_parts(step)
+        if step == need || p.trait_path(owner, plain) == p.trait_path(owner, need) { return true }
+        let .Some(j) = p.trait_index(type_name(plain)) else { continue }
+        let map = p.trait_context(owner, plain)
+        for parent in p.traits[j].parents { work.push(substitute(parent, map)) }
+    }
+    false
+}
+
+fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>, path: Vec<str>) -> bool {
+    if ty.len() > 4096 || bound.len() > 4096 || path.len() >= 48 { return false }
+    if !assumptions.is_empty() {
+        for t in assumptions {
+            if t.name != ty || t.code == "" { continue }
+            for known in t.code.split("+") {
+                if p.bound_includes(ty, known, bound) { return true }
+            }
+        }
+    }
+    if p.trait_index(type_name(bound)).is_none() { return p.builtin_bound(ty, bound) }
+    let key = "$ty:$bound"
+    if path.contains(key) { return false }
+    let next = path.clone()
+    next.push(key)
+    for i in 0..p.trait_impls.len() {
+        if p.match_impl(i, ty, bound, assumptions, next).is_some() { return true }
+    }
+    false
+}
+
+fn Parser.supports_bound(p: Parser, ty: str, bound: str) -> bool {
+    p.prove_bound(ty, bound, [], [])
+}
+
+priv fn Parser.visit_trait(p: Parser, i: u64, mut marks: Vec<u8>, depth: u64) fails { Diagnostic } {
+    if marks[i] == 2 { return }
+    if marks[i] == 1 || depth > 64 { fail p.error("cyclic or deeply nested supertraits") }
+    marks[i] = 1
+    let builtin: Vec<str> = ["Copy", "Clone", "Debug", "Display", "Eq", "Ord", "PartialEq", "PartialOrd",
+                             "Send", "Sync", "Sized", "Unpin", "Default", "Iterator", "Add"]
+    for parent in p.traits[i].parents {
+        let base = type_name(parent)
+        if p.trait_index(base) is .Some(j) {
+            p.visit_trait(j, mut marks, depth+1)?
+        } else if !builtin.contains(base) {
+            fail p.error("unknown supertrait '$base'")
+        }
+    }
+    marks[i] = 2
+}
+
+fn Parser.validate_impls(p: Parser) fails { Diagnostic } {
+    let marks = Vec.filled<u8>(p.traits.len(), 0)
+    for i in 0..p.traits.len() { p.visit_trait(i, mut marks, 0)? }
+    for i in 0..p.trait_impls.len() {
+        let entry = p.trait_impls[i]
+        let .Some(j) = p.trait_index(type_name(entry.name)) else { continue }
+        let item = p.traits[j]
+        let map = p.trait_context(entry.owner, entry.name)
+        for t in map {
+            if t.code == "" { continue }
+            for b in t.code.split("+") {
+                if !p.prove_bound(t.ty, substitute(b, map), entry.generic, []) {
+                    fail p.error("unsatisfied trait parameter bound '${t.ty}: $b'")
+                }
+            }
+        }
+        for b in item.parents {
+            let parent = substitute(b, map)
+            if !p.prove_bound(entry.owner, parent, entry.generic, []) {
+                fail p.error("implement $parent for ${entry.owner} before using ${item.name}")
+            }
+        }
+        // Detect overlap when one head is a specialization of the other.
+        for k in 0..i {
+            let other = p.trait_impls[k]
+            if type_name(other.name) != item.name { continue }
+            if p.match_impl(k, entry.owner, entry.name, entry.generic, []).is_some() ||
+               p.match_impl(i, other.owner, other.name, other.generic, []).is_some() {
+                fail p.error("overlapping implementations of '${item.name}'")
+            }
+        }
+    }
+}
+
+// Parse the equality only in a bound. A type argument list in an ordinary
+// type (e.g. Vec<Item = i32>) must not accept an associated-type binding.
+fn Parser.associated_bound(mut p: Parser) -> str fails { Diagnostic } {
+    let name = p.ident()?
+    p.expect("<")?
+    let args: Vec<str> = []
+    let aliases: Vec<str> = []
+    while !p.peek().starts_with(">") {
+        if p.tokens[p.pos].kind == "id" && p.tokens[p.pos+1].text == "=" {
+            let key = p.ident()?
+            if aliases.contains(key) { fail p.error("duplicate associated-type binding") }
+            aliases.push(key.clone())
+            p.expect("=")?
+            args.push("#Assoc$key<${p.read_type()?}>")
+        } else {
+            if !aliases.is_empty() { fail p.error("type arguments must precede associated-type bindings") }
+            args.push(p.read_type()?)
+        }
+        if !p.eat(",") { break }
+    }
+    p.close_type()?
+    compound(name, args)
+}
+
+// Include requested associated values in a candidate so constraints such
+// as U: Source<Item = T> can infer T from the selected implementation.
+fn Parser.candidate_path(p: Parser, entry: TraitImpl, args: Vec<Binding>, bound: str) -> str {
+    let head = substitute(p.trait_path(entry.owner, entry.name), args)
+    if !bound.contains("#Assoc") { return head }
+    let (_, aliases) = trait_parts(bound)
+    let values = type_args(head)
+    for alias in aliases {
+        let field = ""
+        for t in entry.associated {
+            if t.name == alias.name { field = t.ty.clone() }
+        }
+        if field == "" { return "" }
+        values.push("#Assoc${alias.name[6..]}<${substitute(field, args)}>")
+    }
+    compound(type_name(head), values)
+}
+
+// An unqualified projection belongs to a bound on its generic parameter.
+// An unrelated trait implemented by the same concrete type is invisible.
+priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, args: Vec<Binding>,
+                              at: lex.Token) -> str fails { Diagnostic } {
+    let ty = substitute(owner, args)
+    let wanted = substitute(qualified, args)
+    let value = ""
+    for i in 0..p.trait_impls.len() {
+        let entry = p.trait_impls[i]
+        let .Some(map) = p.match_impl(i, ty, wanted, [], []) else { continue }
+        for field in entry.associated {
+            if field.name != "Self::$key" { continue }
+            let visible = wanted != ""
+            if !visible {
+                let path = substitute(entry.name, map)
+                for arg in args {
+                    if arg.name != owner || arg.code == "" { continue }
+                    for b in arg.code.split("+") {
+                        if p.bound_includes(ty, substitute(b, args), path) { visible = true }
+                    }
+                }
+            }
+            if !visible { continue }
+            if value != "" { fail error_at(at, "ambiguous associated type '$key'") }
+            value = substitute(field.ty, map)
+        }
+    }
+    if value.is_empty() { fail error_at(at, "no matching associated type '$key' for $ty") }
+    value
+}
+
+fn Parser.concrete_type(p: Parser, ty: str, args: Vec<Binding>, at: lex.Token) -> str fails { Diagnostic } {
+    if !ty.contains("#Projection") { return substitute(ty, args) }
+    if is_ref(ty) {
+        let prefix = if ty.starts_with("&mut ") { "&mut " } else { "&" }
+        return "$prefix${p.concrete_type(pointee(ty), args, at)?}"
+    }
+    if ty.starts_with("[") {
+        let inner = element(ty)
+        return "[${p.concrete_type(inner, args, at)?}${ty[inner.len()+1..]}"
+    }
+    if ty.starts_with("#Projection") {
+        let parts = type_args(ty)
+        let trait_name = if parts.len() > 1 { parts[1].clone() } else { "" }
+        return p.project_trait(type_name(ty)[11..].clone(), parts[0], trait_name, args, at)?
+    }
+    let concrete: Vec<str> = []
+    for item in type_args(ty) { concrete.push(p.concrete_type(item, args, at)?) }
+    compound(type_name(ty), concrete)
+}

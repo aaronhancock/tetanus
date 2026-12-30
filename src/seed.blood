@@ -1,0 +1,125 @@
+namespace tetanus
+
+// This store contains one compiler check of a fixed, empty program.
+// No project source or executable ever enters the installation directory.
+priv const SEED_SOURCE: str = "namespace converted\npub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(\"\")? }\n"
+priv const MAX_SEED: u64 = 2097152
+
+priv fn seed_identity(compiler: str) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let selection = std.sys.Env.var_non_empty("BLOOD_TOOLCHAIN") ?? "local"
+    if selection != "local" || !native_blood(compiler)? { return "" }
+    let version = std.sys.command(compiler)
+    std.sys.arg(mut version, "--version")
+    let result = std.sys.Process.run_status(version)?
+    if result.status != (.Code { code: 0 }) || !result.stdout.starts_with("blood ") { return "" }
+    let key = "tetanus-store-v1\n${converted_package(SEED_SOURCE)}$SEED_SOURCE"
+    std.text.push_quoted(mut key, compiler)
+    std.text.push_quoted(mut key, result.stdout)
+    key.push(std.text.show(std.sys.Fs.stat(compiler)?))
+    // The seed contains checker data only. Linking still uses the caller's SDK.
+    for name in ["BLOOD_CPU", "BLOOD_HOME"] {
+        std.text.push_quoted(mut key, std.sys.Env.var(name) ?? "")
+    }
+    std.enc.hex_32(std.hash.blake3(key))
+}
+
+priv fn seed_dir(install: bool) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let root = std.path.parent(std.sys.Process.self_path()?) ?? "."
+    let tools = std.path.join(root, ".toolchain")
+    let seed = std.path.join(tools, "tetanus-seed")
+    for dir in [tools, seed.clone()] {
+        if install && !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, 448u32)? }
+        let st = std.sys.Fs.lstat(dir)?
+        let mask = if dir == seed { 63u16 } else { 18u16 }
+        if st.kind != .Dir || (st.mode & mask) != 0 { return "" }
+    }
+    seed
+}
+
+// Only regular Blood store components can be copied into the private
+// scratch directory. Check before packing and again before unpacking.
+priv fn seed_path(name: str) -> bool {
+    if name == "" || name.len() > 512 { return false }
+    for part in name.split("/") {
+        if part == "" || part == "." || part == ".." { return false }
+        for i in 0..part.len() {
+            let c = part.byte(i)
+            if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+                 c == '.' || c == '-' || c == '_') { return false }
+        }
+    }
+    true
+}
+
+priv fn pack_seed(root: str, prefix: str, depth: u64, mut archive: str) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if depth > 8 { return false }
+    for entry in move std.sys.Fs.list("$root/$prefix")? {
+        let name = "$prefix${entry.name}"
+        if !seed_path(name) { return false }
+        if entry.kind == .Dir {
+            if !pack_seed(root, "$name/", depth+1, mut archive)? { return false }
+        } else if entry.kind == .File {
+            let data = std.sys.Fs.read_regular_bounded_nofollow("$root/$name", MAX_SEED)?
+            archive.push("$name:${std.enc.hex_str(data.view_of())}\n")
+            if archive.len() > MAX_SEED { return false }
+        } else { return false }
+    }
+    true
+}
+
+fn prepare_seed(compiler: str) -> bool
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let key = seed_identity(compiler)?
+    if key == "" { return false }
+    let dir = seed_dir(true)?
+    if dir == "" { return false }
+    let tmp = std.r#test.TempDir.with_prefix("tetanus-seed")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    std.sys.Fs.write_atomic(tmp.join("package.blood")?, converted_package(SEED_SOURCE))?
+    std.sys.Fs.write_atomic(tmp.join("main.blood")?, SEED_SOURCE)?
+    let cmd = std.sys.command(compiler)
+    std.sys.in_dir(mut cmd, tmp.path())
+    for arg in ["check", "--offline", "--db", "db"] { std.sys.arg(mut cmd, arg) }
+    if std.sys.Process.run_status(cmd)?.status != (.Code { code: 0 }) { return false }
+    let body = "$key\n"
+    if !pack_seed(tmp.join("db")?, "", 0, mut body)? || body.len() <= 65 { return false }
+    let hash = std.enc.hex_32(std.hash.blake3(body))
+    std.sys.Fs.write_atomic("$dir/v1", "$hash\n$body")?
+    true
+}
+
+fn restore_seed(compiler: str, destination: str) -> bool
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let dir = seed_dir(false)?
+    if dir == "" { return false }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow("$dir/v1", MAX_SEED+65)?
+    let key = seed_identity(compiler)?
+    if key == "" { return false }
+    let archive = raw.to_str() ?? ""
+    if archive.len() <= 130 || archive.byte(64) != '\n' || archive.byte(129) != '\n' { return false }
+    if archive[65..129] != key || std.enc.hex_32(std.hash.blake3(archive[65..])) != archive[..64] { return false }
+    let count = 0u64
+    let rows = archive[130..].clone()
+    for row in rows.split("\n") {
+        if row.is_empty() { continue }
+        let end = row.find(":") catch { std.NotFound {} => return false }
+        let name = row[..end].clone()
+        if !seed_path(name) || count >= 256 { return false }
+        let path = std.path.join(destination, name)
+        let parent = std.path.parent(path) catch { std.NotFound {} => return false }
+        std.sys.Fs.make_dir_all(parent)?
+        let bytes = std.enc.hex_decode_vec(row[end+1..]) catch { std.Malformed {} => return false }
+        std.sys.Fs.write_atomic(path, bytes)?
+        count += 1
+    }
+    count > 0
+}
+
+test "store paths remain under the temporary directory" {
+    for name in ["/abs", "..", "a/../../b", "a//b", "a/.", "a:b", "a\\b", ""] {
+        assert !seed_path(name)
+    }
+    assert seed_path("k2-cache/checkout-store.main")
+}

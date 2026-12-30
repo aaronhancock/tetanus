@@ -264,16 +264,18 @@ fn Parser.if_let(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     p.locals.truncate(base)
     let code = "if $cond {$prelude${yes.code[1..]}"
     let ty = "()"
+    let roots: Vec<str> = []
     if p.eat("else") {
         let expected = if hint == "" && yes.ty != "!" { yes.ty.clone() } else { hint.clone() }
         let other = if p.at("if") { p.expression(0, expected)? } else { p.block(expected)? }
         if yes.ty != "!" { require_type(at, yes.ty, other.ty)? }
         ty = if yes.ty == "!" { other.ty.clone() } else { yes.ty.clone() }
+        if tracked_reference(ty) { add_roots(mut roots, yes); add_roots(mut roots, other) }
         code.push(" else ${other.code}")
     } else {
         require_type(at, "()", yes.ty)?
     }
-    Expr { code, ty, block_like: true }
+    Expr { code, ty, block_like: true, roots }
 }
 
 fn Parser.while_let(mut p: Parser, at: lex.Token) -> str fails { Diagnostic } {
@@ -297,6 +299,8 @@ fn Parser.match_arm(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         }
         let value = p.expression(0, p.result.clone())?
         require_type(at, p.result, value.ty)?
+        if tracked_reference(value.ty) { value.roots = borrow_roots(value) }
+        p.regions.require(value, p.regions.output, at)?
         return expr("return ${value.code}", "!")
     }
     if p.at("break") || p.at("continue") {
@@ -331,7 +335,7 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         let _ = p.eat(",")
         p.expect("}")?
         let init = if exclusive { "" } else { "let $code = ${subject.code}; " }
-        return Expr { code: "({ $init${arm.code} })", ty: arm.ty.clone(), block_like: true }
+        return Expr { code: "({ $init${arm.code} })", ty: arm.ty.clone(), block_like: true, roots: arm.roots.clone() }
     }
     if p.depth >= 96 { fail p.error("block nesting limit reached") }
     p.depth += 1
@@ -340,6 +344,7 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let code = ""
     let ty = "!"
     let consume = false
+    let roots: Vec<str> = []
     while !p.eat("}") {
         let checks: Vec<str> = []
         let pattern = p.match_pattern(subject.ty, mut checks)?
@@ -363,6 +368,7 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         p.expect("=>")?
         let at = p.tokens[p.pos].clone()
         let arm = if ty == "!" { p.match_arm(hint)? } else { p.match_arm(ty)? }
+        if tracked_reference(arm.ty) { add_roots(mut roots, arm) }
         if ty == "!" { ty = arm.ty.clone() }
         else { require_type(at, ty, arm.ty)? }
         if subject.ty == "Result<File, IoError>" && pattern == ".Ok(_)" {
@@ -378,7 +384,7 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     p.depth -= 1
     let mode = if consume && !is_ref(subject.ty) { "move " } else { "" }
     code = "match $mode(${subject.code}) {\n$code${p.indent()}}"
-    Expr { code, ty, block_like: true }
+    Expr { code, ty, block_like: true, roots }
 }
 
 

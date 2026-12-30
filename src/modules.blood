@@ -6,6 +6,7 @@ priv struct ModuleItem {
     scope: str,
     start: u64,
     keyword: u64,
+    identifier: u64,
     end: u64,
     kind: str,
 }
@@ -124,6 +125,12 @@ priv fn ModuleTable.scan(mut m: ModuleTable, ts: Vec<lex.Token>, mut i: u64,
         let keyword = i
         let kind = ts[i].text
         i += 1
+        if (kind == "const" || kind == "unsafe") && ts[i].text == "fn" {
+            kind = "fn"
+            i += 1
+        }
+        if kind == "static" && ts[i].text == "mut" { i += 1 }
+        let identifier = i
         if kind == "mod" {
             let child = "$scope::${ts[i].text}"
             m.register_name(ts[i], ModuleName { owner: scope.clone(), visible, kind: "mod", target: child.clone() })?
@@ -159,7 +166,7 @@ priv fn ModuleTable.scan(mut m: ModuleTable, ts: Vec<lex.Token>, mut i: u64,
         if import {
             m.read_use(ts, scope, visible, keyword + 1, i - 1)?
         } else {
-            m.items.push(ModuleItem { scope: scope.clone(), start, keyword, end: i, kind: kind.clone() })
+            m.items.push(ModuleItem { scope: scope.clone(), start, keyword, identifier, end: i, kind: kind.clone() })
         }
     }
     if depth != 0 { fail error_at(ts[last], "unclosed module") }
@@ -287,12 +294,13 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
             path.push(ts[j].text.clone())
             target = m.lookup_name(scope, path, t, 0)?
         }
-        let declaration = i == item.keyword + 1 && item.kind != "impl"
+        let declaration = i == item.identifier && item.kind != "impl"
         let function_use = after == "(" || after == "::"
         // A variable, parameter, method or field can share a function's spelling.
         // Only a call or a declaration belongs to the function namespace here.
+        let mut_binding = before == "mut" && (i < 2 || (ts[i-2].text != "&" && ts[i-2].text != "raw"))
         if j == i && !declaration && (target.kind == "mod" ||
-            (target.kind == "fn" && !function_use) || after == ":" || before == "let" || before == "mut") {
+            (target.kind == "fn" && !function_use) || after == ":" || before == "let" || mut_binding) {
             output.push(t.clone()); i += 1; continue
         }
         if target.kind == "mod" { fail error_at(t, "expected an item in module path") }

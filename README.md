@@ -6,11 +6,11 @@
 
 Tetanus is an open-source Rust-to-Blood compiler written in [Blood](https://blood-lang.org/). Translate Rust programs into readable Blood source, build native executables, and explore how the two languages handle ownership, types, and errors.
 
-**Version 0.5.0 supports a subset of Rust.** On Apple Silicon, Tetanus passes Blood validation for all 219 standalone programs accepted by rustc in the pinned Rust By Example corpus. Runtime checks cover 203 of those programs. The other 16 contain x86-64 assembly excluded on this target.
+**Version 0.6.0 supports a subset of Rust.** On Apple Silicon, Tetanus passes Blood validation for all 219 standalone programs accepted by rustc in the pinned Rust By Example corpus. Runtime checks cover 203 of those programs. The other 16 contain x86-64 assembly excluded on this target.
 
-Tetanus also translates **360 of 360** valid standalone listings from *The Rust Programming Language*. Both compilers reject the other 122 listings. The [Rust Book report](tests/LANGUAGE.md) describes the 27 new translations, the runtime checks and the limits of this comparison.
+Tetanus also translates **360 of 360** valid standalone listings from *The Rust Programming Language*. Both compilers reject the other 122 listings. The [Rust Book report](tests/LANGUAGE.md) describes the 27 translations added in 0.5, the runtime checks and the limits of this comparison.
 
-[Rust By Example](tests/COVERAGE.md) · [Rust Book](tests/LANGUAGE.md) · [Language coverage](#language-coverage) · [Performance measurements](benchmarks/V05.md) · [MIT license](LICENSE)
+[Rust By Example](tests/COVERAGE.md) · [Rust Book](tests/LANGUAGE.md) · [Language coverage](#language-coverage) · [Performance measurements](benchmarks/V06.md) · [MIT license](LICENSE)
 
 ## Try it
 
@@ -80,7 +80,37 @@ The [Cargo comparison suite](tests/cargo.py) includes offline registry archives,
 - `--trusted --expand` also requires `cargo-expand` on PATH. Tests use version 1.0.127. Expansion requires a single selected package. The selected target is expanded before translation. Tetanus handles selected expansions, including examples of function-like, attribute and derive macros in [the build input suite](tests/build_inputs.py). Expanded Rust must still fit the translator. Dependency targets are translated separately. Macro-generated harnesses, arbitrary compiler-internal operations and Cargo linker directives are unsupported. With expansion, use a new filename for `-o`.
 - Generated code may embed file contents, build paths and environment values. Review it before sharing. The [tests](tests/build_inputs.py) rebuild generated programs independently with Blood.
 
+### Translating part of a dependency
+
+For a trusted application, try `./tetanus cargo run --locked --trusted --reachable`. Cargo checks the full selected build first. Tetanus then follows identifiers from the application into directly imported libraries, including helper functions and constants. It can skip unused methods on simple inherent implementations. This allows a caller to use supported operations in a library that also contains unsupported Rust. With `--expand`, a macro-only dependency may disappear from the expanded caller.
+
+This experimental pass matches names. Unrelated identifiers with the same spelling may keep extra code. Implicit trait calls, generated items, re-exports, glob imports and generic implementations can defeat the analysis. Shared or indirect dependencies and packages with a separate library for the selected binary use conservative translation. Always compare results against Rust.
+
+[Five offline comparisons](tests/registry_cases.py) use unchanged Cargo registry sources. Install the exact dependencies in your Cargo cache before running `make registry`. The two macro comparisons also need `cargo-expand`. These tests exercise individual APIs, without claiming coverage of whole crates.
+
+| Dependency | Version | Compared behavior |
+| --- | --- | --- |
+| strsim | 0.11.1 | Optimal string alignment with edits, transpositions, Unicode and empty strings |
+| bytesize | 1.3.3 | Decimal and binary unit functions with several integer widths |
+| xterm-color | 1.0.2 | RGB construction, channel access and perceived lightness |
+| cfg-if | 1.0.4 | Conditional item selection after expansion |
+| rustversion | 1.0.23 | Compiler-version attributes after expansion |
+
+The same harness includes [five additional probes](tests/registry_cases.py) that currently fail. Use `python3 tests/registry_cases.py --probe-gaps` to include them or specify individual crate names. This command exits unsuccessfully if any caller fails. All five reference callers ran with Cargo on the measurement host. The first translation failures are listed below.
+
+| Dependency | Operation | First obstacle |
+| --- | --- | --- |
+| itoa 1.0.19 | Integer formatting | Configuration syntax inside a macro pattern |
+| memchr 2.8.4 | First byte match | Target CPU feature predicates |
+| smallvec 1.16.7 | Push two integers and index them | A library declaring `#![no_std]` |
+| serde_json 1.0.157 | Deserialize a list of integers | A library declaring `#![no_std]` |
+| tokio 1.55.0 | Send and receive on a oneshot channel | Target CPU feature predicates |
+
+These failures occur before translation of the API bodies. Resolving the first diagnostic alone does not establish support.
+
 ### Repeated builds
+
+During `make`, Tetanus asks the local Blood compiler to check a fixed empty program once. Eligible release builds copy the resulting store into a new temporary directory. Each invocation still translates and builds the program. No caller source or executable goes back into the installed store. Use `make seed` to refresh it or set `TETANUS_SEED=off` for a completely empty store. A missing, changed or incompatible seed normally falls back to a regular build. `TETANUS_SEED=required` makes a failed seed load an error on eligible builds. Development builds, custom FFI manifests and explicit persistent stores bypass it.
 
 Two optional caches address different costs. Point either at a **trusted, private, machine-local directory**. Both may retain sensitive project data and use more disk space as the source changes.
 
@@ -110,22 +140,25 @@ Install the [official Blood toolchain](https://blood-lang.org/) at version 0.0.2
 ```sh
 make
 make test      # Blood checks, lint, unit tests, and Python 3 compatibility tests
+make registry  # compare five real dependencies from a populated Cargo cache
 make compare   # compare with rustc, test Cargo, language features and caches
 make book      # check the installed Rust By Example book, run reviewed examples, write report
 make language  # check Rust Book listings and run 17 reviewed comparisons
 python3 tests/network_cases.py  # exercise TCP over local loopback
-make optimize  # compare v0.1 and v0.5 translation scaling and borrowing
-make bench     # five workloads, formatting, caches and Cargo in benchmarks/v0.5-results
+make optimize  # compare v0.1 and v0.6 translation scaling and borrowing
+make bench     # five workloads, formatting, caches and Cargo in benchmarks/v0.6-results
 make verify-bench  # verify source, compiler and benchmark hashes after both runs
 ```
 
 The optional expansion tests run when `cargo-expand` is available. Use `python3 tests/build_inputs.py --require-expand` to require them. The book tests run reviewed programs that use local files, processes and threads in temporary directories. The system tests require a POSIX host with `wc` and `sleep`. The book tests use the rust-docs component from the reference rustc 1.94.1 toolchain. They pin the reviewed runtime examples by SHA-256. Use `python3 tests/book.py --output elsewhere.csv` for a compile-only probe of a different edition of the book.
 
-The [0.5 benchmark report](benchmarks/V05.md) compares CPU time, wall time, memory and executable sizes. Across two unchanged standalone programs, warm native builds took 42–43% less time than with Tetanus 0.4. Fresh builds of the five workloads took 2.56–3.98 times as long as rustc.
+The [0.6 benchmark report](benchmarks/V06.md) compares CPU time, wall time, memory and executable sizes. Across five small programs, fresh builds took 19.9–33.6% less time than in Tetanus 0.5 and 2.21–2.97 times as long as rustc. Translating the Rust source in memory took 11–23 microseconds per file. Runtime varied by workload, and the unstripped Tetanus executables were 62–65% smaller.
 
-The benchmarks require Python 3.9+, Rust and Blood. The macOS run includes system performance counters. See [measurement details](benchmarks/V05.md#reproduce) for other hosts.
+The benchmarks require Python 3.9+, Rust and Blood. The macOS run includes system performance counters. See [measurement details](benchmarks/V06.md#reproduce) for other hosts.
 
 ## Language coverage
+
+[New in 0.6](docs/LANGUAGE-06.md) covers named lifetime relationships, selected blanket and generic trait implementations, self-waking futures, bounded raw pointer operations and library conversions. The guide includes runnable tests and known limitations.
 
 | Area | Implemented |
 | --- | --- |
@@ -139,9 +172,9 @@ The benchmarks require Python 3.9+, Rust and Blood. The macOS run includes syste
 | Ownership | Selected `Rc`, `Weak` and `RefCell` graphs, runtime borrow checks, disjoint mutable slices, bounded raw views and single-threaded scalar mutable statics |
 | Formatting | Selected `Display` and `Debug` implementations, derived Debug, basic precision, width, alignment, positional and named arguments, print and assertion macros |
 | Macros | A subset of `macro_rules!` with multiple arms, expression arguments and repetition, plus `stringify!`, `vec!` and selected built-ins |
-| Async | Local async functions and blocks that finish on their first poll, selected `block_on` calls, ready futures, single-use awaits and declaration-only signatures for selected future and stream traits |
+| Async | Local async functions and blocks, selected `block_on` calls, ready futures, self-waking `poll_fn` closures, selected concrete `Future` implementations and single-use awaits |
 
-Standalone programs need a `fn main()`. Suspending futures, general unsafe code, inline assembly, complete trait resolution and the full Rust standard library remain outside the supported subset. Selected calls to Unix libm and the C integer `abs` function use checked signatures and an explicit symbol list. Tetanus guards against `abs(i32::MIN)` before crossing into C. For programs with native imports, use `tetanus build` or `tetanus run`. Rebuilding the emitted code independently requires the appropriate Blood manifest permissions, as in the [libm fixture](tests/pass/libm.package.blood).
+Standalone programs need a `fn main()`. External wakeups, general unsafe code, inline assembly, complete trait resolution and the full Rust standard library remain outside the supported subset. Selected calls to Unix libm and the C integer `abs` function use checked signatures and an explicit symbol list. Tetanus guards against `abs(i32::MIN)` before crossing into C. For programs with native imports, use `tetanus build` or `tetanus run`. Rebuilding the emitted code independently requires the appropriate Blood manifest permissions, as in the [libm fixture](tests/pass/libm.package.blood).
 
 ### Semantic limits
 

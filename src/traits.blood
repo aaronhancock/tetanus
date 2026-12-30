@@ -227,24 +227,41 @@ fn TraitImpl.accepts(entry: TraitImpl, owner: str) -> bool {
 
 fn Parser.has_trait_method(p: Parser, ty: str, name: str) -> bool {
     if ty.starts_with("dyn ") || ty.starts_with("Box<dyn ") { return true }
-    for entry in p.trait_impls {
+    for j in 0..p.trait_impls.len() {
+        let entry = p.trait_impls[j]
         if !entry.accepts(ty) { continue }
-        for i in entry.methods { if p.functions[i].source_name == name { return true } }
+        for i in entry.methods {
+            if p.functions[i].source_name == name && p.match_impl(j, ty, "", [], []).is_some() { return true }
+        }
     }
     false
 }
 
 fn Parser.resolve_method(p: Parser, owner: str, interface: str, name: str, at: lex.Token) -> u64 fails { Diagnostic } {
     let result: Option<u64> = .None
-    for entry in p.trait_impls {
-        if interface != "" && entry.name != interface { continue }
-        if owner != "" && !entry.accepts(owner) { continue }
+    let preferred = false
+    let ambiguous = false
+    for j in 0..p.trait_impls.len() {
+        let entry = p.trait_impls[j]
+        if owner == "" {
+            if type_name(entry.name) != type_name(interface) { continue }
+        } else if p.match_impl(j, owner, interface, [], []).is_none() { continue }
         for i in entry.methods {
             if p.functions[i].source_name != name { continue }
-            if result.is_some() { fail error_at(at, "ambiguous method '$name', use <Type as Trait>::$name") }
+            let relevant = false
+            for param in p.substitutions {
+                if param.ty != owner || param.code == "" { continue }
+                for bound in param.code.split("+") {
+                    if p.bound_includes(owner, bound, entry.name) { relevant = true }
+                }
+            }
+            if preferred && !relevant { continue }
+            if relevant && !preferred { result = .None; preferred = true; ambiguous = false }
+            if result.is_some() { ambiguous = true }
             result = .Some(i)
         }
     }
+    if ambiguous { fail error_at(at, "ambiguous method '$name', use <Type as Trait>::$name") }
     let .Some(i) = result else { fail error_at(at, "no matching implementation of '$name'") }
     i
 }
@@ -292,6 +309,11 @@ fn Parser.trait_call(mut p: Parser, at: lex.Token, name: str, hint: str) -> Expr
                 fail error_at(at, "cannot infer Self for '${at.text}::$name', use <Type as ${at.text}>::$name")
             }
             if method.result == "Self" && hint != "()" { owner = hint.clone() }
+            if !method.params.is_empty() && pointee(method.params[0].ty) == "Self" && p.at("(") {
+                let probe = p.clone()
+                probe.pos += 1
+                if (try probe.expression(0, "")) is .Ok(v) { owner = pointee(v.ty) }
+            }
         }
     }
     let index = p.resolve_method(owner, at.text, name, at)?

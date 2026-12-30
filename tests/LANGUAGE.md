@@ -1,8 +1,8 @@
-# Rust Book compatibility in Tetanus 0.5
+# Rust Book compatibility in Tetanus 0.6
 
 **All 360 valid listings translate to Blood.** The [compile probe](language_book.py) checks every Rust block with a main function in the installed English edition of *The Rust Programming Language* for rustc 1.94.1. It verifies the source hashes and editions, asks rustc to emit metadata and runs Tetanus in its default standalone mode. A pass requires the generated Blood to validate. All 122 listings rejected by rustc also fail in Tetanus. The reasons can differ.
 
-| Outcome | [0.3](language-v0.3.csv) | [0.4](language-v0.4.csv) | [0.5](language.csv) |
+| Outcome | [0.3](language-v0.3.csv) | [0.4](language-v0.4.csv) | [0.6](language.csv) |
 | --- | ---: | ---: | ---: |
 | Accepted by rustc | 360 | 360 | 360 |
 | Validated by both | 245 | 333 | 360 |
@@ -10,7 +10,7 @@
 | Both reject | 116 | 122 | 122 |
 | Only Tetanus accepts | 6 | 0 | 0 |
 
-## How the 27 new translations were tested
+## How the 27 translations added in 0.5 were tested
 
 The [runtime comparison](language_runtime.py) builds 17 reviewed listings and compares exit status, stdout and stderr. It checks all selected hashes before compiling anything. The other ten listings have compile checks only. They demonstrate an invalid raw slice or run network servers. Separate fixtures exercise supported operations with bounded inputs.
 
@@ -27,6 +27,6 @@ Run `make language` for both Rust Book probes and `make compare` for the generat
 
 ## Scope
 
-The 482 listings are a fixed educational corpus. Many are small, some define unused functions, and the translator checks generic bodies on specialization. Neither compile agreement nor the runtime sample establishes full Rust compatibility. The compiler still lacks general lifetime and trait solving, suspension of pending futures, arbitrary unsafe operations and large parts of the standard library. See [semantic limits](../README.md#semantic-limits).
+The 482 listings are a fixed educational corpus. Many are small, some define unused functions, and the translator checks generic bodies on specialization. Neither compile agreement nor the runtime sample establishes full Rust compatibility. The compiler still lacks general lifetime and trait solving, general asynchronous executors, arbitrary unsafe operations and large parts of the standard library. See [semantic limits](../README.md#semantic-limits).
 
 The [Rust By Example report](COVERAGE.md) describes a separate corpus. The [Cargo suite](cargo.py), [target selection tests](bench_targets.py) and [build input tests](build_inputs.py) cover package selection, dependencies, test harnesses, build scripts and selected procedural macro expansion.

@@ -1,0 +1,222 @@
+"""Compare local suspension and wakeups with a Rust single-task executor."""
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# One task and one notification bit. Never repoll without a notification.
+# The Rust reference uses the standard Wake implementation for Waker.
+DRIVER = """
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::task::{Context, Poll, Wake, Waker};
+struct Notification(AtomicBool);
+impl Wake for Notification {
+    fn wake(self: Arc<Self>) { self.0.store(true, Ordering::Release); }
+}
+pub fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    let notified = Arc::new(Notification(AtomicBool::new(false)));
+    let waker = Waker::from(notified.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut f = std::pin::pin!(f);
+    for _ in 0..10_000 {
+        match f.as_mut().poll(&mut cx) {
+            Poll::Ready(output) => return output,
+            Poll::Pending => assert!(notified.0.swap(false, Ordering::AcqRel)),
+        }
+    }
+    panic!("unexpectedly many polls");
+}
+pub mod executor { pub use super::block_on; }
+pub mod future { pub use super::block_on; }
+"""
+
+RECORD = """
+use std::pin::Pin;
+use std::future::Future;
+use std::task::{Context, Poll};
+struct Countdown { left: i32 }
+impl Future for Countdown {
+    type Output = i32;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let n = self.left;
+        print!("[{n}]");
+        if n == 0 { Poll::Ready(42) } else {
+            self.left -= 1;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    }
+}
+fn start() -> i32 { print!("init "); 2 }
+async fn delay() -> i32 {
+    let task = Countdown { left: start() };
+    let cancelled = Countdown { left: 9 };
+    drop(cancelled);
+    print!("before ");
+    task.await
+}
+fn main() { println!(" {}", pollster::block_on(delay())); }
+"""
+
+IMPORTS = """
+use std::future::poll_fn;
+use std::task::Poll;
+"""
+
+PASS = {
+    "records": (RECORD, "init before [2][1][0] 42\n"),
+    "projection": (RECORD.replace("mut self:", "self:")
+                   .replace("let n = self.left;", "let this = self.get_mut(); let n = this.left;")
+                   .replace("self.left -=", "this.left -="), "init before [2][1][0] 42\n"),
+    "deferred": (IMPORTS + """
+fn main() {
+    let mut count = 0;
+    let f = poll_fn(|cx| {
+        count += 1;
+        print!("p{count} ");
+        if count < 4 {
+            cx.waker().wake_by_ref();
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        } else { Poll::Ready(count * 3) }
+    });
+    let cancelled = poll_fn(|_| { print!("bad"); Poll::Ready(0) });
+    drop(cancelled);
+    print!("created ");
+    let result = futures::executor::block_on(f);
+    println!("{result} {count}");
+}
+""", "created p1 p2 p3 p4 12 4\n"),
+    "captured": ("""
+fn main() {
+    let mut n = 4;
+    let f = std::future::poll_fn(move |cx| {
+        n += 1;
+        print!("{n} ");
+        if n < 7 { cx.waker().clone().wake(); return std::task::Poll::Pending; }
+        std::task::Poll::Ready(n)
+    });
+    n += 42;
+    println!("{} {n}", pollster::block_on(f));
+}
+""", "5 6 7 7 46\n"),
+    "sequential": (IMPORTS + """
+async fn add(mut n: i32) -> i32 {
+    let x = poll_fn(|cx| {
+        n += 1;
+        print!("{n} ");
+        if n >= 3 { return Poll::Ready(n); }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }).await;
+    x + n
+}
+fn main() {
+    let task = async { add(0).await + add(1).await };
+    println!("{}", futures_lite::future::block_on(task));
+}
+""", "1 2 3 2 3 12\n"),
+    "nested_imports": ("""
+use std::{future::{poll_fn as suspend, ready}, task::Poll::{Ready as Return, Pending}};
+async fn run() -> i32 {
+    let mut x = ready(4).await;
+    suspend(|cx| {
+        x += 2;
+        if x < 9 { cx.waker().wake_by_ref(); Pending } else { Return(x) }
+    }).await
+}
+fn main() { println!("{}", pollster::block_on(run())); }
+""", "10\n"),
+    "matching": (IMPORTS + """
+fn main() {
+    let mut n = 0;
+    let f = poll_fn(|cx| {
+        n += 1;
+        match n {
+            1 => { cx.waker().wake_by_ref(); Poll::Pending },
+            _ => Poll::Ready(n)
+        }
+    });
+    println!("{}", pollster::block_on(f));
+}
+""", "2\n"),
+    "ready": (IMPORTS + """
+fn main() {
+    let first = poll_fn(|_| Poll::Ready(21));
+    let second = poll_fn(|_| Poll::Ready(10));
+    println!("{} {}", pollster::block_on(second), pollster::block_on(first));
+}
+""", "10 21\n"),
+}
+
+# Some of these are valid Rust that requires an external wake or ownership
+# rules outside the supported subset. They must never become a busy loop.
+REJECT = {
+    "unwoken": (RECORD.replace("cx.waker().wake_by_ref();", ""), "local wake"),
+    "bad_receiver": (RECORD.replace("Pin<&mut Self>", "Pin<&Self>"), "mut"),
+    "wrong_output": (RECORD.replace("Poll<Self::Output>", "Poll<bool>"), "expected i32"),
+    "bad_result": (RECORD.replace("Ready(42)", 'Ready(true)'), "i32"),
+    "escape": (RECORD.replace("cx.waker().wake_by_ref();", "let w = cx.waker().clone(); w.wake();"), "escape"),
+    "fallthrough": (IMPORTS + """
+fn main() { let f = poll_fn(|_| { if false { return Poll::Ready(1); } }); }
+""", "every poll path"),
+    "bad_ready": (IMPORTS + """
+fn main() { let f = poll_fn(|_| Poll::Ready(1, 2)); }
+""", "one value"),
+    "bad_parameter": (IMPORTS + """
+fn main() { let f = poll_fn(|| Poll::Ready(2)); }
+""", "context argument"),
+    "double_poll": (IMPORTS + """
+fn main() { let f = poll_fn(|_| Poll::Ready(1)); pollster::block_on(f); pollster::block_on(f); }
+""", "consumed"),
+    "hidden_error": (IMPORTS + """
+fn main() { let f = poll_fn(|_| Poll::Ready(unknown())); drop(f); }
+""", "unknown"),
+}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--driver", type=Path, default=ROOT / "tetanus")
+    tetanus = parser.parse_args().driver.resolve()
+    if (ROOT / ".toolchain/bin/blood").is_file():
+        os.environ.setdefault("BLOOD", str(ROOT / ".toolchain/bin/blood"))
+    with tempfile.TemporaryDirectory(prefix="tetanus-polling-") as tmp:
+        root = Path(tmp)
+
+        def run(*cmd, reject=None, timeout=45):
+            p = subprocess.run(cmd, cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+            if reject:
+                if p.returncode != 1 or reject.encode() not in p.stderr or b"blood trap:" in p.stderr:
+                    raise AssertionError((cmd, reject, p))
+            elif p.returncode:
+                raise AssertionError((cmd, p))
+            return p.stdout, p.stderr
+
+        (root / "driver.rs").write_text(DRIVER)
+        rustc = [os.environ.get("RUSTC", "rustc"), "--edition=2021", "-Awarnings"]
+        run(*rustc, "--crate-type=rlib", "driver.rs", "-o", "libdriver.rlib")
+        for name in ("futures", "pollster", "futures_lite"):
+            rustc.extend(["--extern", f"{name}=libdriver.rlib"])
+        for name, (source, expected) in PASS.items():
+            src = root / (name + ".rs")
+            src.write_text(source)
+            run(*rustc, src, "-o", "reference")
+            run(tetanus, "build", src, "-o", "translated")
+            reference = run("./reference", timeout=5)
+            result = run("./translated", timeout=5)
+            if reference != (expected.encode(), b"") or result != reference:
+                raise AssertionError((name, expected, reference, result))
+        for name, (source, message) in REJECT.items():
+            src = root / (name + ".rs")
+            src.write_text(source)
+            run(tetanus, "check", src, reject=message)
+    print(f"Polling futures: {len(PASS)} Rust runtime matches, {len(REJECT)} rejected cases")
+
+
+if __name__ == "__main__":
+    main()

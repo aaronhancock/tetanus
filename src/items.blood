@@ -70,6 +70,16 @@ fn Parser.alias(mut p: Parser) fails { Diagnostic } {
     p.aliases.push(Binding { name, code: std.text.join(names, ","), ty })
 }
 
+// Runtime calls to const functions use ordinary Blood functions. Track
+// the qualifier to reject calls to non-const Rust functions in their bodies.
+fn Parser.const_signature(mut p: Parser) fails { Diagnostic } {
+    let at = p.tokens[p.pos].clone()
+    p.signature()?
+    let index = p.functions.len()-1
+    if p.functions[index].io { fail error_at(at, "unsupported effects in const function") }
+    p.functions[index].const_fn = true
+}
+
 fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
     if !unchecked && p.at("Iterator") { return p.iterator_impl()? }
     if !unchecked && conversion_trait(p.peek()) { return p.conversion_impl()? }
@@ -97,12 +107,13 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
         let _ = p.attributes()?
         let visible = p.eat("pub")
         let scope = p.tokens[p.pos].scope.clone()
+        let constant = trait_name == "" && p.eat("const")
         p.expect("fn")?
         if trait_name == "Debug" {
             if !p.at("fmt") { fail p.error("expected fmt method") }
             p.tokens[p.pos].text = "debug#fmt"
         }
-        p.signature()?
+        if constant { p.const_signature()? } else { p.signature()? }
         if !visible && trait_name == "" { p.functions[p.functions.len()-1].private_scope = scope }
         if trait_name == "Debug" { p.functions[start].source_name = "debug_fmt" }
     }
@@ -179,7 +190,11 @@ fn Parser.params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
     p.expect("(")?
     while !p.eat(")") {
         let borrow = p.eat("&")
-        if borrow && p.tokens[p.pos].kind == "lifetime" { let _ = p.take()? }
+        let lifetime = ""
+        if borrow && p.tokens[p.pos].kind == "lifetime" {
+            let t = p.take()?
+            if explicit_lifetime(t) { lifetime = t.text.clone() }
+        }
         let writable = p.eat("mut")
         if !writable && p.eat("(") {
             let names: Vec<str> = []
@@ -210,7 +225,7 @@ fn Parser.params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
                 }
                 ty = receiver
             }
-            params.push(Binding { name: "self", code: "v0_self", ty, writable })
+            params.push(Binding { name: "self", code: "v0_self", ty, writable, lifetime })
         } else {
             if borrow { fail p.error("expected self after '&'") }
             let arg = p.ident()?
@@ -218,8 +233,9 @@ fn Parser.params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
                 if prev.name == arg && arg != "_" { fail p.error("duplicate parameter '$arg'") }
             }
             p.expect(":")?
+            if p.at("&") && explicit_lifetime(p.tokens[p.pos+1]) { lifetime = p.tokens[p.pos+1].text.clone() }
             let ty = p.read_type()?
-            params.push(Binding { name: arg.clone(), code: "v${params.len()}_$arg", ty, writable })
+            params.push(Binding { name: arg.clone(), lifetime, code: "v${params.len()}_$arg", ty, writable })
         }
         if !p.eat(",") { p.expect(")")?; break }
     }
@@ -270,12 +286,13 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
     if p.eat("crate") { p.expect("::")? }
     let origin = p.ident()?
     p.expect("::")?
-    if origin == "std" && (p.at("{") || (p.at("io") && p.pos+2 < p.tokens.len() &&
+    if origin == "std" && (p.at("{") || ((p.at("io") || p.at("cmp") || p.at("mem")) && p.pos+2 < p.tokens.len() &&
         p.tokens[p.pos+2].text == "{")) { return p.standard_group()? }
     if origin == "std" && os_module(p.peek()) { return p.os_import()? }
     if p.enum_index(origin) is .Some(i) { return p.import_variants(i)? }
     let part = p.ident()?
-    if origin == "std" && (part == "error" || part == "slice" || part == "str" || part == "mem" || part == "fmt" || part == "ops" || part == "iter") && p.eat(";") { return }
+    if (origin == "std" || origin == "core") && part == "ptr" && p.eat(";") { return }
+    if origin == "std" && (part == "error" || part == "char" || part == "slice" || part == "str" || part == "mem" || part == "fmt" || part == "ops" || part == "iter") && p.eat(";") { return }
     if origin == "std" && p.eat("::") {
         if part == "collections" { return p.hash_import()? }
         if (part == "fmt" || part == "convert" || part == "task") && p.eat("{") {
@@ -294,6 +311,12 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             return
         }
         let name = p.ident()?
+        if (part == "cmp" && (name == "min" || name == "max")) || (part == "mem" && name == "swap") {
+            let local = if p.eat("as") { p.ident()? } else { name.clone() }
+            p.imported.push(Binding { name: local, ty: "#StandardFn", code: name })
+            p.expect(";")?
+            return
+        }
         if part == "marker" && name == "PhantomData" {
             p.expect(";")?
             if p.record(name).is_some() { fail p.error("duplicate PhantomData") }
@@ -309,13 +332,38 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             (part == "num" && (name == "ParseIntError" || name == "ParseFloatError")) ||
             (part == "str" && name == "ParseBoolError") ||
             (part == "char" && name == "ParseCharError") ||
-            (part == "fmt" && (name == "Display" || name == "Debug" || name == "Formatter")) ||
-            (part == "cmp" && (name == "Ordering" || name == "PartialOrd" || name == "Ord")) {
+            (part == "cmp" && (name == "Ordering" || name == "PartialOrd" || name == "Ord")) ||
+            (part == "fmt" && (name == "Display" || name == "Debug" || name == "Formatter")) {
             p.expect(";")?
             return
         }
     }
     fail p.error("unsupported import '$origin::$part'")
+}
+
+fn Parser.ordering_call(mut p: Parser, at: lex.Token, op: str) -> Expr fails { Diagnostic } {
+    p.expect("(")?
+    let a = p.expression(0, "")?
+    p.expect(",")?
+    let b = p.expression(0, a.ty)?
+    p.finish_args()?
+    require_type(at, a.ty, b.ty)?
+    if !integer.valid(a.ty) && a.ty != "char" { fail p.error("expected integers or characters for std::cmp::$op") }
+    expr("std.num.$op(${a.code}, ${b.code})", a.ty)
+}
+
+fn Parser.swap_call(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
+    p.expect("(")?
+    let a = p.expression(0, "")?
+    if !a.ty.starts_with("&mut ") { fail error_at(at, "swap requires two mutable references") }
+    p.expect(",")?
+    let b = p.expression(0, a.ty)?
+    require_type(at, a.ty, b.ty)?
+    p.finish_args()?
+    if a.code == b.code || a.slice_span != "" || b.slice_span != "" {
+        fail error_at(at, "swap requires distinct mutable places")
+    }
+    expr("std.mem.swap(mut ${a.code}, mut ${b.code})", "()")
 }
 
 fn Parser.memory_operation(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
@@ -325,21 +373,14 @@ fn Parser.memory_operation(mut p: Parser, at: lex.Token) -> Expr fails { Diagnos
             p.expect("::")?
             let op = p.ident()?
             if op != "min" && op != "max" { fail p.error("unsupported ordering function") }
-            p.expect("(")?
-            let a = p.expression(0, "")?
-            p.expect(",")?
-            let b = p.expression(0, a.ty)?
-            let _ = p.eat(",")
-            p.expect(")")?
-            require_type(at, a.ty, b.ty)?
-            if !integer.valid(a.ty) { fail p.error("expected integers for std::cmp::$op") }
-            return expr("std.num.$op(${a.code}, ${b.code})", a.ty)
+            return p.ordering_call(at, op)?
         }
         p.expect("mem")?
         p.expect("::")?
     }
     let name = p.ident()?
     if name == "drop" { return p.drop_value()? }
+    if name == "swap" { return p.swap_call(at)? }
     let ty = ""
     let effect = ""
     if name == "size_of_val" {

@@ -15,6 +15,8 @@ struct Binding {
     code: str,
     ty: str,
     writable: bool = false,
+    lifetime: str = "",
+    roots: Vec<str> = [],
     loan_end: u64 = 0,
     shared_owner: str = "",
     private_scope: str = "",
@@ -28,7 +30,8 @@ struct Function {
     end: u64,
     io: bool = false,
     unsafe_fn: bool = false,
-    borrows_string: bool = false,
+    const_fn: bool = false,
+    regions: Regions = Regions {},
     calls: Vec<str>,
     owner: str = "",
     generic: Vec<Binding> = [],
@@ -48,6 +51,7 @@ struct Record {
 }
 
 struct Parser {
+    regions: Regions = Regions {},
     cell_mode: bool = false,
     cell_types: Vec<str> = [],
     tokens: Vec<lex.Token>,
@@ -76,6 +80,7 @@ struct Parser {
     breaks: Vec<str> = [],
     split_origin: str = "",
     unsafe_depth: u64 = 0,
+    const_context: bool = false,
     labels: Vec<Binding> = [],
     destructors: Vec<str> = [],
     records: Vec<Record>,
@@ -95,6 +100,7 @@ struct Parser {
 }
 
 struct Expr {
+    roots: Vec<str> = [],
     static_slot: str = "",
     slice_origin: str = "",
     slice_span: str = "",
@@ -187,14 +193,14 @@ fn Parser.local(p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic 
             if b.cell_lock { return cell_guard_read(b) }
             let writable = b.writable
             for j in i+1..p.locals.len() {
-                if p.locals[j].loan_end >= p.pos && p.locals[j].shared_owner == b.code {
+                if p.locals[j].loan_end >= p.pos && (p.locals[j].shared_owner == b.code || p.locals[j].roots.contains(b.code)) {
                     writable = false
                 }
                 if p.locals[j].loan_end >= p.pos && p.locals[j].code == b.code {
                     fail error_at(at, "cannot use '$name' while it is exclusively borrowed")
                 }
             }
-            return Expr { code: b.code.clone(), ty: b.ty.clone(), writable, shared_owner: b.shared_owner.clone(),
+            return Expr { code: b.code.clone(), ty: b.ty.clone(), writable, shared_owner: b.shared_owner.clone(), roots: b.roots.clone(),
                           static_slot: b.static_slot.clone(), slice_origin: b.slice_origin.clone(), slice_span: b.slice_span.clone() }
         }
     }
@@ -203,7 +209,7 @@ fn Parser.local(p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic 
             if p.unsafe_depth == 0 { fail error_at(at, "accessing a mutable static requires unsafe") }
             return static_value(b)
         }
-        if b.name == name { return expr(b.code, b.ty) }
+        if b.name == name { return Expr { code: b.code.clone(), ty: b.ty.clone(), roots: ["#static"] } }
     }
     fail error_at(at, "unknown binding '$name'")
 }
@@ -254,6 +260,7 @@ fn Parser.signature(mut p: Parser) fails { Diagnostic } {
     let source_name = p.ident()?
     let name = if p.owner == "" { source_name.clone() } else { "${type_name(p.owner)}::$source_name" }
     if source_name == "_" || p.function(name).is_some() { fail p.error("invalid or duplicate function '$name'") }
+    let lifetime_start = p.pos
     let generic = p.impl_types.clone()
     for arg in p.generic_params()? {
         for existing in generic { if existing.name == arg.name { fail p.error("duplicate type parameter") } }
@@ -264,10 +271,9 @@ fn Parser.signature(mut p: Parser) fails { Diagnostic } {
     let arrow = p.pos
     let result = if p.eat("->") { p.read_type()? } else { "()" }
     if result.contains("&") { p.check_elision(arguments, arrow, params)? }
-    let borrows_string = result == "&str" && params.len() == 1 &&
-        (params[0].ty == "&String" || params[0].ty == "&str") && p.tokens[arrow+2].text != "'static"
     if p.eat("where") { p.where_bounds(mut generic)? }
-    if is_ref(result) && (result.starts_with("&mut ") || (generic.is_empty() && !copy_scalar(pointee(result)))) {
+    let regions = p.function_regions(lifetime_start, arguments, arrow, params, result)?
+    if is_ref(result) && !shared_slice(result) && (result.starts_with("&mut ") || (generic.is_empty() && !copy_scalar(pointee(result)))) {
         fail p.error("only shared references to scalar values may be returned")
     }
     if name == "main" && ((result != "()" && !result.starts_with("Result<(), ")) || !params.is_empty() || !generic.is_empty()) {
@@ -316,7 +322,7 @@ fn Parser.signature(mut p: Parser) fails { Diagnostic } {
             t.text == "eprint" || t.text == "eprintln" || t.text == "dbg" || t.text == "panic" || t.text == "unreachable") { io = true }
     }
     if result == "&str" { p.check_return_view(start, params)? }
-    p.register(Function { name, params, result, start, end: p.pos, io, calls, source_name, generic, borrows_string, owner: p.owner.clone() })
+    p.register(Function { name, params, result, start, end: p.pos, io, calls, source_name, generic, regions, owner: p.owner.clone() })
 }
 
 fn Parser.structure(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
@@ -339,9 +345,10 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
         if !unit {
             while !p.eat(")") {
                 let private_scope = if p.eat("pub") { "" } else { p.tokens[p.pos].scope.clone() }
+                let lifetime = p.field_lifetime()
                 let ty = p.field_type(lifetimes, variant)?
                 let num = mut_fields.len()
-                mut_fields.push(Binding { name: "$num", code: "f_$num", ty, private_scope })
+                mut_fields.push(Binding { name: "$num", code: "f_$num", ty, private_scope, lifetime })
                 if !p.eat(",") { p.expect(")")?; break }
             }
             p.expect(";")?
@@ -358,9 +365,10 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
             if prev.name == field { fail p.error("duplicate field '$field'") }
         }
         p.expect(":")?
+        let lifetime = p.field_lifetime()
         let ty = p.field_type(lifetimes, variant)?
         if is_ref(ty) && !copy_scalar(pointee(ty)) { fail p.error("non-scalar borrowed fields are unsupported") }
-        fields.push(Binding { name: field.clone(), code: "f_$field", ty, private_scope })
+        fields.push(Binding { name: field.clone(), code: "f_$field", ty, private_scope, lifetime })
         if !p.eat(",") { p.expect("}")?; break }
     }
     p.records.push(Record { name: name.clone(), generic, fields, derives: derives.clone() })
@@ -373,6 +381,10 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
         let derives = p.attributes()?
         let _ = p.eat("pub")
         if p.eat("fn") { p.signature()? }
+        else if p.at("const") && p.tokens[p.pos+1].text == "fn" {
+            p.pos += 2
+            p.const_signature()?
+        }
         else if p.at("unsafe") && p.tokens[p.pos+1].text == "fn" {
             p.pos += 2
             p.signature()?
@@ -431,7 +443,9 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     let sig = p.functions[index].clone()
     if callable_type(sig.result) { return "" }
     p.pos = sig.start
+    p.const_context = sig.const_fn
     p.result = sig.result.clone()
+    p.regions = sig.regions.clone()
     p.owner = sig.owner.clone()
     p.substitutions = sig.supplied.clone()
     p.locals = sig.params.clone()
@@ -450,7 +464,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     p.split_origin = p.split_parameter(sig, p.tokens[sig.start])?
     p.validate_type(sig.result)?
     if pointer_wrapper(sig) { return p.validate_pointer_wrapper(sig)? }
-    if is_ref(sig.result) && !copy_scalar(pointee(sig.result)) { fail p.error("unsupported return borrow") }
+    if is_ref(sig.result) && !shared_slice(sig.result) && !copy_scalar(pointee(sig.result)) { fail p.error("unsupported return borrow") }
     let args: Vec<str> = []
     if p.cell_mode && sig.name != "main" { args.push("heap: TtHeap") }
     for b in sig.params {
@@ -462,6 +476,13 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     let name = if fallible { "fn program_main" } else if sig.name == "main" { "pub fn main" } else { "fn ${target_fn(sig, index)}" }
     let out = "$name(${std.text.join(args, ", ")})"
     if sig.result != "()" { out.push(" -> ${blood_type(sig.result)}") }
+    if shared_slice(sig.result) {
+        let origins: Vec<str> = []
+        for input in sig.regions.inputs {
+            if sig.regions.outlives(input.1, sig.regions.output) { origins.push(input.0.clone()) }
+        }
+        out.push(" from { ${std.text.join(origins, ", ")} }")
+    }
     let native = !p.foreign.is_empty()
     let entry = !fallible && sig.name == "main"
     let services = if native && !entry { "${p.services}, TtLibm" } else { p.services.clone() }
@@ -483,6 +504,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
         fail error_at(p.tokens[sig.start], "cannot return split slices without their backing input")
     }
     require_type(p.tokens[sig.end - 1], sig.result, body.ty)?
+    p.regions.require(body, p.regions.output, p.tokens[sig.end-1])?
     if storage && sig.name == "main" { body.code = "{ provide { TtStorage } ${body.code} }" }
     if native && entry { out.push(" { provide { TtLibm } ${body.code} }\n") }
     else { out.push(" ${body.code}\n") }
@@ -520,7 +542,7 @@ fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool) -> str fails {
             t.text == "impl" || t.text == "trait" || t.text == "const" || t.text == "type") { nested = true }
         if t.text == "cfg" || t.text == "cfg_attr" || t.text == "test" { cfg = true }
         if t.text == "macro_rules" || t.text == "stringify" { macros = true }
-        if t.text == "async" || t.text == "await" || t.text == "block_on" { asynchronous = true }
+        if t.text == "async" || t.text == "await" || t.text == "block_on" || t.text == "poll_fn" { asynchronous = true }
         if t.text == "mod" { modules = true }
     }
     if cfg { tokens = resolve_cfg(tokens)? }

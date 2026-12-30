@@ -1,9 +1,8 @@
 namespace tetanus
 
-// Futures in this subset are statically known and finish on the first poll.
-// Split function calls into eager argument storage and a deferred body call.
-// Async blocks use the existing closure lowerer to capture at the definition
-// site. No executor, scheduling, or wakeup is needed for these futures.
+// Store eager arguments and capture environments at construction. Async
+// blocks and calls are driven on demand. A self-waking poll_fn can suspend
+// and resume locally without an external scheduler.
 priv struct AsyncFunction {
     name: str,
     poll: str,
@@ -28,7 +27,22 @@ priv struct AsyncValue {
     index: u64 = 0,
 }
 
+priv struct PollImpl {
+    name: str,
+    poll: str,
+    begin: u64,
+    end: u64,
+    body: u64,
+    output: str,
+    context: str,
+    writable: bool,
+    unit: bool,
+}
+
 priv struct AsyncPass {
+    pollers: Vec<PollImpl> = [],
+    poll_lookup: Map<str, u64> = Map.new<str, u64>(),
+    poll_sites: Map<u64, u64> = Map.new<u64, u64>(),
     ts: Vec<lex.Token>,
     mates: Vec<u64>,
     prefix: str = "__tt_async_",
@@ -70,6 +84,10 @@ priv fn async_builtin(path: str) -> str {
     match path {
         "futures::executor::block_on" | "futures_lite::future::block_on" | "pollster::block_on" => "drive",
         "std::mem::drop" | "core::mem::drop" => "discard",
+        "std::future::Future" | "core::future::Future" => "future_trait",
+        "std::task::Poll::Ready" | "core::task::Poll::Ready" => "ready_variant",
+        "std::task::Poll::Pending" | "core::task::Poll::Pending" => "pending_variant",
+        "std::future::poll_fn" | "core::future::poll_fn" => "poll_fn",
         "std::future::ready" | "core::future::ready" => "ready",
         _ => "",
     }
@@ -144,6 +162,11 @@ priv fn AsyncPass.collect(mut a: AsyncPass) fails { Diagnostic } {
         a.lookup.insert(name.clone(), a.functions.len())
         a.functions.push(AsyncFunction { name, poll: "", start: i, body: parser.pos, params })
     }
+    for i in 0..last {
+        if a.ts[i].text != "impl" { continue }
+        let (kind, j) = a.builtin(i+1, last)
+        if kind == "future_trait" { a.poll_impl(mut parser, i, j)? }
+    }
     for i in 0..a.functions.len() {
         let name = a.functions[i].name.clone()
         if a.aliases.contains(name) { fail error_at(a.ts[a.functions[i].start], "ambiguous async name '$name'") }
@@ -174,6 +197,18 @@ priv fn AsyncPass.future(a: AsyncPass, i: u64, limit: u64) -> Option<AsyncValue>
     if a.frame(name) is .Some(index) {
         return .Some(AsyncValue { kind: "local", start: i, open: i, end: i+1, index })
     }
+    if a.poll_lookup.lookup(name) is .Some(index) && i > 0 {
+        let literal = match a.ts[i-1].text {
+            "=" | "(" | "," | "{" | "=>" | "return" | ";" => true,
+            _ => false,
+        }
+        if literal && i+1 < limit && (a.ts[i+1].text == "{" || a.ts[i+1].text == "(") {
+            return .Some(AsyncValue { kind: "custom", start: i, open: i+1, end: a.mates[i+1]+1, index })
+        }
+        if literal && a.pollers[index].unit {
+            return .Some(AsyncValue { kind: "custom", start: i, open: i, end: i+1, index })
+        }
+    }
     let (kind, open) = a.builtin(i, limit)
     let index = 0u64
     if a.lookup.lookup(name) is .Some(f) {
@@ -181,7 +216,7 @@ priv fn AsyncPass.future(a: AsyncPass, i: u64, limit: u64) -> Option<AsyncValue>
         open = i+1
         index = f
     }
-    if kind != "ready" && kind != "call" { return .None }
+    if kind != "ready" && kind != "call" && kind != "poll_fn" { return .None }
     if open >= limit || a.ts[open].text != "(" {
         fail error_at(t, "future constructors require a direct call")
     }
@@ -208,6 +243,13 @@ priv fn AsyncPass.check_cycles(a: AsyncPass, i: u64, mut marks: Vec<u8>, depth: 
 // receives these independent values only at the point of consumption.
 priv fn AsyncPass.store_call(mut a: AsyncPass, item: AsyncValue) -> str fails { Diagnostic } {
     a.edge(item)
+    if item.kind == "custom" {
+        let state = "${a.prefix}state_${item.start}"
+        a.emit(item.start, "let $state =")
+        a.forward(item.start, item.end)
+        a.emit(item.start, ";")
+        return "${a.pollers[item.index].poll}($state)"
+    }
     let ready = item.kind == "ready"
     let count = if ready { 1u64 } else { a.functions[item.index].params.len() }
     let names: Vec<str> = []
@@ -253,8 +295,9 @@ priv fn AsyncPass.store_block(mut a: AsyncPass, item: AsyncValue) -> str fails {
 
 priv fn AsyncPass.bind(mut a: AsyncPass, item: AsyncValue, name: str) fails { Diagnostic } {
     if item.kind == "local" { fail error_at(a.ts[item.start], "moving a stored future is unsupported") }
-    let block = item.kind == "block"
-    let poll = if block { a.store_block(item)? } else { a.store_call(item)? }
+    let block = item.kind == "block" || item.kind == "poll_fn"
+    let poll = if item.kind == "poll_fn" { a.store_poller(item)? }
+        else if block { a.store_block(item)? } else { a.store_call(item)? }
     let check = if block { a.output.len() } else { 0u64 }
     a.locals.push(AsyncFrame { name: name.clone(), poll, check })
 }
@@ -284,13 +327,19 @@ priv fn AsyncPass.consume(mut a: AsyncPass, item: AsyncValue, discard: bool) fai
         a.emit(item.start, "() })")
         return
     }
-    if item.kind == "block" {
+    if item.kind == "block" || item.kind == "poll_fn" {
         a.emit(item.start, "({")
-        let call = a.store_block(item)?
+        let call = if item.kind == "block" { a.store_block(item)? } else { a.store_poller(item)? }
         a.emit(item.start, "$call })")
         return
     }
     a.edge(item)
+    if item.kind == "custom" {
+        a.emit(item.start, "${a.pollers[index].poll}(")
+        a.forward(item.start, item.end)
+        a.emit(item.start, ")")
+        return
+    }
     if item.kind == "call" {
         let name = a.functions[index].poll.clone()
         a.emit(item.start, name)
@@ -334,6 +383,12 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
     while i < end {
         let t = a.ts[i]
         let name = t.text
+        if a.poll_sites.lookup(i) is .Some(idx) {
+            let f = a.pollers[idx].clone()
+            a.emit_poll_impl(f)?
+            i = f.end
+            continue
+        }
         if a.imports.lookup(i) is .Some(after) { i = after; continue }
         if a.declarations.lookup(i) is .Some(after) { a.forward(i, after); i = after; continue }
         if name == "async" && a.ts[i+1].text == "fn" {
@@ -392,7 +447,7 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
                 i = close+1
                 continue
             }
-            if !discard { fail error_at(t, "block_on requires one known non-suspending future") }
+            if !discard { fail error_at(t, "block_on requires a known future (non-suspending or locally self-waking)") }
         }
         if name == "(" && a.mates[i]+2 < end && a.ts[a.mates[i]+1].text == "." &&
             a.ts[a.mates[i]+2].text == "await" && (i == start || a.ts[i-1].kind != "id" ||
@@ -420,7 +475,7 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
             }
             fail error_at(t, "future must be awaited, stored in a simple let or passed to a supported block_on")
         }
-        if name == "await" { fail error_at(t, "await requires a known non-suspending future") }
+        if name == "await" { fail error_at(t, "await requires a known future (non-suspending or locally self-waking)") }
         if name == "fn" && (inside || a.aliases.contains(a.ts[i+1].text) || a.ts[i+1].text == "drop") {
             fail error_at(t, "nested or ambiguous function in async code")
         }
@@ -450,10 +505,44 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
     a.depth -= 1
 }
 
+// Expose nested imports to the async pass before normal module expansion.
+priv fn poll_imports(ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
+    let out: Vec<lex.Token> = []
+    let i = 0u64
+    while i+1 < ts.len() {
+        if ts[i].text == "use" && (ts[i+1].text == "std" || ts[i+1].text == "core") {
+            let grouped = false
+            let asynchronous = false
+            let j = i+2
+            while j < ts.len() && ts[j].text != ";" {
+                if ts[j].text == "{" { grouped = true }
+                if ts[j].text == "poll_fn" || ts[j].text == "Future" || ts[j].text == "Poll" ||
+                    ts[j].text == "ready" { asynchronous = true }
+                j += 1
+            }
+            if grouped && asynchronous {
+                if i > 0 && ts[i-1].text == "pub" { fail error_at(ts[i], "async re-exports are unsupported") }
+                let lead: Vec<lex.Token> = [ts[i].clone()]
+                i += 1
+                use_tree(ts, mut i, [], lead, mut out, 0)?
+                if ts[i].text != ";" { fail error_at(ts[i], "expected closing async import") }
+                i += 1
+                continue
+            }
+        }
+        out.push(ts[i].clone())
+        i += 1
+    }
+    out.push(ts[ts.len()-1].clone())
+    out
+}
+
 fn lower_async(ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
-    let a = AsyncPass { ts: ts.clone(), mates: local_delimiters(ts)? }
+    let tokens = poll_imports(ts)?
+    let mates = local_delimiters(tokens)?
+    let a = AsyncPass { ts: tokens, mates }
     a.collect()?
-    a.span(0, ts.len()-1)?
+    a.span(0, a.ts.len()-1)?
     let marks = Vec.filled<u8>(a.functions.len(), 0)
     for i in 0..a.functions.len() { a.check_cycles(i, mut marks, 0)? }
     // Type check even unpolled blocks, without executing their bodies.
@@ -465,4 +554,218 @@ fn lower_async(ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
         if a.checks.lookup(i+1) is .Some(code) { async_fragment(mut out, a.output[i], code) }
     }
     out
+}
+
+// A single task can notify itself before yielding. The wake bit is reset
+// for each poll. Multiple wakes coalesce, and Ready consumes the future.
+// No other task can access this bit: never substitute busy polling for an
+// unmodelled external wake, or let a Context escape its callback.
+priv fn AsyncPass.poll_jump(mut a: AsyncPass, at: u64, jump: str) {
+    let t = a.ts[at].clone()
+    t.kind = "poll_jump"
+    t.text = jump.clone()
+    a.output.push(move t)
+}
+
+priv fn AsyncPass.has_path(a: AsyncPass, start: u64, limit: u64, words: Vec<str>) -> bool {
+    if start+words.len() > limit { return false }
+    for i in 0..words.len() {
+        if words[i] != a.ts[start+i].text { return false }
+    }
+    true
+}
+
+priv fn AsyncPass.poll_body(mut a: AsyncPass, start: u64, end: u64, context: str, wake: str) fails { Diagnostic } {
+    let i = start
+    let notified = false
+    let scopes: Vec<bool> = []
+    let ready = false
+    while i < end {
+        let t = a.ts[i]
+        if t.text == "{" { scopes.push(notified) }
+        if t.text == "}" { notified = scopes.pop() ?? false }
+        if t.text == "await" || t.text == "async" || t.text == "loop" || t.text == "for" ||
+            t.text == "while" || t.text == "break" || t.text == "continue" || t.text == "?" {
+            fail error_at(t, "unsupported control transfer in a poll callback")
+        }
+        if context != "_" && t.text == context {
+            if i > start && a.ts[i-1].text != ";" && a.ts[i-1].text != "{" && a.ts[i-1].text != "}" {
+                fail error_at(t, "a poll context cannot escape its callback")
+            }
+            if !a.has_path(i+1, end, [".", "waker", "(", ")", "."]) {
+                fail error_at(t, "only local waker notifications are supported")
+            }
+            let op = i+6
+            if a.has_path(op, end, ["clone", "(", ")", ".", "wake", "(", ")", ";"]) {
+                i = op+8
+            } else if a.has_path(op, end, ["wake_by_ref", "(", ")", ";"]) {
+                i = op+4
+            } else { fail error_at(t, "expected wake_by_ref() or clone().wake()") }
+            a.emit(i-1, "$wake = true;")
+            notified = true
+            continue
+        }
+        let returning = t.text == "return"
+        let j = if returning { i+1 } else { i }
+        if j < end && (a.ts[j].text == "std" || a.ts[j].text == "core") &&
+            a.has_path(j+1, end, ["::", "task", "::", "Poll"]) { j += 4 }
+        let variant = if j < end { a.aliases.lookup(a.ts[j].text) ?? "" } else { "" }
+        if a.has_path(j, end, ["Poll", "::"]) { j += 2 }
+        else if variant != "ready_variant" && variant != "pending_variant" {
+            if returning { fail error_at(t, "expected return Poll::Ready or Poll::Pending") }
+            a.forward(i, i+1)
+            i += 1
+            continue
+        }
+        if i != start && a.ts[i-1].text != ";" && a.ts[i-1].text != "{" && a.ts[i-1].text != "}" &&
+            a.ts[i-1].text != "=>" {
+            fail error_at(t, "a poll outcome must finish a branch")
+        }
+        let arm = i != start && a.ts[i-1].text == "=>"
+        if arm { a.emit(i, "{") }
+        if (a.has_path(j, end, ["Ready", "("]) || (variant == "ready_variant" && a.has_path(j+1, end, ["("]))) {
+            let close = a.mates[j+1]
+            let stop = if a.ts[close-1].text == "," { close-1 } else { close }
+            if stop == j+2 { fail error_at(t, "Poll::Ready requires one value") }
+            let k = j+2
+            while k < stop {
+                if a.ts[k].text == "," { fail error_at(t, "Poll::Ready requires one value") }
+                k = if a.mates[k] != 0 { a.mates[k]+1 } else { k+1 }
+            }
+            a.poll_jump(i, "break")
+            a.emit(i, "(")
+            a.forward(j+2, stop)
+            a.emit(i, ")")
+            i = close+1
+            ready = true
+        } else if a.has_path(j, end, ["Pending"]) || variant == "pending_variant" {
+            if !notified { fail error_at(t, "Pending needs a local wake before yielding") }
+            a.emit(i, "assert!($wake);")
+            a.poll_jump(i, "continue")
+            i = j+1
+        } else { fail error_at(t, "expected Poll::Ready or Poll::Pending") }
+        if arm { a.emit(i-1, "}") }
+        if i < end && a.ts[i].text != "}" && !(returning && a.ts[i].text == ";") && !(arm && a.ts[i].text == ",") {
+            fail error_at(t, "a poll outcome must finish a branch")
+        }
+    }
+    if !ready { fail error_at(a.ts[start], "a poll callback needs a Ready outcome") }
+}
+
+priv fn AsyncPass.store_poller(mut a: AsyncPass, item: AsyncValue) -> str fails { Diagnostic } {
+    let i = item.open+1
+    let end = item.end-1
+    if i < end && a.ts[end-1].text == "," { end -= 1 }
+    let owned = a.ts[i].text == "move"
+    if owned { i += 1 }
+    if i+3 >= end || a.ts[i].text != "|" || a.ts[i+1].kind != "id" || a.ts[i+2].text != "|" {
+        fail error_at(a.ts[i], "poll_fn expects a single context argument")
+    }
+    let context = a.ts[i+1].text.clone()
+    i += 3
+    if a.ts[i].text == "{" && a.mates[i]+1 == end {
+        i += 1
+        end -= 1
+    }
+    let name = "${a.prefix}resume_${item.start}"
+    let wake = "${a.prefix}wake_${item.start}"
+    let mode = if owned { "move " } else { "" }
+    a.emit(item.start, "let mut $name = ${mode}|| (")
+    a.begin_polls(item.start, wake)
+    a.poll_body(i, end, context, wake)?
+    a.emit(item.start, "});")
+    "$name()"
+}
+
+priv fn AsyncPass.begin_polls(mut a: AsyncPass, at: u64, wake: str) {
+    let pos = a.output.len()
+    a.emit(at, "loop { let mut $wake = false;")
+    a.output[pos].kind = "poll_loop"
+}
+
+// Pinning is represented by the same owned record for the entire drive.
+// Only concrete local records are supported. No reference to the pinned
+// receiver may survive a poll or be used as its output.
+priv fn AsyncPass.poll_impl(mut a: AsyncPass, mut parser: Parser, begin: u64, j: u64) fails { Diagnostic } {
+    parser.pos = j
+    parser.expect("for")?
+    let name = parser.ident()?
+    if a.poll_lookup.contains(name) { fail parser.error("duplicate Future impl for '$name'") }
+    let decl = for i in 0..a.ts.len()-2 {
+        if a.ts[i].text == "struct" && a.ts[i+1].text == name { break i+2 }
+    } else { fail parser.error("Future needs a concrete struct") }
+    if a.ts[decl].text == "<" { fail parser.error("generic futures are unsupported") }
+    parser.expect("{")?
+    parser.expect("type")?
+    parser.expect("Output")?
+    parser.expect("=")?
+    let mark = parser.split_tokens.len()
+    let output = parser.read_type()?
+    if output.contains("&") { fail parser.error("borrowed future outputs are unsupported") }
+    parser.expect(";")?
+    parser.expect("fn")?
+    parser.expect("poll")?
+    parser.expect("(")?
+    let writable = parser.eat("mut")
+    parser.expect("self")?
+    parser.expect(":")?
+    parser.expect("Pin")?
+    parser.expect("<")?
+    parser.expect("&")?
+    parser.expect("mut")?
+    if !parser.eat("Self") { parser.expect(name)? }
+    parser.expect(">")?
+    parser.expect(",")?
+    let context = parser.ident()?
+    parser.expect(":")?
+    parser.expect("&")?
+    parser.expect("mut")?
+    parser.expect("Context")?
+    if parser.eat("<") { parser.expect("'_")?; parser.expect(">")? }
+    let _ = parser.eat(",")
+    parser.expect(")")?
+    parser.expect("->")?
+    parser.expect("Poll")?
+    parser.expect("<")?
+    if parser.eat("Self") {
+        parser.expect("::")?
+        parser.expect("Output")?
+    } else { require_type(a.ts[begin], output, parser.read_type()?)? }
+    parser.close_type()?
+    parser.restore_tokens(mark)
+    let body = parser.pos
+    parser.expect("{")?
+    parser.pos = a.mates[body]+1
+    parser.expect("}")?
+    let poll = "${a.prefix}drive_$name"
+    a.poll_sites.insert(begin, a.pollers.len())
+    a.poll_lookup.insert(name.clone(), a.pollers.len())
+    a.pollers.push(PollImpl { name, poll, begin, body, end: parser.pos, output, context, writable,
+                              unit: a.ts[decl].text == ";" })
+}
+
+priv fn AsyncPass.emit_poll_impl(mut a: AsyncPass, f: PollImpl) fails { Diagnostic } {
+    let state = "${a.prefix}state"
+    let wake = "${a.prefix}wake"
+    let i = f.body+1
+    let end = a.mates[f.body]
+    let project = a.has_path(i, end, ["let"]) && a.has_path(i+2, end, ["=", "self", ".", "get_mut", "(", ")", ";"])
+    let mutable = if f.writable || project { "mut " } else { "" }
+    a.emit(f.begin, "fn ${f.poll}(${mutable}$state: ${f.name}) -> ${f.output} { (")
+    a.begin_polls(f.body, wake)
+    if project {
+        a.emit(i, "let ${a.ts[i+1].text} = &mut $state;")
+        i += 9
+    }
+    for j in i..end {
+        if a.ts[j].text == "self" && (project || a.ts[j+1].text != ".") {
+            fail error_at(a.ts[j], "only direct access to pinned fields is supported")
+        }
+    }
+    let start = a.output.len()
+    a.poll_body(i, end, f.context, wake)?
+    for j in start..a.output.len() {
+        if a.output[j].text == "self" { a.output[j].text = state.clone() }
+    }
+    a.emit(f.body, "}) }")
 }

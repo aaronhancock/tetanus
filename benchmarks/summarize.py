@@ -10,7 +10,8 @@ RESULTS = results_directory()
 DATA = json.loads((RESULTS / "samples.json").read_text())
 CASES = DATA["cases"]
 ANALYSIS = {"results": "REPORT.md", "v0.2-results": "PROGRESS.md",
-            "v0.3-results": "V03.md", "v0.4-results": "V04.md"}.get(RESULTS.name, "V05.md")
+            "v0.3-results": "V03.md", "v0.4-results": "V04.md",
+            "v0.5-results": "V05.md"}.get(RESULTS.name, "V06.md")
 SIDES = {"rust": "Rust", "tetanus": "Tetanus", "emit": "Emit", "blood": "Blood only"}
 LABELS = {"functions": "Startup", "collatz": "Collatz", "recursion": "Fibonacci",
           "sieve": "Sieve", "strings": "Strings"}

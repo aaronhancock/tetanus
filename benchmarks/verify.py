@@ -1,6 +1,7 @@
 """Reject mixed compiler revisions, partial measurements and stale generated source."""
 import hashlib
 import json
+from itertools import permutations
 from statistics import median
 
 import workspace
@@ -50,6 +51,28 @@ def main():
         return json.loads((path / (name + ".json")).read_text())
     data = read("samples")
     info = data["info"]
+    if path.name == "v0.6-results" or (path / "seed-control.json").exists():
+        seed = read("seed-control")
+        modes = ["off", "required"]
+        if "previous_sha256" in seed:
+            old = json.loads((HERE / "v0.5-results/samples.json").read_text())
+            require(seed["previous_sha256"] == old["info"]["tetanus_sha256"], "Different previous compiler")
+            modes.append("previous")
+        require(seed["tetanus_sha256"] == info["tetanus_sha256"] and seed["blood"] == info["blood"]
+                and seed["script_sha256"] == digest(HERE / "seed_control.py")
+                and seed["orders"] == [list(p) for p in permutations(modes)]
+                and seed["rounds"] == 12 and seed["warmups"] == 2 and seed["seed_bytes"] > 0
+                and set(seed["cases"]) == set(data["cases"]), "Unexpected seed experiment inputs")
+        for name, case in seed["cases"].items():
+            require(case["source_sha256"] == data["cases"][name]["rust_sha256"]
+                    and case["stdout"] == EXPECTED[name] and len(case["binary_sha256"]) == 64,
+                    f"Seed workload changed for {name}")
+            for arm in modes:
+                rows = case[arm]
+                require(len(rows) == seed["rounds"]
+                        and all(row[k] > 0 for row in rows for k in ("wall_ms", "cpu_ms", "rss_bytes")),
+                        f"Incomplete seed measurements for {name}")
+        print("Verified fresh build comparison")
     opt = read("optimization")
     cache = read("store")
     control = read("clone-control")

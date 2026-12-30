@@ -1,6 +1,6 @@
 namespace tetanus
 
-priv const HELP: str = r#"Tetanus 0.5.0 — translate a Rust program into Blood
+priv const HELP: str = r#"Tetanus 0.6.0 — translate a Rust program into Blood
 
 Usage
   tetanus [compile] FILE.rs [-o FILE.blood]   Write Blood next to the input by default
@@ -9,6 +9,7 @@ Usage
   tetanus build FILE.rs -o EXE                Build a native executable with Blood
   tetanus run FILE.rs [-- ARGS...]            Build and run without saving an executable
   tetanus cargo check|test|build|emit|run [options]
+  tetanus --prepare-seed                      Prepare Blood's empty project store
 
 Prefix a standalone command with --strict to require rustc validation (Rust 2021).
 
@@ -19,6 +20,7 @@ Cargo options
   --features A,B    --all-features    --no-default-features
   --offline (default)    --locked    --frozen
   --trusted    Run cargo check including build scripts and procedural macros
+  --reachable  Translate referenced direct library items (requires --trusted)
   --expand     Use cargo-expand for the selected target (requires --trusted)
   test [--no-run] [FILTER] -- [FILTERS...] [--exact] [--skip NAME] [--ignored | --include-ignored] [--list]
   -o EXE (build)    -- ARGS... (run)
@@ -26,6 +28,8 @@ Cargo options
 Set BLOOD to override the local or PATH Blood compiler.
 Set TETANUS_CACHE to a private directory to reuse unchanged native executables.
 Set TETANUS_STORE to a private directory to reuse Blood artifacts across builds.
+Set TETANUS_SEED=off to disable the prepared store for temporary release builds.
+Set TETANUS_SEED=required to fail if that store is missing or invalid.
 "#
 
 @derive(Copy, Eq)
@@ -141,7 +145,7 @@ priv fn execute(job: Invocation, code: str, compiler: str) -> u8
     // Always isolate source discovery. Native cache hits can skip a rebuild.
     // Check and emit still validate the generated source with Blood.
     let db = if std.sys.Env.var_non_empty("TETANUS_STORE") is .Some(root) {
-        std.path.join(std.path.resolve(root)?, "tetanus-store-0.5")
+        std.path.join(std.path.resolve(root)?, "tetanus-store-0.6")
     } else { ".store" }
     let tmp = std.r#test.TempDir.with_prefix("tetanus")?
     defer std.r#test.TempDir.close_quiet(move tmp)
@@ -151,8 +155,12 @@ priv fn execute(job: Invocation, code: str, compiler: str) -> u8
     let program = tmp.join("program")?
     let hit = restore_artifact(cached, program)
     if !hit {
-        std.sys.write_text(tmp.join("package.blood")?, converted_package(code))?
-        std.sys.write_text(tmp.join("main.blood")?, code)?
+        let manifest = converted_package(code)
+        // Private build inputs are discarded after this invocation. Publish
+        // each file atomically without forcing a disk sync. User output below
+        // still goes through write_text for durability.
+        std.sys.Fs.write_atomic(tmp.join("package.blood")?, manifest)?
+        std.sys.Fs.write_atomic(tmp.join("main.blood")?, code)?
         let cmd = std.sys.command(compiler)
         std.sys.in_dir(mut cmd, tmp.path())
         if native {
@@ -172,8 +180,21 @@ priv fn execute(job: Invocation, code: str, compiler: str) -> u8
         }
         std.sys.arg(mut cmd, "--offline")
         std.sys.arg(mut cmd, "--db")
-        std.sys.arg(mut cmd, db)
+        let seed = std.sys.Env.var("TETANUS_SEED") ?? ""
+        let eligible = native && release && db == ".store" && seed != "off" &&
+            manifest == converted_package("")
+        let seeded = eligible && (restore_seed(compiler, tmp.join(".seed")?) ?? false)
+        if eligible && !seeded && seed == "required" {
+            fail std.sys.io(.Invalid, "missing or invalid Blood seed. Run make seed")
+        }
+        std.sys.arg(mut cmd, if seeded { ".seed" } else { db.clone() })
         let result = std.sys.Process.run_status(cmd)?
+        if seeded && result.status != (.Code { code: 0 }) && seed != "required" {
+            // A rejected store must never block a regular clean build.
+            let last = cmd.args.len()-1
+            cmd.args[last] = db
+            result = std.sys.Process.run_status(cmd)?
+        }
         let status = exit_code(result.status)
         if status != 0 {
             std.sys.Stdio.eprintln("tetanus: Blood rejected the translation of ${job.input}")
@@ -254,8 +275,17 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
             return 0
         }
         if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
-            std.sys.Stdio.write_out("tetanus 0.5.0\n")?
+            std.sys.Stdio.write_out("tetanus 0.6.0\n")?
             return 0
+        }
+        if args.len() == 1 && args[0] == "--prepare-seed" {
+            let .Some(blood) = find_blood(std.sys.Process.self_path()?) else {
+                std.sys.Stdio.eprintln("tetanus: cannot find Blood. Set BLOOD to its executable path")
+                return 1
+            }
+            if prepare_seed(std.path.resolve(blood)?)? { return 0 }
+            std.sys.Stdio.eprintln("tetanus: cannot prepare a seed. Use a local Blood compiler and BLOOD_TOOLCHAIN=local")
+            return 1
         }
         if !args.is_empty() && args[0] == "cargo" {
             if args.len() == 2 && (args[1] == "-h" || args[1] == "--help") { std.sys.Stdio.write_out(HELP)?; return 0 }

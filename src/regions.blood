@@ -1,0 +1,139 @@
+namespace tetanus
+
+// A region name is local to one function. Each unlabelled input gets an
+// independent name. An edge (a, b) means that a outlives b.
+struct Regions {
+    declared: Vec<str> = [],
+    edges: Vec<(str, str)> = [],
+    inputs: Vec<(str, str)> = [],
+    output: str = "",
+}
+
+fn Regions.outlives(r: Regions, source: str, target: str) -> bool {
+    if source == "" || target == "" { return false }
+    if source == target || source == "'static" { return true }
+    let queue: Vec<str> = [source.clone()]
+    let i = 0u64
+    while i < queue.len() {
+        for edge in r.edges {
+            if edge.0 != queue[i] || queue.contains(edge.1) { continue }
+            if edge.1 == target || edge.1 == "'static" { return true }
+            queue.push(edge.1.clone())
+        }
+        i += 1
+    }
+    false
+}
+
+fn shared_slice(ty: str) -> bool {
+    ty.starts_with("&[") && !ty.contains(";")
+}
+
+fn tracked_reference(ty: str) -> bool {
+    ty == "&str" || ty == "&String" || shared_slice(ty) || (ty.starts_with("&") && !ty.starts_with("&mut ") && copy_scalar(pointee(ty)))
+}
+
+fn Parser.where_lifetimes(mut p: Parser) fails { Diagnostic } {
+    let _ = p.take()?
+    p.expect(":")?
+    while true {
+        if p.tokens[p.pos].kind != "lifetime" { fail p.error("expected an outlives bound") }
+        let _ = p.take()?
+        if !p.eat("+") { break }
+    }
+}
+
+fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, params: Vec<Binding>,
+                           result: str) -> Regions fails { Diagnostic } {
+    let r = Regions {}
+    if p.pos == args+2 && generic == args { return r }
+    // Impl parameters can come from an outer declaration. The enclosing
+    // impl already resolves its own type arguments.
+    for i in generic..args {
+        if p.tokens[i].kind != "lifetime" || (p.tokens[i-1].text != "<" && p.tokens[i-1].text != ",") { continue }
+        let t = p.tokens[i]
+        if t.text == "'_" || t.text == "'static" || r.declared.contains(t.text) {
+            fail error_at(t, "invalid or duplicate lifetime parameter")
+        }
+        r.declared.push(t.text.clone())
+    }
+    for i in generic..p.pos {
+        let t = p.tokens[i]
+        if t.kind != "lifetime" { continue }
+        if t.text != "'_" && t.text != "'static" && !r.declared.contains(t.text) {
+            if p.owner == "" { fail error_at(t, "undeclared lifetime ${t.text}") }
+            r.declared.push(t.text.clone())
+        }
+        if i+1 >= p.pos || p.tokens[i+1].text != ":" { continue }
+        let k = i+2
+        while k < p.pos && p.tokens[k].kind == "lifetime" {
+            r.edges.push((t.text.clone(), p.tokens[k].text.clone()))
+            if k+1 >= p.pos || p.tokens[k+1].text != "+" { break }
+            k += 2
+        }
+    }
+    for i in 0..params.len() {
+        let b = params[i]
+        let lifetime = if b.ty.starts_with("&") { "#input$i" } else { "" }
+        if b.lifetime != "" { lifetime = b.lifetime.clone() }
+        r.inputs.push((b.code.clone(), lifetime))
+    }
+    if tracked_reference(result) && arrow+2 < p.pos {
+        if explicit_lifetime(p.tokens[arrow+2]) { r.output = p.tokens[arrow+2].text.clone() }
+        else {
+            for input in r.inputs { if input.1 != "" { r.output = input.1.clone(); break } }
+        }
+    }
+    r
+}
+
+// Even if a reference is translated to a copy, retain its owners for
+// checking aliases, return paths and the caller's last use.
+fn add_roots(mut roots: Vec<str>, v: Expr) {
+    if v.ty == "!" { return }
+    if v.roots.is_empty() {
+        if !roots.contains(v.code) { roots.push(v.code.clone()) }
+    } else {
+        for root in v.roots { if !roots.contains(root) { roots.push(root.clone()) } }
+    }
+}
+
+fn borrow_roots(v: Expr) -> Vec<str> {
+    let roots: Vec<str> = []
+    add_roots(mut roots, v)
+    roots
+}
+
+fn Regions.require(r: Regions, v: Expr, lifetime: str, at: lex.Token) fails { Diagnostic } {
+    if lifetime == "" || lifetime == "'_" || v.ty == "!" { return }
+    if lifetime != "'static" && !lifetime.starts_with("#") && !r.declared.contains(lifetime) {
+        fail error_at(at, "undeclared lifetime $lifetime")
+    }
+    for root in v.roots {
+        if root == "#static" { continue }
+        let source = for input in r.inputs {
+            if input.0 == root { break input.1.clone() }
+        } else { "" }
+        if !r.outlives(source, lifetime) {
+            fail error_at(at, "borrowed value does not live long enough for the required lifetime")
+        }
+    }
+}
+
+fn Parser.borrow_argument(p: Parser, f: Function, index: u64, v: Expr, at: lex.Token,
+                          mut roots: Vec<str>) fails { Diagnostic } {
+    if index >= f.regions.inputs.len() { return }
+    let label = f.regions.inputs[index].1
+    if label == "" { return }
+    if f.regions.outlives(label, "'static") {
+        let arg = v.clone()
+        arg.roots = borrow_roots(v)
+        p.regions.require(arg, "'static", at)?
+    }
+    if f.regions.outlives(label, f.regions.output) { add_roots(mut roots, v) }
+}
+
+fn Parser.field_lifetime(p: Parser) -> str {
+    if p.at("&") && explicit_lifetime(p.tokens[p.pos+1]) { return p.tokens[p.pos+1].text.clone() }
+    ""
+}

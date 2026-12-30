@@ -63,7 +63,8 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
             if depth == 0 { fail error_at(t, "missing ';' after closure") }
             depth -= 1
         }
-        if t.text == "return" || t.text == "?" || t.text == "break" || t.text == "continue" {
+        if t.text == "return" || t.text == "?" ||
+            (t.kind != "poll_jump" && (t.text == "break" || t.text == "continue")) {
             fail error_at(t, "control transfer in a stored closure is unsupported")
         }
         if t.kind == "id" && (p.pos == start+1 || p.tokens[p.pos-2].text != ".") {
@@ -180,7 +181,15 @@ fn callable_type(ty: str) -> bool {
 }
 
 fn Parser.bound_name(mut p: Parser) -> str fails { Diagnostic } {
-    if !p.at("Fn") && !p.at("FnMut") && !p.at("FnOnce") { return p.read_type()? }
+    if !p.at("Fn") && !p.at("FnMut") && !p.at("FnOnce") {
+        if p.tokens[p.pos].kind == "id" && p.tokens[p.pos+1].text == "<" {
+            for i in p.pos+2..p.tokens.len() {
+                if p.tokens[i].text == "=" { return p.associated_bound()? }
+                if p.tokens[i].text == "{" || p.tokens[i].text == ";" || p.tokens[i].text.starts_with(">") { break }
+            }
+        }
+        return p.read_type()?
+    }
     let name = p.ident()?
     p.callback_signature(name)?
 }

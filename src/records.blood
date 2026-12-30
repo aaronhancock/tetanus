@@ -31,6 +31,11 @@ fn Record.types_for(record: Record, actual: str) -> Vec<Binding> {
 
 fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>) fails { Diagnostic } {
     while !p.at("{") && !p.at(";") {
+        if p.tokens[p.pos].kind == "lifetime" {
+            p.where_lifetimes()?
+            if !p.eat(",") { break }
+            continue
+        }
         let name = p.read_type()?
         p.expect(":")?
         let i = 0u64
@@ -65,6 +70,7 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
     for field in record.fields { field.visible(at)? }
     let fields: Vec<str> = []
     let seen: Vec<str> = []
+    let roots: Vec<str> = []
     let expected = if type_name(hint) == record.name { hint.clone() } else { "" }
     let params = record.types_for(expected)
     let close = if record.tuple { ")" } else { "}" }
@@ -77,6 +83,7 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
             let other = p.local(source, key)?
             require_type(key, record.name, type_name(other.ty))?
             update = other.code.clone()
+            for root in other.roots { roots.push(root.clone()) }
             infer(mut params, compound(record.name, [b.name.clone() for b in params]), other.ty, key)?
             p.expect("}")?
             break
@@ -84,12 +91,21 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
         let name = if record.tuple { "${fields.len()}" } else { p.ident()? }
         if seen.contains(name) { fail error_at(key, "duplicate field '$name'") }
         let pattern = ""
-        for field in record.fields { if field.name == name { pattern = field.ty.clone() } }
+        let lifetime = ""
+        for field in record.fields {
+            if field.name == name { pattern = field.ty.clone(); lifetime = field.lifetime.clone() }
+        }
         if pattern == "" { fail error_at(key, "unknown field '$name'") }
         let ty = substitute(pattern, params)
         let value = if record.tuple || p.eat(":") { p.expression(0, ty)? } else { p.local(name, key)? }
         infer(mut params, pattern, value.ty, key)?
         require_type(key, substitute(pattern, params), value.ty)?
+        if lifetime != "" {
+            if lifetime == "'static" {
+                value.roots = borrow_roots(value)
+                p.regions.require(value, lifetime, key)?
+            } else { add_roots(mut roots, value) }
+        }
         let text = if value.ty == "&str" { "(${value.code}).clone()" } else { value.code.clone() }
         if value.ty.starts_with("Sender<") || value.ty.starts_with("JoinHandle<") ||
             (value.ty.starts_with("Vec<") && p.handle_record(element(value.ty))) {
@@ -110,5 +126,5 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
         for b in params { p.check_bounds(b, at)? }
         ty = compound(ty, [b.ty.clone() for b in params])
     }
-    expr("${blood_type(ty)} { ${std.text.join(fields, ", ")} }", ty)
+    Expr { code: "${blood_type(ty)} { ${std.text.join(fields, ", ")} }", ty, roots }
 }

@@ -3,7 +3,25 @@ namespace tetanus
 // In a single-file crate the set of concrete implementors is closed.
 // Encode a trait object as a tagged union, borrowing its payload during
 // dispatch. A Box remains the owning allocation around that union.
-fn Parser.trait_objects(p: Parser) -> str fails { Diagnostic } {
+fn Parser.trait_objects(mut p: Parser) -> str fails { Diagnostic } {
+    p.validate_impls()?
+    // Resolve explicit paths in concrete signatures after collecting all
+    // impls, including ones declared below their callers.
+    for i in 0..p.functions.len() {
+        if p.traits.is_empty() { break }
+        if !p.functions[i].generic.is_empty() { continue }
+        let at = p.tokens[p.functions[i].start]
+        let ret = p.functions[i].result
+        if ret.contains("#Projection") {
+            p.functions[i].result = p.concrete_type(ret, [], at)?
+        }
+        for j in 0..p.functions[i].params.len() {
+            let ty = p.functions[i].params[j].ty
+            if ty.contains("#Projection") {
+                p.functions[i].params[j].ty = p.concrete_type(ty, [], at)?
+            }
+        }
+    }
     let out = ""
     let used: Vec<str> = []
     for i in 0..p.tokens.len()-1 {
@@ -15,11 +33,6 @@ fn Parser.trait_objects(p: Parser) -> str fails { Diagnostic } {
         for n in 0..p.trait_impls.len() {
             let entry = p.trait_impls[n]
             if entry.name != item.name { continue }
-            for parent in item.parents {
-                if !p.implements.contains("${entry.owner}:$parent") {
-                    fail p.error("implement $parent for ${entry.owner} before using ${item.name}")
-                }
-            }
             if used.contains(item.name) {
                 if !entry.generic.is_empty() { fail p.error("generic impls cannot be used as trait objects") }
                 variants.push("Case$n(${blood_type(entry.owner)})")
@@ -60,6 +73,7 @@ fn Parser.box_object(p: Parser, value: Expr, inner: str, at: lex.Token) -> Expr 
 priv fn Parser.dynamic_signature(p: Parser, name: str, at: lex.Token) -> (str, Requirement) fails { Diagnostic } {
     let work: Vec<str> = [name.clone()]
     let visited: Vec<str> = []
+    let found: Option<(str, Requirement)> = .None
     let i = 0u64
     while i < work.len() {
         let next = work[i].clone()
@@ -73,10 +87,12 @@ priv fn Parser.dynamic_signature(p: Parser, name: str, at: lex.Token) -> (str, R
                 method.params[0].ty != "&Self" || method.result.contains("Self") {
                 fail error_at(at, "dynamic dispatch requires a shared self method with concrete result")
             }
-            return (next.clone(), method.clone())
+            if found.is_some() { fail error_at(at, "ambiguous inherited method '${at.text}'") }
+            found = .Some((next.clone(), method.clone()))
         }
         for parent in p.traits[j].parents { work.push(parent.clone()) }
     }
+    if found is .Some(selected) { return selected.clone() }
     fail error_at(at, "no method '${at.text}' for dyn $name")
 }
 

@@ -108,13 +108,14 @@ priv fn append_crate(mut out: Vec<lex.Token>, ts: Vec<lex.Token>, edges: Vec<Bin
     if module != "" { append_fragment(mut out, "}") }
 }
 
-priv fn crate_source(path: str, features: Vec<str>, testing: bool, release: bool, info: BuildInfo, mut inputs: Vec<str>) -> Vec<lex.Token>
+priv fn crate_source(path: str, features: Vec<str>, testing: bool, release: bool, info: BuildInfo, wanted: Vec<str>, alias: str, mut inputs: Vec<str>) -> Vec<lex.Token>
     needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
     let cfg = features.clone()
     if testing { cfg.push("#test") }
     if release { cfg.push("#release") }
     for v in info.cfg { cfg.push(v.clone()) }
     let ts = load_sources(path, cfg, info.env, mut inputs)?
+    if alias != "" && wanted.contains(alias) { ts = reachable_items(ts, wanted)? }
     if for t in ts { if t.text == "macro_rules" || t.text == "stringify" { break true } } else { false } {
         ts = expand_macros(ts)?
     }
@@ -122,7 +123,7 @@ priv fn crate_source(path: str, features: Vec<str>, testing: bool, release: bool
     ts
 }
 
-struct CargoMode { testing: bool, release: bool, build: Vec<BuildInfo>, expanded: bool }
+struct CargoMode { testing: bool, release: bool, build: Vec<BuildInfo>, expanded: bool, reachable: bool }
 
 fn cargo_tokens(nodes: Vec<CrateNode>, target: CargoTarget, mode: CargoMode, filters: TestFilters, mut panics: Vec<PanicTest>, mut inputs: Vec<str>) -> Vec<lex.Token>
     needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
@@ -131,24 +132,35 @@ fn cargo_tokens(nodes: Vec<CrateNode>, target: CargoTarget, mode: CargoMode, fil
     let release = mode.release
     let edges = nodes[0].edges.clone()
     let library = target.kind == "lib" || target.kind == "rlib"
+    let pkg = nodes[0].pkg
+    if !library && pkg.library() is .Some(lib) {
+        edges.push(Binding { name: lib.name.clone(), code: "__tetanus_crate_0", ty: "" })
+    }
+    let ts = if mode.expanded {
+        inputs.push(target.path.clone())
+        expanded_tokens(mode.build[mode.build.len()-1].expanded, pkg, edges)?
+    } else {
+        crate_source(target.path, nodes[0].features, testing, release, crate_info(pkg, target, mode.build), [], "", mut inputs)?
+    }
+    if testing { ts = filtered_tests(ts, filters, mut panics)? }
+    let names: Vec<str> = []
+    if mode.reachable {
+        mention_names(mut names, ts, 0, ts.len())
+        // A binary's own library may also refer to these dependencies.
+        if !library && pkg.library() is .Some(_) { names.truncate(0) }
+    }
     for i in 0..nodes.len() {
         if i == 0 && library { continue }
         let node = nodes[i]
         if node.pkg.library() is .Some(lib) {
             let name = "__tetanus_crate_$i"
-            let ts = crate_source(lib.path, node.features, false, release, crate_info(node.pkg, lib, mode.build), mut inputs)?
-            append_crate(mut out, ts, node.edges, name)?
-            if i == 0 { edges.push(Binding { name: lib.name.clone(), code: name, ty: "" }) }
+            let alias = if i != 0 && !names.is_empty() { direct_import(nodes, name) } else { "" }
+            // Expansion consumes macro-only dependencies before translation.
+            if alias != "" && mode.expanded && !names.contains(alias) { continue }
+            let dep = crate_source(lib.path, node.features, false, release, crate_info(node.pkg, lib, mode.build), names, alias, mut inputs)?
+            append_crate(mut out, dep, node.edges, name)?
         }
     }
-    let pkg = nodes[0].pkg
-    let ts = if mode.expanded {
-        inputs.push(target.path.clone())
-        expanded_tokens(mode.build[mode.build.len()-1].expanded, pkg, edges)?
-    } else {
-        crate_source(target.path, nodes[0].features, testing, release, crate_info(pkg, target, mode.build), mut inputs)?
-    }
-    if testing { ts = filtered_tests(ts, filters, mut panics)? }
     append_crate(mut out, ts, edges, "")?
     if library && !testing { append_fragment(mut out, "fn main() {}") }
     out.push(ts[ts.len()-1].clone())

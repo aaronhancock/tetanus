@@ -3,7 +3,11 @@ namespace tetanus
 // Only a direct, local compiler has a stable version for a fixed file
 // identity. Scripts and toolchain selectors can change without a file edit.
 priv fn local_binary(file: str) -> bool needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
-    if std.sys.Env.var("BLOOD_TOOLCHAIN") != .Some("local") || !file.ends_with("/blood") { return false }
+    std.sys.Env.var("BLOOD_TOOLCHAIN") == .Some("local") && native_blood(file)?
+}
+
+priv fn native_blood(file: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !file.ends_with("/blood") { return false }
     if !(std.os.target() is .MacOs | .Linux) { return false }
     let fd = std.sys.Fs.open(file, .Read)?
     defer std.sys.Fs.close_quiet(move fd)
@@ -35,7 +39,7 @@ priv fn compiler_version(compiler: str, dir: str, key: str) -> str
 fn artifact_path(code: str, compiler: str, release: bool) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let .Some(root) = std.sys.Env.var_non_empty("TETANUS_CACHE") else { return "" }
-    let dir = std.path.join(std.path.resolve(root)?, "tetanus-0.5")
+    let dir = std.path.join(std.path.resolve(root)?, "tetanus-0.6")
     std.sys.Fs.make_dir_all(root)?
     if !std.sys.Fs.exists(dir)? {
         std.sys.Fs.create_dir_mode(dir, 448u32) catch { e => { if e.kind != .Exists { fail e } } }

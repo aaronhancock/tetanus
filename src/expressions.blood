@@ -67,7 +67,14 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str) -> Expr fails { Di
             if p.custom_iterator(left) { left = p.adapt_iterator(left)?; continue }
             if iterator_type(left.ty) { left = p.resume_iterator(left, hint)?; continue }
             if p.at("iter") || p.at("iter_mut") || p.at("into_iter") { left = p.iterator(left, hint)? }
-            else { left = p.member(left, hint)? }
+            else {
+                let next = p.member(left, hint)?
+                if tracked_reference(next.ty) && next.roots.is_empty() &&
+                    (pointee(left.ty) == "String" || left.ty == "&str" || is_ref(left.ty)) {
+                    next.roots = borrow_roots(left)
+                }
+                left = next
+            }
             continue
         }
         if p.eat("[") { left = p.subscript(left)?; continue }
@@ -128,7 +135,7 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         let s = literal.decode(name) catch {
             literal.Invalid { message } => fail error_at(t, message),
         }
-        return expr(literal.quote(s), "&str")
+        return Expr { code: literal.quote(s), ty: "&str", roots: ["#static"] }
     }
     if name == "true" || name == "false" { return expr(name, "bool") }
     if name == "-" && p.tokens[p.pos].kind == "num" {
@@ -175,27 +182,33 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             return expr(v.code, hint)
         }
         if !exclusive && hint.starts_with("&") && !hint.starts_with("&mut ") {
-            return p.deref_coercion(v, hint, t)?
+            let result = p.deref_coercion(v, hint, t)?
+            if tracked_reference(result.ty) {
+                result.roots = if v.literal_num != "" { ["#static"] } else { borrow_roots(v) }
+            }
+            return result
         }
         let ty = if exclusive { "&mut ${v.ty}" } else { "&${v.ty}" }
+        if tracked_reference(ty) {
+            return Expr { code: v.code.clone(), ty, roots: if v.literal_num != "" { ["#static"] } else { borrow_roots(v) } }
+        }
         return expr(v.code, ty)
     }
     if name == "*" {
         let v = p.expression(11, "")?
         if integer_pointer(v.ty) { fail error_at(t, "cannot dereference an integer address without a backing allocation") }
-        if v.ty.starts_with("#BoundMut<") {
+        if backed_ptr(v.ty) {
             if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
             return Expr { code: "${v.slice_origin}[tt_index(${v.code}, 0u64)]",
-                          ty: type_args(v.ty)[0].clone(), writable: true }
+                          ty: type_args(v.ty)[0].clone(), writable: v.ty.starts_with("#BoundMut<") }
         }
         if v.ty.starts_with("#RawConst<") || v.ty.starts_with("#RawMut<") {
             if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
             return Expr { code: v.code.clone(), ty: type_args(v.ty)[0].clone(), writable: v.ty.starts_with("#RawMut<"), static_slot: v.static_slot.clone() }
         }
-        if v.ty.starts_with("#Const<") || v.ty.starts_with("#Ptr<") {
+        if v.ty.starts_with("#Const<") {
             if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
-            let code = if v.ty.starts_with("#Ptr<") { "(${v.code})[0]" } else { v.code.clone() }
-            return expr(code, type_args(v.ty)[0])
+            return expr(v.code, type_args(v.ty)[0])
         }
         if v.ty.starts_with("#Rc<") { return p.cell_deref(v, t)? }
         if v.ty.starts_with("Box<") {
@@ -267,6 +280,11 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     }
     for b in p.imported {
         if b.name == name {
+            if b.ty == "#StandardFn" {
+                if !p.at("(") { continue }
+                if b.code == "swap" { return p.swap_call(t)? }
+                return p.ordering_call(t, b.code.clone())?
+            }
             let owner = lex.Token { kind: "id", line: t.line, col: t.col, text: b.code.clone() }
             return p.variant_value(owner, Binding { name: name.clone(), code: "V_$name", ty: b.ty.clone() })?
         }
@@ -291,6 +309,11 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             if !hash_name(at.text) { fail p.error("unknown collection") }
             return p.associated(at, hint)?
         }
+        if (name == "std" || name == "core") && p.tokens[p.pos+1].text == "ptr" {
+            p.pos += 2
+            return p.ptr_free_call()?
+        }
+        if name == "ptr" { return p.ptr_free_call()? }
         if name == "std" || name == "mem" { return p.memory_operation(t)? }
         for alias in p.aliases {
             if alias.name == name && p.enum_index(alias.ty).is_some() {
@@ -369,7 +392,7 @@ fn Parser.subscript(mut p: Parser, v: Expr) -> Expr fails { Diagnostic } {
             return Expr { code: "${v.slice_origin}[tt_index(${v.slice_span}, $first)]", ty: item, writable }
         }
         if text { fail error_at(at, "strings require a UTF-8 byte range") }
-        return Expr { code: "${v.code}[$first]", ty: item, writable }
+        return Expr { code: "${v.code}[$first]", ty: item, writable, roots: borrow_roots(v) }
     }
     let inclusive = p.eat("..=")
     if !inclusive { p.expect("..")? }
@@ -391,5 +414,5 @@ fn Parser.subscript(mut p: Parser, v: Expr) -> Expr fails { Diagnostic } {
         return Expr { code: "$source[$first..$last]", ty: slice, writable: true,
                       slice_origin: slice_root(v), slice_span: span, slice_parent: v.code.clone() }
     }
-    expr("$source[$first..$last]", slice)
+    Expr { code: "$source[$first..$last]", ty: slice, roots: borrow_roots(v) }
 }

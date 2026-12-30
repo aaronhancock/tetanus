@@ -124,6 +124,23 @@ priv fn lossless_scalar(src: str, dest: str) -> bool {
     a < b
 }
 
+// Keep generic obligations in sync with the lossless conversions the
+// lowering phase can actually perform. From<S> for T also implies Into<T>
+// for S, but a manual Into implementation does not imply From.
+fn Parser.conversion_bound(p: Parser, ty: str, bound: str) -> bool {
+    let args = type_args(bound)
+    if args.len() != 1 { return false }
+    let into = bound.starts_with("Into<")
+    let src = if into { ty.clone() } else { args[0].clone() }
+    let dest = if into { args[0].clone() } else { ty.clone() }
+    if src == dest || lossless_scalar(src, dest) { return true }
+    if dest == "String" && (src == "&str" || src == "&String") { return true }
+    for c in p.conversions {
+        if c.source == src && c.target == dest && (c.method == "from" || (into && c.method == "into")) { return true }
+    }
+    false
+}
+
 fn Parser.convert_value(p: Parser, value: Expr, target: str, method: str, at: lex.Token) -> Expr fails { Diagnostic } {
     if target == "#Error" && (method == "into" || method == "from") { return p.box_error(value, at)? }
     let fallible = method.starts_with("try_")

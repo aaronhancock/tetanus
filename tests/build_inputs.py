@@ -55,6 +55,44 @@ def exercise(work, driver, expand):
         assert call(driver, "cargo", "run", *flags) == reference
         print(f"ok {manifest.parent.name} including a separate Blood build", flush=True)
 
+    # Projection must start only after Cargo has checked the entire dependency.
+    library = package(work, "projected", """
+pub fn compute(n: i32) -> i32 { twice(n) + BASE }
+macro_rules! twice_value { ($x:expr) => { $x + $x } }
+fn twice(n: i32) -> i32 { twice_value!(n) }
+const BASE: i32 = 2;
+pub fn unrelated() -> u128 { 0u128 }
+""", lib=True)
+    caller = package(work, "projection", 'fn main() { println!("{}", alias::compute(20)); }',
+                     '[dependencies]\nalias={package="projected",path="../projected"}')
+    cmd = [driver, "cargo", "emit", "--manifest-path", caller]
+    call(*cmd, "--reachable", reject=b"--reachable requires --trusted")
+    call(*cmd, reject=b"u128")
+    compare(caller, b"42\n", "--trusted", "--reachable")
+    src = library.parent / "src/lib.rs"
+    write(src, src.read_text().replace("0u128", "bad_dependency_name"))
+    call(*cmd, "--trusted", "--reachable", reject=b"bad_dependency_name")
+    write(src, src.read_text().replace("bad_dependency_name", "0u128"))
+    write(caller.parent / "src/main.rs", "fn main() { let _ = alias::unrelated(); }")
+    call(*cmd, "--trusted", "--reachable", reject=b"u128")
+
+    package(work, "state", """
+pub static mut COUNT: u32 = 7;
+pub unsafe fn advance(amount: u32) { unsafe { COUNT += amount; } }
+pub fn current() -> u32 { unsafe { *(&raw const COUNT) } }
+""", lib=True)
+    counter = package(work, "counter", """
+fn main() {
+    unsafe { state::advance(5); state::COUNT += 3; }
+    println!("{}", state::current());
+}
+""", '[dependencies]\nstate={path="../state"}')
+    compare(counter, b"15\n", "--trusted", "--reachable")
+    baseline = [driver, "cargo", "run", "--manifest-path", counter, "--locked"]
+    assert call(*baseline) == b"15\n"
+    write(counter.parent / "src/main.rs", "fn main() { state::advance(1); }")
+    call(*baseline, reject=b"unsafe")
+
     raw = work / "message.bin"
     raw.write_bytes(b"\xfe\x00x")
     write(work / "text", 'a$b "word"\n')
