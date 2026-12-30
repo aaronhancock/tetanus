@@ -17,6 +17,7 @@ fn trait_parts(bound: str) -> (str, Vec<Binding>) {
 
 fn Parser.trait_path(p: Parser, owner: str, bound: str) -> str {
     let base = type_name(bound)
+    if bound == "Add" && p.trait_index(base).is_none() { return "Add<$owner>" }
     if bound == "PartialEq" && p.trait_index(base).is_none() { return "PartialEq<$owner>" }
     let .Some(i) = p.trait_index(base) else { return bound.clone() }
     default_arguments(bound, p.traits[i].generic, owner)
@@ -202,6 +203,12 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
         if markers.contains(bound) || p.bound_includes(ty, principal, bound) { return true }
     }
     if p.trait_index(type_name(bound)).is_none() {
+        if type_name(bound) == "Add" && (integer.valid(ty) || is_float(ty)) {
+            let (plain, aliases) = trait_parts(bound)
+            if plain == "Add" || plain == "Add<$ty>" {
+                return aliases.is_empty() || (aliases.len() == 1 && aliases[0].name == "Self::Output" && aliases[0].ty == ty)
+            }
+        }
         if bound == "Deref" && (ty.starts_with("Box<") || is_ref(ty)) { return true }
         if bound == "Copy" || bound == "Clone" {
             if is_ref(ty) { return !ty.starts_with("&mut ") }
@@ -271,7 +278,7 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
                 return true
             }
         }
-        if borrow_method(bound) == "" && type_name(bound) != "FromIterator" && type_name(bound) != "Extend" &&
+        if type_name(bound) != "Add" && borrow_method(bound) == "" && type_name(bound) != "FromIterator" && type_name(bound) != "Extend" &&
             type_name(bound) != "PartialEq" && bound != "Eq" &&
             bound != "Copy" && bound != "Clone" && bound != "Debug" && bound != "Display" && bound != "Default" { return p.builtin_bound(ty, bound) }
         if p.builtin_bound(ty, bound) { return true }
@@ -478,6 +485,8 @@ priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, ar
                               at: lex.Token) -> str fails { Diagnostic } {
     let ty = substitute(owner, args)
     let wanted = substitute(qualified, args)
+    if key == "Output" && type_name(wanted) == "Add" && p.trait_index("Add").is_none() &&
+        (integer.valid(ty) || is_float(ty)) && p.supports_bound(ty, wanted) { return ty }
     if key == "Output" && ty == "usize" && p.trait_index("SliceIndex").is_none() {
         let bound = wanted.clone()
         if bound == "" {

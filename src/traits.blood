@@ -442,14 +442,42 @@ fn Parser.has_trait_method(p: Parser, ty: str, name: str) -> bool {
     false
 }
 
+// Only use an argument with a known type. A bare integer is still an
+// inference variable and must not choose an i32 implementation by default.
+fn Parser.method_argument(p: Parser, start: u64) -> str {
+    if start+1 >= p.tokens.len() || (p.tokens[start+1].text != ")" && p.tokens[start+1].text != ",") { return "" }
+    let t = p.tokens[start]
+    if t.kind == "num" {
+        if (try number(t, "", false)) is .Ok(v) && t.text.ends_with(v.ty) { return v.ty.clone() }
+    } else if t.kind == "id" {
+        let n = p.locals.len()
+        while n > 0 {
+            n -= 1
+            if p.locals[n].name == t.text { return p.locals[n].ty.clone() }
+        }
+    }
+    ""
+}
+
 fn Parser.resolve_method(p: Parser, owner: str, interface: str, name: str, at: lex.Token) -> u64 fails { Diagnostic } {
+    p.resolve_call(owner, interface, name, at, "", false)?
+}
+
+priv fn Parser.resolve_call(p: Parser, owner: str, interface: str, name: str, at: lex.Token, arg: str, infer_interface: bool) -> u64 fails { Diagnostic } {
     let result: Option<u64> = .None
     let preferred = false
     let ambiguous = false
+    let family = ""
+    let typed: Option<u64> = .None
+    let multiple = false
     for j in 0..p.trait_impls.len() {
         let entry = p.trait_impls[j]
         if owner == "" {
             if type_name(entry.name) != type_name(interface) { continue }
+        } else if infer_interface && interface == type_name(entry.name) && interface != entry.name &&
+            p.trait_index(interface) is .Some(id) && !p.traits[id].generic.is_empty() {
+            // A bare Trait::method path leaves the trait arguments inferred.
+            if p.match_impl(j, owner, "", [], []).is_none() { continue }
         } else if p.match_impl(j, owner, interface, [], []).is_none() { continue }
         for i in entry.methods {
             if p.functions[i].source_name != name { continue }
@@ -461,14 +489,58 @@ fn Parser.resolve_method(p: Parser, owner: str, interface: str, name: str, at: l
                 }
             }
             if preferred && !relevant { continue }
-            if relevant && !preferred { result = .None; preferred = true; ambiguous = false }
+            if relevant && !preferred {
+                result = .None
+                preferred = true
+                ambiguous = false
+                typed = .None
+                multiple = false
+                family = ""
+            }
+            if arg != "" {
+                if family == "" { family = type_name(entry.name) }
+                if family != type_name(entry.name) { multiple = true }
+                let params = p.functions[i].params
+                if params.len() == 2 && params[0].name == "self" && params[1].ty == arg {
+                    if typed.is_some() { multiple = true }
+                    typed = .Some(i)
+                }
+            }
             if result.is_some() { ambiguous = true }
             result = .Some(i)
         }
     }
+    if ambiguous && !multiple && typed is .Some(k) { return k }
     if ambiguous { fail error_at(at, "ambiguous method '$name', use <Type as Trait>::$name") }
     let .Some(i) = result else { fail error_at(at, "no matching implementation of '$name'") }
     i
+}
+
+// An impl for &T may take self by value. In that case the receiver
+// consumes a shared reference, even for a blanket impl specialized to &T.
+fn Parser.shared_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Option<Expr> fails { Diagnostic } {
+    let owner = "&${pointee(recv.ty)}"
+    let selected: Option<u64> = .None
+    let args: Vec<Binding> = []
+    for j in 0..p.trait_impls.len() {
+        let rule = p.trait_impls[j]
+        if !rule.accepts(owner) { continue }
+        for i in rule.methods {
+            let f = p.functions[i]
+            if f.source_name != at.text || f.params.is_empty() || f.params[0].name != "self" ||
+                f.params[0].ty != rule.owner { continue }
+            let .Some(map) = p.match_impl(j, owner, "", [], []) else { continue }
+            if selected.is_some() { fail error_at(at, "ambiguous method '${at.text}'") }
+            selected = .Some(i)
+            args = map.clone()
+        }
+    }
+    let .Some(index) = selected else { return .None }
+    let f = p.functions[index].clone()
+    if f.generic.len() != args.len() { fail error_at(at, "generic method on a borrowed implementation") }
+    let target = if args.is_empty() { index } else { p.specialize(f, args, at)? }
+    let borrowed = Expr { code: recv.code.clone(), ty: owner, roots: borrow_roots(recv) }
+    .Some(p.invoke(target, at, .Some(borrowed), hint)?)
 }
 
 fn Parser.trait_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
@@ -491,7 +563,7 @@ fn Parser.trait_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> E
             if inside && available { interface = substitute(entry.name, p.substitutions) }
         }
     }
-    let index = p.resolve_method(ty, interface, at.text, at)?
+    let index = p.resolve_call(ty, interface, at.text, at, p.method_argument(p.pos+1), false)?
     p.invoke(index, at, .Some(recv.clone()), hint)?
 }
 
@@ -505,6 +577,8 @@ priv fn mentions_self(ty: str) -> bool {
 
 fn Parser.trait_call(mut p: Parser, at: lex.Token, name: str, hint: str) -> Expr fails { Diagnostic } {
     let owner = ""
+    let arg = ""
+    let interface = at.text.clone()
     if p.trait_index(at.text) is .Some(i) {
         for method in p.traits[i].methods {
             if method.name != name { continue }
@@ -513,11 +587,29 @@ fn Parser.trait_call(mut p: Parser, at: lex.Token, name: str, hint: str) -> Expr
             if !inferable {
                 fail error_at(at, "cannot infer Self for '${at.text}::$name', use <Type as ${at.text}>::$name")
             }
-            if method.result == "Self" && hint != "()" { owner = hint.clone() }
+            if hint != "" && hint != "()" && mentions_self(method.result) && p.at("(") {
+                let end = p.outer_token(p.pos+1, p.tokens.len(), ")")
+                let pattern = method.result.clone()
+                if sequence_at(p.tokens, end+1, [".", "unwrap", "(", ")"]) &&
+                    (pattern.starts_with("Option<") || pattern.starts_with("Result<")) {
+                    pattern = type_args(pattern)[0].clone()
+                }
+                let self_type: Vec<Binding> = [Binding { name: "Self", ty: "", code: "" }]
+                if (try infer(mut self_type, pattern, hint, at)).is_ok() && substitute(pattern, self_type) == hint {
+                    owner = self_type[0].ty.clone()
+                }
+            }
             if !method.params.is_empty() && pointee(method.params[0].ty) == "Self" && p.at("(") {
                 let probe = p.clone()
                 probe.pos += 1
-                if (try probe.expression(0, "")) is .Ok(v) { owner = pointee(v.ty) }
+                if (try probe.expression(0, "")) is .Ok(v) {
+                    owner = pointee(v.ty)
+                    if probe.at(",") { arg = probe.method_argument(probe.pos+1) }
+                    let params = p.traits[i].generic
+                    if arg != "" && params.len() == 1 && method.params.len() == 2 && method.params[1].ty == params[0].name {
+                        interface = "${at.text}<$arg>"
+                    }
+                }
             }
         }
     }
@@ -528,7 +620,7 @@ fn Parser.trait_call(mut p: Parser, at: lex.Token, name: str, hint: str) -> Expr
         method.text = name.clone()
         return p.dynamic_invoke(recv, method, true)?
     }
-    let index = p.resolve_method(owner, at.text, name, at)?
+    let index = p.resolve_call(owner, interface, name, at, arg, interface == at.text)?
     p.invoke(index, at, .None, hint)?
 }
 
@@ -537,10 +629,17 @@ fn Parser.qualified_call(mut p: Parser, at: lex.Token, hint: str) -> Expr fails 
     if p.eat(">") {
         p.expect("::")?
         let method = p.take()?
-        let .Some(i) = p.function("${type_name(owner)}::${method.text}") else {
-            fail error_at(method, "unknown inherent method on '$owner'")
+        if p.function("${type_name(owner)}::${method.text}") is .Some(i) {
+            return p.invoke(i, method, .None, hint)?
         }
-        return p.invoke(i, method, .None, hint)?
+        if owner.starts_with("dyn ") {
+            p.expect("(")?
+            let recv = p.expression(0, "&$owner")?
+            if !is_ref(recv.ty) { fail error_at(method, "expected a borrowed trait object") }
+            if recv.ty != "&$owner" { recv = p.borrow_object(recv, "&$owner", method)? }
+            return p.dynamic_invoke(recv, method, true)?
+        }
+        fail error_at(method, "unknown inherent method on '$owner'")
     }
     p.expect("as")?
     let interface = p.read_type()?

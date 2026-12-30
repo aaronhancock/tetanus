@@ -235,6 +235,13 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
         if unresolved && p.tokens[p.pos].kind == "num" && (p.tokens[p.pos+1].text == "," || p.tokens[p.pos+1].text == ")") {
             suggestion = p.integer_argument(types, expected, at)?
         }
+        if p.at("&") && is_ref(expected) && p.pos+2 < p.tokens.len() && p.tokens[p.pos+1].kind == "num" &&
+            (p.tokens[p.pos+2].text == "," || p.tokens[p.pos+2].text == ")") {
+            let inner = if unresolved { p.integer_argument(types, pointee(expected), at)? }
+                else if expected.starts_with("&dyn ") { p.integer_impl(object_bounds(expected[5..].clone()).0) }
+                else { "" }
+            if inner != "" { suggestion = "&$inner" }
+        }
         let value = p.expression(0, suggestion)?
         if expected.starts_with("&dyn ") && is_ref(value.ty) && value.ty != expected {
             value = p.borrow_object(value, expected, at)?
@@ -353,6 +360,20 @@ fn Parser.integer_receiver(p: Parser, name: str) -> str {
     candidate
 }
 
+priv fn Parser.integer_impl(p: Parser, bound: str) -> str {
+    let candidate = ""
+    for entry in p.trait_impls {
+        if type_name(entry.name) != type_name(bound) { continue }
+        if !integer.valid(entry.owner) {
+            if !entry.generic.is_empty() { candidate = ""; break }
+            continue
+        }
+        if candidate != "" && candidate != entry.owner { candidate = ""; break }
+        candidate = entry.owner.clone()
+    }
+    candidate
+}
+
 // A generic call may constrain an unsuffixed integer argument through
 // a trait bound on this or a previous parameter. Only give a hint here.
 // The fully inferred call still has to satisfy the normal obligations.
@@ -365,16 +386,7 @@ priv fn Parser.integer_argument(p: Parser, params: Vec<Binding>, key: str, at: l
         if t.code == "" { break }
         for bound in t.code.split("+") {
             if bound.contains("=") || p.trait_index(type_name(bound)).is_none() { continue }
-            let candidate = ""
-            for entry in p.trait_impls {
-                if type_name(entry.name) != type_name(bound) { continue }
-                if !integer.valid(entry.owner) {
-                    if !entry.generic.is_empty() { candidate = ""; break }
-                    continue
-                }
-                if candidate != "" && candidate != entry.owner { candidate = ""; break }
-                candidate = entry.owner.clone()
-            }
+            let candidate = p.integer_impl(bound)
             if candidate != "" { return candidate }
         }
     }

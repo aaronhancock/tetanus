@@ -63,19 +63,23 @@ fn Parser.next_context(p: Parser, name: str) -> str {
                 }
             }
             if prev == "[" && p.tokens[i+1].text == "]" { return "usize" }
-            if prev == "(" && i >= 4 && p.tokens[i-3].text == "." && p.tokens[i+1].text == ")" {
-                let method = p.tokens[i-2].text
-                let receiver = p.tokens[i-4].text
+            let open = if prev == "&" { i-2 } else { i-1 }
+            if open >= 3 && p.tokens[open].text == "(" && p.tokens[open-2].text == "." && p.tokens[i+1].text == ")" {
+                let method = p.tokens[open-1]
+                let receiver = p.tokens[open-3].text
                 let n = p.locals.len()
                 while n > 0 {
                     n -= 1
                     if p.locals[n].name != receiver { continue }
-                    let owner = type_name(pointee(p.locals[n].ty))
-                    if p.function("$owner::$method") is .Some(f) {
-                        let sig = p.functions[f]
-                        if sig.generic.is_empty() && sig.params.len() == 2 && sig.params[0].name == "self" {
-                            return sig.params[1].ty.clone()
-                        }
+                    let ty = pointee(p.locals[n].ty)
+                    let index = if p.function("${type_name(ty)}::${method.text}") is .Some(id) { id }
+                        else if (try p.resolve_method(ty, "", method.text, method)) is .Ok(id) { id }
+                        else { return "" }
+                    let sig = p.functions[index]
+                    if sig.generic.is_empty() && sig.params.len() == 2 && sig.params[0].name == "self" {
+                        let arg = sig.params[1].ty
+                        if prev != "&" { return arg.clone() }
+                        if is_ref(arg) { return pointee(arg) }
                     }
                     break
                 }

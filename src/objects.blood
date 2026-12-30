@@ -276,6 +276,9 @@ priv fn Parser.dynamic_signature(p: Parser, name: str, at: lex.Token) -> (str, R
     let work: Vec<str> = [name.clone()]
     let visited: Vec<str> = []
     let found: Option<(str, Requirement)> = .None
+    let arg = p.method_argument(p.pos+1)
+    let repeated = false
+    let typed: Option<(str, Requirement)> = .None
     let i = 0u64
     while i < work.len() {
         let next = work[i].clone()
@@ -297,10 +300,21 @@ priv fn Parser.dynamic_signature(p: Parser, name: str, at: lex.Token) -> (str, R
                 method.params[0].ty != "&Self" || method.result.contains("Self") {
                 fail error_at(at, "dynamic dispatch requires a shared self method with concrete result")
             }
-            if found.is_some() { fail error_at(at, "ambiguous inherited method '${at.text}'") }
+            if found is .Some(prev) {
+                if type_name(prev.0) != type_name(next) { fail error_at(at, "ambiguous inherited method '${at.text}'") }
+                repeated = true
+            }
+            if arg != "" && method.params.len() == 2 && method.params[1].ty == arg {
+                if typed.is_some() { fail error_at(at, "ambiguous inherited method '${at.text}'") }
+                typed = .Some((next.clone(), method.clone()))
+            }
             found = .Some((next.clone(), method.clone()))
         }
         for parent in p.traits[j].parents { work.push(substitute(parent, map)) }
+    }
+    if repeated {
+        if typed is .Some(selected) { return selected.clone() }
+        fail error_at(at, "ambiguous inherited method '${at.text}'")
     }
     if found is .Some(selected) { return selected.clone() }
     fail error_at(at, "no method '${at.text}' for dyn $name")
@@ -357,7 +371,7 @@ fn Parser.dynamic_invoke(mut p: Parser, recv: Expr, at: lex.Token, ufcs: bool) -
     let index = 0u64
     while index < p.dispatches.len() {
         let prev = p.dispatches[index]
-        if prev.name == name && prev.at.text == at.text { break }
+        if prev.name == name && prev.interface == interface && prev.at.text == at.text { break }
         index += 1
     }
     if index == p.dispatches.len() {

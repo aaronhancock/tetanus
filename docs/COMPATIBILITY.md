@@ -1,6 +1,6 @@
 # How Tetanus measures Rust compatibility
 
-**Tetanus 0.16 supports a subset of stable Rust.** The first reference is rustc 1.94.1, revision `e408947bfd200af42db322daf0fadfe7e26d3bd1`, on `aarch64-apple-darwin`. A result on this host covers only the tested edition, flags, features and target. Rust 2021 is the default for the standalone probes. Other targets and editions need separate measurements.
+**Tetanus 0.17 supports a subset of stable Rust.** The first reference is rustc 1.94.1, revision `e408947bfd200af42db322daf0fadfe7e26d3bd1`, on `aarch64-apple-darwin`. A result on this host covers only the tested edition, flags, features and target. Rust 2021 is the default for the standalone probes. Other targets and editions need separate measurements.
 
 [Capability matrix](#rust-capability-matrix) · [Results by compiler topic](#compiler-cases-by-topic) · [Registry packages](#registry-results) · [Untested suites](#untested-upstream-suites)
 
@@ -11,13 +11,13 @@
 3. **Cargo and libraries.** Compare builds, feature resolution, target selection, tests and runtime outcomes under the same lockfile. Track direct source translation, trusted macro expansion and API-specific lowering separately. A Rust precheck, an external macro expansion or a matching application does not prove independent compilation of its dependencies. Track any required native libraries as well.
 4. **Completion.** Require 100% on applicable valid, invalid and behavior cases, no known in-scope disagreements and no unmeasured in-scope areas. Publish and justify exclusions. Preserve every previous regression suite. A passing sample is evidence only for that sample. Passing all the current checks would still leave work on the full upstream language, Cargo, library and ecosystem suites.
 
-## Coverage at 0.16
+## Coverage at 0.17
 
 | Corpus | Compile or integration result | Execution and limits |
 | --- | --- | --- |
 | [Rust By Example](../tests/COVERAGE.md) | 219/219 valid, 26/26 rejected | 203/219 exercised. The remaining 16 gate out x86-64 assembly here. |
 | [Rust Book](../tests/LANGUAGE.md) | 360/360 valid, 122/122 rejected | 17/17 reviewed comparisons. The other 343 valid listings lack a runtime comparison in this suite. |
-| [Expanded Rust UI](../tests/STANDALONE.md) | 497/987 valid, 1,311/1,311 rejected | 322/572 valid run-pass programs matched. Of these, 274 ran nonempty entry points and 48 tested build, link and startup. The other 250 remain blocked. |
+| [Expanded Rust UI](../tests/STANDALONE.md) | 508/987 valid, 1,311/1,311 rejected | 330/572 valid run-pass programs matched. Of these, 282 ran nonempty entry points and 48 tested build, link and startup. The other 242 remain blocked. |
 | [Rust UI sample](../tests/UPSTREAM.md) | 92/150 valid, 142/142 rejected | The small run matches all 16 reviewed cases out of 96 valid run-pass inputs. The expanded run includes the same inputs. |
 | [Cargo regressions](../tests/cargo.py) | 82/82 project cases | Selected offline fixtures. The upstream Cargo suite is inventoried separately. |
 | [Registry callers](../tests/registry_cases.py) | 10/10 callers, including 4 using specific API implementations | Each emitted application also builds and runs in a fresh Blood package. Five extra callers each use three different inputs. |
@@ -84,7 +84,7 @@ The reference is stable Rust with rustc 1.94.1 and Cargo on Apple Silicon macOS.
 | Dependency resolution and build scripts | External | Cargo supplies metadata and resolution. Trusted checks execute scripts and supply generated inputs. Offline operation is the default. |
 | Test harness | Partial | Sequential zero-argument tests, filters, ignored tests and selected panic expectations. Execution stops on first failure. Full libtest and doctest parity are unverified. |
 | [Registry packages](#registry-results) | Partial | Ten pinned applications. Four use Rust source directly, two use expanded source and four use API-specific Blood implementations. Whole-crate support remains unverified. |
-| Build reuse | Tested | Private installation seed, project reuse and selected rebuilds. See the [timing study](../benchmarks/V16.md) for cache conditions. |
+| Build reuse | Tested | Private installation seed, project reuse and selected rebuilds. See the [timing study](../benchmarks/V17.md) for cache conditions. |
 | Cross-compilation, embedded and bare metal | Unverified | Evidence covers only the named macOS host. Reading selected `no_std` dependencies does not demonstrate bare-metal execution. |
 | Diagnostics, IDE and tooling | Unverified | Rejection agreement measures verdicts only. No parity claim for diagnostics, rustfmt, Clippy, rustdoc, rust-analyzer or Miri. |
 
@@ -100,16 +100,24 @@ Each fraction uses the matching Rust cases in that topic. The runtime denominato
 | closures | 31/91 | 80/80 | 24/57 | 60 |
 | for-loop-while | 32/51 | 14/14 | 31/50 | 19 |
 | generics | 26/36 | 35/35 | 25/33 | 10 |
-| impl-trait | 42/116 | 150/150 | 9/19 | 74 |
+| impl-trait | 44/116 | 150/150 | 9/19 | 72 |
 | lifetimes | 18/40 | 100/100 | 3/8 | 22 |
 | match | 15/28 | 40/40 | 13/22 | 13 |
 | moves | 13/15 | 33/33 | 13/15 | 2 |
 | numbers-arithmetic | 19/27 | 2/2 | 19/27 | 8 |
 | pattern | 19/60 | 133/133 | 18/32 | 41 |
 | regions | 40/88 | 104/104 | 23/63 | 48 |
-| traits | 130/210 | 189/189 | 93/140 | 80 |
+| traits | 139/210 | 189/189 | 101/140 | 71 |
 | unsafe | 9/12 | 21/21 | 5/6 | 3 |
-| Total | 497/987 | 1311/1311 | 322/572 | 490 |
+| Total | 508/987 | 1311/1311 | 330/572 | 479 |
+
+## Language changes in 0.17
+
+Eleven more valid programs compile. All eight newly exercised programs have nonempty entry points and match Rust. The comparison retains every previous agreement.
+
+- [Method lookup](../tests/resolution_cases.py) can borrow a receiver for selected by-value implementations on shared references. A blanket implementation can specialize to a reference. Inherent methods on trait objects retain priority over dynamic dispatch.
+- Repeated supertraits can select distinct implementations from a typed local or suffixed integer argument. Dynamic dispatch keeps those implementations separate. More complex argument expressions still need inference.
+- Callback inputs and results can use associated types. The expected result can constrain `Self` in selected trait constructors, including those producing an `Option` or `Result`. Numeric `Add` bounds now check the output type.
 
 ## Language changes in 0.16
 
@@ -195,7 +203,7 @@ With the [pinned archive](../tests/UPSTREAM.md#reproduce) in place, run `make pr
 
 ### Priorities
 
-Of the 490 false rejections, 154 involve traits or `impl Trait`. Nine of 12 valid unsafe examples pass. Prioritize those gaps and the four source-only dependency failures below. Preserve the [per-case comparisons](../tests/upstream-standalone.csv) while adding coverage beyond the current 15 topics.
+Of the 479 false rejections, 143 involve traits or `impl Trait`. Nine of 12 valid unsafe examples pass. Prioritize those gaps and the four source-only dependency failures below. Preserve the [per-case comparisons](../tests/upstream-standalone.csv) while adding coverage beyond the current 15 topics.
 
 ### Untested upstream suites
 
@@ -263,6 +271,6 @@ These are project targets for the five pinned checked-release workloads. They ar
 | Native peak RSS relative to Rust | — | 1.10× |
 | Unstripped executable size relative to Rust | — | 1.00× |
 
-Version 0.16 passed 7 of 7 targets on the reference host. Fresh compilation took 0.8753× the time of 0.6 and 2.2604× the time of rustc. The slowest individual comparison with rustc was 2.7026×. This run did not compare 0.16 directly with 0.15.
+Version 0.17 passed 6 of 7 targets on the reference host. Fresh compilation took 0.9116× the time of 0.6 and 2.2331× the time of rustc. The slowest individual comparison with rustc was 2.5524×. Fresh builds saved 8.84% against the 10% target. This run did not compare 0.17 directly with 0.16.
 
-[Measured targets and variation](../benchmarks/v0.16-results/targets.md) and [experiment details](../benchmarks/V16.md) separate empty tool caches, fresh projects, unchanged builds and edits. `make goals` verifies the performance data and fails on a missed threshold. The comparison requires the measured 0.6 driver and its installation store. The performance check cannot certify language compatibility.
+[Measured targets and variation](../benchmarks/v0.17-results/targets.md) and [experiment details](../benchmarks/V17.md) separate empty tool caches, fresh projects, unchanged builds and edits. `make goals` verifies the performance data and fails on a missed threshold. The comparison requires the measured 0.6 driver and its installation store. The performance check cannot certify language compatibility.

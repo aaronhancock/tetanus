@@ -10,6 +10,18 @@ ROOT = Path(__file__).resolve().parents[1]
 # Every pair differs in one obligation that rustc checks even if no
 # concrete caller instantiates the function.
 PAIRS = {
+    "add_associated_output": (
+        "use std::ops::Add; trait Sum<T:Add<Output=T>> {} impl Sum<u32> for () {}",
+        "use std::ops::Add; trait Sum<T:Add<Output=i64>> {} impl Sum<u32> for () {}",
+        "unsatisfied trait parameter bound",
+    ),
+    "different_interfaces": (
+        "trait A{fn f(&self,n:i32){}} trait B{fn f(&self,n:u8){}} impl A for i32{} "
+        "impl B for i32{} fn test(){A::f(&1i32,2i32);}",
+        "trait A{fn f(&self,n:i32){}} trait B{fn f(&self,n:u8){}} impl A for i32{} "
+        "impl B for i32{} fn test(){1i32.f(2i32);}",
+        "ambiguous method",
+    ),
     "move_borrowed_generic": (
         "fn get<T: Copy>(n:&T)->T{*n}",
         "fn get<T: Clone>(n:&T)->T{*n}",
@@ -273,6 +285,52 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "infer_trait_arguments": """
+struct Wrap<T>(T);
+trait Factory<T,U> { fn make(n:T)->Self; }
+impl<T> Factory<T,Option<T>> for Wrap<T> {fn make(n:T)->Self{Wrap(n)}}
+fn main(){let x:Wrap<i32>=Factory::make(17); println!("{}",x.0);}
+""",
+    "inherited_dispatch": """
+trait Offset<T> {fn add(&self, n:T)->i64;}
+trait Both: Offset<u64> + Offset<u32> + Offset<i64> {}
+impl Offset<u32> for i64 {fn add(&self,n:u32)->i64{*self * n as i64}}
+impl Offset<u64> for i64 {fn add(&self,n:u64)->i64{*self - n as i64}}
+impl Offset<i64> for i64 {fn add(&self,n:i64)->i64{*self + n}}
+impl Both for i64 {}
+fn via_object(x:&dyn Both)->i64 { x.add(2i64) + 2*x.add(2u64) + x.add(2u32) }
+fn via_generic<T:Both>(x:&T)->i64 { Offset::add(x,1u64) + <dyn Both>::add(x,2i64) }
+fn main(){ println!("{} {} {}",via_object(&5),via_generic(&5),5i64.add(2i64)); }
+""",
+    "borrowed_context": """
+trait Make: Sized { fn new() -> Self; fn sum(&self, other:&Self) -> i32; }
+impl Make for i32 { fn new()->Self { 3 } fn sum(&self, other:&Self)->i32 { *self+*other } }
+impl Make for u8 { fn new()->Self { 5 } fn sum(&self, other:&Self)->i32 { (*self+*other) as i32 } }
+fn both<T:Make>(x:T)->i32 { let y=Make::new(); x.sum(&y) }
+fn main(){ println!("{} {}",both(1i32),both(2u8)); }
+""",
+    "reference_receiver": """
+struct Token(i32);
+trait Read { fn read(self) -> i32; }
+impl<'a> Read for &'a Token { fn read(self) -> i32 { self.0 } }
+trait Twice: Sized { fn twice(self) -> i32; }
+impl<T: Read> Twice for T { fn twice(self) -> i32 { self.read() * 2 } }
+fn main(){let t=Token(11); println!("{} {} {}",t.read(),t.twice(),(&t).twice());}
+""",
+    "project_callback": """
+struct Token(i32);
+trait Read { type Value; fn read(self) -> Self::Value; }
+impl<'a> Read for &'a Token { type Value=i32; fn read(self) -> i32 { self.0 } }
+fn apply<F: Fn(<&Token as Read>::Value) -> i32>(f:F)->i32 { let t=Token(5); f(t.read()) }
+fn main(){println!("{}",apply(|n|n+4));}
+""",
+    "wrapped_self": """
+trait Make: Sized { fn make(n:i32) -> Option<Self>; }
+impl Make for i32 { fn make(n:i32)->Option<Self>{Some(n)} }
+impl Make for bool { fn make(n:i32)->Option<Self>{Some(n!=0)} }
+fn choose<T:Make>()->T { Make::make(5).unwrap() }
+fn main(){ let x:Option<bool>=Make::make(0); println!("{} {} {}",choose::<i32>(),choose::<bool>(),x.unwrap()); }
+""",
     "conditional_copy": """
 struct Pair<T>(T);
 impl<T: Clone> Clone for Pair<T> {fn clone(&self) -> Self {Pair(self.0.clone())}}

@@ -622,14 +622,14 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token) -> Expr fai
     }
     infer(mut types, signature[arity], p.closures[call].result, at)?
     for i in 0..arity {
-        let input = substitute(signature[i], types)
+        let input = p.concrete_type(signature[i], types, at)?
         if p.closures[call].stored && is_ref(signature[i]) && p.closures[call].params[i].ty == "" {
             fail error_at(at, "stored closure argument is not general enough for a borrowed callback")
         }
         require_type(at, p.closures[call].params[i].ty, input)?
         p.closures[call].params[i].ty = input
     }
-    let output = substitute(signature[arity], types)
+    let output = p.concrete_type(signature[arity], types, at)?
     let infer_output = for arg in types { if arg.name == output && arg.ty == "" { break true } } else { false }
     if infer_output {
         p.check_unused_closure(call, p.closures[call].writable)?
@@ -639,8 +639,8 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token) -> Expr fai
         infer(mut types, signature[arity], p.closures[call].result, at)?
     }
     for arg in types { if arg.name != bound.name { p.check_bounds(arg, at)? } }
-    p.constrain_callback(call, substitute(bound.code, types), at)?
-    let result = substitute(f.result, types)
+    p.constrain_callback(call, p.concrete_type(bound.code, types, at)?, at)?
+    let result = p.concrete_type(f.result, types, at)?
     let resume = p.pos
     let locals = p.locals.clone()
     let substitutions = p.substitutions.clone()
