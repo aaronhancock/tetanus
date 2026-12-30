@@ -180,7 +180,9 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str) -> Expr fails { Di
         if prec == 3 { compared = true }
         let arg_hint = if prec == 7 && integer.wide(pointee(left.ty)) { "" } else { pointee(left.ty) }
         let right = p.expression(prec + 1, arg_hint)?
-        left = p.overload(left, op, right)?
+        if left.ty.starts_with("dyn ") && (op.text == "==" || op.text == "!=") {
+            left = expr(p.dynamic_equality(left, right, op.text, op)?, "bool")
+        } else { left = p.overload(left, op, right)? }
     }
     p.nesting -= 1
     left
@@ -205,6 +207,11 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     if p.at("loop") { return p.loop_value(hint)? }
     if p.at("match") { return p.match_expr(hint)? }
     let t = p.take()?
+    if t.kind == "async_send" {
+        p.check_async_send(t)?
+        if t.text == "#await" { return p.prefix(hint)? }
+        return expr("()", "()")
+    }
     if t.kind == "api" { return p.library_call(t, hint)? }
     let name = t.text
     if name == "<" { return p.qualified_call(t, hint)? }
@@ -277,6 +284,10 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         let v = p.expression(11, pointee(hint))?
         if v.static_slot != "" { fail error_at(t, "use a raw address to access a mutable static") }
         if exclusive && !v.writable && !array_temp { fail error_at(t, "cannot mutably borrow an immutable binding") }
+        if exclusive && v.element_index != "" && p.result.starts_with("&mut ") && !mutable_slice(p.result) {
+            return Expr { code: v.code.clone(), ty: "&mut ${v.ty}", slice_origin: v.slice_origin.clone(),
+                          element_index: v.element_index.clone() }
+        }
         if exclusive && v.slice_span != "" && v.ty.starts_with("[") {
             return Expr { code: v.code.clone(), ty: "&mut ${v.ty}", slice_origin: v.slice_origin.clone(),
                           slice_span: v.slice_span.clone(), slice_parent: v.slice_parent.clone() }
@@ -561,6 +572,10 @@ fn Parser.assertion(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
             x = number(token, y.ty, false)?
         }
         let comparison = collection_comparison(x, op, y)
+        if x.ty.starts_with("dyn ") {
+            if !p.supports_bound(x.ty, "Debug") { fail error_at(at, "assertion requires Debug") }
+            comparison = p.dynamic_equality(x, y, op, at)?
+        }
         let text_pair = (x.ty == "String" && y.ty == "&str") || (x.ty == "&str" && y.ty == "String")
         if comparison == "" && !text_pair && !inferred_type(y.ty, x.ty) { require_type(at, x.ty, y.ty)? }
         if comparison != "" { condition = comparison }
@@ -588,7 +603,17 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str) -> Expr fails { Diagnost
     if ty.starts_with("HashMap<") { return p.hash_index(v, at)? }
     let item = element(ty)
     let text = ty == "String" || ty == "&str"
-    if !text && item.is_empty() { fail error_at(at, "cannot index '${v.ty}'") }
+    if !text && item.is_empty() {
+        if close == "]" {
+            for entry in p.trait_impls {
+                if entry.name.starts_with("Index<") && entry.accepts(ty) { return p.index_call(v, at)? }
+            }
+        }
+        if p.project_deref(expr(v.code, ty), at)? is .Some(view) && slice_type(view.ty) {
+            return p.subscript(view, close)?
+        }
+        fail error_at(at, "cannot index '${v.ty}'")
+    }
     let start = p.pos
     let first = ""
     if !p.at("..") && !p.at("..=") {
@@ -609,6 +634,12 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str) -> Expr fails { Diagnost
     if close == ")" && first != "" && p.eat(",") && !p.at(")") { fail p.error("expected one index") }
     if p.eat(close) {
         if first == "" { fail error_at(at, "expected an index") }
+        if writable && !text && p.result.starts_with("&mut ") && !mutable_slice(p.result) {
+            let root = slice_root(v)
+            let offset = "tt_index(${slice_bounds(v)}, $first)"
+            return Expr { code: "$root[$offset]", ty: item, writable, indexed: true, slice_origin: root,
+                          element_index: offset, roots: borrow_roots(v) }
+        }
         if v.slice_span != "" {
             return Expr { code: "${v.slice_origin}[tt_index(${v.slice_span}, $first)]", ty: item, writable, indexed: true }
         }

@@ -9,6 +9,8 @@ priv struct ReachItem {
     name: str,
     owner: str,
     import: bool = false,
+    parent: u64 = std.u64.MAX,
+    implementation: bool = false,
 }
 
 priv fn mention_names(mut names: Vec<str>, ts: Vec<lex.Token>, start: u64, end: u64) {
@@ -30,7 +32,8 @@ priv fn mention_names(mut names: Vec<str>, ts: Vec<lex.Token>, start: u64, end: 
 // Keep each original span (including derives) intact. Delimiters inside a
 // signature, import tree or macro argument do not terminate a declaration.
 priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
-                   owner: str, mut items: Vec<ReachItem>) fails { Diagnostic } {
+                   owner: str, parent: u64, nesting: u64, mut items: Vec<ReachItem>) fails { Diagnostic } {
+    if nesting >= 64 { fail error_at(ts[start], "dependency module nesting limit exceeded") }
     let i = start
     while i < end {
         if ts[i].text == ";" { i += 1; continue }
@@ -40,7 +43,7 @@ priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
             // its Rust prelude. This projection does not provide a bare-metal
             // runtime and the selected code must still pass translation.
             if attr == "no_std" && mates[i+2] == i+4 { i += 5; continue }
-            if attr == "allow" || attr == "deny" || attr == "warn" || attr == "forbid" || attr == "doc" {
+            if attr == "expect" || attr == "allow" || attr == "deny" || attr == "warn" || attr == "forbid" || attr == "doc" {
                 i = mates[i+2]+1
                 continue
             }
@@ -88,10 +91,28 @@ priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
             (ts[keyword+2].text == "std" || ts[keyword+2].text == "core" || ts[keyword+2].text == "alloc") {
             // Unlike core, alloc is only in scope after an explicit extern.
             if ts[keyword+2].text == "alloc" {
-                items.push(ReachItem { start: keyword, end: i, name: "*", owner: "" })
+                items.push(ReachItem { start: keyword, end: i, name: "*", owner: "", parent })
             }
             continue
         }
+        // Keep the module's original boundary and visibility. Its members
+        // participate in the same fixed point as the crate root, so a
+        // re-export can make a nested item and its imports reachable.
+        if kind == "mod" && block < end && owner == "" {
+            let id = items.len()
+            items.push(ReachItem { start: begin, end: block+1, name, owner: "", parent })
+            reach_items(ts, mates, block+1, i-1, "", id, nesting+1, mut items) catch {
+                Diagnostic { .. } => {
+                    // If we cannot split the module, leave its contents intact.
+                    items.truncate(id+1)
+                    items[id].end = i
+                    continue
+                }
+            }
+            items.push(ReachItem { start: i-1, end: i, name: "*", owner: "", parent: id })
+            continue
+        }
+        let implementation = false
         if kind == "impl" {
             // Keep trait implementations as a unit when their type is live.
             let head = keyword+1
@@ -104,8 +125,9 @@ priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
                     if ts[head].text == ">>" { depth -= 2 }
                     head += 1
                 }
-                if head < block { name = ts[head].text.clone() }
             }
+            while head+2 < block && ts[head+1].text == "::" { head += 2 }
+            if head < block { name = ts[head].text.clone() }
             let inherent = true
             for j in head..block {
                 if ts[j].text == "where" { break }
@@ -115,7 +137,9 @@ priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
                     if ts[k].text == "&" { k += 1 }
                     if k < block && ts[k].text.starts_with("'") { k += 1 }
                     if k < block && ts[k].text == "mut" { k += 1 }
+                    while k+2 < block && ts[k+1].text == "::" { k += 2 }
                     if k < block { name = ts[k].text.clone() }
+                    implementation = true
                 }
             }
             // For both impl Store and impl<T> Store<T>, keep the complete
@@ -123,9 +147,9 @@ priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
             // trait impl must retain its complete set of required items.
             if inherent && block < end && head < block && owner == "" && ts[head].kind == "id" &&
                 (head+1 == block || ts[head+1].text == "<" || ts[head+1].text == "where") {
-                items.push(ReachItem { start: begin, end: block+1, name: name.clone(), owner: "" })
-                reach_items(ts, mates, block+1, i-1, name, mut items)?
-                items.push(ReachItem { start: i-1, end: i, name: name.clone(), owner: "" })
+                items.push(ReachItem { start: begin, end: block+1, name: name.clone(), owner: "", parent, implementation: true })
+                reach_items(ts, mates, block+1, i-1, name, parent, nesting+1, mut items)?
+                items.push(ReachItem { start: i-1, end: i, name: name.clone(), owner: "", parent })
                 continue
             }
             // A primitive receiver alone does not make every overloaded
@@ -139,20 +163,21 @@ priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
             if name == "<" || name == "&" { name = "*" }
         }
         if kind == "use" || (kind == "extern" && name == "crate") { name = ts[i-2].text.clone() }
-        items.push(ReachItem { start: begin, end: i, name, owner: owner.clone(), import: kind == "use" })
+        items.push(ReachItem { start: begin, end: i, name, owner: owner.clone(), import: kind == "use", parent, implementation })
     }
 }
 
 priv fn reachable_items(ts: Vec<lex.Token>, wanted: Vec<str>) -> Vec<lex.Token> fails { Diagnostic } {
     let items: Vec<ReachItem> = []
-    reach_items(ts, local_delimiters(ts)?, 0, ts.len()-1, "", mut items)?
+    reach_items(ts, local_delimiters(ts)?, 0, ts.len()-1, "", std.u64.MAX, 0, mut items)?
     let names = wanted.clone()
     let keep = Vec.filled<bool>(items.len(), false)
     loop {
-        let before = names.len()
+        let changed = false
         for i in 0..items.len() {
             if keep[i] { continue }
             let item = items[i]
+            if item.parent != std.u64.MAX && !keep[item.parent] && !item.implementation { continue }
             if item.owner != "" && !names.contains(item.owner) { continue }
             if item.import && item.name == "}" {
                 let used = for j in item.start..item.end {
@@ -161,10 +186,17 @@ priv fn reachable_items(ts: Vec<lex.Token>, wanted: Vec<str>) -> Vec<lex.Token> 
                 } else { false }
                 if !used { continue }
             } else if item.name != "*" && !names.contains(item.name) { continue }
-            keep[i] = true
-            mention_names(mut names, ts, item.start, item.end)
+            // Rust finds trait implementations even in a module the
+            // caller never names. Include all containing modules too.
+            let j = i
+            while j != std.u64.MAX && !keep[j] {
+                changed = true
+                keep[j] = true
+                mention_names(mut names, ts, items[j].start, items[j].end)
+                j = items[j].parent
+            }
         }
-        if before == names.len() { break }
+        if !changed { break }
     }
     let out: Vec<lex.Token> = []
     for i in 0..items.len() {

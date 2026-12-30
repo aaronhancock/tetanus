@@ -10,6 +10,21 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Test each distinction without specializing the unused generic bodies.
 PAIRS = {
+    "precise_capture": (
+        "fn f<'a,T>(x:&'a T)->impl Sized+use<'a,T>{x}",
+        "fn f<'a,T>(x:&'a T)->impl Sized+use<T>{x}",
+        "unlisted lifetime",
+    ),
+    "trait_capture": (
+        "trait A<'a>{fn f()->impl Sized+use<'a,Self>;}",
+        "trait A<'a>{fn f()->impl Sized+use<Self>;}",
+        "missing precise capture",
+    ),
+    "associated_opaque": (
+        "trait A{type X;} impl A for (){type X=i32;} fn f()->impl A<X=impl Copy>{}",
+        "trait A{type X;} impl A for (){type X=String;} fn f()->impl A<X=impl Copy>{}",
+        "does not implement",
+    ),
     "all_return_bounds": (
         "fn f<T:Copy>(x:T)->impl Clone+Copy {x}",
         "fn f<T:Clone>(x:T)->impl Clone+Copy {x}",

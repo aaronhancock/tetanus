@@ -213,8 +213,12 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
         // Layout queries can describe a wide pointer without providing
         // any way to construct it or dereference memory in the output.
         if !copy_scalar(inner) && (mutable || (inner != "[u8]" && inner != "[#MaybeUninit<u8>]")) {
-            if !p.layout_context { fail p.error("only scalar pointers are supported") }
-            if inner != "str" { p.validate_type(inner)? }
+            if !p.layout_context {
+                if !sized_type(inner) { fail p.error("pointer requires a sized pointee") }
+                // A thin address to a composite value remains opaque. Never
+                // replace a record's pointer field with the pointee itself.
+                if !mutable { return "#AddrConst<$inner>" }
+            } else if inner != "str" { p.validate_type(inner)? }
         }
         if mutable { return "#AddrMut<$inner>" }
         return "#Const<$inner>"
@@ -259,34 +263,11 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
     }
     if p.at("dyn") && p.tokens[p.pos + 1].text != "error" && p.tokens[p.pos + 1].text != "Error" {
         let _ = p.take()?
-        let name = p.ident()?
-        if name == "Fn" || name == "FnMut" || name == "FnOnce" { return p.box_signature(name)? }
-        let path = name.clone()
-        if p.at("<") {
-            p.pos -= 1
-            let bound = p.associated_bound()?
-            path = p.object_path(bound)
-            if type_args(path).is_empty() { path = name.clone() }
+        if p.at("Fn") || p.at("FnMut") || p.at("FnOnce") {
+            let name = p.ident()?
+            return p.box_signature(name)?
         }
-        let markers: Vec<str> = []
-        let lifetime = false
-        while p.eat("+") {
-            if p.tokens[p.pos].kind == "lifetime" {
-                if lifetime { fail p.error("more than one trait object lifetime") }
-                lifetime = true
-                let _ = p.take()?
-                continue
-            }
-            if !p.at("Send") && !p.at("Sync") && !p.at("Unpin") { fail p.error("expected auto trait") }
-            let marker = p.ident()?
-            if !markers.contains(marker) { markers.push(marker) }
-        }
-        if !markers.is_empty() {
-            let args = type_args(path)
-            for marker in ["Send", "Sync", "Unpin"] { if markers.contains(marker) { args.push("#Auto$marker") } }
-            path = compound(name, args)
-        }
-        return "dyn $path"
+        return p.object_type()?
     }
     if p.eat("dyn") {
         if p.eat("error") { p.expect("::")? }
@@ -374,7 +355,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
     if ty.starts_with("#Hidden") { return p.validate_type(type_args(ty)[0])? }
     if ty == "#Layout" || ty == "#LayoutError" || ty == "#JsonError" || ty == "#TryRecvError" { return }
     if ty.starts_with("#SmallVec<") || oneshot(ty) { return p.validate_type(type_args(ty)[0])? }
-    if integer_pointer(ty) { return }
+    if integer_pointer(ty) { return p.validate_type(type_args(ty)[0])? }
     if ty == "!" || ty == "#Error" || ty == "Utf8Error" || ty.starts_with("#Const<") { return }
     if ty.starts_with("#MaybeUninit<") {
         if !copy_scalar(type_args(ty)[0]) { fail p.error("stored MaybeUninit requires a scalar") }
@@ -392,7 +373,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
         for arg in p.boxes[n].args { p.validate_type(arg)? }
         return
     }
-    if ty.starts_with("dyn ") && p.trait_index(type_name(ty[4..])).is_some() {
+    if ty.starts_with("dyn ") && (p.trait_index(type_name(ty[4..])).is_some() || builtin_object(type_name(ty[4..]))) {
         // Generic field placeholders stand for arbitrary types. Their
         // predicates are proven on the original field in check_declarations.
         let (path, _) = object_bounds(ty[4..].clone())

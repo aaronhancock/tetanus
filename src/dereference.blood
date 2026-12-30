@@ -1,23 +1,51 @@
 namespace tetanus
 
-// Support immutable Deref implementations that project one field. A native
-// Blood view ties the projected value to the wrapper, so a non-Copy field
-// cannot be moved out through a shared dereference.
-fn Parser.deref_impl(mut p: Parser, owner: str) fails { Diagnostic } {
+// A direct field projection uses a Blood view. A slice projection can
+// also compute its range, so keep the implementation as a callable body.
+fn Parser.deref_impl(mut p: Parser, owner: str, interface: str) fails { Diagnostic } {
+    let mutable = interface == "DerefMut"
+    let target = ""
     for entry in p.trait_impls {
-        if entry.name == "Deref" && type_name(entry.owner) == type_name(owner) {
-            fail p.error("only one Deref implementation per wrapper is supported")
+        if entry.name == interface && type_name(entry.owner) == type_name(owner) {
+            fail p.error("only one $interface implementation per wrapper is supported")
+        }
+        if mutable && entry.name == "Deref" && entry.owner == owner {
+            target = entry.associated[0].ty.clone()
         }
     }
     p.owner = owner.clone()
     p.expect("{")?
-    p.expect("type")?
-    p.expect("Target")?
-    p.expect("=")?
-    let target = p.read_type()?
-    p.expect(";")?
+    if mutable {
+        if target.is_empty() { fail p.error("DerefMut requires a matching Deref implementation") }
+    } else {
+        p.expect("type")?
+        p.expect("Target")?
+        p.expect("=")?
+        target = p.read_type()?
+        p.expect(";")?
+    }
     p.associated_types.push(Binding { name: "Self::Target", code: "", ty: target.clone() })
+    let _ = p.attributes()?
     p.expect("fn")?
+    if slice_type(target) {
+        let method = if mutable { "deref_mut" } else { "deref" }
+        if !p.at(method) { fail p.error("expected $method") }
+        let index = p.trait_signature()?
+        let f = p.functions[index]
+        let tag = if mutable { "&mut " } else { "&" }
+        if f.params.len() != 1 || f.params[0].name != "self" || f.params[0].ty != "$tag$owner" ||
+            f.result != "$tag$target" || f.generic.len() != p.impl_types.len() {
+            fail p.error("invalid $interface signature")
+        }
+        p.expect("}")?
+        p.trait_impls.push(TraitImpl { name: interface.clone(), owner: owner.clone(), generic: p.impl_types.clone(),
+            associated: p.associated_types.clone(), methods: [index] })
+        p.owner = ""
+        p.impl_types.clear()
+        p.associated_types.clear()
+        return
+    }
+    if mutable { fail p.error("DerefMut currently requires a slice target") }
     p.expect("deref")?
     let params = p.params()?
     if params.len() != 1 || params[0].name != "self" || params[0].ty != "&$owner" {
@@ -48,14 +76,24 @@ fn Parser.deref_impl(mut p: Parser, owner: str) fails { Diagnostic } {
     p.associated_types.clear()
 }
 
-fn Parser.project_deref(p: Parser, v: Expr, at: lex.Token) -> Option<Expr> fails { Diagnostic } {
+fn Parser.project_deref(mut p: Parser, v: Expr, at: lex.Token) -> Option<Expr> fails { Diagnostic } {
     for i in 0..p.trait_impls.len() {
         let entry = p.trait_impls[i]
-        if entry.name != "Deref" || !entry.methods.is_empty() || !entry.accepts(v.ty) || entry.associated.is_empty() { continue }
+        if entry.name != "Deref" || !entry.accepts(v.ty) || entry.associated.is_empty() { continue }
         let args = entry.generic.clone()
         infer(mut args, entry.owner, v.ty, at)?
         require_type(at, substitute(entry.owner, args), v.ty)?
         for arg in args { p.check_bounds(arg, at)? }
+        if !entry.methods.is_empty() {
+            let index = entry.methods[0]
+            let f = p.functions[index].clone()
+            let n = if args.is_empty() { index } else { p.specialize(f, args, at)? }
+            let method = target_fn(p.functions[n], n)
+            let input = if p.cell_mode { "heap, " } else { "" }
+            let effect = if f.io { "?" } else { "" }
+            return .Some(Expr { code: "$method($input${v.code})$effect", ty: pointee(p.functions[n].result),
+                                borrowed_place: true, roots: borrow_roots(v) })
+        }
         let target = substitute(entry.associated[0].ty, args)
         let .Some(r) = p.record(v.ty) else { fail error_at(at, "expected a struct wrapper") }
         let record = p.records[r]
@@ -68,7 +106,7 @@ fn Parser.project_deref(p: Parser, v: Expr, at: lex.Token) -> Option<Expr> fails
     .None
 }
 
-fn Parser.deref_coercion(p: Parser, v: Expr, hint: str, at: lex.Token) -> Expr fails { Diagnostic } {
+fn Parser.deref_coercion(mut p: Parser, v: Expr, hint: str, at: lex.Token) -> Expr fails { Diagnostic } {
     let value = v.clone()
     for _ in 0..32 {
         if "&${value.ty}" == hint { return expr(value.code, hint) }
@@ -77,4 +115,123 @@ fn Parser.deref_coercion(p: Parser, v: Expr, hint: str, at: lex.Token) -> Expr f
         value = next
     }
     fail error_at(at, "deref coercion recursion limit")
+}
+
+fn borrow_method(interface: str) -> str {
+    match type_name(interface) {
+        "AsRef" => "as_ref", "AsMut" => "as_mut",
+        "Borrow" => "borrow", "BorrowMut" => "borrow_mut",
+        _ => "",
+    }
+}
+
+fn Parser.borrow_impl(mut p: Parser, owner: str, interface: str) fails { Diagnostic } {
+    let args = type_args(interface)
+    if args.len() != 1 { fail p.error("expected a single borrowed type") }
+    let method = borrow_method(interface)
+    let tag = if method.ends_with("_mut") { "&mut " } else { "&" }
+    let key = "$owner:$interface"
+    if p.implements.contains(key) { fail p.error("duplicate implementation of $interface") }
+    if method == "borrow_mut" && !p.implements.contains("$owner:Borrow<${args[0]}>") {
+        fail p.error("BorrowMut needs a matching Borrow implementation")
+    }
+    p.owner = owner.clone()
+    p.expect("{")?
+    let _ = p.attributes()?
+    p.expect("fn")?
+    if !p.at(method) { fail p.error("expected $method") }
+    let index = p.trait_signature()?
+    let f = p.functions[index]
+    if f.params.len() != 1 || f.params[0].name != "self" || f.params[0].ty != "$tag$owner" ||
+        f.result != "$tag${args[0]}" || f.generic.len() != p.impl_types.len() {
+        fail p.error("invalid $interface signature")
+    }
+    p.expect("}")?
+    p.implements.push(key)
+    p.trait_impls.push(TraitImpl { name: interface.clone(), owner: owner.clone(), generic: p.impl_types.clone(),
+                                 associated: [], methods: [index] })
+    p.owner = ""
+    p.impl_types.clear()
+}
+
+fn Parser.index_impl(mut p: Parser, owner: str, interface: str) fails { Diagnostic } {
+    let args = type_args(interface)
+    if args.len() != 1 { fail p.error("expected a single index type") }
+    let mutable = interface.starts_with("IndexMut<")
+    let key = "$owner:$interface"
+    if p.implements.contains(key) { fail p.error("duplicate implementation of $interface") }
+    p.owner = owner.clone()
+    p.expect("{")?
+    let output = ""
+    if mutable {
+        for entry in p.trait_impls {
+            if entry.owner == owner && entry.name == "Index<${args[0]}>" {
+                output = entry.associated[0].ty.clone()
+            }
+        }
+        if output == "" { fail p.error("IndexMut requires a matching Index implementation") }
+    } else {
+        p.expect("type")?
+        p.expect("Output")?
+        p.expect("=")?
+        output = p.read_type()?
+        p.expect(";")?
+    }
+    p.associated_types.push(Binding { name: "Self::Output", code: "", ty: output.clone() })
+    let _ = p.attributes()?
+    p.expect("fn")?
+    let method = if mutable { "index_mut" } else { "index" }
+    if !p.at(method) { fail p.error("expected $method") }
+    let index = p.trait_signature()?
+    let f = p.functions[index]
+    let tag = if mutable { "&mut " } else { "&" }
+    if f.params.len() != 2 || f.params[0].name != "self" || f.params[0].ty != "$tag$owner" ||
+        f.params[1].ty != args[0] || f.result != "$tag$output" || f.generic.len() != p.impl_types.len() {
+        fail p.error("invalid $interface signature")
+    }
+    p.expect("}")?
+    p.implements.push(key)
+    p.trait_impls.push(TraitImpl { name: interface.clone(), owner: owner.clone(), generic: p.impl_types.clone(),
+                                 associated: p.associated_types.clone(), methods: [index] })
+    p.owner = ""
+    p.impl_types.clear()
+    p.associated_types.clear()
+}
+
+fn Parser.index_call(mut p: Parser, v: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let start = p.pos
+    let index = p.expression(0, "usize")?
+    p.expect("]")?
+    let owner = pointee(v.ty)
+    let mutable = assignment(p.peek())
+    if mutable && !(if is_ref(v.ty) { v.ty.starts_with("&mut ") } else { v.writable }) {
+        fail error_at(at, "cannot index an immutable place mutably")
+    }
+    if mutable && p.reads_receiver(v.code, start) {
+        fail error_at(at, "index expression borrows the mutable receiver")
+    }
+    let name = if mutable { "IndexMut" } else { "Index" }
+    let method = if mutable { "index_mut" } else { "index" }
+    let bound = "$name<${index.ty}>"
+    let id = p.resolve_method(owner, bound, method, at)?
+    let f = p.functions[id].clone()
+    let args = f.generic.clone()
+    infer(mut args, pointee(f.params[0].ty), owner, at)?
+    infer(mut args, f.params[1].ty, index.ty, at)?
+    if !args.is_empty() { p.resolve_bounds(mut args, at)? }
+    let n = if args.is_empty() { id } else { p.specialize(f, args, at)? }
+    let body = p.functions[n]
+    let prefix = if p.cell_mode { "heap, " } else { "" }
+    let suffix = if f.io { "?" } else { "" }
+    let call = "${target_fn(body, n)}($prefix${mode_for(body.params[0].ty)}${v.code}, ${mode_for(index.ty)}${index.code})$suffix"
+    let output = pointee(body.result)
+    if !mutable {
+        return Expr { code: call, ty: output.clone(), roots: borrow_roots(v), borrowed_place: true, indexed: true }
+    }
+    let field = p.split_parameter(body, at)?
+    let root = "${v.code}${field[body.params[0].code.len()..]}"
+    p.check_backing(root, at)?
+    let slot = "$root[slot_${p.pos}]"
+    return Expr { code: slot.clone(), ty: output.clone(), writable: true, entry_setup: "let slot_${p.pos} = $call",
+                  entry_slot: slot, indexed: true }
 }

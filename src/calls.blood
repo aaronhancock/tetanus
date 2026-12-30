@@ -71,6 +71,10 @@ fn Parser.builtin_bound(p: Parser, ty: str, bound: str) -> bool {
     if bound.starts_with("Into<") || bound.starts_with("From<") {
         return p.conversion_bound(ty, bound)
     }
+    if ty == "usize" && bound.starts_with("SliceIndex<") {
+        let args = type_args(bound)
+        return args.len() == 1 && slice_type(args[0])
+    }
     if (bound == "AsRef<str>" || bound == "AsRef<[u8]>") && (ty == "String" || ty == "&str") { return true }
     if bound == "AsRef<[u8]>" && element(pointee(ty)) == "u8" { return true }
     if bound == "AsRef<Path>" && (ty == "String" || ty == "&str" || ty == "Path" || ty == "PathBuf") { return true }
@@ -123,29 +127,8 @@ fn Parser.check_bounds(p: Parser, arg: Binding, at: lex.Token) fails { Diagnosti
     }
 }
 
-// A concrete receiver and a single matching trait implementation can
-// determine generic parameters seen only in a where clause.
-priv fn Parser.resolve_bounds(p: Parser, mut params: Vec<Binding>, at: lex.Token) fails { Diagnostic } {
-    for i in 0..params.len() {
-        if params[i].ty == "" || !params[i].code.contains("<") { continue }
-        let constraints = params[i].code.split("+")
-        for bound in constraints {
-            if !bound.contains("<") || bound.contains("=") { continue }
-            let candidate = ""
-            for j in 0..p.trait_impls.len() {
-                let entry = p.trait_impls[j]
-                if type_name(entry.name) != type_name(bound) { continue }
-                let .Some(args) = p.match_impl(j, params[i].ty, "", [], []) else { continue }
-                let path = p.candidate_path(entry, args, bound)
-                if path == "" { continue }
-                let probe = params.clone()
-                if (try infer(mut probe, bound, path, at)).is_err() { continue }
-                if candidate != "" { candidate = ""; break }
-                candidate = path
-            }
-            if candidate != "" { infer(mut params, bound, candidate, at)? }
-        }
-    }
+fn Parser.resolve_bounds(p: Parser, mut params: Vec<Binding>, at: lex.Token) fails { Diagnostic } {
+    p.infer_bounds(mut params, at, [], [])?
     for i in 0..params.len() {
         if !params[i].code.contains("<") && !params[i].code.contains("=") { continue }
         let constraints: Vec<str> = []
@@ -258,13 +241,14 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
         }
         p.check_move(value, at)?
         if ty == "TcpStream" { p.transfer_local(value.code) }
-        if split_result(f.result) && mutable_slice(ty) {
+        if (split_result(f.result) && mutable_slice(ty)) || (mutable_slice(f.result) &&
+            ty.starts_with("&mut [") && f.regions.outlives(f.regions.inputs[i].1, f.regions.output)) {
             if value.slice_span != "" {
                 let full = for b in p.locals {
                     if b.code == value.slice_origin { break slice_bounds(expr(b.code, b.ty)) }
                 } else { "" }
                 if value.slice_span != full {
-                    fail error_at(at, "pass a whole mutable local to a split function")
+                    fail error_at(at, "pass a whole mutable local to a slice-returning function")
                 }
                 value.code = value.slice_origin.clone()
             }
@@ -281,6 +265,16 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
     if !types.is_empty() { p.resolve_bounds(mut types, at)? }
     let target = if types.is_empty() { index } else { p.specialize(f, types, at)? }
     let suffix = if f.io { "?" } else { "" }
+    if p.functions[target].result.starts_with("&mut ") {
+        let base = p.split_parameter(p.functions[target], at)?
+        for i in 0..f.params.len() {
+            let local = f.params[i].code
+            if base == local || base.starts_with("$local.") {
+                if !args[i].starts_with("mut ") { fail error_at(at, "missing mutable slice argument") }
+                slice_origin = "${args[i][4..]}${base[local.len()..]}"
+            }
+        }
+    }
     if p.cell_mode { args.insert(0, "heap") catch { std.NotFound {} => assert false } }
     let code = target_fn(p.functions[target], target)
     let result = p.functions[target].result.clone()
@@ -297,6 +291,18 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
         // An I/O failure during construction cannot unwind past a live linear
         // thread or channel. Follow Rust's infallible constructor boundary.
         return expr("($code(${std.text.join(args, ", ")}) catch { _ => tt_abort<${blood_type(result)}>() })", result)
+    }
+    if result.starts_with("&mut ") {
+        if slice_origin == "" { fail error_at(at, "missing mutable slice backing input") }
+        p.check_backing(slice_origin, at)?
+        let span = "$code(${std.text.join(args, ", ")})$suffix"
+        if !mutable_slice(result) {
+            let slot = "$slice_origin[slot_${p.pos}]"
+            return Expr { code: "({ let slot_${p.pos} = $span; $slot })", ty: result.clone(), writable: true,
+                          entry_setup: "let slot_${p.pos} = $span", entry_slot: slot, exclusive_root: slice_origin }
+        }
+        return Expr { code: "({ let part = $span; tt_view($slice_origin, part) })", ty: result.clone(),
+                      slice_origin: slice_origin.clone(), slice_span: span, slice_parent: slice_origin.clone() }
     }
     if f.regions.output == "'static" { roots = ["#static"] }
     Expr { code: "$code(${std.text.join(args, ", ")})$suffix", ty: result.clone(), roots, slice_origin, exclusive_root }

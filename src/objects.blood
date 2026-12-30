@@ -14,6 +14,71 @@ fn object_bounds(path: str) -> (str, Vec<str>) {
     (if args.is_empty() { name.clone() } else { compound(name, args) }, markers)
 }
 
+fn marker_trait(name: str) -> bool {
+    name == "Send" || name == "Sync" || name == "Unpin"
+}
+
+fn builtin_object(name: str) -> bool {
+    name == "Debug" || name == "Display" || marker_trait(name)
+}
+
+// Normalize only the standard trait paths whose bare names we implement.
+fn Parser.standard_bound_path(mut p: Parser) fails { Diagnostic } {
+    if !p.at("std") && !p.at("core") { return }
+    if p.pos+4 >= p.tokens.len() || p.tokens[p.pos+1].text != "::" || p.tokens[p.pos+3].text != "::" { return }
+    let family = p.tokens[p.pos+2].text
+    let name = p.tokens[p.pos+4].text
+    if (family == "fmt" && (name == "Debug" || name == "Display")) ||
+        (family == "marker" && (marker_trait(name) || name == "Copy" || name == "Sized")) ||
+        (family == "cmp" && (name == "Eq" || name == "PartialEq" || name == "Ord" || name == "PartialOrd")) {
+        if p.trait_index(name).is_some() { fail p.error("standard trait '$name' shadowed by a local declaration") }
+        p.pos += 4
+    }
+}
+
+// Order and repetitions of auto traits do not change object identity.
+fn Parser.object_type(mut p: Parser) -> str fails { Diagnostic } {
+    let markers: Vec<str> = []
+    let path = ""
+    let lifetime = false
+    loop {
+        if p.tokens[p.pos].kind == "lifetime" {
+            if lifetime { fail p.error("more than one trait object lifetime") }
+            lifetime = true
+            p.pos += 1
+        } else {
+            let grouped = p.eat("(")
+            if p.eat("::") && !p.at("std") && !p.at("core") { fail p.error("expected a standard trait path") }
+            p.standard_bound_path()?
+            let at = p.tokens[p.pos].clone()
+            let name = p.ident()?
+            if marker_trait(name) && p.trait_index(name).is_none() {
+                if !markers.contains(name) { markers.push(name.clone()) }
+            } else {
+                if path != "" { fail error_at(at, "expected auto trait") }
+                p.check_dyn_trait(at)?
+                path = name.clone()
+                if p.at("<") {
+                    p.pos -= 1
+                    path = p.object_path(p.associated_bound()?)
+                    if type_args(path).is_empty() { path = name.clone() }
+                }
+            }
+            if grouped { p.expect(")")? }
+        }
+        if !p.eat("+") { break }
+    }
+    let args = type_args(path)
+    for marker in ["Send", "Sync", "Unpin"] {
+        if !markers.contains(marker) { continue }
+        if path == "" { path = marker.clone() }
+        else { args.push("#Auto$marker") }
+    }
+    if path == "" { fail p.error("expected at least one trait in trait object") }
+    if !markers.is_empty() && !args.is_empty() { path = compound(type_name(path), args) }
+    "dyn $path"
+}
+
 // A supertrait can fix an associated type. An explicit repetition
 // of that equality has no effect on object identity or dispatch.
 fn Parser.object_path(p: Parser, path: str) -> str {
@@ -174,7 +239,7 @@ fn Parser.object_value(mut p: Parser, value: Expr, name: str, at: lex.Token) -> 
     if value.ty.starts_with("dyn ") {
         let (source, _) = object_bounds(value.ty[4..].clone())
         if source == path { return value.code.clone() }
-        if !p.bound_includes(value.ty, source, path) { fail error_at(at, "'$path' is not a supertrait of '$source'") }
+        if !p.supports_bound(value.ty, path) { fail error_at(at, "'$path' is not a supertrait of '$source'") }
         for i in 0..p.upcasts.len() {
             if p.upcasts[i].0 == source && p.upcasts[i].1 == path { return "tt_upcast_$i(${value.code})" }
         }
@@ -239,6 +304,30 @@ priv fn Parser.dynamic_signature(p: Parser, name: str, at: lex.Token) -> (str, R
     }
     if found is .Some(selected) { return selected.clone() }
     fail error_at(at, "no method '${at.text}' for dyn $name")
+}
+
+// Use the ordinary dispatch queue for a scalar PartialEq supertrait.
+// A receiver may acquire its concrete cases after this body is lowered.
+fn Parser.dynamic_equality(mut p: Parser, lhs: Expr, rhs: Expr, op: str, at: lex.Token) -> str fails { Diagnostic } {
+    let (path, _) = object_bounds(lhs.ty[4..].clone())
+    let bound = "PartialEq<${rhs.ty}>"
+    if !copy_scalar(rhs.ty) || !p.supports_bound(lhs.ty, bound) {
+        fail error_at(at, "trait object lacks $bound")
+    }
+    let i = 0u64
+    while i < p.dispatches.len() {
+        let call = p.dispatches[i]
+        if call.name == path && call.interface == bound && call.signature.name == "#eq" { break }
+        i += 1
+    }
+    if i == p.dispatches.len() {
+        let args: Vec<Binding> = [Binding { name: "self", ty: "&Self", code: "" }, Binding { name: "rhs", ty: rhs.ty.clone(), code: "" }]
+        let method = Requirement { name: "#eq", generic: [], params: move args, result: "bool" }
+        p.dispatches.push(Dispatch { name: path, interface: bound, signature: method, at: at.clone(), io: false })
+    }
+    let prefix = if op == "!=" { "!" } else { "" }
+    let heap = if p.cell_mode { "heap, " } else { "" }
+    "${prefix}tt_dyn_$i($heap${lhs.code}, move ${rhs.code})"
 }
 
 fn Parser.dynamic_call(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
@@ -309,6 +398,11 @@ fn Parser.resolve_dispatches(mut p: Parser) fails { Diagnostic } {
                 p.dispatches[i].arms.push(".Case$j(_) => tt_uninhabited<${blood_type(call.signature.result)}>()")
                 continue
             }
+            if call.signature.name == "#eq" {
+                require_type(call.at, call.signature.params[1].ty, owner)?
+                p.dispatches[i].arms.push(".Case$j(payload) => payload == arg1")
+                continue
+            }
             let method = p.resolve_method(owner, call.interface, call.at.text, call.at)?
             let f = p.functions[method].clone()
             let n = method
@@ -329,21 +423,45 @@ fn Parser.resolve_dispatches(mut p: Parser) fails { Diagnostic } {
     }
 }
 
-fn Parser.object_code(p: Parser) -> str {
+fn Parser.object_code(p: Parser, code: str) -> str fails { Diagnostic } {
     let out = ""
     let used: Vec<str> = []
-    for i in 0..p.tokens.len()-1 {
-        if p.tokens[i].text == "dyn" { used.push(p.tokens[i+1].text.clone()) }
-    }
     for item in p.traits {
-        if !used.contains(item.name) { continue }
+        if code.contains("Dyn_${item.name}") { used.push(item.name.clone()) }
+    }
+    for name in ["Debug", "Display", "Send", "Sync", "Unpin"] {
+        if !used.contains(name) && code.contains("Dyn_$name") { used.push(name.clone()) }
+    }
+    for entry in p.object_cases {
+        let name = type_name(entry.0)
+        if !used.contains(name) { used.push(name.clone()) }
+    }
+    for cast in p.upcasts {
+        for path in [cast.0.clone(), cast.1.clone()] {
+            if !used.contains(type_name(path)) { used.push(type_name(path)) }
+        }
+    }
+    for name in used {
         let variants: Vec<str> = []
+        let formats: Vec<str> = []
+        let display = (name == "Display" || name == "Debug") && p.trait_index(name).is_none()
         for j in 0..p.object_cases.len() {
             let entry = p.object_cases[j]
-            if type_name(entry.0) == item.name { variants.push("Case$j(${blood_type(entry.1)})") }
+            if type_name(entry.0) != name { continue }
+            variants.push("Case$j(${blood_type(entry.1)})")
+            if display {
+                let spec = literal.Spec { mode: if name == "Debug" { "?" } else { "" } }
+                let text = p.render("payload", entry.1, spec, 0, p.tokens[0])?
+                formats.push(".Case$j(payload) => ($text).clone()")
+            }
         }
-        if variants.is_empty() { out.push("\nstruct Dyn_${item.name} {}\n") }
-        else { out.push("\nenum Dyn_${item.name} { ${std.text.join(variants, ", ")} }\n") }
+        if variants.is_empty() { out.push("\nstruct Dyn_$name {}\n") }
+        else { out.push("\nenum Dyn_$name { ${std.text.join(variants, ", ")} }\n") }
+        if display {
+            out.push("\nfn tt_render_$name(value: Dyn_$name) -> str")
+            if formats.is_empty() { out.push(" { tt_uninhabited<str>() }\n") }
+            else { out.push(" { match value { ${std.text.join(formats, ", ")} } }\n") }
+        }
     }
     for i in 0..p.upcasts.len() {
         let (from, to) = p.upcasts[i]

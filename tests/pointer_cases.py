@@ -7,6 +7,18 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 VALID = {
+    "typed_address": """
+struct Node { next: *const Node }
+struct Tag(*const u8);
+fn is_end(n: *const Node) -> bool { n.is_null() }
+fn main() {
+    let node = Node { next: std::ptr::null::<Node>() };
+    let other = Tag(std::ptr::null());
+    println!("{}", other.0.is_null());
+    let p: *mut [i16; 4] = std::ptr::null_mut();
+    println!("{} {} {}", is_end(node.next), p.is_null(), std::mem::size_of::<*const Node>());
+}
+""",
     "pointer_window": """
 struct Bytes { data: [u8; 4] }
 fn fill(window: &mut [u8; 2]) { window[1] = 42; }
@@ -226,6 +238,8 @@ fn main() {
 """,
 }
 INVALID = {
+    "wide_null": "let _ = std::ptr::null::<[u32]>();",
+    "unknown_raw": "let _ = std::ptr::null_mut::<Unknown>();",
     "window_needs_unsafe": "let mut a = [1u8; 3]; let p = a.as_mut_ptr().cast::<[u8;2]>(); let _ = &mut *p;",
     "extra_index": "let a = [1]; unsafe { let _ = a.get_unchecked(0,..); }",
     "safe_utf8": "let _ = std::str::from_utf8_unchecked(&[33u8]);",

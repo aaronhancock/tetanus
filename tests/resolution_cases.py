@@ -263,6 +263,49 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "impl_equalities": """
+trait Source {type Item;}
+impl<T> Source for T {type Item=T;}
+trait Output {type Value;}
+impl<S: Source<Item=T>, T> Output for S {type Value=T;}
+struct Wrap<T: Output>(T) where T::Value: Clone;
+fn main(){let x=Wrap(41i32); println!("{}",x.0+1);}
+""",
+    "default_callee": """
+trait Get<T> {
+    fn get(&self)->T;
+    fn via_default(&self)->T {self.get()}
+}
+struct Wrap<T>(T);
+impl<T: Copy> Get<T> for Wrap<T> {
+    fn get(&self)->T {self.0}
+}
+fn main(){println!("{}",Wrap(123u32).via_default());}
+""",
+    "diamond_equality": """
+trait Base: std::fmt::Debug+PartialEq<i32> {fn value(&self)->i32;}
+trait A:Base {} trait B:Base {} trait C:A+B {}
+impl Base for i32 {fn value(&self)->i32{*self}}
+impl A for i32 {} impl B for i32 {} impl C for i32 {}
+fn main(){
+    let a:&dyn C=&23;
+    let b:&dyn B=a;
+    let simple:&dyn Base=b;
+    assert_eq!(*simple,23);
+    let shown:&dyn std::fmt::Debug=a;
+    println!("{:?} {} {}", shown,b.value(), *a!=20);
+}
+""",
+    "ordered_markers": """
+use std::fmt::Display;
+static N:u8=3;
+fn main(){
+    let x:&(dyn 'static + Send + Display)=&N;
+    let y:Box<dyn Sync + Display> = Box::new(42i32);
+    let _: &dyn Send=x;
+    println!("{} {}",x,y);
+}
+""",
     "upcast_dispatch": """
 trait Value { fn value(&self) -> i32; }
 trait Other { fn other(&self) -> i32; }

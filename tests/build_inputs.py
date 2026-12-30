@@ -62,13 +62,23 @@ impl<T: Copy> Item<T> {
     fn get(&self) -> T { self.0 }
     fn unrelated_method(&self) -> [u8; 65537] { [0; 65537] }
 }
-pub fn compute(n: i32) -> i32 { twice(Item(n).get()) + BASE }
+mod inner {
+    pub fn identity(n: i32) -> i32 { n }
+    pub fn unrelated_nested() -> [u8; 65537] { [0; 65537] }
+}
+pub use inner::identity as same;
+pub fn compute(n: i32) -> i32 { same(twice(Item(n).get())) + BASE }
 macro_rules! limits (
     ($ty:ident) => { impl Limit for $ty { const VALUE: i32 = 2; } }
 );
 trait Limit { const VALUE: i32; }
 limits!(u8);
-const BASE: i32 = u8::VALUE;
+trait Offset { const EXTRA: i32; }
+mod hidden {
+    use super::Offset;
+    impl Offset for u8 { const EXTRA: i32 = 0; }
+}
+const BASE: i32 = u8::VALUE + u8::EXTRA;
 #[macro_use]
 #[doc(hidden)]
 pub mod math { macro_rules! twice_value { ($x:expr) => { $x + $x } } }

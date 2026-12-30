@@ -24,6 +24,59 @@ pub mod future { pub use super::block_on; }
 """
 
 PASS = {
+    "future_reexport": ("""
+pub use std::future::{Future, ready};
+fn make() -> impl Future<Output = i32> { async { ready(7).await } }
+fn main() { println!("{}", pollster::block_on(make())); }
+""", "7\n"),
+    "boxed_future": ("""
+use std::future::Future;
+use std::pin::Pin;
+async fn step(x: i32) -> i32 { print!("step "); x + 1 }
+fn run(x: i32) -> Pin<Box<dyn Future<Output = i32> + Send>> {
+    Box::pin(async move { print!("run "); step(x).await })
+}
+fn arg() -> i32 { print!("arg "); 12 }
+fn main() {
+    drop(run(arg()));
+    let task = run(arg());
+    print!("poll ");
+    println!("{}", pollster::block_on(task));
+}
+""", "arg arg poll run step 13\n"),
+    "boxed_method": ("""
+use std::future::Future;
+use std::pin::Pin;
+trait Read { async fn fetch(&self) -> i32; }
+struct A { n: i32 }
+impl Read for A {
+    fn fetch(&self) -> Pin<Box<dyn Future<Output = i32> + '_>> {
+        Box::pin(async { self.n })
+    }
+}
+fn main() {
+    let a = A { n: 7 };
+    let task = a.fetch();
+    println!("{}", pollster::block_on(task));
+}
+""", "7\n"),
+    "send_task": ("""
+fn check<T: Send>(_: T) { print!("ok "); }
+fn take(_: impl Send) { print!("drop "); }
+async fn outer(x: &u32) { Box::pin(outer(x)).await; }
+fn arg() -> i32 { print!("arg "); 5 }
+async fn show(n: i32) { print!("bad {}", n); }
+fn opaque() -> impl Send { async move { show(42).await; } }
+fn main() {
+    take(outer(&2));
+    check(show(arg()));
+    let x = 8;
+    let task = async move { show(x).await; };
+    check(task);
+    take(opaque());
+    println!("done");
+}
+""", "drop arg ok ok drop done\n"),
     "future_return": ("""
 fn build(x:u32) -> impl std::future::Future<Output=Option<u32>> {
     async move { print!("poll "); Some(x+1) }
@@ -291,6 +344,23 @@ fn main() { println!("{}", futures::executor::block_on(count())); }
 }
 
 REJECT = {
+    "unsend_capture": ("fn check(_:impl Send){} fn main(){let p=std::ptr::null::<i32>();"
+                       "check(async move { let q=p; });}", "future is not Send"),
+    "unsend_parameter": ("fn check(_:impl Send){} async fn use_it(_: *const u8){}"
+                         "fn main(){check(use_it(std::ptr::null()));}", "Send"),
+    "unsend_suspended": ("fn check<T:Send>(_: T){} async fn step() {} async fn work(){"
+                         "let p=std::ptr::null::<i32>();step().await;let q=p;}"
+                         "fn main(){check(work());}", "future is not Send"),
+    "unsend_child": ("fn check(_:impl Send){} async fn step(){let p=std::ptr::null::<i32>();"
+                     "pause().await;let _=p;} async fn pause(){}"
+                     "fn main(){check(async {step().await;});}", "future is not Send"),
+    "opaque_await": ("fn job()->impl Send {async {}} async fn work(){job().await;}fn main(){}",
+                     "opaque Send"),
+    "boxed_missing_send": ("use std::future::Future;use std::pin::Pin;"
+                           "fn f()->Pin<Box<dyn Future<Output=()>>>{Box::pin(async{})}"
+                           "fn check(_:impl Send){} fn main(){check(f());}", "establish Send"),
+    "boxed_output": ("use std::future::Future; use std::pin::Pin; fn job()->"
+                     "Pin<Box<dyn Future<Output=i32>>> { Box::pin(async { false }) } fn main(){}", "expected i32"),
     "future_result": ("use std::future::Future; fn f()->impl Future<Output=u32>{async{false}}"
                       "fn main(){}", "expected u32"),
     "future_capture": ("fn f<'a>(x:&'a str)->impl std::future::Future<Output=()>{async move {let _a=x;}}"

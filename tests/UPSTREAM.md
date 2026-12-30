@@ -23,7 +23,7 @@ Run `python3 tests/upstream_cases.py` for independent, local regression cases wi
 
 ## Expanded comparison
 
-The [full filtered corpus](STANDALONE.md) checks every one of the 2,298 standalone candidates across the 15 topics. It also checks that the results for the original sample are unchanged. The smaller run keeps its 16 reviewed programs. The expanded run uses the [reviewed list](upstream-runtime.csv) of 294 programs, including those 16. The runner verifies the list digest and each source hash before execution. It reports all valid run-pass programs as the denominator. To refresh the larger report after the small snapshot, use these commands.
+The [full filtered corpus](STANDALONE.md) checks every one of the 2,298 standalone candidates across the 15 topics. It also checks that the results for the original sample are unchanged. The smaller run keeps its 16 reviewed programs. The expanded run uses the [reviewed list](upstream-runtime.csv) of 304 programs, including those 16. The runner verifies the list digest and each source hash before execution. It reports all valid run-pass programs as the denominator. To refresh the larger report after the small snapshot, use these commands.
 
 ```sh
 python3 tests/upstream.py --all-standalone --no-regressions --output .toolchain/upstream07/standalone.json
@@ -43,9 +43,9 @@ Use `make progress` to test a candidate against the checked-in CSV **before** re
 - Compare `rustc --emit=metadata` against `tetanus check` in fresh directories. Starting with Tetanus 0.9, both commands use the source edition where given and Rust 2021 otherwise. Earlier Tetanus builds used 2021 even for explicitly marked inputs. Rustc's measured result determines validity. The JSON flags any discrepancy with the upstream label. A matching rejection requires both compilers to reject and does not require the same diagnostic or reason. This probe does not reproduce Rust's full compiletest environment.
 - Execute only reviewed, pinned run-pass cases. Build them independently with optimized rustc and overflow checks, and with `tetanus build`. Compare exit status, standard output and standard error. The completion check requires a runtime match for every valid run-pass input, including those awaiting review. Success on metadata alone cannot earn runtime credit.
 
-## Tetanus 0.13 sample results
+## Tetanus 0.14 sample results
 
-On the [same 292 inputs](upstream-results.json), Tetanus accepts 87 of 150 valid programs, up from 41 in 0.6 and 79 in 0.12. It rejects all 142 invalid programs. The small run verifies 16 of 96 valid run-pass programs. All 16 match. The [expanded report](STANDALONE.md) includes additional runtime checks on these same inputs.
+On the [same 292 inputs](upstream-results.json), Tetanus accepts 90 of 150 valid programs, up from 41 in 0.6 and 87 in 0.13. It rejects all 142 invalid programs. The small run verifies 16 of 96 valid run-pass programs. All 16 match. The [expanded report](STANDALONE.md) includes additional runtime checks on these same inputs.
 
 | Topic | Valid accepted | Invalid rejected |
 | --- | ---: | ---: |
@@ -55,16 +55,16 @@ On the [same 292 inputs](upstream-results.json), Tetanus accepts 87 of 150 valid
 | closures | 4/10 | 10/10 |
 | for-loop-while | 6/10 | 10/10 |
 | generics | 9/10 | 10/10 |
-| impl-trait | 3/10 | 10/10 |
+| impl-trait | 4/10 | 10/10 |
 | lifetimes | 3/10 | 10/10 |
 | match | 7/10 | 10/10 |
 | moves | 9/10 | 10/10 |
 | numbers-arithmetic | 8/10 | 2/2 |
 | pattern | 3/10 | 10/10 |
-| regions | 6/10 | 10/10 |
-| traits | 7/10 | 10/10 |
+| regions | 7/10 | 10/10 |
+| traits | 8/10 | 10/10 |
 | unsafe | 8/10 | 10/10 |
-| **Total** | **87/150** | **142/142** |
+| **Total** | **90/150** | **142/142** |
 
 ## Tetanus 0.6 baseline
 

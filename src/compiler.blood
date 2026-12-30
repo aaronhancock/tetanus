@@ -140,6 +140,7 @@ struct Expr {
     field_borrows: Vec<(u64, str)> = [],
     borrowed_place: bool = false,
     indexed: bool = false,
+    element_index: str = "",
     exclusive_root: str = "",
     moved_place: str = "",
     roots: Vec<str> = [],
@@ -234,13 +235,21 @@ fn Parser.local(p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic 
             if b.ty == "#uninitialized" { fail error_at(at, "use of uninitialized binding '$name'") }
             if b.ty == "#dropped" || b.ty == "#consumed_receiver" { fail error_at(at, "use after drop") }
             if b.cell_lock { return cell_guard_read(b) }
-            let writable = b.writable && !p.reservations.contains(b.code)
+            let borrowed = p.reservations.contains(b.code)
+            let writable = b.writable && !borrowed
+            let access = b.ty.clone()
             for j in i+1..p.locals.len() {
                 // Pattern conflicts are checked after evaluating the RHS,
                 // which may itself be the last use of the binding.
                 if !p.locals[j].ref_pattern && p.locals[j].loan_end >= p.pos &&
                     (p.locals[j].shared_owner == b.code || p.locals[j].roots.contains(b.code)) {
                     writable = false
+                    borrowed = true
+                    // A loan through Deref borrows the receiver, including
+                    // when that receiver was passed by mutable reference.
+                    if access.starts_with("&mut ") && tracked_reference(p.locals[j].ty) {
+                        access = "&${pointee(b.ty)}"
+                    }
                 }
                 if p.locals[j].loan_end >= p.pos && p.locals[j].ty.starts_with("#closure") {
                     if !p.capture_writable(p.locals[j].ty, b.code, at)? { writable = false }
@@ -249,7 +258,7 @@ fn Parser.local(p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic 
                     fail error_at(at, "cannot use '$name' while it is exclusively borrowed")
                 }
             }
-            return Expr { code: b.code.clone(), ty: b.ty.clone(), writable, shared_owner: b.shared_owner.clone(), roots: b.roots.clone(),
+            return Expr { code: b.code.clone(), ty: access, writable, borrowed_place: borrowed, shared_owner: b.shared_owner.clone(), roots: b.roots.clone(),
                           field_borrows: b.field_borrows.clone(), static_slot: b.static_slot.clone(), slice_origin: b.slice_origin.clone(), slice_span: b.slice_span.clone() }
         }
     }
@@ -327,6 +336,7 @@ fn Parser.signature(mut p: Parser) fails { Diagnostic } {
     }
     p.substitutions.clear()
     let opaque_result = p.opaque_result(arrow, p.pos)
+    if opaque_result { p.check_captures(arrow, p.pos, generic, params)? }
     let opaque_static = opaque_result && p.opaque_static(arrow, p.pos)
     if result.contains("&") { p.check_elision(arguments, arrow, params)? }
     if p.eat("where") { p.where_bounds(mut generic)? }
@@ -339,7 +349,12 @@ fn Parser.signature(mut p: Parser) fails { Diagnostic } {
         }
     }
     let regions = p.function_regions(lifetime_start, arguments, arrow, params, result)?
-    if result.starts_with("&mut ") { fail p.error("only shared references may be returned") }
+    if result.starts_with("&mut ") && !mutable_slice(result) && !copy_scalar(pointee(result)) {
+        let item = pointee(result)
+        let generic_item = item.starts_with("#Projection") && !generic.is_empty()
+        for t in generic { if t.name == item { generic_item = true } }
+        if !generic_item { fail p.error("expected a mutable slice or element return") }
+    }
     if name == "main" && ((result != "()" && !result.starts_with("Result<(), ")) || !params.is_empty() || !generic.is_empty()) {
         fail p.error("main must have no parameters and return ()")
     }
@@ -603,7 +618,9 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     let fallible = sig.name == "main" && sig.result != "()"
     let name = if fallible { "fn program_main" } else if sig.name == "main" { "pub fn main" } else { "fn ${target_fn(sig, index)}" }
     let out = "$name(${std.text.join(args, ", ")})"
-    if sig.result != "()" { out.push(" -> ${blood_type(sig.result)}") }
+    if mutable_slice(sig.result) { out.push(" -> TtSpan") }
+    else if sig.result.starts_with("&mut ") { out.push(" -> u64") }
+    else if sig.result != "()" { out.push(" -> ${blood_type(sig.result)}") }
     if shared_slice(sig.result) {
         let origins: Vec<str> = []
         for input in sig.regions.inputs {
@@ -767,7 +784,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         i += 1
         if i == p.functions.len() && (!p.dispatches.is_empty() || !p.upcasts.is_empty()) { p.resolve_dispatches()? }
     }
-    if !p.traits.is_empty() { out.push(p.object_code()) }
+    if out.contains("Dyn_") || !p.object_cases.is_empty() || !p.upcasts.is_empty() { out.push(p.object_code(out)?) }
     if !p.boxes.is_empty() { out.push(p.boxed_code()) }
     if out.contains("tt_panic") {
         let extra = if panic_tests { ", std.sys.Process, std.sys.Fs, std.sys.Env" } else { "" }

@@ -65,7 +65,11 @@ fn Parser.attributes(mut p: Parser) -> Vec<str> fails { Diagnostic } {
 fn Parser.constant(mut p: Parser, scope: str, interface: str) fails { Diagnostic } {
     let immutable_static = p.tokens[p.pos-1].text == "static"
     let item_name = p.ident()?
-    let name = if p.owner == "" { item_name.clone() } else { "${p.owner}::$item_name" }
+    // Unnamed consts still require evaluation but never occupy a Rust name.
+    let name = if item_name == "_" {
+        if immutable_static || p.owner != "" { fail p.error("expected a named item") }
+        "#anon${p.constants.len()}"
+    } else if p.owner == "" { item_name.clone() } else { "${p.owner}::$item_name" }
     if p.function(name).is_some() { fail p.error("duplicate item '$name'") }
     for item in p.constants {
         if item.name == name && item.const_trait == interface { fail p.error("duplicate constant '$name'") }
@@ -90,7 +94,7 @@ fn Parser.constant(mut p: Parser, scope: str, interface: str) fails { Diagnostic
     p.check_move(value, at)?
     require_type(at, ty, value.ty)?
     p.expect(";")?
-    let code = if p.owner == "" { "C_$name" } else { "AC_${p.constants.len()}_$item_name" }
+    let code = if p.owner == "" && item_name != "_" { "C_$name" } else { "AC_${p.constants.len()}_$item_name" }
     p.constants.push(Binding { name, code: code.clone(), ty, const_start, immutable_static, private_scope: scope.clone(), const_trait: interface.clone() })
     p.definitions.push("\nconst $code: ${blood_type(value.ty)} = ${value.code}\n")
 }
@@ -117,10 +121,10 @@ fn Parser.const_signature(mut p: Parser) fails { Diagnostic } {
 }
 
 fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
-    if !unchecked && conversion_trait(p.peek()) { return p.conversion_impl()? }
     let params_start = p.pos
     let mark = p.split_tokens.len()
     p.impl_types = p.generic_params()?
+    if !unchecked && conversion_trait(p.peek()) { return p.conversion_impl()? }
     let outer_lifetimes = p.declared_lifetimes(params_start)
     let head = p.pos
     if !unchecked && (p.at("Iterator") || p.at("DoubleEndedIterator")) && p.impl_types.is_empty() {
@@ -183,7 +187,16 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
     if p.trait_index(type_name(trait_name)) is .Some(n) {
         if p.traits[n].unsafe_trait != unchecked { fail p.error("unsafe impl must match an unsafe trait") }
     } else if unchecked { fail p.error("expected a declared unsafe trait") }
-    if trait_name == "Deref" && p.trait_index("Deref").is_none() { return p.deref_impl(owner)? }
+    if (trait_name.starts_with("Index<") || trait_name.starts_with("IndexMut<")) &&
+        p.trait_index(type_name(trait_name)).is_none() {
+        return p.index_impl(owner, trait_name)?
+    }
+    if p.trait_index(type_name(trait_name)).is_none() && borrow_method(trait_name) != "" {
+        return p.borrow_impl(owner, trait_name)?
+    }
+    if (trait_name == "Deref" || trait_name == "DerefMut") && p.trait_index(trait_name).is_none() {
+        return p.deref_impl(owner, trait_name)?
+    }
     if p.trait_index(type_name(trait_name)).is_some() || type_name(trait_name) == "Add" {
         let regions = Regions { inputs: [], owner_args: p.type_lifetimes(head) }
         p.outlives_edges(mut regions, params_start, p.pos)
@@ -479,8 +492,8 @@ fn Parser.type_parameters(mut p: Parser, site: GenericSite) -> Vec<Binding> fail
 
 priv fn operator_trait(name: str) -> bool {
     match name {
-        "Add" | "Sub" | "Mul" | "Div" | "Rem" | "Index" | "BitAnd" | "BitOr" |
-        "BitXor" | "Shl" | "Shr" | "Deref" => true,
+        "Add" | "Sub" | "Mul" | "Div" | "Rem" | "Index" | "IndexMut" | "BitAnd" | "BitOr" |
+        "BitXor" | "Shl" | "Shr" | "Deref" | "DerefMut" => true,
         _ => false,
     }
 }
@@ -490,7 +503,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
     let origin = p.ident()?
     p.expect("::")?
     let standard = origin == "std" || origin == "core"
-    if standard && (p.at("{") || ((p.at("io") || p.at("cmp") || p.at("mem") || p.at("ops")) && p.pos+2 < p.tokens.len() &&
+    if standard && (p.at("{") || ((p.at("io") || p.at("cmp") || p.at("mem") || p.at("ops") || p.at("borrow")) && p.pos+2 < p.tokens.len() &&
         p.tokens[p.pos+2].text == "{")) { return p.standard_group()? }
     if origin == "std" && os_module(p.peek()) { return p.os_import()? }
     if p.enum_index(origin) is .Some(i) { return p.import_variants(i)? }
@@ -511,7 +524,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
                 }
                 if part == "fmt" && item.text != "self" && item.text != "Display" &&
                     item.text != "Debug" && item.text != "Formatter" { fail error_at(item, "unsupported fmt import") }
-                if part == "convert" && item.text != "From" && item.text != "Into" &&
+                if part == "convert" && item.text != "AsRef" && item.text != "AsMut" && item.text != "From" && item.text != "Into" &&
                     item.text != "TryInto" && item.text != "TryFrom" { fail error_at(item, "unsupported conversion import") }
                 if !p.eat(",") { p.expect("}")?; break }
             }
@@ -538,6 +551,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             p.aliases.push(Binding { name: local, code: "", ty })
             return
         }
+        if part == "convert" && (name == "AsRef" || name == "AsMut") { return p.expect(";")? }
         if part == "borrow" && (name == "Borrow" || name == "BorrowMut") {
             p.expect(";")?
             p.imported.push(Binding { name, code: "", ty: "#BorrowTrait" })
@@ -739,7 +753,7 @@ priv fn Parser.rust_alignment(p: Parser, ty: str, at: lex.Token, depth: u64) -> 
         return p.rust_alignment(type_args(ty)[0], at, depth+1)?
     }
     if ty == "()" || ty.starts_with("#PhantomData<") { return 1 }
-    if ty == "&str" || ty == "String" || ty.starts_with("Box<") || ty.starts_with("#Const<") || ty.starts_with("#AddrMut<") || is_ref(ty) { return 8 }
+    if ty == "&str" || ty == "String" || ty.starts_with("Box<") || ty.starts_with("#Const<") || integer_pointer(ty) || is_ref(ty) { return 8 }
     if p.record(ty) is .Some(i) {
         let record = p.records[i]
         if !record.union_members.is_empty() {
@@ -766,7 +780,7 @@ fn Parser.rust_width(p: Parser, ty: str, at: lex.Token, depth: u64) -> u64 fails
     if ty.starts_with("#MaybeUninit<") {
         return p.rust_width(type_args(ty)[0], at, depth+1)?
     }
-    if ty.starts_with("Box<") || ty.starts_with("#Const<") || ty.starts_with("#AddrMut<") || is_ref(ty) {
+    if ty.starts_with("Box<") || ty.starts_with("#Const<") || integer_pointer(ty) || is_ref(ty) {
         let inner = if is_ref(ty) { pointee(ty) } else { type_args(ty)[0].clone() }
         if inner == "str" { return 16 }
         if !inner.starts_with("#MaybeUninit<") { p.validate_type(inner)? }

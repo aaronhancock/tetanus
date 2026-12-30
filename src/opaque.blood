@@ -24,6 +24,69 @@ fn Parser.opaque_result(p: Parser, arrow: u64, end: u64) -> bool {
     false
 }
 
+// Precise capture bounds constrain the dependencies of an opaque type.
+// They are not trait obligations and must not enter the trait solver.
+fn Parser.capture_list(mut p: Parser) fails { Diagnostic } {
+    p.expect("<")?
+    let seen: Vec<str> = []
+    let types = false
+    while !p.peek().starts_with(">") {
+        let t = p.tokens[p.pos].clone()
+        if t.kind == "lifetime" {
+            if types || t.text == "'static" { fail error_at(t, "invalid lifetime in precise capture") }
+            p.pos += 1
+        } else {
+            types = true
+            if !p.eat("Self") { let _ = p.ident()? }
+        }
+        if seen.contains(t.text) { fail error_at(t, "duplicate precise capture") }
+        seen.push(t.text.clone())
+        if !p.eat(",") { break }
+    }
+    p.close_type()?
+}
+
+// Type and const parameters must all be listed, including the implicit
+// Self parameter of a trait. Lifetimes in other bounds must be captured.
+fn Parser.check_captures(p: Parser, arrow: u64, end: u64, generic: Vec<Binding>, params: Vec<Binding>) fails { Diagnostic } {
+    for i in arrow+1..end {
+        if p.tokens[i].text == "impl" && p.tokens[i-1].text == "=" {
+            for k in i+1..end {
+                let token = p.tokens[k]
+                if token.text.starts_with(">") || token.text == "," { break }
+                if token.late != 0 { fail error_at(token, "opaque result captures a higher-ranked lifetime") }
+            }
+        }
+        if p.tokens[i].text != "use" { continue }
+        let names: Vec<str> = []
+        for k in i+2..end {
+            let token = p.tokens[k]
+            if token.text.starts_with(">") { break }
+            if token.text == "," { continue }
+            if token.kind != "lifetime" {
+                let known = for b in generic { if b.name == token.text { break true } } else { false }
+                if !known {
+                    fail error_at(token, "unknown precise capture '${token.text}'")
+                }
+            } else if token.text == "'_" {
+                let count = 0u64
+                for b in params { if b.ty.starts_with("&") { count += 1 } }
+                if count != 1 { fail error_at(token, "no unique input lifetime to capture") }
+            }
+            names.push(token.text.clone())
+        }
+        for b in generic {
+            if !names.contains(b.name) { fail error_at(p.tokens[i], "missing precise capture of '${b.name}'") }
+        }
+        for k in arrow+1..end {
+            let token = p.tokens[k]
+            if token.kind == "lifetime" && token.late == 0 && token.text != "'static" && !names.contains(token.text) {
+                fail error_at(token, "a lifetime in the bounds must also be captured")
+            }
+        }
+    }
+}
+
 fn Parser.opaque_static(p: Parser, arrow: u64, end: u64) -> bool {
     for i in arrow+1..end {
         if p.tokens[i].text == "'static" && p.tokens[i-1].text == "+" { return true }
@@ -231,7 +294,17 @@ priv fn Parser.hidden_candidate(p: Parser, f: Function) -> str fails { Diagnosti
     let end = f.end-1
     while begin < end {
         let stop = p.outer_token(begin, end, ";")
-        if stop == end { break }
+        if stop == end {
+            // A block-like statement need not end in a semicolon.
+            if p.tokens[begin].text == "if" || p.tokens[begin].text == "match" {
+                let open = p.outer_token(begin+1, end, "{")
+                if open < end {
+                    let finish = p.outer_token(open+1, end, "}")
+                    if finish+1 < end && p.tokens[finish+1].text != "else" { begin = finish+1; continue }
+                }
+            }
+            break
+        }
         if stop+1 == end && p.tokens[begin].text == "return" {
             begin += 1
             end = stop
@@ -240,6 +313,35 @@ priv fn Parser.hidden_candidate(p: Parser, f: Function) -> str fails { Diagnosti
         begin = stop+1
     }
     if begin == end { return "()" }
+    // A tuple of direct function parameters preserves each input's
+    // type. Do not infer through a shadowing declaration or a temporary.
+    if begin == f.start+1 && p.tokens[begin].text == "(" && p.tokens[end-1].text == ")" && begin+3 < end {
+        let fields: Vec<str> = []
+        let i = begin+1
+        while i < end-1 {
+            let j = for k in 0..f.params.len() {
+                if f.params[k].name == p.tokens[i].text { break k }
+            } else { return "" }
+            let arg = f.params[j]
+            if is_ref(arg.ty) {
+                let lifetime = f.regions.inputs[j].1
+                let captured = for k in f.regions.signature_start..f.start {
+                    if p.tokens[k].text == "->" { break k }
+                } else { f.start }
+                let listed = for k in captured..f.start {
+                    if p.tokens[k].text == "where" { break false }
+                    if p.tokens[k].text == lifetime { break true }
+                } else { false }
+                if (!listed || f.opaque_static) && !f.regions.outlives(lifetime, "'static") { return "" }
+            }
+            fields.push(arg.ty.clone())
+            i += 1
+            if i == end-1 { break }
+            if p.tokens[i].text != "," { return "" }
+            i += 1
+        }
+        if fields.len() > 1 { return compound("", fields) }
+    }
     let prefix = ""
     if p.tokens[begin].text == "&" { begin += 1; prefix = "&" }
     if begin+2 == end && p.tokens[begin].text == "(" && p.tokens[begin+1].text == ")" { return "${prefix}()" }
@@ -282,7 +384,9 @@ priv fn Parser.check_hidden(p: Parser, f: Function, ty: str) fails { Diagnostic 
             let captured = f.regions.outlives(source, "'static")
             let start = f.start
             while start > 0 && p.tokens[start].text != "->" { start -= 1 }
+            let precise = false
             for k in start+1..f.start {
+                if p.tokens[k].text == "use" { precise = true }
                 if p.tokens[k].text == "where" { break }
                 if p.tokens[k].kind != "lifetime" { continue }
                 let lifetime = p.tokens[k].text
@@ -297,7 +401,7 @@ priv fn Parser.check_hidden(p: Parser, f: Function, ty: str) fails { Diagnostic 
                     if !f.regions.outlives(candidate, other) { break false }
                 } else { true } { captured = true }
             }
-            if !captured && !tail.edition2024 && f.owner == "" { fail error_at(tail, "hidden type captures an unlisted lifetime") }
+            if !captured && (precise || (!tail.edition2024 && f.owner == "")) { fail error_at(tail, "hidden type captures an unlisted lifetime") }
         }
     }
     for bound in f.result.split("+") { p.hidden_bound(f, ty, bound)? }

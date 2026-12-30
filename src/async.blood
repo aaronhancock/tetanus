@@ -13,6 +13,10 @@ priv struct AsyncFunction {
     method: bool = false,
     // A synchronous factory can have a single async block as its tail.
     // Keep the output type's original tokens, including lifetime arguments.
+    factory_end: u64 = 0,
+    boxed: bool = false,
+    send: bool = false,
+    send_only: bool = false,
     output_at: u64 = 0,
     output_end: u64 = 0,
     split_end: bool = false,
@@ -33,6 +37,8 @@ priv struct AsyncFrame {
     writable: bool = false,
     owner: str = "",
     arguments: Vec<str> = [],
+    send_id: u64 = std.u64.MAX,
+    send_only: bool = false,
 }
 
 priv struct AsyncValue {
@@ -70,12 +76,17 @@ priv struct AsyncPass {
     sites: Map<u64, u64> = Map.new<u64, u64>(),
     aliases: Map<str, str> = Map.new<str, str>(),
     unused_args: Vec<str> = [],
+    send_args: Vec<str> = [],
+    send_roots: Vec<u64> = [],
+    send_edges: Vec<(u64, u64)> = [],
+    send_owner: u64 = std.u64.MAX,
     locals: Vec<AsyncFrame> = [],
     output: Vec<lex.Token> = [],
     checks: Map<u64, str> = Map.new<u64, str>(),
     current: u64 = std.u64.MAX,
     blocks: u64 = 0,
     box_shadowed: bool = false,
+    pin_import: bool = false,
     depth: u64 = 0,
     repeat_floor: u64 = 0,
     move_floor: u64 = 0,
@@ -128,9 +139,9 @@ priv fn AsyncPass.builtin(a: AsyncPass, i: u64, end: u64) -> (str, u64) {
     (async_builtin(path), j)
 }
 
-// Recognize opaque future signatures before deciding whether a method
-// conflicts with an async declaration of the same name. Do not treat
-// concrete boxed results or other opaque traits as interchangeable.
+// Recognize factory signatures before deciding whether a method conflicts
+// with an async declaration. Concrete boxed returns additionally require
+// a direct pin operation and may refine an opaque trait return only.
 priv fn AsyncPass.factory(a: AsyncPass, i: u64, last: u64) -> bool {
     if i+2 >= last || a.ts[i+1].kind != "id" { return false }
     let params = i+2
@@ -148,8 +159,14 @@ priv fn AsyncPass.factory(a: AsyncPass, i: u64, last: u64) -> bool {
     }
     if params >= last || a.ts[params].text != "(" { return false }
     let arrow = a.mates[params]+1
-    if arrow+2 >= last || !sequence_at(a.ts, arrow, ["->", "impl"]) { return false }
-    let (kind, end) = a.builtin(arrow+2, last)
+    if arrow+2 >= last || a.ts[arrow].text != "->" { return false }
+    let start = arrow+2
+    if !a.box_shadowed && a.pin_import && sequence_at(a.ts, arrow+1, ["Pin", "<", "Box", "<", "dyn"]) {
+        start = arrow+6
+    } else if a.ts[arrow+1].text != "impl" { return false }
+    if sequence_at(a.ts, start, ["Send", "{", "async"]) { return true }
+    if start >= last { return false }
+    let (kind, end) = a.builtin(start, last)
     kind == "future_trait" && sequence_at(a.ts, end, ["<", "Output", "="])
 }
 
@@ -159,8 +176,12 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
     let parser = Parser { tokens: a.ts.clone(), functions: [], records: [], enums: [], locals: [] }
     let last = a.ts.len()-1
     let borrowed_types: Vec<str> = []
+    let imported: Vec<str> = []
+    let import_scopes: Vec<u64> = [0]
     for i in 0..last {
         let kind = a.ts[i].text
+        if kind == "{" { import_scopes.push(i+1) }
+        if kind == "}" { import_scopes.truncate(import_scopes.len()-1) }
         // The module resolver runs after async lowering. Never erase a
         // user-defined pin call just because the path starts with Box.
         if (a.ts[i+1].text == "Box" && (kind == "struct" || kind == "enum" || kind == "type" ||
@@ -174,9 +195,11 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
         }
         let t = a.ts[i]
         if t.text == "use" && i+1 < last {
+            if (a.ts[i+1].text == "core" || a.ts[i+1].text == "std") &&
+                sequence_at(a.ts, i+2, ["::", "pin", "::", "Pin", ";"]) { a.pin_import = true }
             let (kind, j) = a.builtin(i+1, last)
             if kind == "" || kind == "discard" { continue }
-            if i > 0 && a.ts[i-1].text == "pub" { fail error_at(t, "async re-exports are unsupported") }
+            let first = if i > 0 && a.ts[i-1].text == "pub" { i-1 } else { i }
             let name = a.ts[j-1].text.clone()
             if a.ts[j].text == "as" {
                 parser.pos = j+1
@@ -184,9 +207,15 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
                 j = parser.pos
             }
             if a.ts[j].text != ";" { fail error_at(t, "expected a simple async import") }
-            if a.aliases.contains(name) { fail error_at(t, "duplicate async import '$name'") }
+            // Grouped imports and re-exports can repeat the same binding
+            // across modules. Different meanings still require resolution.
+            let key = "${import_scopes[import_scopes.len()-1]}:$name"
+            if imported.contains(key) || (a.aliases.lookup(name) ?? kind) != kind {
+                fail error_at(t, "duplicate or ambiguous async import '$name'")
+            }
+            imported.push(key)
             a.aliases.insert(name, kind)
-            a.imports.insert(i, j+1)
+            a.imports.insert(first, j+1)
         }
     }
     let scopes: Vec<str> = []
@@ -217,6 +246,25 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
             if j < last && a.ts[j].text == "{" {
                 let observed = for n in i+10..a.mates[j] { if a.ts[n].text == a.ts[i+3].text { break true } } else { false }
                 if !observed { a.unused_args.push(a.ts[i+1].text.clone()) }
+            }
+        }
+        // A Send-constrained sink can drop an unpolled task. Preserve its
+        // argument's auto-trait obligation before erasing the task's type.
+        if ordinary && scopes.is_empty() && !factory {
+            let send = sequence_at(a.ts, i+2, ["(", "_", ":", "impl", "Send", ")"])
+            if i+11 < last && a.ts[i+2].text == "<" &&
+                sequence_at(a.ts, i+4, [":", "Send", ">", "(", "_", ":"]) &&
+                a.ts[i+3].text == a.ts[i+10].text && a.ts[i+11].text == ")" {
+                let param = a.ts[i+3].text
+                let j = i+12
+                while j < last && a.ts[j].text != "{" && a.ts[j].text != ";" { j += 1 }
+                if j < last && a.ts[j].text == "{" {
+                    send = for k in i+12..a.mates[j] { if a.ts[k].text == param { break false } } else { true }
+                }
+            }
+            if send {
+                a.unused_args.push(a.ts[i+1].text.clone())
+                a.send_args.push(a.ts[i+1].text.clone())
             }
         }
         if container != "" && ordinary && !factory {
@@ -251,20 +299,42 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
         let output_at = 0u64
         let output_end = 0u64
         let split_end = false
+        let factory_end = 0u64
+        let boxed = factory && a.ts[arrow+1].text == "Pin"
+        let send_only = factory && a.ts[arrow+2].text == "Send"
+        let send = send_only
         if factory {
-            let (_, open) = a.builtin(arrow+2, last)
-            output_at = open+3
-            parser.pos = output_at
-            result = parser.read_type()?
-            output_end = parser.pos
-            split_end = a.ts[output_end].text == ">>" && parser.at(">")
-            let _ = parser.eat(",")
-            parser.expect(">")?
+            if boxed && container == "trait" { fail parser.error("concrete boxed trait returns require an exact type match") }
+            if send_only {
+                parser.pos = arrow+3
+                output_at = arrow+2
+            } else {
+                let (_, open) = a.builtin(if boxed { arrow+6 } else { arrow+2 }, last)
+                output_at = open+3
+                parser.pos = output_at
+                result = parser.read_type()?
+                output_end = parser.pos
+                split_end = a.ts[output_end].text == ">>" && parser.at(">")
+                let _ = parser.eat(",")
+                parser.close_type()?
+                if parser.at("+") && a.ts[parser.pos+1].text == "Send" {
+                    parser.pos += 2
+                    send = true
+                }
+            }
+            if send {
+                if !generic.is_empty() { fail parser.error("generic Send factories require a capture proof") }
+                a.send_roots.push(i)
+            }
             let capture = parser.eat("+")
             if capture { parser.expect("'_")? }
+            if boxed {
+                parser.close_type()?
+                parser.close_type()?
+            }
             let refs = 0u64
             for param in params { if param.ty.contains("&") { refs += 1 } }
-            if (capture && refs != 1) || (!capture && refs != 0 && !method) {
+            if (capture && refs != 1) || (!capture && refs != 0 && (!method || boxed)) {
                 fail parser.error("expected a single captured lifetime on a borrowed future")
             }
         } else if parser.eat("->") {
@@ -331,14 +401,24 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
             // Any other statements before construction must run eagerly.
             // Only a direct block can use the ordinary async call frame.
             let outer = parser.pos
+            factory_end = a.mates[outer]+1
             parser.expect("{")?
+            let tail = a.mates[outer]
+            if boxed {
+                parser.expect("Box")?
+                parser.expect("::")?
+                parser.expect("pin")?
+                tail = a.mates[parser.pos]
+                parser.expect("(")?
+                if tail+1 != a.mates[outer] { fail parser.error("expected one pinned async block") }
+            }
             parser.expect("async")?
             if !parser.eat("move") {
                 for param in params {
                     if !is_ref(param.ty) { fail parser.error("returned future needs an owned capture") }
                 }
             }
-            if !parser.at("{") || a.mates[parser.pos]+1 != a.mates[outer] {
+            if !parser.at("{") || a.mates[parser.pos]+1 != tail {
                 fail parser.error("expected a single returned async block")
             }
         }
@@ -360,7 +440,7 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
         if !method { a.lookup.insert(name.clone(), index) }
         else if !required || !a.methods.contains(name) { a.methods.insert(name.clone(), index) }
         a.functions.push(AsyncFunction { name, poll: "", start: i, body: parser.pos, params, generic, method,
-                                         output_at, output_end, split_end, task_slot, task_bound, task_end, task_split })
+                                         factory_end, send, send_only, boxed, output_at, output_end, split_end, task_slot, task_bound, task_end, task_split })
     }
     for i in 0..last {
         if a.ts[i].text != "impl" { continue }
@@ -465,6 +545,39 @@ priv fn AsyncPass.future(a: AsyncPass, i: u64, limit: u64) -> Option<AsyncValue>
         fail error_at(t, "future constructors require a direct call")
     }
     .Some(AsyncValue { kind, start: i, open, end: a.mates[open]+1, index })
+}
+
+// Frame identity follows the future across moves. Indirect calls break
+// the size cycle but still propagate Send to the awaited child.
+priv fn AsyncPass.send_id(a: AsyncPass, item: AsyncValue) -> u64 {
+    if item.kind == "local" { return a.locals[item.index].send_id }
+    if item.kind == "call" || item.kind == "method" {
+        let f = a.functions[item.index]
+        // A trait's required async method does not promise a Send result.
+        if !f.send && (f.boxed || a.ts[f.body].text == ";") { return std.u64.MAX }
+        return f.start
+    }
+    if item.kind == "block" { return item.start }
+    std.u64.MAX
+}
+
+priv fn AsyncPass.send_check(mut a: AsyncPass, at: u64, mode: str) {
+    if a.send_owner == std.u64.MAX || (a.send_roots.is_empty() && a.send_args.is_empty()) { return }
+    a.output.push(lex.Token { kind: "async_send", text: mode.clone(), late: a.send_owner,
+                              line: a.ts[at].line, col: a.ts[at].col })
+}
+
+// These markers exist only in compiler-generated tokens. Type-check the
+// stored environment before the body and the locals at every suspension.
+// A shared capture requires Sync. A moved capture requires Send.
+fn Parser.check_async_send(p: Parser, at: lex.Token) fails { Diagnostic } {
+    let bound = if at.text == "#shared" { "Sync" } else { "Send" }
+    for b in p.locals {
+        if b.ty == "#dropped" || b.ty == "#consumed_receiver" || b.ty == "#uninitialized" { continue }
+        if !p.supports_bound(b.ty, bound) {
+            fail error_at(at, "future is not Send: '${b.ty}' does not implement $bound")
+        }
+    }
 }
 
 priv fn AsyncPass.edge(mut a: AsyncPass, item: AsyncValue) {
@@ -590,6 +703,7 @@ priv fn AsyncPass.store_call(mut a: AsyncPass, item: AsyncValue) -> str fails { 
 // polling operation into the receiving async function's frame.
 priv fn AsyncPass.task_argument(mut a: AsyncPass, source: AsyncValue) -> str fails { Diagnostic } {
     let item = a.unpin(source)?
+    a.require_future(item)?
     let poll = ""
     let block = item.kind == "block" || item.kind == "poll_fn"
     if item.kind == "local" {
@@ -615,10 +729,14 @@ priv fn AsyncPass.store_block(mut a: AsyncPass, item: AsyncValue) -> str fails {
     a.emit(item.start, "let mut $name = ${ownership}|| {")
     let prior = a.move_floor
     if ownership != "" { a.move_floor = a.locals.len() }
+    let owner = a.send_owner
+    a.send_owner = item.start
+    a.send_check(item.start, if ownership == "" { "#shared" } else { "#owned" })
     a.blocks += 1
     a.span(item.open+1, item.end-1)?
     a.blocks -= 1
     a.move_floor = prior
+    a.send_owner = owner
     a.emit(item.start, "};")
     "$name()"
 }
@@ -658,11 +776,26 @@ priv fn AsyncPass.bind(mut a: AsyncPass, source: AsyncValue, name: str) fails { 
     let validate = block || item.kind == "closure" || item.kind == "method" || item.kind == "call"
     let check = if validate { a.output.len() } else { 0u64 }
     let owner = if name != "_" && item.kind == "closure" { a.locals[item.index].poll.clone() } else { "" }
-    a.locals.push(AsyncFrame { name: name.clone(), poll, check, block, owner })
+    let send_id = a.send_id(item)
+    let send_only = (item.kind == "call" || item.kind == "method") && a.functions[item.index].send_only
+    a.locals.push(AsyncFrame { name: name.clone(), poll, check, block, owner, send_id, send_only })
+}
+
+priv fn AsyncPass.require_future(a: AsyncPass, item: AsyncValue) fails { Diagnostic } {
+    if (item.kind == "local" && a.locals[item.index].send_only) ||
+        ((item.kind == "call" || item.kind == "method") && a.functions[item.index].send_only) {
+        fail error_at(a.ts[item.start], "opaque Send does not expose a Future implementation")
+    }
 }
 
 priv fn AsyncPass.consume(mut a: AsyncPass, source: AsyncValue, discard: bool) fails { Diagnostic } {
     let item = a.unpin(source)?
+    if !discard { a.require_future(item)? }
+    if !discard && a.send_owner != std.u64.MAX {
+        let child = a.send_id(item)
+        a.send_edges.push((a.send_owner, child))
+        a.send_check(item.start, "#await")
+    }
     let index = item.index
     if item.kind == "local" {
         if index < a.repeat_floor {
@@ -825,9 +958,10 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
             a.emit(i, "fn ${f.poll}")
             if f.output_at != 0 {
                 let arrow = i+2
-                while arrow < f.output_at && !sequence_at(a.ts, arrow, ["->", "impl"]) { arrow += 1 }
+                while arrow < f.output_at && a.ts[arrow].text != "->" { arrow += 1 }
                 a.forward(i+2, arrow+1)
-                a.forward(f.output_at, f.output_end)
+                if f.send_only { a.emit(f.output_at, "()") }
+                else { a.forward(f.output_at, f.output_end) }
                 if f.split_end { a.emit(f.output_end, ">") }
                 a.forward(f.body, f.body+1)
             } else if f.task_bound != 0 {
@@ -842,6 +976,9 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
             if a.ts[f.body].text == ";" { i = f.body+1; continue }
             let enclosing = a.current
             a.current = j
+            let parent = a.send_owner
+            a.send_owner = f.start
+            a.send_check(i, "#owned")
             let close = a.mates[f.body]
             let outer = a.locals.len()
             if f.task_slot != std.u64.MAX {
@@ -851,8 +988,9 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
             a.span(f.body+1, close)?
             a.locals.truncate(outer)
             a.current = enclosing
+            a.send_owner = parent
             a.forward(close, close+1)
-            i = if f.output_at != 0 { close+2 } else { close+1 }
+            i = if f.factory_end != 0 { f.factory_end } else { close+1 }
             continue
         }
         if name == "for" || name == "loop" || name == "while" {
@@ -900,6 +1038,10 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
             (i == start || (a.ts[i-1].text != "::" && a.ts[i-1].text != ".")) {
             let close = a.mates[i+1]
             if a.operand(i+2, close)? is .Some(v) {
+                if a.send_args.contains(name) {
+                    let id = a.send_id(a.unpin(v)?)
+                    a.send_roots.push(id)
+                }
                 a.forward(i, i+2)
                 a.consume(v, true)?
                 a.forward(close, close+1)
@@ -993,8 +1135,12 @@ priv fn poll_imports(ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } 
                 j += 1
             }
             if grouped && asynchronous {
-                if i > 0 && ts[i-1].text == "pub" { fail error_at(ts[i], "async re-exports are unsupported") }
-                let lead: Vec<lex.Token> = [ts[i].clone()]
+                let lead: Vec<lex.Token> = []
+                if i > 0 && ts[i-1].text == "pub" && !out.is_empty() {
+                    lead.push(ts[i-1].clone())
+                    out.truncate(out.len()-1)
+                }
+                lead.push(ts[i].clone())
                 i += 1
                 use_tree(ts, mut i, [], lead, mut out, 0)?
                 if ts[i].text != ";" { fail error_at(ts[i], "expected closing async import") }
@@ -1024,10 +1170,24 @@ fn lower_async(ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
     for i in 0..a.functions.len() { a.check_cycles(i, mut marks, 0)? }
     // Type check even unpolled futures, without executing their bodies.
     a.output.push(ts[ts.len()-1].clone())
-    if a.checks.len() == 0 { return a.output }
+    if a.checks.len() == 0 && a.send_roots.is_empty() && a.send_args.is_empty() { return a.output }
+    let j = 0u64
+    while j < a.send_roots.len() {
+        let owner = a.send_roots[j]
+        if owner == std.u64.MAX { fail error_at(ts[0], "cannot establish Send for this future") }
+        for edge in a.send_edges {
+            if edge.0 == owner && !a.send_roots.contains(edge.1) { a.send_roots.push(edge.1) }
+        }
+        j += 1
+    }
     let out: Vec<lex.Token> = []
     for i in 0..a.output.len() {
-        out.push(a.output[i].clone())
+        let t = a.output[i]
+        if t.kind == "async_send" {
+            if !a.send_roots.contains(t.late) { continue }
+            out.push(t.clone())
+            if t.text != "#await" { async_fragment(mut out, t, ";") }
+        } else { out.push(t.clone()) }
         if a.checks.lookup(i+1) is .Some(code) { async_fragment(mut out, a.output[i], code) }
     }
     out

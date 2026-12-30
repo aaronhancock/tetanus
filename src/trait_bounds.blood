@@ -36,6 +36,32 @@ fn default_arguments(bound: str, params: Vec<Binding>, owner: str) -> str {
     compound(base, args)
 }
 
+// A concrete receiver and a single matching trait implementation can
+// determine generic parameters seen only in a where clause.
+fn Parser.infer_bounds(p: Parser, mut params: Vec<Binding>, at: lex.Token,
+                       assumptions: Vec<Binding>, obligations: Vec<str>) fails { Diagnostic } {
+    for i in 0..params.len() {
+        if params[i].ty == "" || !params[i].code.contains("<") { continue }
+        let constraints = params[i].code.split("+")
+        for bound in constraints {
+            if !bound.contains("<") || bound.contains("=") { continue }
+            let candidate = ""
+            for j in 0..p.trait_impls.len() {
+                let entry = p.trait_impls[j]
+                if type_name(entry.name) != type_name(bound) { continue }
+                let .Some(args) = p.match_impl(j, params[i].ty, "", assumptions, obligations) else { continue }
+                let path = p.candidate_path(entry, args, bound)
+                if path == "" { continue }
+                let probe = params.clone()
+                if (try infer(mut probe, bound, path, at)).is_err() { continue }
+                if candidate != "" { candidate = ""; break }
+                candidate = path
+            }
+            if candidate != "" { infer(mut params, bound, candidate, at)? }
+        }
+    }
+}
+
 // Infer a substitution for an impl head and require exact reconstruction.
 // Inference is permissive when constructors differ, so the second check
 // is essential (e.g. Wrap<Vec<T>> cannot implement a trait for Wrap<i32>).
@@ -52,10 +78,27 @@ fn Parser.match_impl(p: Parser, impl_index: u64, owner: str, bound: str,
     let wanted = p.trait_path(owner, plain)
     if wanted != "" && (try infer(mut types, head, wanted, at)).is_err() { return .None }
     if substitute(rule.owner, types) != owner || (wanted != "" && substitute(head, types) != wanted) { return .None }
+    // A parameter constrained by an associated-type equality need not
+    // occur in the head. Probe the owning type before checking obligations.
+    for i in 0..types.len() {
+        if types[i].ty != "" { continue }
+        let key = "#infer$impl_index<$owner>"
+        if path.len() >= 48 || path.contains(key) { return .None }
+        let next = path.clone()
+        next.push(key)
+        if (try p.infer_bounds(mut types, at, assumptions, next)).is_err() { return .None }
+        break
+    }
     for alias in aliases {
         let found = false
         for b in rule.associated {
-            if alias.name == b.name && substitute(b.ty, types) == alias.ty { found = true }
+            if alias.name != b.name { continue }
+            let value = substitute(b.ty, types)
+            if alias.ty.starts_with("#Opaque<") {
+                if value.contains("&") || !b.type_lifetimes.is_empty() { continue }
+                let required = type_args(alias.ty)[0]
+                if p.prove_bound(value, required, assumptions, path) { found = true }
+            } else if value == alias.ty { found = true }
         }
         if !found { return .None }
     }
@@ -169,8 +212,12 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
             for t in assumptions { if t.name == ty && t.relaxed_size { return false } }
             return sized_type(ty)
         }
+        if bound.starts_with("PartialEq<") && bound == "PartialEq<$ty>" {
+            return p.prove_bound(ty, "PartialEq", assumptions, path)
+        }
         if bound == "PartialEq<&str>" && ty == "String" { return true }
         if bound == "Default" && (copy_scalar(ty) || ty == "String" || ty.starts_with("Option<") || ty.starts_with("Vec<")) { return true }
+        if bound == "IntoIterator" && (ty.starts_with("Vec<") || (ty.starts_with("[") && !slice_type(ty))) { return true }
         if bound == "ToString" && p.builtin_bound(ty, "Display") { return true }
         if bound == "Send" || bound == "Sync" || bound == "Unpin" {
             if ty.starts_with("#PhantomData<") { return p.prove_bound(type_args(ty)[0], bound, assumptions, path) }
@@ -210,7 +257,8 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
                 return true
             }
         }
-        return p.builtin_bound(ty, bound)
+        if borrow_method(bound) == "" { return p.builtin_bound(ty, bound) }
+        if p.builtin_bound(ty, bound) { return true }
     }
     let key = "$ty:$bound"
     if path.contains(key) { return false }
@@ -367,7 +415,14 @@ fn Parser.associated_bound(mut p: Parser) -> str fails { Diagnostic } {
             if aliases.contains(key) { fail p.error("duplicate associated-type binding") }
             aliases.push(key.clone())
             p.expect("=")?
-            args.push("#Assoc$key<${p.read_type()?}>")
+            let nested = p.at("impl")
+            let ty = p.read_type()?
+            // A nested impl Trait in a return type constrains the associated
+            // type without equating it to the spelling of the trait.
+            if nested {
+                if ty.contains("+") { fail p.error("unsupported compound associated bound") }
+                args.push("#Assoc$key<#Opaque<$ty>>")
+            } else { args.push("#Assoc$key<$ty>") }
         } else {
             if !aliases.is_empty() { fail p.error("type arguments must precede associated-type bindings") }
             if p.tokens[p.pos].kind == "lifetime" { let _ = p.take()? }
@@ -403,6 +458,24 @@ priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, ar
                               at: lex.Token) -> str fails { Diagnostic } {
     let ty = substitute(owner, args)
     let wanted = substitute(qualified, args)
+    if key == "Output" && ty == "usize" && p.trait_index("SliceIndex").is_none() {
+        let bound = wanted.clone()
+        if bound == "" {
+            for arg in args {
+                if arg.name != owner { continue }
+                for b in arg.code.split("+") {
+                    if !b.starts_with("SliceIndex<") { continue }
+                    if bound != "" { fail error_at(at, "ambiguous SliceIndex output") }
+                    bound = substitute(b, args)
+                }
+            }
+        }
+        if bound.starts_with("SliceIndex<") && p.builtin_bound(ty, bound) {
+            let item = element(type_args(bound)[0])
+            if item.contains("#ProjectionOutput<") { fail error_at(at, "recursive SliceIndex projection") }
+            return p.concrete_type(item, args, at)?
+        }
+    }
     if key == "Target" && wanted == "Deref" && p.trait_index("Deref").is_none() {
         if ty.starts_with("Box<") { return type_args(ty)[0].clone() }
         if is_ref(ty) { return pointee(ty) }

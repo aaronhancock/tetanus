@@ -40,6 +40,11 @@ fn Parser.conversion_impl(mut p: Parser) fails { Diagnostic } {
             fail error_at(at, "conflicting conversion from $source to $target")
         }
     }
+    if p.eat("where") {
+        let params = p.impl_types.clone()
+        p.where_bounds(mut params)?
+        p.impl_types = move params
+    }
     p.owner = owner.clone()
     p.expect("{")?
     let expected = target.clone()
@@ -52,6 +57,7 @@ fn Parser.conversion_impl(mut p: Parser) fails { Diagnostic } {
         expected = "Result<$target, $err>"
         p.conversion_error = move err
     }
+    let _ = p.attributes()?
     p.expect("fn")?
     if !p.at(method) { fail p.error("expected method '$method'") }
     let index = p.functions.len()
@@ -64,11 +70,12 @@ fn Parser.conversion_impl(mut p: Parser) fails { Diagnostic } {
     p.owner = ""
     p.expect("}")?
     let f = p.functions[index]
-    if f.params.len() != 1 || (f.params[0].name == "self") != receiver || !f.generic.is_empty() {
+    if f.params.len() != 1 || (f.params[0].name == "self") != receiver || f.generic.len() != p.impl_types.len() {
         fail error_at(at, "invalid signature for $method")
     }
     require_type(at, source, f.params[0].ty)?
     require_type(at, expected, f.result)?
+    p.impl_types.clear()
     p.conversions.push(Conversion { method, source, target, index })
 }
 
@@ -142,13 +149,32 @@ fn Parser.conversion_bound(p: Parser, ty: str, bound: str) -> bool {
     false
 }
 
-fn Parser.convert_value(p: Parser, value: Expr, target: str, method: str, at: lex.Token) -> Expr fails { Diagnostic } {
+priv fn Parser.conversion_args(p: Parser, c: Conversion, source: str, target: str, at: lex.Token) -> Option<Vec<Binding>> {
+    let args = p.functions[c.index].generic.clone()
+    if args.is_empty() { return .None }
+    if (try infer(mut args, c.source, source, at)).is_err() { return .None }
+    if (try infer(mut args, c.target, target, at)).is_err() { return .None }
+    for arg in args { if arg.ty == "" { return .None } }
+    let .Ok(input) = try p.concrete_type(c.source, args, at) else { return .None }
+    if input != source { return .None }
+    let .Ok(output) = try p.concrete_type(c.target, args, at) else { return .None }
+    if output != target && (target == "" || type_name(output) != target) { return .None }
+    .Some(args)
+}
+
+fn Parser.convert_value(mut p: Parser, value: Expr, target: str, method: str, at: lex.Token) -> Expr fails { Diagnostic } {
     if target == "#Error" && (method == "into" || method == "from") { return p.box_error(value, at)? }
     let fallible = method.starts_with("try_")
     for c in p.conversions {
-        if c.target != target || c.source != value.ty || c.method == "from_str" { continue }
-        if c.method == method || (method.ends_with("into") && c.method.starts_with("try_") == fallible) {
-            return p.convert_call(c.index, value.code)
+        if c.method == "from_str" || !(c.method == method ||
+            (method.ends_with("into") && c.method.starts_with("try_") == fallible)) { continue }
+        if p.functions[c.index].generic.is_empty() {
+            if c.target == target && c.source == value.ty { return p.convert_call(c.index, value.code) }
+        } else if p.conversion_args(c, value.ty, target, at) is .Some(args) {
+            let f = p.functions[c.index].clone()
+            p.resolve_bounds(mut args, at)?
+            let index = p.specialize(f, args, at)?
+            return p.convert_call(index, value.code)
         }
     }
     if fallible && integer.valid(value.ty) && integer.valid(target) {
@@ -189,6 +215,7 @@ fn Parser.convert_associated(mut p: Parser, at: lex.Token, name: str, hint: str)
     let target = at.text.clone()
     if conversion_trait(target) { target = conversion_target(hint, name != "from") }
     if target == "Self" { target = p.owner.clone() }
+    if target == type_name(hint) && hint.contains("<") { target = hint.clone() }
     let source = if name == "from_str" || target == "String" { "&str" } else { "" }
     for c in p.conversions {
         if c.method == name && c.target == target {

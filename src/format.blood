@@ -8,6 +8,7 @@ priv struct FormatArg {
 
 priv fn Parser.format_args(mut p: Parser) -> Vec<FormatArg> fails { Diagnostic } {
     let args: Vec<FormatArg> = []
+    let base = p.reservations.len()
     let named = false
     while !p.eat(")") {
         p.expect(",")?
@@ -24,8 +25,13 @@ priv fn Parser.format_args(mut p: Parser) -> Vec<FormatArg> fails { Diagnostic }
             fail p.error("positional argument after named argument")
         }
         let value = p.expression(0, "")?
+        // References in earlier format arguments stay live until formatting.
+        if tracked_reference(value.ty) {
+            for owner in value.roots { p.reservations.push(owner.clone()) }
+        }
         args.push(FormatArg { name, value })
     }
+    p.reservations.truncate(base)
     args
 }
 
@@ -244,6 +250,16 @@ fn Parser.render(p: Parser, code: str, source: str, spec: literal.Spec,
                       depth: u64, at: lex.Token) -> str fails { Diagnostic } {
     if depth > 32 { fail error_at(at, "format nesting limit reached") }
     let ty = pointee(source)
+    if ty.starts_with("dyn ") {
+        let name = type_name(ty[4..])
+        let bound = if spec.mode == "?" { "Debug" } else { "Display" }
+        if name != bound || p.trait_index(name).is_some() || spec.alternate || spec.plus ||
+            spec.zero || spec.align != "" ||
+            spec.precision != "" || spec.width != "" || (spec.mode != "" && spec.mode != "?") {
+            fail error_at(at, "unsupported format for '$ty'")
+        }
+        return "tt_render_$name($code)"
+    }
     if ty.starts_with("#Hidden") {
         let bound = if spec.mode.ends_with("?") { "Debug" } else { "Display" }
         if !p.supports_bound(ty, bound) { fail error_at(at, "opaque result does not expose $bound") }

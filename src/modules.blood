@@ -23,6 +23,7 @@ priv struct ModuleName {
 
 priv struct ModuleTable {
     alloc_roots: Vec<str> = [],
+    prelude: Vec<str> = [],
     dependencies: Map<str, str> = Map.new<str, str>(),
     names: Map<str, ModuleName> = Map.new<str, ModuleName>(),
     items: Vec<ModuleItem> = [],
@@ -84,9 +85,14 @@ priv fn ModuleTable.read_use(mut m: ModuleTable, ts: Vec<lex.Token>, scope: str,
         if i == end { fail error_at(ts[i], "expected an import name after '::'") }
     }
     if i != end || path.is_empty() { fail error_at(ts[first], "expected use path [as alias];") }
-    m.register_name(ts[alias], ModuleName {
+    let entry = ModuleName {
         owner: scope.clone(), visible: visible.clone(), kind: "use", target: "", path, origin: first,
-    })?
+    }
+    if alias > first && ts[alias-1].text == "as" && ts[alias].text == "_" {
+        // Validate the path and its visibility with every other import,
+        // without creating a name that can shadow another anonymous import.
+        m.names.insert("$scope::#use$first", move entry)
+    } else { m.register_name(ts[alias], move entry)? }
 }
 
 priv fn module_visibility(ts: Vec<lex.Token>, scope: str, mut i: u64) -> str fails { Diagnostic } {
@@ -134,6 +140,23 @@ priv fn ModuleTable.scan(mut m: ModuleTable, ts: Vec<lex.Token>, mates: Vec<u64>
             i += 2
             continue
         }
+        // Inner attributes belong to the dependency, not its first item.
+        // Preserve them for ordinary validation even when an extern crate
+        // declaration resolves directly in the prelude.
+        if sequence_at(ts, i, ["#", "!", "["]) {
+            let end = mates[i+2]+1
+            let attr = ts[i+3].text
+            // A module can be empty after expansion. Lint controls and
+            // documentation apply to the module, even without a first item.
+            if attr == "allow" || attr == "warn" || attr == "doc" {
+                i = end
+                continue
+            }
+            m.items.push(ModuleItem { scope: scope.clone(), visible: scope.clone(), start: i,
+                keyword: end, identifier: i, end, kind: "attribute" })
+            i = end
+            continue
+        }
         let start = i
         while ts[i].text == "#" {
             while i < last && ts[i].text != "]" { i += 1 }
@@ -161,6 +184,17 @@ priv fn ModuleTable.scan(mut m: ModuleTable, ts: Vec<lex.Token>, mates: Vec<u64>
             i += 1
         }
         if kind == "static" && ts[i].text == "mut" { i += 1 }
+        if kind == "extern" && start == keyword && i+2 < last && ts[i].text == "crate" &&
+            (ts[i+1].text == "std" || ts[i+1].text == "core") && ts[i+2].text == ";" &&
+            m.dependency(scope, ts[i+1].text) == "" {
+            // An explicit import of a standard crate can reuse the extern
+            // prelude, but remains a declaration for duplicate-name checks.
+            let key = "$scope::${ts[i+1].text}"
+            if m.prelude.contains(key) { fail error_at(ts[i], "duplicate extern crate binding '$key'") }
+            m.prelude.push(move key)
+            i += 3
+            continue
+        }
         if kind == "extern" && sequence_at(ts, i, ["crate", "alloc", ";"]) &&
             start == keyword && (depth == 0 || (depth == 1 && scope.starts_with("crate::__tetanus_crate_"))) {
             if m.alloc_roots.contains(scope) { fail error_at(ts[i], "duplicate extern crate alloc") }
@@ -198,8 +232,10 @@ priv fn ModuleTable.scan(mut m: ModuleTable, ts: Vec<lex.Token>, mates: Vec<u64>
         let import = kind == "use" && ts[i].text != "std" && ts[i].text != "core" && ts[i].text != "alloc"
         if kind == "fn" || kind == "struct" || kind == "union" || kind == "enum" || kind == "type" ||
             kind == "const" || kind == "static" || kind == "trait" {
-            let target = if depth == 0 && ts[i].text == "main" { "main" } else { "${m.prefix}${m.names.len()}_${ts[i].text}" }
-            m.register_name(ts[i], ModuleName { owner: scope.clone(), visible: visible.clone(), kind: kind.clone(), target })?
+            if kind != "const" || ts[i].text != "_" {
+                let target = if depth == 0 && ts[i].text == "main" { "main" } else { "${m.prefix}${m.names.len()}_${ts[i].text}" }
+                m.register_name(ts[i], ModuleName { owner: scope.clone(), visible: visible.clone(), kind: kind.clone(), target })?
+            }
         } else if kind != "impl" && kind != "use" {
             fail error_at(ts[keyword], "unsupported module item '$kind'")
         }
@@ -356,12 +392,12 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
             let alias = path[path.len()-1].clone()
             if ts[i].text == "as" {
                 i += 1
-                module_ident(ts[i])?
+                if ts[i].text != "_" { module_ident(ts[i])? }
                 alias = ts[i].text.clone()
                 i += 1
             }
             if ts[i].text != ";" { fail error_at(t, "expected ';' after import") }
-            locals.push(Binding { name: alias, ty: target.kind.clone(), code: target.target.clone() })
+            if alias != "_" { locals.push(Binding { name: alias, ty: target.kind.clone(), code: target.target.clone() }) }
             i += 1
             continue
         }
@@ -443,6 +479,9 @@ fn resolve_modules(tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic 
     m.scan(tokens, local_delimiters(tokens)?, mut cursor, "crate", 0)?
     // The extern prelude supplies core unless a module or dependency
     // shadows it. Resolve after scanning so declaration order is immaterial.
+    for key in m.prelude {
+        if m.names.contains(key) { fail error_at(tokens[0], "duplicate extern crate binding '$key'") }
+    }
     for root in m.alloc_roots {
         if m.names.contains("$root::alloc") || m.dependency(root, "alloc") != "" {
             fail error_at(tokens[0], "duplicate alloc crate binding")

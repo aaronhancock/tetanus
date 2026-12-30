@@ -223,7 +223,64 @@ choose! { pub mod active; #[cfg(any())] mod absent; }
 fn main() { println!("{}", active::number()); }
 """)
     compare(src)
+    write(src, """
+extern crate std;
+#[macro_use]
+mod macros {
+    #![allow(unused_macros)]
+    #[doc(hidden)]
+    #[macro_export]
+    macro_rules! invoke { ($($id:ident)::+) => { $($id)::+() }; }
+}
+mod data {
+    pub struct Holder<T> { pub field: T }
+    pub trait Read { fn read(&self) -> i32; }
+    impl Read for Holder<i32> { fn read(&self) -> i32 { self.field } }
+}
+use data::Read as _;
+use data::Holder as _;
+const _: u8 = 1;
+const _: u8 = 2;
+macro_rules! inspect {
+    (Handle<$inner:ty>, $name:ident) => {
+        fn $name(v: $inner) -> i32 { v.read() }
+    };
+}
+inspect!(Handle<data::Holder<i32>>, get);
+macro_rules! compute {
+    ($n:expr) => {{
+        let mut n = $n;
+        let local = n + 1;
+        n += local;
+        n + $n
+    }};
+}
+fn worker(arg: i32) -> i32 {
+    let base = arg + 1;
+    macro_rules! add { ($next:expr) => { base + arg + $next }; }
+    add!(compute!(arg))
+}
+macro_rules! widths {
+    ($($key:ident $width:expr)*) => {
+        $(fn $key() -> bool { cfg!(target_has_atomic=$width) })*
+    };
+}
+widths!(first "8" second "16");
+macro_rules! bind { ($pat:pat, $v:expr, $body:block) => {{ while let $pat = $v $body }}; }
+fn main() {
+    let n = 7;
+    println!("{} {}", worker(n), compute!(n));
+    println!("{} {} {}", get(data::Holder { field: 42 }), first(), invoke!(self::second));
+    bind!(q, n, { println!("{}", q); break; });
+}
+""")
+    compare(src)
     for invalid in [
+        "mod t {} use t::missing as _; fn main(){}",
+        "mod t { fn hidden(){} } use t::hidden as _; fn main(){}",
+        "extern crate std; extern crate std; fn main(){}",
+        "const _: u8 = 300; fn main(){}",
+        "macro_rules! ty { (T<$ty:ty>) => {1} } fn main(){ty!(T<Vec<i32>);}",
         "macro_rules! x { ($x:item) => {} } x! { async fn f()->impl async Fn() {} } fn main(){}",
         "macro_rules! make {()=>{macro_rules! a {()=>{3};}}} make!(); fn main(){make!();a!();}",
         "macro_rules! x {()=>{let n=2;n}} fn main(){let n=x!();}",

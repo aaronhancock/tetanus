@@ -55,7 +55,8 @@ fn Parser.ptr_free_call(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             if args.len() != 1 { fail error_at(op, "expected a single pointee type") }
             item = args[0].clone()
         } else if hint.starts_with("#Const<") || integer_pointer(hint) { item = type_args(hint)[0].clone() }
-        if !copy_scalar(item) { fail error_at(op, "expected a known scalar pointee type") }
+        if !sized_type(item) || item == "" { fail error_at(op, "expected a sized pointee type") }
+        p.validate_type(item)?
         p.expect("(")?
         p.expect(")")?
         return expr("0u64", if op.text == "null_mut" { "#AddrMut<$item>" } else { "#AddrConst<$item>" })

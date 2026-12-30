@@ -56,7 +56,7 @@ fn Parser.associated_type(mut p: Parser) -> str fails { Diagnostic } {
 
 // Separate the name used to register a method from its public short name.
 // Two interfaces can define the same method on a single type.
-priv fn Parser.trait_signature(mut p: Parser) -> u64 fails { Diagnostic } {
+fn Parser.trait_signature(mut p: Parser) -> u64 fails { Diagnostic } {
     let key = p.tokens[p.pos].clone()
     let index = p.functions.len()
     p.tokens[p.pos].text = "trait#$index"
@@ -163,6 +163,13 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
         } else { "" }
         let opaque_result = p.opaque_result(arrow, p.pos)
         let opaque_static = opaque_result && p.opaque_static(arrow, p.pos)
+        if opaque_result {
+            let context = local.clone()
+            for t in generic { context.push(t.clone()) }
+            for name in lifetimes { context.push(Binding { name: name.clone(), ty: "", code: "" }) }
+            context.push(Binding { name: "Self", ty: "", code: "" })
+            p.check_captures(arrow, p.pos, context, params)?
+        }
         let sized_only = false
         if p.eat("where") {
             let bounds = local.clone()
@@ -353,6 +360,11 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
             // Method parameters are bound by position. Their local spelling
             // may differ in the implementation, and its bounds may be weaker.
             p.check_method_regions(method, actual)?
+            if actual.opaque_result && !actual.name.starts_with("default#") {
+                for k in actual.regions.signature_start..actual.start {
+                    if p.tokens[k].text == "use" { fail p.error("unsupported refinement of precise captures in a trait impl") }
+                }
+            }
             // A trait type parameter is fixed for the whole impl. Borrowing
             // self afresh cannot supply the lifetime of that type parameter.
             if actual.regions.output.starts_with("#input") && tracked_reference(actual.result) {
@@ -476,7 +488,7 @@ fn Parser.trait_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> E
                 if f.name.starts_with("default#") && p.pos > f.start && p.pos < f.end { inside = true }
                 if f.source_name == at.text { available = true }
             }
-            if inside && available { interface = entry.name.clone() }
+            if inside && available { interface = substitute(entry.name, p.substitutions) }
         }
     }
     let index = p.resolve_method(ty, interface, at.text, at)?

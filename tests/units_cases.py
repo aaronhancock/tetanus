@@ -8,6 +8,19 @@ ROOT = Path(__file__).resolve().parents[1]
 
 WIDEN = "fn widen<T:Into<u64>>(n:T)->u64 { n.into() }"
 CASES = {
+    "generic_from": """
+        struct Wrapper<T>(T);
+        impl<T: Copy> From<T> for Wrapper<T> {
+            #[inline]
+            fn from(value: T) -> Self { Wrapper(value) }
+        }
+        fn main() {
+            let a: Wrapper<u32> = 7u32.into();
+            let b = Wrapper::<i16>::from(9i16);
+            let c = Wrapper::from(11usize);
+            println!("{} {} {}", a.0, b.0, c.0);
+        }
+    """,
     "checked_integers": """
         fn main() {
             let x: u16 = 10_000.try_into().expect("scale");

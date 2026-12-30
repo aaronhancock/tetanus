@@ -89,7 +89,7 @@ edition = "2021"
         result = run(work, driver, "cargo", "emit", "--frozen", *flags, allow_error=True)
         if result.returncode:
             expected = (b"unsupported import 'core::arch'" if "--reachable" in flags
-                        else b"unsupported module item 'extern'")
+                        else b"unsupported attribute 'deny'")
             assert b"main.rs" in result.stderr and expected in result.stderr, result.stderr
             assert not result.stdout, result.stdout[:220]
             print("ok", work.name, *flags, "source diagnostic", flush=True)

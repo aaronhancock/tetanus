@@ -9,6 +9,80 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 POSITIVE = {
+    "borrowed_payloads": """
+fn main() {
+    let x = Some("x".to_string());
+    let y: Result<i32, String> = Ok(3);
+    let v = x.as_ref();
+    println!("{} {}", v.unwrap(), y.as_ref().unwrap());
+    println!("{} {}", x.unwrap(), y.unwrap());
+}
+""",
+    "indexed_mutation": """
+use std::ops::{Index,IndexMut};
+struct Row([i32;3]);
+impl Index<usize> for Row { type Output = i32; fn index(&self, i:usize) -> &Self::Output { &self.0[2-i] } }
+impl IndexMut<usize> for Row {fn index_mut(&mut self,i:usize)->&mut Self::Output { &mut self.0[2-i] } }
+fn pick(a:&mut [i32],i:usize)->&mut i32 { &mut a[i] }
+fn main() { let mut a=Row([7,3,5]); a[1]+=4; a[0]=23; let slot=pick(&mut a.0,0); *slot+=2; println!("{} {} {}",a[0],a[1],a[2]); }
+""",
+    "generic_index": """
+use std::ops::{Index,IndexMut};
+use std::slice::SliceIndex;
+struct Row([i32;3]);
+impl<I: SliceIndex<[i32]>> Index<I> for Row {
+    type Output=I::Output;
+    fn index(&self,i:I)->&Self::Output { &self.0[i] }
+}
+impl<I: SliceIndex<[i32]>> IndexMut<I> for Row {
+    fn index_mut(&mut self,i:I)->&mut Self::Output { &mut self.0[i] }
+}
+fn main(){ let mut r=Row([2,3,5]); r[2]+=4; println!("{}",r[2]); }
+""",
+    "slice_traits": """
+use std::ops::Deref;
+struct Window([i32;4]);
+impl Deref for Window {
+    type Target = [i32];
+    #[inline]
+    fn deref(&self) -> &Self::Target { &self.0[1..3] }
+}
+use std::ops::DerefMut;
+use std::borrow::{Borrow, BorrowMut};
+impl DerefMut for Window {
+    fn deref_mut(&mut self) -> &mut Self::Target { &mut self.0[1..3] }
+}
+impl AsRef<[i32]> for Window { fn as_ref(&self) -> &[i32] { &self.0[..2] } }
+impl AsMut<[i32]> for Window { fn as_mut(&mut self) -> &mut [i32] { &mut self.0[2..] } }
+impl Borrow<[i32]> for Window { fn borrow(&self) -> &[i32] { &self.0[..] } }
+impl BorrowMut<[i32]> for Window { fn borrow_mut(&mut self) -> &mut [i32] { &mut self.0[..] } }
+fn main() {
+    let mut x=Window([2,4,6,8]);
+    let view=x.deref_mut();
+    view[0]+=9;
+    let right=x.as_mut();
+    right[0]+=2;
+    let first: &mut [i32] = x.borrow_mut();
+    first[0]+=1;
+    let all: &[i32] = x.borrow();
+    println!("{} {} {} {}", x[0], x[1], x.as_ref()[0], all[3]);
+}
+""",
+    "returned_view": """
+fn window<'a>(xs: &'a mut [i32], n: usize, other: &[i32]) -> &'a mut [i32] {
+    if n == 0 { return xs; }
+    xs[0] += other[0];
+    &mut xs[n..]
+}
+fn main() {
+    let mut a = [1, 2, 3, 4];
+    let view = window(&mut a, 1, &[5]);
+    view[1] += 6;
+    let more = window(&mut a, 0, &[7]);
+    more[3] += 10;
+    println!("{a:?}");
+}
+""",
     "integer_address": """
 fn main() {
     let address = 0x1000usize;
@@ -119,6 +193,36 @@ fn main() {
 }
 
 INVALID = {
+    "payload_move": 'let x=Some("x".to_string()); let v=x.as_ref(); println!("{} {}", v.unwrap(), x.unwrap());',
+    "payload_alias": 'let mut x=Some(4); let v=x.as_ref(); x=None; println!("{}", v.unwrap());',
+    "borrowed_element": """
+fn pick(a:&mut [i32],i:usize)->&mut i32 { &mut a[i] }
+fn main() { let mut a=[1,2,3]; let slot=pick(&mut a,0); a[1]=2; *slot+=1; }
+""",
+    "shared_index_write": """
+use std::ops::{Index,IndexMut};
+struct Row([i32;3]);
+impl Index<usize> for Row { type Output = i32; fn index(&self, i:usize) -> &Self::Output { &self.0[2-i] } }
+fn main() { let mut a=Row([7,3,5]); a[1]+=4; }
+""",
+    "index_mut_receiver": """
+use std::ops::{Index,IndexMut};
+struct Row([i32;3]);
+impl Index<usize> for Row { type Output = i32; fn index(&self, i:usize) -> &Self::Output { &self.0[2-i] } }
+impl IndexMut<usize> for Row {fn index_mut(&mut self,i:usize)->&mut Self::Output { &mut self.0[2-i] } }
+fn main() { let mut a=Row([1,1,1]); a[a[0] as usize]=4; }
+""",
+    "borrowed_index": """
+use std::ops::Deref;
+struct View { data: [i32; 2], len: usize }
+impl Deref for View { type Target = [i32]; fn deref(&self) -> &[i32] { &self.data[..] } }
+fn bad(v: &mut View) { let n = &v[0]; v.len = 1; println!("{}", n); }
+fn main() {}
+""",
+    "return_local": "fn bad(a: &mut [i32]) -> &mut [i32] { let mut b = [1]; &mut b[..] } fn main() {}",
+    "return_other": "fn bad<'a>(a: &'a mut [i32], b: &mut [i32]) -> &'a mut [i32] { &mut b[..] } fn main() {}",
+    "return_static": "fn bad(a: &mut [i32]) -> &'static mut [i32] { a } fn main() {}",
+    "return_alias": "fn f(x: &mut [i32]) -> &mut [i32] { x } fn main() { let mut a = [1]; let v=f(&mut a); a[0]=2; v[0]=3; }",
     "raw_without_unsafe": "let mut a = [1,2]; let p = a.as_mut_ptr(); *p = 9;",
     "add_without_unsafe": "let mut a = [1,2]; let p = a.as_mut_ptr(); let q = p.add(1);",
     "outside_unsafe": "let mut a = [1,2]; let p = a.as_mut_ptr(); let v = slice::from_raw_parts_mut(p,1);",
@@ -165,7 +269,7 @@ def verify(driver, work):
 
     for name, body in INVALID.items():
         path = work / f"{name}.rs"
-        path.write_text("use std::slice; static mut STATE: u32 = 0; fn main() {" + body + "}")
+        path.write_text(body if "fn main()" in body else "use std::slice; static mut STATE: u32 = 0; fn main() {" + body + "}")
         invoke(*rustc, path, "--emit=metadata", status=1)
         result = invoke(driver, "check", path, status=1)
         if b"blood trap:" in result.stderr:

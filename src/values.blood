@@ -132,7 +132,11 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         let .Some(i) = p.function("$hint::default") else { fail p.error("missing Default impl") }
         return p.invoke(i, at, .None, hint)?
     }
-    if name == "from_str" || name == "from" || name == "try_from" { return p.convert_associated(at, name, hint)? }
+    if name == "from_str" || name == "from" || name == "try_from" {
+        let origin = at.clone()
+        origin.text = owner
+        return p.convert_associated(origin, name, hint)?
+    }
     if is_float(at.text) {
         if !p.eat("(") { return scalar_constant(at, name)? }
         let v = p.expression(0, at.text)?

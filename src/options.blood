@@ -327,6 +327,18 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails 
         }
         return expr("($code).$name()", "bool")
     }
+    if name == "as_ref" {
+        p.expect(")")?
+        for t in types {
+            if !copy_scalar(t) && t != "String" { fail error_at(at, "unsupported borrowed payload") }
+        }
+        let view = if result { "Result<&${types[0]}, &${types[1]}>" } else { "Option<&${types[0]}>" }
+        return Expr { code: "($code).clone()", ty: view, roots: borrow_roots(recv) }
+    }
+    if name != "take" && name != "get_or_insert" && name != "get_or_insert_with" {
+        if is_ref(recv.ty) && !p.copy_capture(ty) { fail error_at(at, "cannot move out of a borrowed enum") }
+        p.check_move(recv, at)?
+    }
     if name == "transpose" {
         p.expect(")")?
         return transpose(code, types, at)?
@@ -395,6 +407,7 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails 
             "tt_panic<()>(\"called `$kind::$name()` on a `$other` value\"); assert false"
         } else { "assert false" }
         let output = expr("({ let .$variant(value) = move ($code) else { $failure }; value })", types[i])
+        if tracked_reference(output.ty) { output.roots = borrow_roots(recv) }
         output.cell_owned = recv.cell_owned
         return output
     }

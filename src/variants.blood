@@ -270,10 +270,13 @@ priv fn Parser.let_guard(mut p: Parser) -> (str, str, str) fails { Diagnostic } 
         return (cond, pat.binds.clone(), "let $tmp = ${subject.code}; ")
     }
     let pattern = p.match_pattern(ty, mut checks)?
-    if pattern == "_" && checks.is_empty() && !mutable {
+    let binding = p.locals.len() == base+1 && pattern == p.locals[base].code && copy_scalar(ty)
+    if (pattern == "_" || binding) && checks.is_empty() && !mutable {
         p.expect("=")?
         p.pos = end
-        return ("true", "", "let _ = ${subject.code}; ")
+        // An irrefutable scalar binding always succeeds. In a while let,
+        // evaluate the initializer again on each iteration.
+        return ("true", "", "let $pattern = ${subject.code}; ")
     }
     let prelude = ""
     if mutable && pattern != ".None" && pattern != ".Some(_)" {
