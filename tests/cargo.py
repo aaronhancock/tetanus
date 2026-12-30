@@ -386,6 +386,12 @@ def exercise(root, driver, env):
             #[test] #[should_panic(expected="bad number")]
             fn where_failed() { panic!("bad number {}", 42); }
             #[test] #[should_panic] fn assert_failed() { assert_eq!(4, 7); }
+            #[test] #[should_panic(expected="not implemented: case 3")]
+            fn missing_case() { unimplemented!("case {}", 3); }
+            #[test] #[should_panic(expected="not yet implemented")]
+            fn unfinished() { todo!(); }
+            #[test] #[should_panic(expected="internal error: entered unreachable code: bad state")]
+            fn invalid_state() { unreachable!("bad state"); }
         }
     """)
     write(suite.parent / "benches/sample.rs", "#[test] fn measured() { assert!(true); }\n")

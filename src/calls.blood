@@ -21,7 +21,11 @@ fn substitute(ty: str, args: Vec<Binding>) -> str {
     }
     if ty.starts_with("[") {
         let inner = element(ty)
-        return "[${substitute(inner, args)}${ty[inner.len()+1..ty.len()]}"
+        if !slice_type(ty) {
+            let width = array_extent(ty)
+            return "[${substitute(inner, args)}; ${substitute(width, args)}]"
+        }
+        return "[${substitute(inner, args)}]"
     }
     if ty.contains("<") || ty.starts_with("(") {
         let parts = [substitute(t, args) for t in type_args(ty)]
@@ -43,6 +47,15 @@ fn infer(mut params: Vec<Binding>, pattern: str, actual: str, at: lex.Token) fai
         infer(mut params, pointee(pattern), pointee(actual), at)?
     } else if pattern.starts_with("[") && actual.starts_with("[") {
         infer(mut params, element(pattern), element(actual), at)?
+        if !slice_type(pattern) && !slice_type(actual) {
+            let name = array_extent(pattern)
+            for i in 0..params.len() {
+                if !params[i].const_usize || params[i].name != name { continue }
+                let n = array_extent(actual)
+                require_type(at, params[i].ty, n)?
+                params[i].ty = move n
+            }
+        }
     } else if pattern.contains("<") || pattern.starts_with("(") {
         if type_name(pattern) != type_name(actual) { return }
         let parts = type_args(pattern)
@@ -82,6 +95,11 @@ fn Parser.builtin_bound(p: Parser, ty: str, bound: str) -> bool {
 
 fn Parser.check_bounds(p: Parser, arg: Binding, at: lex.Token) fails { Diagnostic } {
     if arg.ty == "" { fail error_at(at, "cannot infer type parameter '${arg.name}'") }
+    if arg.const_usize {
+        let n: Option<u64> = try std.num.parse_u64(arg.ty)
+        if n.is_none() { fail error_at(at, "expected usize const argument") }
+        return
+    }
     if !(arg.relaxed_size && arg.ty == "str") { p.validate_type(arg.ty)? }
     if !arg.relaxed_size && !sized_type(arg.ty) {
         fail error_at(at, "type argument '${arg.ty}' must be Sized")
@@ -129,12 +147,14 @@ priv fn Parser.resolve_bounds(p: Parser, mut params: Vec<Binding>, at: lex.Token
         }
     }
     for i in 0..params.len() {
-        if !params[i].code.contains("<") { continue }
+        if !params[i].code.contains("<") && !params[i].code.contains("=") { continue }
         let constraints: Vec<str> = []
         for bound in params[i].code.split("+") {
             let pos = bound.find("=") ?? bound.len()
             if pos != bound.len() {
-                constraints.push("${bound[..pos]}=${substitute(bound[pos+1..].clone(), params)}")
+                let owner = p.concrete_type(bound[..pos].clone(), params, at)?
+                let needed = p.concrete_type(bound[pos+1..].clone(), params, at)?
+                constraints.push("$owner=$needed")
             }
             else { constraints.push(substitute(bound, params)) }
         }
@@ -171,7 +191,7 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
     if callback_function(f) { return p.invoke_callback(f, at)? }
     let types = f.generic.clone()
     if p.eat("::") {
-        let explicit = p.type_list()?
+        let explicit = p.type_arguments(types)?
         let named = 0u64
         for t in types { if !t.name.starts_with("#Arg") { named += 1 } }
         if explicit.len() != named { fail error_at(at, "wrong number of type parameters") }
@@ -192,6 +212,7 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
             fail error_at(at, "method requires mutable self")
         }
         if !is_ref(ty) && is_ref(v.ty) { fail error_at(at, "cannot move self from a borrow") }
+        if !is_ref(ty) { p.check_move(v, at)? }
         p.borrow_argument(f, 0, v, at, mut roots)?
         if ty.starts_with("&mut ") && f.result.starts_with("&") && roots.contains(v.code) {
             exclusive_root = v.code.clone()
@@ -221,6 +242,9 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
             p.infer_vec(value.code, element(expected), at)?
             value.ty = expected.clone()
         }
+        if expected.starts_with("Box<dyn ") && f.params[i].type_lifetimes.contains("'static") {
+            p.regions.require(value, "'static", at)?
+        }
         if f.params[i].static_bound && tracked_reference(value.ty) {
             let arg = value.clone()
             arg.roots = borrow_roots(value)
@@ -232,6 +256,7 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
              element(pointee(ty)) == element(pointee(value.ty))) {
             require_type(at, ty, value.ty)?
         }
+        p.check_move(value, at)?
         if ty == "TcpStream" { p.transfer_local(value.code) }
         if split_result(f.result) && mutable_slice(ty) {
             if value.slice_span != "" {

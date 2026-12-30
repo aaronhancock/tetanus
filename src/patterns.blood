@@ -86,15 +86,17 @@ priv fn Parser.tail_fields(p: Parser) -> u64 fails { Diagnostic } {
         let t = p.tokens[i]
         if depth == 0 && t.text == ")" { return count }
         if depth == 0 && t.text == "," && p.tokens[i+1].text != ")" { count += 1 }
-        if t.text == "(" { depth += 1 }
-        if t.text == ")" { depth -= 1 }
+        if t.text == "(" || t.text == "{" || t.text == "[" { depth += 1 }
+        if t.text == ")" || t.text == "}" || t.text == "]" {
+            if depth == 0 { fail p.error("invalid tuple rest pattern") }
+            depth -= 1
+        }
     }
     fail p.error("unterminated tuple pattern")
 }
 
-fn Parser.tuple_pattern(mut p: Parser, ty: str, mut checks: Vec<str>) -> str fails { Diagnostic } {
+priv fn Parser.tuple_fields(mut p: Parser, types: Vec<str>, mut checks: Vec<str>) -> Vec<str> fails { Diagnostic } {
     p.expect("(")?
-    let types = type_args(ty)
     let pieces: Vec<str> = []
     let rest = false
     while !p.eat(")") {
@@ -117,7 +119,11 @@ fn Parser.tuple_pattern(mut p: Parser, ty: str, mut checks: Vec<str>) -> str fai
         if !p.eat(",") { p.expect(")")?; break }
     }
     if pieces.len() != types.len() { fail p.error("missing tuple fields") }
-    compound("", pieces)
+    pieces
+}
+
+fn Parser.tuple_pattern(mut p: Parser, ty: str, mut checks: Vec<str>) -> str fails { Diagnostic } {
+    compound("", p.tuple_fields(type_args(ty), mut checks)?)
 }
 
 fn Parser.match_pattern(mut p: Parser, expected: str, mut checks: Vec<str>) -> str fails { Diagnostic } {
@@ -204,15 +210,14 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>)
         let record = p.records[index].clone()
         if !record.tuple { fail error_at(at, "expected a tuple struct") }
         let mapping = record.types_for(ty)
-        p.expect("(")?
+        let types = [substitute(f.ty, mapping) for f in record.fields]
+        let pieces = p.tuple_fields(types, mut checks)?
         let fields: Vec<str> = []
-        for field in record.fields {
-            if !fields.is_empty() { p.expect(",")? }
-            let pattern = p.match_pattern(substitute(field.ty, mapping), mut checks)?
-            fields.push("${field.code}: $pattern")
+        for i in 0..pieces.len() {
+            let field = record.fields[i]
+            if pieces[i] != "_" { field.visible(at)? }
+            fields.push("${field.code}: ${pieces[i]}")
         }
-        let _ = p.eat(",")
-        p.expect(")")?
         return "Rs_${record.name} { ${std.text.join(fields, ", ")} }"
     }
     let pattern = ""
@@ -305,6 +310,7 @@ fn Parser.pattern_binding(p: Parser) -> Option<u64> {
         let t = p.tokens[i].text
         if t == ";" || (p.at("(") && t == ":") { break }
         if t == "=" { if complex { return .Some(i) }; break }
+        if t == ".." && (p.at("(") || p.tokens[p.pos+1].text == "(") { complex = true }
         if i > p.pos && (option_variant(t) || (i > p.pos+1 && (t == "{" || t == "("))) { complex = true }
     }
     .None
@@ -324,7 +330,13 @@ fn Parser.let_pattern(mut p: Parser, eq: u64) -> str fails { Diagnostic } {
     let resume = p.pos
     p.pos = start
     let checks: Vec<str> = []
+    let base = p.locals.len()
     let pattern = p.match_pattern(value.ty, mut checks)?
+    for i in base..p.locals.len() {
+        for j in base..i {
+            if p.locals[j].name == p.locals[i].name { fail p.error("duplicate pattern binding") }
+        }
+    }
     if !checks.is_empty() || p.pos != eq { fail p.error("unsupported let pattern") }
     p.pos = resume
     "let $pattern = ${value.code}$fallback"

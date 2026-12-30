@@ -18,19 +18,35 @@ fn precedence(op: str) -> u64 {
     }
 }
 
-// Rust provides cross-type PartialEq between Vec<T> and [T; N].
-// Borrow both operands once to avoid moving either collection.
-priv fn vector_array_eq(x: Expr, op: str, y: Expr) -> str {
-    if op != "==" && op != "!=" { return "" }
+// Compare shared slices lexicographically. Evaluate each operand once,
+// then use the lengths only when their common prefix is equal.
+priv fn collection_comparison(x: Expr, op: str, y: Expr) -> str {
+    if precedence(op) != 3 { return "" }
+    if op != "==" && op != "!=" {
+        if !shared_slice(x.ty) || x.ty != y.ty || !integer.valid(element(pointee(x.ty))) { return "" }
+        let out = "({ let left = ${x.code}; let right = ${y.code}; let n = std.num.min(left.len(), right.len()); "
+        out.push("let i = 0u64; while i < n && left[i] == right[i] { i += 1 }; ")
+        out.push("if i == n { left.len() $op right.len() } else { left[i] $op right[i] } })")
+        return out
+    }
+    let negate = if op == "!=" { "!" } else { "" }
+    let left = pointee(x.ty)
+    let right = pointee(y.ty)
+    if left.starts_with("[") && right.starts_with("[") && element(left) == element(right) &&
+        copy_scalar(element(left)) && (slice_type(left) || slice_type(right)) {
+        // Only a by-value fixed array compares directly to a borrowed slice.
+        if is_ref(x.ty) != is_ref(y.ty) &&
+            (is_ref(x.ty) != slice_type(left) || is_ref(y.ty) != slice_type(right)) { return "" }
+        return "${negate}std.slice.eq(${x.code}, ${y.code})"
+    }
     if !x.ty.starts_with("Vec<") || !y.ty.starts_with("[") ||
         element(x.ty) != element(y.ty) || !copy_scalar(element(x.ty)) { return "" }
-    let negate = if op == "!=" { "!" } else { "" }
     "${negate}std.slice.eq((${x.code}).view_of(), ${y.code})"
 }
 
 fn binary(lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
     let prec = precedence(op.text)
-    let comparison = vector_array_eq(lhs, op.text, rhs)
+    let comparison = collection_comparison(lhs, op.text, rhs)
     if comparison != "" { return expr(comparison, "bool") }
     if lhs.literal_num != "" && integer.valid(rhs.ty) && rhs.ty != lhs.ty && prec != 7 {
         let n = integer.parse(lhs.literal_num, rhs.ty, false) catch {
@@ -101,6 +117,15 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str) -> Expr fails { Di
         let op = p.take()?
         if prec == 10 {
             let ty = p.read_type()?
+            if ty.starts_with("Box<dyn ") && left.ty.starts_with("Box<") {
+                if !inferred_type(ty, left.ty) {
+                    let value = expr("(${left.code}).into_inner()", type_args(left.ty)[0])
+                    value.roots = left.roots.clone()
+                    left = p.box_object(value, type_args(ty)[0], op)?
+                }
+                left.ty = ty.clone()
+                continue
+            }
             if ty.starts_with("&dyn ") && tracked_reference(left.ty) && left.ty != ty {
                 let object = expr(copy_borrow(left), pointee(left.ty))
                 let target = p.object_value(object, ty[5..], op)?
@@ -283,7 +308,7 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         if !is_ref(v.ty) && p.project_deref(v, t)? is .Some(inner) { return inner }
         if !is_ref(v.ty) { fail error_at(t, "cannot dereference '${v.ty}'") }
         return Expr { code: v.code.clone(), ty: pointee(v.ty), writable: v.ty.starts_with("&mut "),
-                      entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone(),
+                      borrowed_place: true, entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone(),
                       cell_guard: v.cell_guard.clone(), cell_owned: v.cell_owned }
     }
     if name == "try" && p.eat("!") {
@@ -312,11 +337,23 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     }
     if t.kind != "id" || reserved(name) { fail error_at(t, "expected expression, found '$name'") }
     if p.eat("!") {
-        if name == "panic" || name == "unreachable" {
+        if name == "panic" || name == "unreachable" || name == "unimplemented" || name == "todo" {
+            let prefix = match name {
+                "unreachable" => "internal error: entered unreachable code",
+                "unimplemented" => "not implemented",
+                "todo" => "not yet implemented",
+                _ => "explicit panic",
+            }
             let text = if p.at("(") && p.tokens[p.pos + 1].text == ")" {
                 p.pos += 2
-                literal.quote(if name == "panic" { "explicit panic" } else { "entered unreachable code" })
-            } else { p.format_macro("format", t)?.code }
+                literal.quote(prefix)
+            } else {
+                let msg = p.format_macro("format", t)?.code
+                if name == "panic" { msg } else {
+                    let title = literal.quote("$prefix: ")
+                    "({ let message = $title; message.push($msg); message })"
+                }
+            }
             let ty = if hint == "()" || (hint.is_empty() && p.at(";")) { "<()>" }
                 else if hint.is_empty() { "" } else { "<${blood_type(hint)}>" }
             return expr("tt_panic$ty($text)", "!")
@@ -352,6 +389,8 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             if b.ty == "#StandardFn" {
                 if !p.at("(") && !p.at("::") { continue }
                 if b.code == "min" || b.code == "max" { return p.ordering_call(t, b.code.clone())? }
+                if b.code == "repeat" { return p.repeat_items(t, hint)? }
+                if b.code == "unreachable_unchecked" { return p.unreachable_hint(t, hint)? }
                 return p.memory_function(t, b.code.clone())?
             }
             let owner = lex.Token { kind: "id", line: t.line, col: t.col, text: b.code.clone() }
@@ -383,12 +422,26 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             if !hash_name(at.text) { fail p.error("unknown collection") }
             return p.associated(at, hint)?
         }
+        if (name == "std" || name == "core") && sequence_at(p.tokens, p.pos, ["::", "iter", "::", "repeat"]) {
+            p.pos += 4
+            return p.repeat_items(t, hint)?
+        }
+        if (name == "std" || name == "core") &&
+            sequence_at(p.tokens, p.pos, ["::", "hint", "::", "unreachable_unchecked"]) {
+            p.pos += 4
+            return p.unreachable_hint(t, hint)?
+        }
         if (name == "std" || name == "core") && p.tokens[p.pos+1].text == "ptr" {
             p.pos += 2
             return p.ptr_free_call(hint)?
         }
         if name == "std" || name == "core" || name == "mem" { return p.memory_operation(t, hint)? }
         for alias in p.aliases {
+            if alias.name == name && integer.valid(alias.ty) {
+                let target = t.clone()
+                target.text = alias.ty.clone()
+                return p.associated(target, hint)?
+            }
             if alias.name == name && alias.ty == "#Layout" {
                 p.pos += 1
                 return p.layout_value(t)?
@@ -421,6 +474,17 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     p.local(name, t)?
 }
 
+// A reachable call violates the Rust precondition. Trap in the
+// translation rather than allowing control to fall through.
+priv fn Parser.unreachable_hint(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    if p.unsafe_depth == 0 { fail error_at(at, "unreachable_unchecked requires unsafe") }
+    p.expect("(")?
+    p.expect(")")?
+    let ty = if hint == "()" || (hint == "" && p.at(";")) { "<()>" }
+        else if hint == "" { "" } else { "<${blood_type(hint)}>" }
+    expr("tt_panic$ty(\"entered unreachable code\")", "!")
+}
+
 fn Parser.assertion(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
     p.expect("(")?
     let token = p.tokens[p.pos].clone()
@@ -435,7 +499,7 @@ fn Parser.assertion(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
         if token.kind == "num" && integer.valid(y.ty) && x.code == number(token, "", false)?.code {
             x = number(token, y.ty, false)?
         }
-        let comparison = vector_array_eq(x, op, y)
+        let comparison = collection_comparison(x, op, y)
         let text_pair = (x.ty == "String" && y.ty == "&str") || (x.ty == "&str" && y.ty == "String")
         if comparison == "" && !text_pair && !inferred_type(y.ty, x.ty) { require_type(at, x.ty, y.ty)? }
         if comparison != "" { condition = comparison }
@@ -469,6 +533,14 @@ fn Parser.subscript(mut p: Parser, v: Expr) -> Expr fails { Diagnostic } {
     if !p.at("..") && !p.at("..=") {
         let index = p.expression(0, "usize")?
         require_type(at, "usize", index.ty)?
+        if p.const_context && p.at("]") && ty.starts_with("[") && !slice_type(ty) &&
+            p.pos == start+1 && index.literal_num != "" {
+            let n = integer.parse(index.literal_num, "usize", false) catch {
+                integer.Invalid { message } => fail error_at(at, message),
+            }
+            let width = std.num.parse_u64(array_extent(ty)) ?? std.u64.MAX
+            if n.magnitude >= width { fail error_at(at, "constant array index out of bounds") }
+        }
         first = index.code.clone()
     }
     let writable = if is_ref(v.ty) { v.ty.starts_with("&mut ") } else { v.writable }

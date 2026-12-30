@@ -51,7 +51,10 @@ priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
         let block = end
         if kind == "static" && name == "mut" && i+2 < end { name = ts[i+2].text.clone() }
         if kind == "macro_rules" && i+2 < end { name = ts[i+2].text.clone() }
-        else if ts[i+1].text == "!" { name = kind.clone() }
+        // A module-level invocation can define an impl, a type or a
+        // function whose name is absent at the call site. Keep the call
+        // together with its macro definition until expansion.
+        else if ts[i+1].text == "!" { name = "*" }
         while i < end {
             if ts[i].text == ";" { i += 1; break }
             if ts[i].text == "{" && kind != "use" && kind != "const" && kind != "static" && kind != "type" {
@@ -102,6 +105,14 @@ priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
                     if k < block && ts[k].text == "mut" { k += 1 }
                     if k < block { name = ts[k].text.clone() }
                 }
+            }
+            // A primitive receiver alone does not make every overloaded
+            // operator in a dependency reachable. The local operand in
+            // e.g. impl Add<Distance> for u64 must be reachable too.
+            if integer.valid(name) && head+4 < block && operator_trait(ts[head].text) &&
+                ts[head+1].text == "<" && ts[head+2].kind == "id" &&
+                sequence_at(ts, head+3, [">", "for"]) && !integer.valid(ts[head+2].text) {
+                name = ts[head+2].text.clone()
             }
             if name == "<" || name == "&" { name = "*" }
         }

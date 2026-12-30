@@ -12,6 +12,33 @@ fn Parser.next_context(p: Parser, name: str) -> str {
         if t == "{" { depth += 1 }
         if t == name {
             let prev = p.tokens[i-1].text
+            if p.tokens[p.pos].kind == "num" {
+                let op = p.tokens[i+1].text
+                // Compound assignment constrains the left operand by the
+                // direct call's result, except for independently typed shifts.
+                if assignment(op) && op != "<<=" && op != ">>=" && i+3 < p.tokens.len() {
+                    let rhs = if p.tokens[i+2].text == "{" { i+3 } else { i+2 }
+                    if rhs+1 < p.tokens.len() && p.tokens[rhs+1].text == "(" &&
+                        p.function(p.tokens[rhs].text) is .Some(f) && integer.valid(p.functions[f].result) {
+                        let j = rhs+2
+                        let level = 1u64
+                        while j < p.tokens.len() && level > 0 {
+                            if p.tokens[j].text == "(" { level += 1 }
+                            if p.tokens[j].text == ")" { level -= 1 }
+                            j += 1
+                        }
+                        if j < p.tokens.len() && (p.tokens[j].text == "}" ||
+                            (rhs == i+2 && p.tokens[j].text == ";")) { return p.functions[f].result.clone() }
+                    }
+                }
+                if prev == "&" && i >= 3 && p.tokens[i-2].text == "(" &&
+                    (op == "," || op == ")") && p.function(p.tokens[i-3].text) is .Some(f) {
+                    let params = p.functions[f].params
+                    if !params.is_empty() && is_ref(params[0].ty) && integer.valid(pointee(params[0].ty)) {
+                        return pointee(params[0].ty)
+                    }
+                }
+            }
             if i+2 < p.tokens.len() && precedence(p.tokens[i+1].text) >= 3 &&
                 p.tokens[i+2].kind == "num" { i += 1; continue }
             if (prev == "(" || prev == ",") && (p.tokens[i+1].text == "," || p.tokens[i+1].text == ")") {

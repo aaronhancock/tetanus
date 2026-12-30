@@ -29,7 +29,74 @@ INVALID = {
     "unknown": "constant array length",
 }
 
+PATTERN_ERRORS = {
+    "arity": ("let [a] = [1, 2];", "wrong number"),
+    "rest": ("let [.., x, ..] = [1, 2];", "duplicate rest"),
+    "name": ("let [x, x] = [1, 2];", "duplicate array binding"),
+    "refutable": ("let [x] = s;", "refutable array"),
+    "non_exhaustive": ("match s { [] => (), [_, _, ..] => () }", "not exhaustive"),
+    "guard": ("match s { [..] if true => () }", "not exhaustive"),
+    "borrow_mismatch": ("let same = &[1, 2] == *s;", "expected &[i32; 2]"),
+    "guard_mut": ("match [1] { [mut x] if { x += 1; true } => (), _ => () }", "mutable binding"),
+    "unsized": ("if let &[x, rest @ ..] = s {}", "unsized slice"),
+    "live_loan": ("let mut a = [1, 2]; let [ref x, ..] = a; a[0] = 3; let _y = *x;", "mutable binding"),
+}
+
 RUNTIME = {
+    "const_parameters": """
+        const BASE: usize = 2;
+        fn width<T, const N: usize>(a: &[T; N]) -> usize { N }
+        fn fill<const N: usize>(x: u8) -> [u8; N] { [x; N] }
+        fn main() {
+            let a = fill::<{ BASE + 1 }>(7);
+            let b: [u8; 4] = fill(5);
+            println!("{} {} {} {}", width(&a), width::<u8, 4>(&b), a[2], b[3]);
+        }
+    """,
+    "slice_branches": """
+        fn edges(values: &[i32]) -> i32 {
+            match values {
+                [first, middle @ .., last] if first < last => *last - *first + middle.len() as i32,
+                [_, ..] => -1,
+                [] => 0,
+            }
+        }
+        fn main() {
+            println!("{} {} {} {}", edges(&[]), edges(&[8]), edges(&[2,3,4,8]), edges(&[9,1]));
+            let a: &[i32] = &[2, 4];
+            let b: &[i32] = &[2, 4, 8];
+            println!("{} {} {}", a < b, a != b, b >= a);
+        }
+    """,
+    "slice_let": """
+        fn count(values: &[i32]) -> i32 {
+            let [head, rest @ ..] = values else { return 0 };
+            if let &[a, b] = rest { *head + a + b } else { -1 }
+        }
+        fn main() {
+            let mut left: &[_] = &[2, 4, 6];
+            while let [n, tail @ ..] = left {
+                println!("{} {}", n, count(left));
+                left = tail;
+            }
+            println!("{}", count(left));
+        }
+    """,
+    "array_let": """
+        struct Line(u8, u8, u8);
+        struct Seed;
+        impl From<Seed> for [u8; 2] { fn from(_: Seed) -> Self { [2, 4] } }
+        impl From<Seed> for [u8; 3] { fn from(_: Seed) -> Self { [3, 6, 9] } }
+        fn main() {
+            let [a, b] = Seed.into();
+            let [x, mut inner @ .., y] = [a, 7, 8, b];
+            inner[1] += 2;
+            let [_, none @ .., _] = inner;
+            let Line(start, .., end) = Line(x, 0, y);
+            let (.., out) = (start, end);
+            println!("{} {} {} {}", start, out, inner[1], none.len());
+        }
+    """,
     "temporary_borrow": """
         fn main() {
             let data = &mut [0u8; {1 + 4}];
@@ -97,9 +164,20 @@ def main():
                 exercise(driver, work, f"{kind}_{i}", source, reason)
         exercise(driver, work, "unequal", "fn main(){let a:[u8;1+2]=[1;4];}", "expected [u8; 3]")
         exercise(driver, work, "uninit", "fn main(){let a:[u8;3];let b=a;}", "expected '='")
+        exercise(driver, work, "const_index",
+                 "const A:[u8;2]=[1,2];const B:u8=A[2];fn main(){}", "constant array index out of bounds")
+        exercise(driver, work, "unknown_width",
+                 "fn f<const N:usize>(a:[u8;N]){let [head,..]=a;} fn main(){}", "without a fixed length")
+        exercise(driver, work, "width_mismatch",
+                 "fn f<const N:usize>(a:[u8;N]){} fn main(){f::<2>([1u8;3]);}", "expected 2")
+        exercise(driver, work, "const_type",
+                 "fn f<const N:usize>(){} fn main(){f::<1u32>();}", "expected usize")
+        for name, (body, reason) in PATTERN_ERRORS.items():
+            source = "fn main() { let s: &[i32] = &[1, 2]; " + body + " }"
+            exercise(driver, work, name, source, reason)
         for name, source in RUNTIME.items():
             exercise(driver, work, name, source, execute=True)
-    print(f"Array sizes matched Rust on {len(VALID)} valid, {2 * len(INVALID) + 2} invalid "
+    print(f"Arrays and patterns matched Rust on {len(VALID)} valid, {2 * len(INVALID) + 6 + len(PATTERN_ERRORS)} invalid "
           f"and {len(RUNTIME)} executions")
 
 

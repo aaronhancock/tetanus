@@ -12,7 +12,9 @@ fn Parser.collection(mut p: Parser, at: lex.Token, hint: str, dynamic: bool) -> 
         values.push(value.code.clone())
         if p.eat(";") {
             if values.len() != 1 { fail p.error("expected one value before ';'") }
-            if !copy_scalar(item) { fail p.error("only scalar repeats are supported") }
+            if !copy_scalar(item) && !(item.starts_with("#MaybeUninit<") && p.copy_capture(item)) {
+                fail p.error("only scalar repeats are supported")
+            }
             if dynamic {
                 let count = p.expression(0, "usize")?
                 require_type(at, "usize", count.ty)?
@@ -37,6 +39,23 @@ fn Parser.collection(mut p: Parser, at: lex.Token, hint: str, dynamic: bool) -> 
     }
     if values.is_empty() { return expr("({ let empty: [${blood_type(item)}; 0] = []; empty })", "[$item; 0]") }
     expr(code, "[$item; ${values.len()}]")
+}
+
+// Qualified paths choose a trait explicitly. For an unqualified path,
+// inherent constants take precedence over candidates from traits.
+fn Parser.constant_index(p: Parser, owner: str, interface: str, field: str, at: lex.Token) -> Option<u64> fails { Diagnostic } {
+    let key = "$owner::$field"
+    let candidate: Option<u64> = .None
+    let ambiguous = false
+    for i in 0..p.constants.len() {
+        let c = p.constants[i]
+        if c.name != key || (interface != "" && c.const_trait != interface) { continue }
+        if c.const_trait == "" { c.visible(at)?; return .Some(i) }
+        if candidate.is_some() { ambiguous = true }
+        candidate = .Some(i)
+    }
+    if ambiguous { fail error_at(at, "ambiguous associated constant '$key'") }
+    candidate
 }
 
 fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
@@ -84,15 +103,13 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         if inner.starts_with("dyn ") { p.expect(")")?; return p.box_object(value, inner, at)? }
         require_type(at, inner, value.ty)?
         p.expect(")")?
-        return expr("Box.new(${value.code})", "Box<${value.ty}>")
+        return Expr { code: "Box.new(${value.code})", ty: "Box<${value.ty}>", roots: p.box_roots(value) }
     }
     let path = "${at.text}::$name"
     if p.function(path) is .Some(i) { return p.invoke(i, at, .None, hint)? }
-    for c in p.constants {
-        if c.name == path {
-            c.visible(at)?
-            return Expr { code: c.code.clone(), ty: c.ty.clone(), roots: ["#static"] }
-        }
+    if p.constant_index(at.text, "", name, at)? is .Some(i) {
+        let c = p.constants[i]
+        return Expr { code: c.code.clone(), ty: c.ty.clone(), roots: ["#static"] }
     }
     if name == "default" && at.text == "Default" && p.implements.contains("$hint:Default") {
         let .Some(i) = p.function("$hint::default") else { fail p.error("missing Default impl") }
@@ -132,6 +149,11 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         return expr("Vec.new<${blood_type(element(ty_hint))}>()", ty_hint)
     }
     if at.text == "char" && name == "MAX" { return expr("1114111u32", "char") }
+    if name == "MAX" && sequence_at(p.tokens, p.pos, [".", "ilog10", "(", ")"]) &&
+        integer.max_log10(at.text) is .Some(n) {
+        p.pos += 4
+        return expr("${n}u32", "u32")
+    }
     if integer.valid(at.text) && name == "BITS" {
         let bits = p.rust_width(at.text, at, 0)? * 8
         return expr("${bits}u32", "u32")
@@ -164,6 +186,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         fail error_at(at, "invalid tuple field")
     }
     let name = p.ident()?
+    if ty.starts_with("#MaybeUninit<") { return p.storage_member(recv, at)? }
     if ty == "#Layout" {
         p.expect("(")?
         p.expect(")")?

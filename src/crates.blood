@@ -114,6 +114,9 @@ priv fn crate_source(path: str, features: Vec<str>, testing: bool, release: bool
     if alias != "" && wanted.contains(alias) { ts = reachable_items(ts, wanted)? }
     if for t in ts { if t.text == "macro_rules" || t.text == "stringify" { break true } } else { false } {
         ts = expand_configured_macros(ts, mut cfg)?
+        // Item macros can generate definitions with no direct textual
+        // reference to the macro itself. Select their expanded items.
+        if alias != "" && wanted.contains(alias) { ts = reachable_items(ts, wanted)? }
     }
     if for t in ts { if t.text == "use" { break true } } else { false } { ts = expand_groups(ts)? }
     ts

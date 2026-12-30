@@ -25,8 +25,43 @@ priv fn length_binary(op: lex.Token, a: u64, b: u64) -> u64 fails { Diagnostic }
     fail error_at(op, "usize overflow in array length")
 }
 
+// Types can refer to a later implementation. Inspect only top-level
+// concrete impls and their direct usize constants. The ordinary item pass
+// still checks each initializer against its declaration.
+priv fn Parser.forward_length(p: Parser, owner: str, name: str, at: lex.Token) -> u64 fails { Diagnostic } {
+    let depth = 0u64
+    let body = 0u64
+    let found = 0u64
+    for i in 0..p.tokens.len()-1 {
+        let t = p.tokens[i]
+        if depth == 0 && t.text == "impl" {
+            if sequence_at(p.tokens, i+2, ["for", owner.clone(), "{"]) { body = i+4 }
+            else if sequence_at(p.tokens, i+1, [owner.clone(), "{"]) { body = i+2 }
+        }
+        if t.text == "{" { depth += 1; continue }
+        if t.text == "}" && depth > 0 {
+            depth -= 1
+            if depth == 0 { body = 0 }
+            continue
+        }
+        if depth != 1 || body == 0 || i <= body || t.text != "const" ||
+            !sequence_at(p.tokens, i+1, [name.clone(), ":", "usize", "="]) { continue }
+        if t.scope != at.scope { fail error_at(at, "unsupported forward constant across modules") }
+        if found != 0 { fail error_at(at, "ambiguous associated constant '$owner::$name'") }
+        found = i+5
+    }
+    found
+}
+
 priv fn Parser.length_atom(mut p: Parser, hint: str, depth: u64) -> LengthOperand fails { Diagnostic } {
     let t = p.take()?
+    for arg in p.substitutions {
+        if !arg.const_usize || arg.name != t.text { continue }
+        if depth != 0 || precedence(p.peek()) >= 4 { fail error_at(t, "expected standalone const parameter") }
+        let value: Option<u64> = try std.num.parse_u64(arg.ty)
+        let .Some(n) = value else { fail error_at(t, "unresolved const argument") }
+        return LengthOperand { n }
+    }
     if t.text == "(" || t.text == "{" || t.text == "const" {
         if t.text == "const" { p.expect("{")? }
         let part = p.length_expr(4, hint, depth+1)?
@@ -54,6 +89,11 @@ priv fn Parser.length_atom(mut p: Parser, hint: str, depth: u64) -> LengthOperan
     if t.text == "true" || t.text == "false" {
         return LengthOperand { n: if t.text == "true" { 1 } else { 0 }, ty: "bool" }
     }
+    if sequence_at(p.tokens, p.pos, ["::", "MAX", ".", "ilog10", "(", ")"]) &&
+        integer.max_log10(t.text) is .Some(n) {
+        p.pos += 6
+        return LengthOperand { n, ty: "u32" }
+    }
     if integer.valid(t.text) && sequence_at(p.tokens, p.pos, ["::", "BITS"]) {
         p.pos += 2
         return LengthOperand { n: p.rust_width(t.text, t, 0)? * 8, ty: "u32" }
@@ -80,12 +120,23 @@ priv fn Parser.length_atom(mut p: Parser, hint: str, depth: u64) -> LengthOperan
     // Revisit immutable item initializers in the defining impl's scope.
     let owner = if t.text == "Self" { p.owner.clone() } else { t.text.clone() }
     let associated = p.eat("::")
-    let key = if associated { "$owner::${p.ident()?}" } else { t.text.clone() }
-    for c in p.constants {
-        if c.name != key || c.const_start == 0 { continue }
-        c.visible(t)?
-        let index = c.const_start
-        let ty = c.ty.clone()
+    let name = if associated { p.ident()? } else { t.text.clone() }
+    let index = 0u64
+    let ty = ""
+    if associated {
+        if p.constant_index(owner, "", name, t)? is .Some(i) {
+            index = p.constants[i].const_start
+            ty = p.constants[i].ty.clone()
+        } else {
+            index = p.forward_length(owner, name, t)?
+            ty = "usize"
+        }
+    } else {
+        for c in p.constants {
+            if c.name == name { index = c.const_start; ty = c.ty.clone(); break }
+        }
+    }
+    if index != 0 {
         let resume = p.pos
         let previous = p.owner.clone()
         p.owner = if associated { owner.clone() } else { "" }

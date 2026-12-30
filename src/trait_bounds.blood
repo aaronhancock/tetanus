@@ -154,6 +154,13 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
         if markers.contains(bound) || p.bound_includes(ty, principal, bound) { return true }
     }
     if p.trait_index(type_name(bound)).is_none() {
+        if bound == "Deref" && (ty.starts_with("Box<") || is_ref(ty)) { return true }
+        if bound == "Clone" && is_ref(ty) && !ty.starts_with("&mut ") { return true }
+        if type_name(bound) == "ToOwned" && slice_type(ty) {
+            let item = element(ty)
+            if !p.prove_bound(item, "Clone", assumptions, path) { return false }
+            return bound == "ToOwned" || bound == "ToOwned<#AssocOwned<Vec<$item>>>"
+        }
         if bound == "Sized" {
             for t in assumptions { if t.name == ty && t.relaxed_size { return false } }
             return sized_type(ty)
@@ -204,6 +211,13 @@ fn Parser.validate_impls(p: Parser) fails { Diagnostic } {
     let marks = Vec.filled<u8>(p.traits.len(), 0)
     for i in 0..p.traits.len() { p.visit_trait(i, mut marks, 0)? }
     p.check_declarations()?
+    for predicate in p.concrete_bounds {
+        let subject = p.concrete_type(predicate.0, [], p.tokens[0])?
+        let bound = p.concrete_type(predicate.1, [], p.tokens[0])?
+        p.validate_type(subject)?
+        p.declared_type(bound, [], "", 0)?
+        if !p.supports_bound(subject, bound) { fail p.error("unsatisfied where clause '$subject: $bound'") }
+    }
     for i in 0..p.trait_impls.len() {
         let entry = p.trait_impls[i]
         let .Some(j) = p.trait_index(type_name(entry.name)) else { continue }
@@ -353,6 +367,10 @@ priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, ar
                               at: lex.Token) -> str fails { Diagnostic } {
     let ty = substitute(owner, args)
     let wanted = substitute(qualified, args)
+    if key == "Target" && wanted == "Deref" && p.trait_index("Deref").is_none() {
+        if ty.starts_with("Box<") { return type_args(ty)[0].clone() }
+        if is_ref(ty) { return pointee(ty) }
+    }
     let value = ""
     for i in 0..p.trait_impls.len() {
         let entry = p.trait_impls[i]

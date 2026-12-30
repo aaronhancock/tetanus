@@ -20,6 +20,7 @@ struct Interface {
     generic: Vec<Binding>,
     associated: Vec<str>,
     requirements: Vec<Binding>,
+    constants: Vec<Binding> = [],
     lifetimes: Vec<str>,
     parents: Vec<str>,
     parent_lifetimes: Vec<Vec<str>> = [],
@@ -69,7 +70,7 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
     if p.trait_index(name).is_some() { fail p.error("duplicate trait '$name'") }
     p.owner = "Self"
     let head = p.pos
-    let generic = p.type_parameters(true)?
+    let generic = p.type_parameters(.Trait)?
     let lifetimes = p.declared_lifetimes(head)
     let parents: Vec<str> = []
     let parent_lifetimes: Vec<Vec<str>> = []
@@ -102,8 +103,19 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
     let methods: Vec<Requirement> = []
     let associated: Vec<str> = []
     let requirements: Vec<Binding> = []
+    let constants: Vec<Binding> = []
     while !p.eat("}") {
         let _ = p.attributes()?
+        if p.eat("const") {
+            let member = p.ident()?
+            for other in constants { if other.name == member { fail p.error("duplicate associated constant") } }
+            for other in methods { if other.name == member { fail p.error("duplicate associated item") } }
+            p.expect(":")?
+            let ty = p.read_type()?
+            p.expect(";")?
+            constants.push(Binding { name: member, ty, code: "" })
+            continue
+        }
         if p.eat("type") {
             let member = p.ident()?
             if associated.contains(member) { fail p.error("duplicate associated type") }
@@ -135,6 +147,7 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
         let start = p.pos
         let mark = p.split_tokens.len()
         let key = p.ident()?
+        for other in constants { if key == other.name { fail p.error("duplicate associated item") } }
         for other in methods { if key == other.name { fail p.error("duplicate trait method") } }
         let local = p.generic_params()?
         let early = p.method_early_regions(start+1, p.pos)
@@ -195,7 +208,7 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
     }
     p.owner = ""
     p.check_default_receivers(methods)?
-    p.traits.push(Interface { name, generic, associated, requirements, lifetimes, parents, parent_lifetimes, methods, unsafe_trait })
+    p.traits.push(Interface { name, generic, associated, requirements, constants, lifetimes, parents, parent_lifetimes, methods, unsafe_trait })
 }
 
 priv fn Parser.impl_associated(mut p: Parser, expected: Vec<str>, free: Vec<str>) fails { Diagnostic } {
@@ -269,6 +282,22 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
         let args = type_args(name)
         if args.len() > item.generic.len() { fail p.error("wrong generic arity for '$base'") }
         p.impl_associated(item.associated, free)?
+        // Inherited projections are visible in this impl's signatures,
+        // but remain associated with the trait that declared them.
+        let declared = p.associated_types.len()
+        if !item.parents.is_empty() {
+            for n in 0..p.trait_impls.len() {
+                let entry = p.trait_impls[n]
+                if entry.associated.is_empty() { continue }
+                let .Some(args) = p.match_impl(n, owner, "", [], []) else { continue }
+                if !p.bound_includes(owner, name, substitute(entry.name, args)) { continue }
+                for field in entry.associated {
+                    let inherited = field.clone()
+                    inherited.ty = substitute(field.ty, args)
+                    p.associated_types.push(move inherited)
+                }
+            }
+        }
         let mapping = p.associated_types.clone()
         mapping.push(Binding { name: "Self", code: "", ty: owner.clone() })
         for n in 0..item.generic.len() {
@@ -287,11 +316,24 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
                 p.implements.push(canonical)
             }
         }
+        let supplied = 0u64
         while !p.eat("}") {
             let _ = p.attributes()?
+            if p.eat("const") {
+                if !p.impl_types.is_empty() { fail p.error("associated constants require a concrete implementation") }
+                let at = p.tokens[p.pos].clone()
+                let expected = for c in item.constants { if c.name == at.text { break substitute(c.ty, mapping) } }
+                    else { fail error_at(at, "unexpected associated constant") }
+                p.constant("", name)?
+                require_type(at, expected, p.constants[p.constants.len()-1].ty)?
+                supplied += 1
+                continue
+            }
             p.expect("fn")?
             methods.push(p.trait_signature()?)
         }
+        p.associated_types.truncate(declared)
+        if supplied != item.constants.len() { fail p.error("missing associated constant") }
         for method in item.methods {
             if method.asynchronous { fail p.error("async trait implementations are unsupported") }
             let found: Option<u64> = .None
@@ -473,6 +515,10 @@ fn Parser.qualified_call(mut p: Parser, at: lex.Token, hint: str) -> Expr fails 
     p.close_type()?
     p.expect("::")?
     let name = p.ident()?
+    if p.constant_index(owner, interface, name, at)? is .Some(idx) {
+        let c = p.constants[idx]
+        return Expr { code: c.code.clone(), ty: c.ty.clone(), roots: ["#static"] }
+    }
     let index = p.resolve_method(owner, interface, name, at)?
     p.invoke(index, at, .None, hint)?
 }

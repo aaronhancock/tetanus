@@ -10,6 +10,71 @@ ROOT = Path(__file__).resolve().parents[1]
 # Every pair differs in one obligation that rustc checks even if no
 # concrete caller instantiates the function.
 PAIRS = {
+    "normalized_impl": (
+        "trait F{type I;} trait G<T>{} struct S; impl F for S{type I=u8;} impl G<<S as F>::I> for S{}",
+        "trait F{type I;} trait G<T>{} struct S; impl G<<S as F>::I> for S{}",
+        "no matching associated type",
+    ),
+    "projection_moves": (
+        "trait A{type I: Copy;fn get(&self)->Self::I;} fn use_it<T>(_:T){} fn f<T:A>(t:T){let x=t.get();use_it(x);use_it(x);}",
+        "trait A{type I;fn get(&self)->Self::I;} fn use_it<T>(_:T){} fn f<T:A>(t:T){let x=t.get();use_it(x);use_it(x);}",
+        "moved associated value",
+    ),
+    "boxed_argument_default": (
+        "trait A{} impl<T> A for T{} fn sink(_:Box<dyn A>){} fn f(){sink(Box::new(3));}",
+        "trait A{} impl<T> A for T{} fn sink(_:Box<dyn A>){} fn f(){let x=3; sink(Box::new(&x));}",
+        "does not live long enough",
+    ),
+    "boxed_return_borrow": (
+        "trait A{} impl<T> A for T{} fn f<'a>(n:&'a i32)->Box<dyn A+'a>{Box::new(n)}",
+        "trait A{} impl<T> A for T{} fn f()->Box<dyn A>{let n=0; Box::new(&n)}",
+        "does not live long enough",
+    ),
+    "boxed_relay": (
+        "trait A{} impl<T> A for T{} fn sink(_:Box<dyn A>){} fn f<'a:'static>(v:Box<dyn A+'a>){sink(v);}",
+        "trait A{} impl<T> A for T{} fn sink(_:Box<dyn A>){} fn f<'a>(v:Box<dyn A+'a>){sink(v);}",
+        "does not live long enough",
+    ),
+    "boxed_factory": (
+        "trait A{} impl<T> A for T{} fn sink(_:Box<dyn A>){} fn make<'a>(v:&'a i32)->Box<dyn A+'a>{Box::new(v)} fn f(){sink(make(&1));}",
+        "trait A{} impl<T> A for T{} fn sink(_:Box<dyn A>){} fn make<'a>(v:&'a i32)->Box<dyn A+'a>{Box::new(v)} fn f(){let n=1; sink(make(&n));}",
+        "does not live long enough",
+    ),
+    "boxed_record_cast": (
+        "trait A{} impl<T> A for T{} struct R<'a>{x:&'a i32} fn sink(_:Box<dyn A>){} fn f(){let b=Box::new(R{x:&1});sink(b as Box<dyn A>);}",
+        "trait A{} impl<T> A for T{} struct R<'a>{x:&'a i32} fn sink(_:Box<dyn A>){} fn f(){let n=1;let b=Box::new(R{x:&n});sink(b as Box<dyn A>);}",
+        "does not live long enough",
+    ),
+    "boxed_projection": (
+        "trait A{} trait S {type I:A; fn get(self)->Self::I;} fn f<T:S>(t:T)->Box<dyn A> where T::I:'static {let v=t.get(); Box::new(v)}",
+        "trait A{} trait S {type I:A; fn get(self)->Self::I;} fn f<T:S>(t:T)->Box<dyn A> {let v=t.get(); Box::new(v)}",
+        "associated type does not outlive",
+    ),
+    "generic_object_bounds": (
+        "trait A{} impl<T: Copy> A for T{} fn f(){let x:Box<dyn A>=Box::new(3);}",
+        "trait A{} impl<T: Copy> A for T{} fn f(){let x:Box<dyn A>=Box::new(String::new());}",
+        "does not implement",
+    ),
+    "concrete_bound": (
+        "trait A{} fn f() where ():A {} impl A for (){}",
+        "trait A{} fn f() where ():A {} impl A for bool{}",
+        "unsatisfied where clause",
+    ),
+    "generic_push": (
+        "fn f<'a,T>(x:&mut Vec<&'a T>,v:&'a T){x.push(v);}",
+        "fn f<'a,T>(x:&mut Vec<&'a T>,v:&T){x.push(v);}",
+        "vector element lifetime",
+    ),
+    "generic_argument": (
+        "trait A{} impl A for (){} fn need(_:impl A){} fn f<T>(){need(());}",
+        "trait A{} impl A for u32{} fn need(_:impl A){} fn f<T>(){need(());}",
+        "unit argument",
+    ),
+    "owner_region": (
+        "trait A{} struct S<'a>(&'a u8); impl<'a> A for S<'a>{}",
+        "trait A{} struct S<'a>(&'a u8); impl<'a> A for S<'b>{}",
+        "undeclared owner lifetime",
+    ),
     "boxed_object_outlives": (
         "trait A{} fn f<'a,T:A+'a>(x:T)->Box<dyn A+'a>{Box::new(x)}",
         "trait A{} fn f<'a,T:A>(x:T)->Box<dyn A+'a>{Box::new(x)}",
@@ -163,6 +228,30 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "blanket_dispatch": """
+trait Value { fn value(&self) -> i32; }
+trait Score { fn score(&self) -> i32; }
+impl<T:Value> Score for T { fn score(&self)->i32 {self.value()+1} }
+struct A(i32);
+struct B(i32);
+impl Value for A {fn value(&self)->i32{self.0}}
+impl Value for B {fn value(&self)->i32{self.0*2}}
+fn go(v:&dyn Score)->i32 {v.score()}
+fn main() {let b=Box::new(B(5)) as Box<dyn Score>; println!("{} {}",go(&A(4)),b.score());}
+""",
+    "multiple_object_instances": """
+trait Read<T> { fn get(&self)->T; }
+struct Item<T>(T);
+impl<T:Copy> Read<T> for Item<T> {fn get(&self)->T{self.0}}
+fn make<T:Copy+'static>(v:T)->Box<dyn Read<T>> { Box::new(Item(v)) }
+fn main() {let a=make(false); let b=make(9u32); println!("{} {}",a.get(),b.get());}
+""",
+    "projected_predicate": """
+trait Key {type Value;}
+impl Key for bool {type Value = i32;}
+fn get<T:Key>(v:<T as Key>::Value)-><T as Key>::Value where <T as Key>::Value: Copy {v}
+fn main() {println!("{}",get::<bool>(8i32));}
+""",
     "generic_objects": """
 trait Read<T> { type Item; fn get(&self, value:T) -> Self::Item; }
 struct S;

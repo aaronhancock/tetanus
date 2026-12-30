@@ -257,17 +257,29 @@ priv fn Parser.empty_storage(p: Parser, ty: str, at: lex.Token, depth: u64) -> s
 }
 
 fn Parser.uninit_value(mut p: Parser, at: lex.Token, hint: str, wrapped: bool) -> Expr fails { Diagnostic } {
-    if p.unsafe_depth == 0 { fail error_at(at, "reading uninitialized storage requires unsafe") }
-    let ty = hint.clone()
+    let ty = if wrapped && hint.starts_with("#MaybeUninit<") { type_args(hint)[0].clone() } else { hint.clone() }
     if (wrapped && p.at("<")) || (!wrapped && p.eat("::")) {
         let args = p.type_list()?
         if args.len() != 1 { fail error_at(at, "expected a single storage type") }
         ty = args[0].clone()
         if wrapped { p.expect("::")? }
     }
+    if wrapped && p.eat("new") {
+        p.expect("(")?
+        let v = p.expression(0, ty)?
+        p.finish_args()?
+        if ty != "" { require_type(at, ty, v.ty)? }
+        if !copy_scalar(v.ty) { fail error_at(at, "expected a scalar storage type") }
+        return expr("Option.Some<${blood_type(v.ty)}>(${v.code})", "#MaybeUninit<${v.ty}>")
+    }
     if wrapped { p.expect("uninit")? }
     p.expect("(")?
     p.expect(")")?
+    if wrapped && !sequence_at(p.tokens, p.pos, [".", "assume_init"]) {
+        if !copy_scalar(ty) { fail error_at(at, "expected a scalar storage type") }
+        return expr("Option.None<${blood_type(ty)}>", "#MaybeUninit<$ty>")
+    }
+    if p.unsafe_depth == 0 { fail error_at(at, "reading uninitialized storage requires unsafe") }
     if wrapped {
         p.expect(".")?
         p.expect("assume_init")?
@@ -276,4 +288,22 @@ fn Parser.uninit_value(mut p: Parser, at: lex.Token, hint: str, wrapped: bool) -
     }
     p.validate_type(ty)?
     expr(p.empty_storage(ty, at, 0)?, ty)
+}
+
+// Track initialization separately from the payload. Never expose a
+// reference to absent storage or return invented data on an invalid read.
+fn Parser.storage_member(mut p: Parser, value: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let ty = type_args(pointee(value.ty))[0]
+    p.expect("(")?
+    if at.text == "write" {
+        if !value.writable { fail error_at(at, "storage must be mutable") }
+        let rhs = p.arg_code(ty)?
+        p.finish_args()?
+        if !p.at(";") { fail error_at(at, "a reference to the written slot cannot escape") }
+        return expr("({ ${value.code} = Option.Some<${blood_type(ty)}>($rhs) })", "()")
+    }
+    if at.text != "assume_init" && at.text != "assume_init_read" { fail error_at(at, "unsupported MaybeUninit operation") }
+    if p.unsafe_depth == 0 { fail error_at(at, "reading storage requires unsafe") }
+    p.expect(")")?
+    expr("({ let .Some(item) = ${value.code} else { assert false }; item })", ty)
 }

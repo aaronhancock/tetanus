@@ -87,30 +87,57 @@ fn Parser.integer_context(p: Parser, name: str) -> str {
     ""
 }
 
-fn Parser.iterator_impl(mut p: Parser) fails { Diagnostic } {
-    p.expect("Iterator")?
+fn Parser.iterator_impl(mut p: Parser, lifetimes: Vec<str>) fails { Diagnostic } {
+    let reverse = p.eat("DoubleEndedIterator")
+    let interface = if reverse { "DoubleEndedIterator" } else { "Iterator" }
+    if !reverse { p.expect("Iterator")? }
     p.expect("for")?
+    let start = p.pos
     let owner = p.read_type()?
-    if p.record(owner).is_none() { fail p.error("expected a local iterator struct") }
+    let .Some(record) = p.record(owner) else { fail p.error("expected a local iterator struct") }
+    let args = p.type_lifetimes(start)
+    for arg in args {
+        if arg != "'_" && arg != "'static" && !lifetimes.contains(arg) { fail p.error("undeclared iterator lifetime") }
+    }
+    if args.len() != p.records[record].lifetimes.len() { fail p.error("wrong iterator lifetime count") }
+    if p.implements.contains("$owner:$interface") { fail p.error("duplicate $interface implementation") }
     p.expect("{")?
-    p.expect("type")?
-    p.expect("Item")?
-    p.expect("=")?
-    let item = p.read_type()?
-    p.expect(";")?
+    let item = if reverse {
+        if !p.implements.contains("$owner:Iterator") { fail p.error("expected an Iterator implementation") }
+        let .Some(idx) = p.function("$owner::next") else { fail p.error("missing Iterator::next") }
+        type_args(p.functions[idx].result)[0].clone()
+    } else {
+        p.expect("type")?
+        p.expect("Item")?
+        p.expect("=")?
+        let ty = p.read_type()?
+        p.expect(";")?
+        ty
+    }
     p.owner = owner.clone()
     p.iterator_item = item.clone()
-    let _ = p.attributes()?
-    p.expect("fn")?
-    let idx = p.functions.len()
-    p.signature()?
-    let f = p.functions[idx]
-    if f.source_name != "next" || f.params.len() != 1 || f.params[0].ty != "&mut $owner" ||
-        f.result != "Option<$item>" || !f.generic.is_empty() {
-        fail p.error("expected fn next(&mut self) -> Option<Self::Item>")
+    let next = false
+    while !p.eat("}") {
+        let _ = p.attributes()?
+        p.expect("fn")?
+        let idx = p.functions.len()
+        p.signature()?
+        p.functions[idx].regions.owner_args = args.clone()
+        let f = p.functions[idx]
+        if reverse != (f.source_name == "next_back") { fail p.error("unexpected method for $interface") }
+        let (receiver, result) = match f.source_name {
+            "next" | "next_back" => { next = true; ("&mut $owner", "Option<$item>") },
+            "count" => (owner.clone(), "usize"),
+            "size_hint" => ("&$owner", "(usize, Option<usize>)"),
+            _ => fail p.error("unsupported Iterator method '${f.source_name}'"),
+        }
+        if f.params.len() != 1 || f.params[0].name != "self" || f.params[0].ty != receiver ||
+            f.result != result || !f.generic.is_empty() {
+            fail p.error("invalid Iterator::${f.source_name} signature")
+        }
     }
-    p.expect("}")?
-    p.implements.push("$owner:Iterator")
+    if !next { fail p.error("missing required $interface method") }
+    p.implements.push("$owner:$interface")
     p.owner = ""
     p.iterator_item = ""
 }

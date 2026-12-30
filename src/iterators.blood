@@ -93,6 +93,34 @@ fn Parser.resume_iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { 
     p.iter_chain("${recv.code}.0", ty, hint, false, "${recv.code}.1")?
 }
 
+// Materialize a bounded repeat only when consumed by collect or extend.
+// Evaluate the value before the count, including for zero repetitions.
+fn Parser.repeat_items(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    p.expect("(")?
+    let value = p.expression(0, element(hint))?
+    if !copy_scalar(value.ty) { fail error_at(at, "repeat requires a scalar") }
+    p.finish_args()?
+    p.expect(".")?
+    p.expect("take")?
+    p.expect("(")?
+    let count = p.arg_code("usize")?
+    p.finish_args()?
+    let code = "({ let v = ${value.code}; let n = $count; Vec.filled<${blood_type(value.ty)}>(n, v) })"
+    if !p.eat(".") {
+        if p.reservations.is_empty() || !p.at(")") { fail error_at(at, "expected collect after take") }
+        return expr(code, "#Repeated<${value.ty}>")
+    }
+    p.expect("collect")?
+    let ty = "Vec<${value.ty}>"
+    if p.eat("::") {
+        let args = p.type_list()?
+        if args.len() != 1 || (args[0] != ty && args[0] != "Vec<_>") { fail error_at(at, "expected $ty") }
+    } else if hint != ty && hint != "Vec<_>" { fail error_at(at, "expected a vector type for collect") }
+    p.expect("(")?
+    p.expect(")")?
+    expr(code, ty)
+}
+
 fn Parser.iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
     let method = p.take()?
     let base = pointee(recv.ty)

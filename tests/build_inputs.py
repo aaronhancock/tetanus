@@ -58,9 +58,14 @@ def exercise(work, driver, expand):
     # Projection must start only after Cargo has checked the entire dependency.
     library = package(work, "projected", """
 pub fn compute(n: i32) -> i32 { twice(n) + BASE }
+macro_rules! limits (
+    ($ty:ident) => { impl Limit for $ty { const VALUE: i32 = 2; } }
+);
+trait Limit { const VALUE: i32; }
+limits!(u8);
+const BASE: i32 = u8::VALUE;
 macro_rules! twice_value { ($x:expr) => { $x + $x } }
 fn twice(n: i32) -> i32 { twice_value!(n) }
-const BASE: i32 = 2;
 pub fn unrelated() -> u128 { 0u128 }
 """, lib=True)
     caller = package(work, "projection", 'fn main() { println!("{}", alias::compute(20)); }',

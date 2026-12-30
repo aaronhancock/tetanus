@@ -14,6 +14,9 @@ fn stored_value(v: Expr) -> str {
 // An indexed place may be borrowed, assigned to or projected. Moving the
 // element out would leave an uninitialized hole, even for owned arrays.
 fn Parser.check_move(p: Parser, value: Expr, at: lex.Token) fails { Diagnostic } {
+    if value.borrowed_place && !p.copy_capture(value.ty) {
+        fail error_at(at, "cannot move a non-Copy value out of a static or borrow")
+    }
     if value.indexed && !is_ref(value.ty) && !p.copy_capture(value.ty) {
         fail error_at(at, "cannot move a non-Copy element out of an indexed collection")
     }
@@ -21,6 +24,7 @@ fn Parser.check_move(p: Parser, value: Expr, at: lex.Token) fails { Diagnostic }
 
 fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     if p.at("") { fail p.error("incomplete let statement") }
+    if p.starts_array_pattern() { return p.array_let()? }
     if p.eat("&") {
         let .Some(r) = p.record(p.peek()) else { fail p.error("expected borrowed record pattern") }
         if !p.records[r].union_members.is_empty() { fail p.error("borrowed union patterns are unsupported") }
@@ -101,6 +105,12 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     if hint.starts_with("#Const<") && value.ty.starts_with("#AddrConst<") {
         hint = "#AddrConst<${type_args(hint)[0]}>"
     }
+    if shared_slice(hint) && value.ty.starts_with("&[") {
+        let item = element(pointee(value.ty))
+        if hint == "&[_]" { hint = "&[$item]" }
+        require_type(at, hint, value.ty)?
+        value.ty = hint.clone()
+    }
     if !(hint == "Vec<_>" && value.ty.starts_with("Vec<")) { require_type(at, hint, value.ty)? }
     if hint != "" && p.tokens[type_start-1].text == ":" && p.record(hint).is_some() {
         p.check_record_regions(value, p.type_lifetimes(type_start), at)?
@@ -144,7 +154,8 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     }
     let code = p.bind(name, value.ty, writable)
     p.locals[p.locals.len()-1].field_borrows = value.field_borrows.clone()
-    if tracked_reference(value.ty) || value.ty == "BufReader<&TcpStream>" || (!value.roots.is_empty() && (p.record(value.ty).is_some() || value.ty == "Vec<&str>")) {
+    if tracked_reference(value.ty) || value.ty == "BufReader<&TcpStream>" || (!value.roots.is_empty() &&
+        (p.record(value.ty).is_some() || value.ty == "Vec<&str>" || value.ty.starts_with("Box<"))) {
         // Blood may store a copy of a slice. Keep the Rust owner read-only
         // while a named shared result is still used in this block.
         let owner = if value.shared_owner == "" { value.code.clone() } else { value.shared_owner.clone() }
@@ -197,7 +208,11 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     if value.ty == "&Path" { return "let $code: str = ${value.code}" }
     if value.ty == "&&str" { return "let $code: str = (${value.code}).clone()" }
     if is_ref(value.ty) && !value.ty.starts_with("&[u8;") {
+        if shared_slice(value.ty) && writable { return "let $code: ${blood_type(value.ty)} = ${value.code}" }
         if value.ty.starts_with("&[") { return "let $code = ${value.code}" }
+        if value.block_like && copy_scalar(pointee(value.ty)) {
+            return "let $code: ${blood_type(value.ty)} = ${value.code}"
+        }
         return "let $code: view ${blood_type(value.ty)} = ${value.code}"
     }
     if p.record(value.ty) is .Some(i) && p.records[i].derives.contains("Copy") {
@@ -391,7 +406,9 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                     if p.edition2024 && roots.contains("#temporary") {
                         fail error_at(at, "temporary value dropped while borrowed")
                     }
-                } else if p.record(value.ty).is_some() || value.ty == "Vec<&str>" { roots = value.roots.clone() }
+                } else if p.record(value.ty).is_some() || value.ty == "Vec<&str>" || value.ty.starts_with("Box<") {
+                    roots = value.roots.clone()
+                }
                 returns_span = mutable_slice(value.ty) && value.slice_span != ""
                 if returns_span { out.push(value.slice_span) }
                 else { out.push(if value.ty == hint && (p.depth == 1 || hint == "&str") { copy_borrow(value) } else { value.code.clone() }) }

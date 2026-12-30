@@ -24,6 +24,61 @@ pub mod future { pub use super::block_on; }
 """
 
 PASS = {
+    "future_return": ("""
+fn build(x:u32) -> impl std::future::Future<Output=Option<u32>> {
+    async move { print!("poll "); Some(x+1) }
+}
+fn arg() -> u32 { print!("arg "); 6 }
+fn main(){
+    let job = build(arg());
+    print!("start ");
+    println!("{}",pollster::block_on(job).unwrap());
+}
+""", "arg start poll 7\n"),
+    "trait_future": ("""
+use std::future::Future;
+trait Read { fn read(&self) -> impl Future<Output=i32> + '_; }
+trait Ping { async fn ping(&self) -> i32; }
+struct A { n:i32 }
+impl Read for A { async fn read(&self)->i32 { self.n } }
+impl Ping for A { fn ping(&self)->impl Future<Output=i32> { async { self.n+1 } } }
+fn main(){
+    let a=A{n:4};
+    println!("{} {}",pollster::block_on(a.read()),pollster::block_on(a.ping()));
+}
+""", "4 5\n"),
+    "future_argument": ("""
+use std::future::Future;
+async fn wait<T,F>(task:F)->T where F: Future<Output=T> { task.await }
+async fn add<F:Future<Output=i32>>(a:&i32, task:F)->i32 { let b=task.await; *a+b }
+async fn take(task:impl Future<Output=i32>)->i32 {task.await}
+async fn work(x:i32)->i32 { print!("poll "); x+1 }
+fn arg()->i32 { print!("arg ");3 }
+fn main(){
+    let n=2;
+    let first=add(&n,work(arg()));
+    let other=async { 4 };
+    let second=take(other);
+    let unused=wait(work(arg()));
+    drop(unused);
+    print!("start ");
+    let x=pollster::block_on(first);
+    let y=pollster::block_on(second);
+    let z=pollster::block_on(wait(std::future::ready(8u32)));
+    println!("{} {} {}",x,y,z);
+}
+""", "arg arg start poll 6 4 8\n"),
+    "ignored_future": ("""
+fn discard<F>(_: F) -> usize { print!("skip "); 2 }
+async fn inc(x:i32)->i32 { print!("bad "); x+1 }
+fn arg()->i32 { print!("arg "); 3 }
+fn main(){
+    let mut x=0;
+    x+=discard(inc(arg()));
+    x+={discard(async { print!("bad "); })};
+    println!("{}", x);
+}
+""", "arg skip skip 4\n"),
     "constrained_lifetime": ("""
 trait Handler<'a> { type Packet; async fn handle(self, _: Self::Packet); }
 impl<'a> Handler<'a> for () { type Packet = &'a (); async fn handle(self, _: &'a ()) {} }
@@ -236,6 +291,18 @@ fn main() { println!("{}", futures::executor::block_on(count())); }
 }
 
 REJECT = {
+    "future_result": ("use std::future::Future; fn f()->impl Future<Output=u32>{async{false}}"
+                      "fn main(){}", "expected u32"),
+    "future_capture": ("fn f<'a>(x:&'a str)->impl std::future::Future<Output=()>{async move {let _a=x;}}"
+                       "fn main(){}", "captured lifetime"),
+    "future_value": ("use std::future::Future; async fn poll<F:Future<Output=u32>>(f:F)->u32{f.await}"
+                     "fn main(){let task=poll(async {false});}", "expected u32"),
+    "callable_not_future": ("use std::future::Future; async fn poll<F:Future<Output=u32>>(f:F)->u32{f.await}"
+                            "fn main(){let task=poll(|| 4u32);}", "known future argument"),
+    "future_reuse": ("use std::future::Future; async fn f<F:Future<Output=i32>>(t:F){t.await; t.await;}"
+                     "fn main(){}", "already consumed"),
+    "future_loan": ("use std::future::Future; async fn poll<F:Future<Output=i32>>(f:F)->i32{f.await}"
+                    "fn main(){let mut x=1;let f=poll(async{x});x=2;drop(f);}", "mutable"),
     "unconstrained_lifetime": ("trait Handler {type Packet; async fn handle(self, _: Self::Packet);}"
                                "impl<'a> Handler for () {type Packet=&'a (); async fn handle(self, _: &'a ()) {}}"
                                "fn main(){}", "unconstrained impl lifetime"),

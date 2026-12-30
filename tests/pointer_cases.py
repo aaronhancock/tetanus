@@ -7,6 +7,24 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 VALID = {
+    "stored_slots": """
+use std::mem::MaybeUninit;
+fn main() {
+    let mut slots = [MaybeUninit::<u8>::uninit(); 3];
+    slots[1].write(9);
+    let x = MaybeUninit::new(15i32);
+    println!("{} {}", unsafe { slots[1].assume_init() }, unsafe { x.assume_init_read() });
+}
+""",
+    "aligned": """
+#[repr(C, align(8))]
+struct Bytes([u8; 9]);
+static DATA: Bytes = Bytes(*b"123456789");
+fn main() {
+    println!("{}", DATA.0[8]);
+    println!("{} {}", std::mem::size_of::<Bytes>(), std::mem::align_of::<Bytes>());
+}
+""",
     "union_storage": """
 #[repr(C)]
 union Words { first: i32, second: i32 }
@@ -163,6 +181,9 @@ fn main() {
 """,
 }
 INVALID = {
+    "safe_slot": "let n=std::mem::MaybeUninit::new(1i32); let _v=n.assume_init();",
+    "immutable_slot": "let n=std::mem::MaybeUninit::<u8>::uninit(); n.write(1);",
+    "invalid_align": "#[repr(align(3))] struct Odd(u8); fn main() {}",
     "unresolved_ptr": "let p = ptr::null::<i32>();",
     "union_copy": "#[derive(Copy)] union U{a:i32} fn main(){}",
     "union_clone": "#[derive(Clone)] union U{a:i32} fn main(){}",
@@ -190,6 +211,7 @@ INVALID = {
 # The following would violate Rust pointer preconditions. Never run those
 # Rust programs. Invoke only the bounded translations with no native pointers.
 GUARDS = {
+    "empty_slot": "let n=std::mem::MaybeUninit::<i32>::uninit(); unsafe { let _v = n.assume_init(); }",
     "past_end": "let a = [2,3]; unsafe { println!(\"{}\", a.as_ptr().add(2).read()); }",
     "underflow": "let a = [2,3]; unsafe { println!(\"{}\", a.as_ptr().sub(1).read()); }",
     "copy_bounds": "let mut a = [2,3]; let p = a.as_mut_ptr(); unsafe { p.copy_to(p.add(1),2); }",

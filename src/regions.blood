@@ -242,6 +242,24 @@ fn Parser.type_lifetimes(p: Parser, start: u64) -> Vec<str> {
             return []
         }
     }
+    if i >= start+2 && p.tokens[i].text == "dyn" && p.tokens[i-2].text == "Box" {
+        // The omitted lifetime on a boxed parameter or result defaults
+        // to 'static. Trait arguments have their own independent lifetimes.
+        let depth = 0u64
+        for k in i+1..p.tokens.len()-1 {
+            let text = p.tokens[k].text
+            if depth == 0 && text == "+" && p.tokens[k+1].kind == "lifetime" {
+                return [p.tokens[k+1].text.clone()]
+            }
+            if text == "<" { depth += 1 }
+            else if text.starts_with(">") {
+                let closed = if text.starts_with(">>") { 2u64 } else { 1u64 }
+                if depth < closed { break }
+                depth -= closed
+            }
+        }
+        return ["'static"]
+    }
     if p.tokens[i].kind != "id" || p.tokens[i+1].text != "<" { return args }
     i += 2
     while p.tokens[i].kind == "lifetime" {
@@ -255,7 +273,24 @@ fn Parser.type_lifetimes(p: Parser, start: u64) -> Vec<str> {
 // Resolve borrowed fields after collecting the entire crate, including
 // records declared after the function. Elided input arguments are distinct.
 fn Parser.record_regions(mut p: Parser) {
-    for b in p.locals {
+    for index in 0..p.locals.len() {
+        let b = p.locals[index]
+        // A by-value T can specialize to a reference. Its source lifetime
+        // satisfies each declared T: 'a bound in the generic signature.
+        if tracked_reference(b.ty) && index < p.regions.inputs.len() && p.regions.inputs[index].1 == "" {
+            let source = "#input$index"
+            p.regions.inputs[index] = (b.code.clone(), source.clone())
+            for bound in b.type_lifetimes { p.regions.edges.push((source.clone(), bound.clone())) }
+        }
+        if b.ty.starts_with("Box<dyn ") && !b.type_lifetimes.is_empty() {
+            // The box is owned, but its erased payload can still borrow
+            // for the object lifetime. Keep that bound across moves.
+            let place = b.code.clone()
+            p.regions.fields.push(FieldRegion { owner: place.clone(), place: place.clone(),
+                source: input_region(b, 0), output: "", parameter: 0 })
+            p.locals[index].roots.push(place)
+            continue
+        }
         let .Some(i) = p.record(pointee(b.ty)) else { continue }
         let record = p.records[i]
         for f in record.fields {
@@ -315,6 +350,10 @@ fn Regions.check_fields(r: Regions, value: Expr, args: Vec<str>, at: lex.Token) 
 
 fn Regions.require_record(r: Regions, value: Expr, at: lex.Token) fails { Diagnostic } {
     r.check_fields(value, r.output_args, at)?
+    if value.ty.starts_with("Box<dyn ") && !value.roots.is_empty() {
+        let target = if r.output_args.is_empty() { "'static" } else { r.output_args[0].clone() }
+        r.require(value, target, at)?
+    }
     if value.ty == "Vec<&str>" && !value.roots.is_empty() {
         let target = if r.output_args.is_empty() { "#unbound" } else { r.output_args[0].clone() }
         r.require(value, target, at)?
@@ -376,13 +415,16 @@ fn Parser.borrow_argument(p: Parser, f: Function, index: u64, v: Expr, at: lex.T
                           mut roots: Vec<str>) fails { Diagnostic } {
     if index >= f.regions.inputs.len() { return }
     let label = f.regions.inputs[index].1
+    let output = if f.result.starts_with("Box<dyn ") && !f.regions.output_args.is_empty() {
+        f.regions.output_args[0].clone()
+    } else { f.regions.output.clone() }
     // A result can borrow the contents of a record for longer than
     // the receiver loan. Carry the owner's roots across that call.
-    if f.regions.output != "" && f.regions.output != "'static" && !v.roots.is_empty() {
+    if output != "" && output != "'static" && !v.roots.is_empty() {
         let param = f.params[index]
         let args = if param.name == "self" { f.regions.owner_args.clone() } else { param.type_lifetimes.clone() }
         for arg in args {
-            if f.regions.outlives(arg, f.regions.output) { add_roots(mut roots, v); break }
+            if f.regions.outlives(arg, output) { add_roots(mut roots, v); break }
         }
     }
     if label == "" { return }
@@ -407,7 +449,7 @@ fn Parser.borrow_argument(p: Parser, f: Function, index: u64, v: Expr, at: lex.T
         arg.roots = borrow_roots(v)
         p.regions.require(arg, "'static", at)?
     }
-    if f.regions.outlives(label, f.regions.output) { add_roots(mut roots, v) }
+    if f.regions.outlives(label, output) { add_roots(mut roots, v) }
     if p.record(f.result).is_some() {
         for output in f.regions.output_args {
             if f.regions.outlives(label, output) { add_roots(mut roots, v) }

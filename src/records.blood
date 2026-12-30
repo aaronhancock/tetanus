@@ -38,6 +38,16 @@ fn Record.types_for(record: Record, actual: str) -> Vec<Binding> {
     result
 }
 
+// Associate a compound predicate with a parameter occurring anywhere
+// in its subject or bound. Both halves are substituted at specialization.
+priv fn mentions_parameter(ty: str, name: str) -> bool {
+    if ty == name { return true }
+    if is_ref(ty) { return mentions_parameter(pointee(ty), name) }
+    if ty.starts_with("[") { return mentions_parameter(element(ty), name) }
+    for t in type_args(ty) { if mentions_parameter(t, name) { return true } }
+    false
+}
+
 fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>) fails { Diagnostic } {
     while !p.at("{") && !p.at(";") {
         if p.tokens[p.pos].kind == "lifetime" {
@@ -51,18 +61,15 @@ fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>) fails { Diagnost
         p.expect(":")?
         let i = 0u64
         while i < params.len() && params[i].name != name { i += 1 }
-        let prefix = ""
+        let prefix = if i == params.len() { "$name=" } else { "" }
         if i == params.len() {
-            let args: Vec<str> = if is_ref(name) { [pointee(name)] } else { type_args(name) }
-            if args.len() != 1 { fail p.error("unsupported type in where clause") }
             i = 0
-            while i < params.len() && params[i].name != args[0] { i += 1 }
-            if i == params.len() { fail p.error("unknown type parameter in where clause") }
-            prefix = "$name="
+            while i < params.len() && !mentions_parameter(name, params[i].name) { i += 1 }
         }
         while true {
             if p.tokens[p.pos].kind == "lifetime" {
                 if prefix == "" && (p.at("'static") || names.contains(p.peek())) { params[i].static_bound = true }
+                if prefix == "" && names.is_empty() { params[i].type_lifetimes.push(p.peek().clone()) }
                 if !names.is_empty() && is_ref(name) { fail p.error("higher-ranked reference outlives constraint") }
                 let _ = p.take()?
                 if !p.eat("+") { break }
@@ -82,8 +89,31 @@ fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>) fails { Diagnost
             if prefix == "" {
                 p.check_callback_regions(mut params[i].callback_bounds, bound, start)?
             }
-            if !params[i].code.is_empty() { params[i].code.push("+") }
-            params[i].code.push("$prefix$bound")
+            let target = i
+            if target == params.len() {
+                target = 0
+                while target < params.len() && !mentions_parameter(bound, params[target].name) { target += 1 }
+            }
+            if target == params.len() {
+                // A concrete predicate must already hold, even if the
+                // declaration has no callers. Impl order is immaterial.
+                if name.contains("#Projection") {
+                    // An impl's region requirements must be checked before
+                    // erasing the lifetime arguments on a concrete projection.
+                    for k in subject..start {
+                        if p.tokens[k].kind == "lifetime" {
+                            fail p.error("unsupported lifetime on concrete projected predicate")
+                        }
+                    }
+                }
+                p.concrete_bounds.push((name.clone(), bound.clone()))
+            } else {
+                if target != i && p.owner != "" && p.owner != "Self" {
+                    fail p.error("unsupported method predicate on a concrete type")
+                }
+                if !params[target].code.is_empty() { params[target].code.push("+") }
+                params[target].code.push("$prefix$bound")
+            }
             if !p.eat("+") { break }
         }
         p.bind_late(names, subject)?

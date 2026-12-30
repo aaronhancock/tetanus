@@ -7,6 +7,78 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 VALID = {
+    "inherited_buffer": """
+trait Base { type Buffer; }
+trait Parent: Base {}
+trait Child: Parent { fn fill(&self, buf: &mut Self::Buffer); }
+struct Writer;
+impl Base for Writer { type Buffer = u32; }
+impl Parent for Writer {}
+impl Child for Writer { fn fill(&self, buf: &mut Self::Buffer) { *buf = 17; } }
+fn main() { let mut n = 0u32; Writer.fill(&mut n); println!("{}", n); }
+""",
+    "record_constants": """
+struct Foo(u32);
+const A: Foo = Foo(5);
+static B: Foo = A;
+#[derive(Clone, Copy)]
+struct Bar(u32);
+static C: Bar = Bar(7);
+fn take(f: Foo) -> u32 { f.0 }
+fn main() { let c = C; println!("{} {} {}", take(A), B.0, c.0); }
+""",
+    "explicit_copy": """
+struct Counter { value: u8 }
+impl Copy for Counter {}
+impl Clone for Counter { fn clone(&self) -> Self { Counter { value: self.value + 1 } } }
+fn main() {
+    let a = Counter { value: 7 };
+    let b = a;
+    let c = a.clone();
+    println!("{} {} {}", a.value, b.value, c.value);
+}
+""",
+    "iterator_lifetime": """
+struct Steps<'a> { amount: &'a i32, value: i32 }
+impl<'a> Iterator for Steps<'a> {
+    type Item = i32;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.value == 0 { return None; }
+        self.value -= 1;
+        Some(*self.amount)
+    }
+    fn count(self) -> usize { self.value as usize }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.value as usize;
+        (len, Some(len))
+    }
+}
+impl<'a> DoubleEndedIterator for Steps<'a> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        if self.value == 0 { return None; }
+        self.value -= 1;
+        Some(*self.amount + 1)
+    }
+}
+fn main() {
+    let n = 21;
+    let mut it = Steps { amount: &n, value: 2 };
+    println!("{} {} {} {}", it.size_hint().0, it.next().unwrap(), it.next_back().unwrap(), it.count());
+}
+""",
+    "trait_constants": """
+trait Limit { const MAX_LEN: usize; }
+struct Row { bytes: [u8; i32::MAX_LEN] }
+impl Limit for i32 { const MAX_LEN: usize = i32::MAX.ilog10() as usize + 2; }
+impl Limit for u16 { const MAX_LEN: usize = u16::MAX.ilog10() as usize + 1; }
+fn main() {
+    const ZERO: [u8; i32::MAX_LEN] = [0; i32::MAX_LEN];
+    type Word = u16;
+    assert_eq!(Word::BITS, 16);
+    let row = Row { bytes: ZERO };
+    println!("{} {} {}", row.bytes.len(), u16::MAX_LEN, <i32 as Limit>::MAX_LEN);
+}
+""",
     "blanket": """
 trait Source {
     fn number(&self) -> i32;
@@ -345,6 +417,25 @@ fn main() {
 }
 
 INVALID = {
+    "wrong_inherited_buffer": """
+trait Base { type Buffer; }
+trait Child: Base { fn fill(&self, buf: &mut Self::Buffer); }
+struct Writer;
+impl Base for Writer { type Buffer = u32; }
+impl Child for Writer { fn fill(&self, buf: &mut u8) {} }
+fn main() {}
+""",
+    "static_move": "struct S; static X: S = S; fn consume(_: S) {} fn main() {consume(X);}",
+    "const_borrow_move": "struct S; const X: S = S; const Y: S = *&X; fn main() {}",
+    "copy_drop": "#[derive(Clone)] struct X; impl Copy for X{} impl Drop for X{fn drop(&mut self) {}} fn main(){}",
+    "no_clone": "struct X; impl Copy for X{} fn main(){}",
+    "bad_copy": "#[derive(Clone)] struct X(String); impl Copy for X{} fn main(){}",
+    "no_base_iterator": "struct S; impl DoubleEndedIterator for S { fn next_back(&mut self)->Option<u8>{None} } fn main(){}",
+    "iterator_signature": "struct S; impl Iterator for S {type Item=u8; fn next(&mut self)->Option<u8>{None} fn count(&self)->usize{0}} fn main(){}",
+    "missing_constant": "trait T {const X:u32;} impl T for u32 {} fn main(){}",
+    "wrong_constant": "trait T {const X:u32;} impl T for u32 {const X:u8=1;} fn main(){}",
+    "dyn_const": "trait T {const X:u32;} fn reject(_: &dyn T){} fn main(){}",
+    "ambiguous_const": "trait A{const X:usize;} trait B{const X:usize;} impl A for u8{const X:usize=1;} impl B for u8{const X:usize=2;} fn main(){let a=[1;u8::X];}",
     "bad_parent": """
 trait Score<T> {}
 trait Extra<T>: Score<T> {}

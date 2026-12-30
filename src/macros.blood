@@ -173,6 +173,7 @@ priv fn Parser.macro_item(mut p: Parser, arm: MacroArm, name: str, end: u64) -> 
     if p.at("$$") && p.tokens[p.pos+1].text != "(" {
         if arm.parameter(p.tokens[p.pos+1].text) is .Some(slot) && arm.params[slot].kind == "vis" { p.pos += 2 }
     } else if p.eat("pub") && p.at("(") { let _ = p.macro_group()? }
+    if p.at("unsafe") && p.tokens[p.pos+1].text == "impl" { return true }
     p.at("fn") || p.at("struct") || p.at("enum") || p.at("mod") || p.at("impl") || p.at("type") ||
         (p.at("const") && p.tokens[p.pos+1].kind == "id")
 }
@@ -182,9 +183,12 @@ priv fn Parser.macro_template(mut p: Parser, mut arm: MacroArm, macro_name: str)
     let end = p.macro_group()?
     p.pos = start
     arm.item = p.macro_item(arm, macro_name, end)?
+    let generates_impl = arm.item && (p.at("impl") || sequence_at(p.tokens, p.pos, ["unsafe", "impl"]))
     p.pos = start
     let local_names = arm.item
-    for param in arm.params { if param.kind == "expr" { local_names = false } }
+    if !generates_impl {
+        for param in arm.params { if param.kind == "expr" { local_names = false } }
+    }
     // One block-local binding. Rename template identifiers only, so a caller
     // expression that uses the same spelling still sees its own binding.
     if p.at("{") && p.tokens[start+1].text == "let" && p.tokens[end-1].text == "}" {
@@ -278,16 +282,19 @@ priv fn Parser.macro_template(mut p: Parser, mut arm: MacroArm, macro_name: str)
 
 priv fn Parser.macro_definition(mut p: Parser, name: str) -> MacroDef fails { Diagnostic } {
     let result = MacroDef { name: name.clone(), arms: [] }
-    p.expect("{")?
-    while !p.eat("}") {
+    let close = closer(p.peek())
+    if close == "" { fail p.error("expected macro delimiter") }
+    p.pos += 1
+    while !p.eat(close) {
         if result.arms.len() >= 64 { fail p.error("macro arm limit reached") }
         let arm = MacroArm { params: [], body: [] }
         p.macro_matcher(mut arm)?
         p.expect("=>")?
         p.macro_template(mut arm, name)?
         result.arms.push(arm)
-        if !p.eat(";") && !p.at("}") { fail p.error("expected ';' between macro arms") }
+        if !p.eat(";") && !p.at(close) { fail p.error("expected ';' between macro arms") }
     }
+    if close != "}" { p.expect(";")? }
     if result.arms.is_empty() { fail p.error("expected a macro arm") }
     result
 }

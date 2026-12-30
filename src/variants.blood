@@ -220,7 +220,7 @@ fn Parser.variant_value(mut p: Parser, at: lex.Token, member: Binding) -> Expr f
 
 // 'if let' and 'while let' put the pattern before its subject. Parse the
 // subject first so bindings acquire their types and never leak into the RHS.
-priv fn Parser.let_guard(mut p: Parser) -> (str, str) fails { Diagnostic } {
+priv fn Parser.let_guard(mut p: Parser) -> (str, str, str) fails { Diagnostic } {
     p.expect("let")?
     let begin = p.pos
     while !p.at("=") {
@@ -237,7 +237,20 @@ priv fn Parser.let_guard(mut p: Parser) -> (str, str) fails { Diagnostic } {
     let mutable = subject.ty.starts_with("#get_mut<")
     let ty = if mutable { "Option<&mut ${type_args(subject.ty)[0]}>" } else { subject.ty.clone() }
     let base = p.locals.len()
+    if p.starts_array_pattern() {
+        let tmp = "matched_$begin"
+        let pat = p.array_pattern(subject, tmp)?
+        p.expect("=")?
+        p.pos = end
+        let cond = if pat.condition == "" { "true" } else { pat.condition.clone() }
+        return (cond, pat.binds.clone(), "let $tmp = ${subject.code}; ")
+    }
     let pattern = p.match_pattern(ty, mut checks)?
+    if pattern == "_" && checks.is_empty() && !mutable {
+        p.expect("=")?
+        p.pos = end
+        return ("true", "", "let _ = ${subject.code}; ")
+    }
     let prelude = ""
     if mutable && pattern != ".None" && pattern != ".Some(_)" {
         if p.locals.len() != base+1 || pattern != ".Some(${p.locals[base].code})" {
@@ -261,13 +274,13 @@ priv fn Parser.let_guard(mut p: Parser) -> (str, str) fails { Diagnostic } {
     }
     let result = if transfer { "move (${subject.code}) is $pattern" } else { "(${subject.code}) is $pattern" }
     for condition in checks { result.push(" && $condition") }
-    (result, prelude)
+    (result, prelude, "")
 }
 
 fn Parser.if_let(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let at = p.take()?
     let base = p.locals.len()
-    let (cond, prelude) = p.let_guard()?
+    let (cond, prelude, setup) = p.let_guard()?
     let yes = p.block(hint)?
     p.locals.truncate(base)
     let code = "if $cond {$prelude${yes.code[1..]}"
@@ -283,17 +296,19 @@ fn Parser.if_let(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     } else {
         require_type(at, "()", yes.ty)?
     }
+    if setup != "" { code = "({ $setup$code })" }
     Expr { code, ty, block_like: true, roots }
 }
 
 fn Parser.while_let(mut p: Parser, at: lex.Token) -> str fails { Diagnostic } {
     let base = p.locals.len()
-    let (cond, prelude) = p.let_guard()?
+    let (cond, prelude, setup) = p.let_guard()?
     p.loops += 1
     let body = p.block("()")?
     p.loops -= 1
     p.locals.truncate(base)
     require_type(at, "()", body.ty)?
+    if setup != "" { return "while true { $setup if !($cond) { break }; $prelude${body.code[1..]}" }
     "while $cond {$prelude${body.code[1..]}"
 }
 
@@ -324,7 +339,7 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     p.expect("match")?
     let subject = p.expression(0, p.parse_match_hint(hint))?
     p.expect("{")?
-    if subject.ty.starts_with("[") && subject.ty.contains("; ") && p.at("[") { return p.array_match(subject, hint)? }
+    if p.starts_array_pattern() { return p.array_match(subject, hint)? }
     if p.at("}") { fail p.error("expected at least one match arm") }
     if p.eat("ref") {
         let exclusive = p.eat("mut")

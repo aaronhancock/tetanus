@@ -39,70 +39,217 @@ fn Parser.label_jump(mut p: Parser, kind: lex.Token) -> str fails { Diagnostic }
     fail error_at(token, "undeclared loop label")
 }
 
+// Length tests precede every element read. An unguarded slice arm either
+// covers a single length or all lengths at least its number of fixed fields.
+struct ArrayPattern {
+    condition: str = "",
+    binds: str = "",
+    width: u64 = 0,
+    rest: bool = true,
+    literals: bool = false,
+}
+
+fn Parser.starts_array_pattern(p: Parser) -> bool {
+    p.at("[") || sequence_at(p.tokens, p.pos, ["&", "["]) ||
+        (p.tokens[p.pos].kind == "id" && sequence_at(p.tokens, p.pos+1, ["@", "["]))
+}
+
+priv fn Parser.array_bind(mut p: Parser, base: u64, subject: Expr,
+                           field: Binding, ty: str, value: str) -> str fails { Diagnostic } {
+    for j in base..p.locals.len() {
+        if p.locals[j].name == field.name { fail p.error("duplicate array binding") }
+    }
+    let name = p.bind(field.name, ty, field.writable)
+    if is_ref(ty) {
+        let i = p.locals.len()-1
+        p.locals[i].roots = borrow_roots(subject)
+        let end = p.last_local_use(field.name)
+        p.locals[i].loan_end = end
+    }
+    "let $name = $value; "
+}
+
+fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str) -> ArrayPattern fails { Diagnostic } {
+    if p.eat("_") { return ArrayPattern {} }
+    let ty = pointee(subject.ty)
+    let item = element(ty)
+    let dynamic = slice_type(ty)
+    if !ty.starts_with("[") || !copy_scalar(item) || subject.ty.starts_with("&mut ") {
+        fail p.error("expected an array or shared slice of scalar elements")
+    }
+    let base = p.locals.len()
+    let binds = ""
+    if !p.at("&") && !p.at("[") {
+        let name = p.ident()?
+        p.expect("@")?
+        if dynamic && !is_ref(subject.ty) { fail p.error("cannot bind an unsized slice by value") }
+        binds = p.array_bind(base, subject, Binding { name, ty: "", code: "" }, subject.ty, tmp)?
+    }
+    let explicit = p.eat("&")
+    if explicit && !is_ref(subject.ty) { fail p.error("reference pattern requires a borrowed array or slice") }
+    let borrowed = !explicit && is_ref(subject.ty)
+    let fields: Vec<Binding> = []
+    let rest = false
+    p.expect("[")?
+    while !p.eat("]") {
+        let key = "_"
+        let value = ""
+        let by_ref = p.eat("ref")
+        let writable = p.eat("mut")
+        if by_ref && writable { fail p.error("mutable element loans in patterns are unsupported") }
+        if borrowed && p.edition2024 && (by_ref || writable) { fail p.error("binding modifier requires an explicit reference pattern") }
+        let spread = p.at("..")
+        if !spread && p.tokens[p.pos].kind == "id" && !p.at("true") && !p.at("false") {
+            key = p.ident()?
+            spread = p.eat("@")
+            if spread && key == "_" { fail p.error("expected a binding before '@'") }
+            for c in p.constants {
+                if c.name != key { continue }
+                if c.writable || spread || by_ref || writable { fail p.error("invalid constant pattern") }
+                require_type(p.tokens[p.pos-1], item, c.ty)?
+                key = "_"
+                value = c.code.clone()
+                break
+            }
+        } else if !spread { value = p.pattern_literal(item)? }
+        if key == "_" && (by_ref || writable) { fail p.error("expected a binding name") }
+        if spread {
+            if rest { fail p.error("duplicate rest pattern") }
+            p.expect("..")?
+            rest = true
+        }
+        fields.push(Binding { name: key, code: value, ty: if spread { ".." } else { "" },
+                              writable, ref_pattern: by_ref || (borrowed && !writable) })
+        if !p.eat(",") { p.expect("]")?; break }
+    }
+    let width = if rest { fields.len()-1 } else { fields.len() }
+    let n = if dynamic { width } else { std.num.parse_u64(ty[item.len()+3..ty.len()-1]) ?? 0 }
+    if n < width || (!rest && width != n) { fail p.error("wrong number of array elements") }
+    let checks: Vec<str> = []
+    if dynamic && (!rest || width > 0) {
+        let op = if rest { ">=" } else { "==" }
+        checks.push("$tmp.len() $op ${width}u64")
+    }
+    let suffix = false
+    let literals = false
+    for i in 0..fields.len() {
+        let f = fields[i]
+        let index = if suffix { "($tmp.len() - ${fields.len()-i}u64)" } else { "${i}u64" }
+        let value = "$tmp[$index]"
+        let field_ty = item.clone()
+        if f.ty == ".." {
+            suffix = true
+            if f.name == "_" { continue }
+            if dynamic {
+                if !f.ref_pattern { fail p.error("cannot bind an unsized slice by value") }
+                let right = width-i
+                value = "$tmp[$index..($tmp.len() - ${right}u64)]"
+                field_ty = "[$item]"
+            } else {
+                let count = n-width
+                field_ty = "[$item; $count]"
+                // Copy fixed-size subarrays without generating a literal per element.
+                if count == 0 { value = "({ let empty: ${blood_type(field_ty)} = []; empty })" }
+                else { value = "({ let part = [$value; $count]; for j in 0u64..${count}u64 { part[j] = $tmp[$index + j] }; part })" }
+            }
+        }
+        if f.code != "" { literals = true; checks.push("$value == ${f.code}") }
+        if f.name == "_" { continue }
+        if f.ref_pattern { field_ty = "&$field_ty" }
+        binds.push(p.array_bind(base, subject, f, field_ty, value)?)
+    }
+    ArrayPattern { condition: std.text.join(checks, " && "), binds, width, rest, literals }
+}
+
 fn Parser.array_match(mut p: Parser, subject: Expr, hint: str) -> Expr fails { Diagnostic } {
-    let item = element(subject.ty)
-    if !copy_scalar(item) { fail p.error("array pattern needs Copy elements") }
-    let n = std.num.parse_u64(subject.ty[item.len()+3..subject.ty.len()-1]) ?? 0
     let tmp = "matched_${p.pos}"
-    let out = "({ let $tmp: ${blood_type(subject.ty)} = ${subject.code}; "
+    let out = "({ let $tmp = ${subject.code}; "
     let ty = "!"
     let done = false
+    let roots: Vec<str> = []
+    let exact = Map.new<u64, bool>()
+    let missing = 0u64
+    let minimum = std.u64.MAX
     while !p.eat("}") {
         if done { fail p.error("unreachable pattern after unconditional arm") }
         let base = p.locals.len()
-        let fields: Vec<Binding> = []
-        let rest = false
-        if p.eat("_") { rest = true } else {
-            p.expect("[")?
-            while !p.eat("]") {
-                let key = "_"
-                let value = ""
-                let spread = p.at("..")
-                if !spread && p.tokens[p.pos].kind == "id" && !p.at("true") && !p.at("false") {
-                    key = p.ident()?
-                    spread = p.eat("@")
-                } else if !spread { value = p.pattern_literal(item)? }
-                if spread {
-                    if rest { fail p.error("duplicate rest pattern") }
-                    p.expect("..")?
-                    rest = true
-                }
-                fields.push(Binding { name: key, code: value, ty: if spread { ".." } else { "" } })
-                if !p.eat(",") { p.expect("]")?; break }
+        let pattern = p.array_pattern(subject, tmp)?
+        let condition = pattern.condition.clone()
+        if p.eat("if") {
+            let start = p.tokens[p.pos].clone()
+            // Bindings are read-only until a match guard succeeds.
+            let writes: Vec<bool> = []
+            for i in base..p.locals.len() {
+                writes.push(p.locals[i].writable)
+                p.locals[i].writable = false
             }
-        }
-        let width = if rest { n + 1 } else { n }
-        if fields.len() > width || (!rest && fields.len() != n) { fail p.error("wrong number of array elements") }
-        let index = 0u64
-        let cases: Vec<str> = []
-        let binds = ""
-        for f in fields {
-            let value = "$tmp[$index]"
-            let field_ty = item.clone()
-            if f.ty == ".." {
-                let count = width - fields.len()
-                value = "$tmp[$index..${index+count}]"
-                index += count
-                field_ty = "&[$item]"
-            } else { index += 1 }
-            if f.code != "" { cases.push("$value == ${f.code}") }
-            if f.name != "_" {
-                for j in base..p.locals.len() { if p.locals[j].name == f.name { fail p.error("duplicate array binding") } }
-                binds.push("let ${p.bind(f.name, field_ty, false)} = $value; ")
+            let guard = p.expression(0, "bool")?
+            for i in 0..writes.len() { p.locals[base+i].writable = writes[i] }
+            require_type(start, "bool", guard.ty)?
+            if condition != "" { condition.push(" && ") }
+            condition.push("({ ${pattern.binds}${guard.code} })")
+        } else if !pattern.literals {
+            if condition == "" { done = true }
+            else if pattern.rest { minimum = std.num.min(minimum, pattern.width) }
+            else {
+                exact.insert(pattern.width, true)
+                while exact.contains(missing) { missing += 1 }
             }
+            if missing >= minimum { done = true }
         }
         p.expect("=>")?
         let at = p.tokens[p.pos].clone()
-        let arm = if ty == "!" { p.match_arm(hint)? } else { p.match_arm(ty)? }
+        let expected = if ty == "!" { hint } else { ty }
+        let arm = if p.at("{") { p.block(expected)? } else { p.match_arm(expected)? }
+        if tracked_reference(arm.ty) { add_roots(mut roots, arm) }
         if ty == "!" { ty = arm.ty.clone() } else { require_type(at, ty, arm.ty)? }
-        done = cases.is_empty()
-        if !done { out.push("if ${std.text.join(cases, " && ")} ") }
-        out.push("{ $binds${arm.code} }")
+        if !done { out.push("if $condition ") }
+        out.push("{ ${pattern.binds}${arm.code} }")
         if !done { out.push(" else ") }
         p.locals.truncate(base)
         if !p.eat(",") && !p.at("}") && !arm.block_like { fail p.error("expected ',' between match arms") }
     }
-    if !done { fail p.error("array match needs a catch-all arm") }
-    Expr { code: "$out })", ty, block_like: true }
+    if !done { fail p.error("array or slice match is not exhaustive") }
+    Expr { code: "$out })", ty, block_like: true, roots }
 }
 
+fn Parser.array_let(mut p: Parser) -> str fails { Diagnostic } {
+    let begin = p.pos
+    let width = 0u64
+    let rest = false
+    while !p.at("]") {
+        let token = p.take()?
+        if token.text == "," || (p.at("]") && token.text != "[") { width += 1 }
+        if token.text == ".." { rest = true }
+    }
+    p.expect("]")?
+    let after = p.pos
+    let annotation = if p.eat(":") { p.read_type()? } else { "" }
+    p.expect("=")?
+    let at = p.tokens[p.pos].clone()
+    let hint = annotation.clone()
+    if hint == "" && !rest && p.tokens[begin].text == "[" { hint = "[_; $width]" }
+    let subject = p.expression(0, hint)?
+    require_type(at, annotation, subject.ty)?
+    if shared_slice(annotation) { subject.ty = annotation.clone() }
+    let fallback = ""
+    if p.eat("else") {
+        let block = p.block("!")?
+        if block.ty != "!" { fail error_at(at, "let-else must diverge") }
+        fallback = block.code.clone()
+    }
+    p.expect(";")?
+    let resume = p.pos
+    let tmp = "matched_$begin"
+    p.pos = begin
+    let pattern = p.array_pattern(subject, tmp)?
+    if p.pos != after { fail p.error("expected an array pattern") }
+    p.pos = resume
+    let out = "let $tmp = ${subject.code}; "
+    if pattern.condition != "" {
+        if fallback == "" { fail error_at(at, "refutable array or slice pattern in let binding") }
+        out.push("if !(${pattern.condition}) $fallback; ")
+    }
+    out.push(pattern.binds)
+    out.trim()
+}

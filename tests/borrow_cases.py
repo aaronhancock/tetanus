@@ -52,6 +52,10 @@ PAIRS = {
 
 # These functions are deliberately never instantiated.
 DECLARATIONS = {
+    "loop_loan": (
+        "fn take<I: Iterator>(xs:&mut I)->Vec<&I::Item> { let mut out=Vec::new();"
+        "for ref item in xs { BODY } out }",
+        "BODY", "let _ = item;", "out.push(item);", "E0515", "iteration temporary"),
     "slice_or_pattern": (
         "fn select<TBOUND>(a:&[T], b:&[T]) { match (a,b) {"
         "(&[x,..], &[]) | (&[], &[x,..]) => {}, _ => {} } }",

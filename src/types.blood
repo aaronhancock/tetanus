@@ -59,6 +59,10 @@ fn slice_type(ty: str) -> bool {
     ty.starts_with("[") && array_separator(ty) == ty.len()-1
 }
 
+fn array_extent(ty: str) -> str {
+    ty[array_separator(ty)+2..ty.len()-1].clone()
+}
+
 fn element(ty: str) -> str {
     if ty.starts_with("#SmallVec<") { return type_args(ty)[0].clone() }
     if ty.starts_with("Vec<") { return ty[4..ty.len()-1].clone() }
@@ -74,6 +78,7 @@ fn blood_type(ty: str) -> str {
     if ty.starts_with("Box<[") && !ty.contains(";") {
         return "Box<Vec<${blood_type(element(type_args(ty)[0]))}>>"
     }
+    if ty.starts_with("#MaybeUninit<") { return "Option<${blood_type(type_args(ty)[0])}>" }
     if ty == "#Layout" { return "(u64, u64)" }
     if ty == "#LayoutError" { return "()" }
     if ty == "#Itoa" { return "TtItoa" }
@@ -125,11 +130,26 @@ fn Parser.close_type(mut p: Parser) fails { Diagnostic } {
 }
 
 fn Parser.type_list(mut p: Parser) -> Vec<str> fails { Diagnostic } {
-    p.expect("<")?
+    p.type_arguments([])?
+}
+
+fn Parser.type_arguments(mut p: Parser, params: Vec<Binding>) -> Vec<str> fails { Diagnostic } {
+    // The first argument may itself be a qualified projection, e.g.
+    // Trait<<S as Other>::Item>. Preserve the second opening delimiter.
+    if p.at("<<") {
+        p.split_tokens.push((p.pos, p.tokens[p.pos].clone()))
+        p.tokens[p.pos].text = "<"
+        p.tokens[p.pos].col += 1
+    } else { p.expect("<")? }
     let args: Vec<str> = []
     while !p.peek().starts_with(">") {
         if p.tokens[p.pos].kind == "lifetime" { let _ = p.take()? }
-        else { args.push(p.read_type()?) }
+        else if args.len() < params.len() && params[args.len()].const_usize && !p.at("_") {
+            let start = p.pos
+            let n = p.array_length()?
+            if p.tokens[start].text != "{" && p.pos != start+1 { fail p.error("expected braces around const argument") }
+            args.push("$n")
+        } else { args.push(p.read_type()?) }
         if !p.eat(",") { break }
     }
     p.close_type()?
@@ -208,6 +228,13 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
         let base = p.read_type()?
         if p.eat("]") { return "[$base]" }
         p.expect(";")?
+        for arg in p.substitutions {
+            if arg.const_usize && arg.ty == "" && p.at(arg.name) {
+                p.pos += 1
+                p.expect("]")?
+                return "[$base; ${arg.name}]"
+            }
+        }
         let n = p.array_length()?
         p.expect("]")?
         return "[$base; $n]"
@@ -294,7 +321,7 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
         if !args.is_empty() { fail p.error("expected a lifetime argument") }
         return name
     }
-    if p.at("<") {
+    if p.at("<") || p.at("<<") {
         let args = p.type_list()?
         for alias in p.aliases {
             if alias.name == name && args.is_empty() && alias.code.is_empty() { return alias.ty.clone() }
@@ -316,7 +343,11 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
         if args.len() != want { fail p.error("wrong number of type arguments for '$name'") }
         return compound(name, args)
     }
-    for arg in p.substitutions { if arg.name == name { return arg.ty.clone() } }
+    for arg in p.substitutions {
+        if arg.name != name { continue }
+        if arg.const_usize { fail p.error("expected a type, found a const parameter") }
+        return arg.ty.clone()
+    }
     for alias in p.aliases { if alias.name == name && alias.code == "" { return alias.ty.clone() } }
     name
 }
@@ -327,6 +358,10 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
     if ty.starts_with("#SmallVec<") || oneshot(ty) { return p.validate_type(type_args(ty)[0])? }
     if integer_pointer(ty) { return }
     if ty == "!" || ty == "#Error" || ty == "Utf8Error" || ty.starts_with("#Const<") { return }
+    if ty.starts_with("#MaybeUninit<") {
+        if !copy_scalar(type_args(ty)[0]) { fail p.error("stored MaybeUninit requires a scalar") }
+        return
+    }
     if ty.starts_with("#Sequence<") { return p.validate_type(type_args(ty)[0])? }
     if ty.starts_with("#Callable") {
         let n = std.num.parse_u64(ty[9..]) ?? std.u64.MAX
@@ -377,7 +412,7 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let v = p.expression(0, inner)?
     if p.at("..") || p.at("..=") { return p.iterator_range(v, first, hint)? }
     if p.eat(")") {
-        return Expr { code: "(${v.code})", ty: v.ty.clone(), writable: v.writable, indexed: v.indexed, roots: v.roots.clone(),
+        return Expr { code: "(${v.code})", ty: v.ty.clone(), writable: v.writable, indexed: v.indexed, borrowed_place: v.borrowed_place, roots: v.roots.clone(),
                       tuple_places: v.tuple_places.clone(),
                       entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone(),
                       cell_guard: v.cell_guard.clone(), cell_owned: v.cell_owned,

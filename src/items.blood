@@ -21,9 +21,23 @@ fn Parser.attributes(mut p: Parser) -> Vec<str> fails { Diagnostic } {
             result.push("libm")
         } else if name == "repr" {
             p.expect("(")?
-            p.expect("C")?
+            if p.eat("C") {
+                result.push("repr(C)")
+                if !p.eat(",") || p.at(")") {
+                    p.expect(")")?
+                    p.expect("]")?
+                    continue
+                }
+            }
+            p.expect("align")?
+            p.expect("(")?
+            let at = p.take()?
+            let n = std.num.parse_u64(at.text) ?? 0
+            if n == 0 || n > 536870912 || (n & (n-1)) != 0 { fail error_at(at, "expected a power-of-two alignment") }
             p.expect(")")?
-            result.push("repr(C)")
+            let _ = p.eat(",")
+            p.expect(")")?
+            result.push("align:$n")
         } else if name == "derive" {
             p.expect("(")?
             while !p.eat(")") {
@@ -40,7 +54,7 @@ fn Parser.attributes(mut p: Parser) -> Vec<str> fails { Diagnostic } {
             let _ = p.eat(",")
             p.expect(")")?
         } else if name == "allow" || name == "warn" || name == "doc" || name == "inline" ||
-            name == "must_use" || name == "deprecated" {
+            name == "cold" || name == "must_use" || name == "deprecated" {
             while !p.at("]") { let _ = p.take()? }
         } else { fail p.error("unsupported attribute '$name'") }
         p.expect("]")?
@@ -48,22 +62,36 @@ fn Parser.attributes(mut p: Parser) -> Vec<str> fails { Diagnostic } {
     result
 }
 
-fn Parser.constant(mut p: Parser, scope: str) fails { Diagnostic } {
+fn Parser.constant(mut p: Parser, scope: str, interface: str) fails { Diagnostic } {
+    let immutable_static = p.tokens[p.pos-1].text == "static"
     let item_name = p.ident()?
     let name = if p.owner == "" { item_name.clone() } else { "${p.owner}::$item_name" }
     if p.function(name).is_some() { fail p.error("duplicate item '$name'") }
-    for item in p.constants { if item.name == name { fail p.error("duplicate constant '$name'") } }
+    for item in p.constants {
+        if item.name == name && item.const_trait == interface { fail p.error("duplicate constant '$name'") }
+    }
     p.expect(":")?
     let ty = p.read_type()?
-    if !copy_scalar(ty) && ty != "&str" { fail p.error("expected a scalar or string constant") }
+    let fixed_array = ty.starts_with("[") && !slice_type(ty) && copy_scalar(element(ty))
+    let plain = if p.record(ty) is .Some(i) {
+        for field in p.records[i].fields {
+            if !copy_scalar(field.ty) && !(field.ty.starts_with("[") && !slice_type(field.ty) &&
+                copy_scalar(element(field.ty))) { break false }
+        } else { true }
+    } else { false }
+    if !copy_scalar(ty) && !fixed_array && !plain && ty != "&str" { fail p.error("unsupported constant type '$ty'") }
     p.expect("=")?
     let at = p.tokens[p.pos].clone()
     let const_start = p.pos
+    let previous = p.const_context
+    p.const_context = true
     let value = p.expression(0, ty)?
+    p.const_context = previous
+    p.check_move(value, at)?
     require_type(at, ty, value.ty)?
     p.expect(";")?
     let code = if p.owner == "" { "C_$name" } else { "AC_${p.constants.len()}_$item_name" }
-    p.constants.push(Binding { name, code: code.clone(), ty, const_start, private_scope: scope.clone() })
+    p.constants.push(Binding { name, code: code.clone(), ty, const_start, immutable_static, private_scope: scope.clone(), const_trait: interface.clone() })
     p.definitions.push("\nconst $code: ${blood_type(value.ty)} = ${value.code}\n")
 }
 
@@ -89,17 +117,24 @@ fn Parser.const_signature(mut p: Parser) fails { Diagnostic } {
 }
 
 fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
-    if !unchecked && p.at("Iterator") { return p.iterator_impl()? }
     if !unchecked && conversion_trait(p.peek()) { return p.conversion_impl()? }
     let params_start = p.pos
     let mark = p.split_tokens.len()
     p.impl_types = p.generic_params()?
     let outer_lifetimes = p.declared_lifetimes(params_start)
     let head = p.pos
+    if !unchecked && (p.at("Iterator") || p.at("DoubleEndedIterator")) && p.impl_types.is_empty() {
+        return p.iterator_impl(outer_lifetimes)?
+    }
     if p.eat("ops") { p.expect("::")? }
     let first = p.read_type()?
     let trait_name = if p.eat("for") { first.clone() } else { "" }
-    let owner_regions = p.type_lifetimes(p.pos)
+    let owner_regions = p.type_lifetimes(if trait_name == "" { head } else { p.pos })
+    for declared_lifetime in owner_regions {
+        if declared_lifetime != "'static" && declared_lifetime != "'_" && !outer_lifetimes.contains(declared_lifetime) {
+            fail p.error("undeclared owner lifetime $declared_lifetime")
+        }
+    }
     let owner = if trait_name == "" { first.clone() } else { p.read_type()? }
     let head_end = p.pos
     // An inherent impl without a where clause must constrain every type
@@ -167,7 +202,7 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
             if !p.impl_types.is_empty() || p.record(owner).is_none() || owner.contains("<") {
                 fail p.error("expected a concrete record for an associated constant")
             }
-            p.constant(scope)?
+            p.constant(scope, "")?
             continue
         }
         let unsafe_fn = trait_name == "" && p.eat("unsafe")
@@ -211,6 +246,23 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
         if idx != start || p.functions.len() != start+1 || f.params.len() != 2 || f.params[0].ty != "&$owner" ||
             f.params[1].ty != "&mut Formatter" || f.result != "FmtResult" || f.io {
             fail p.error("expected fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result without direct I/O")
+        }
+        p.implements.push("$owner:$trait_name")
+    } else if trait_name == "Copy" || trait_name == "Clone" {
+        let .Some(index) = p.record(owner) else { fail p.error("expected a local record for '$trait_name'") }
+        if !p.records[index].generic.is_empty() || p.records[index].derives.contains(trait_name) {
+            fail p.error("generic or duplicate '$trait_name' implementation")
+        }
+        if trait_name == "Copy" {
+            if start != p.functions.len() { fail p.error("Copy has no methods") }
+            p.records[index].derives.push("Copy")
+        } else {
+            let .Some(idx) = p.function("$owner::clone") else { fail p.error("missing Clone::clone") }
+            let f = p.functions[idx]
+            if idx != start || idx+1 != p.functions.len() || !f.generic.is_empty() ||
+                f.params.len() != 1 || f.params[0].name != "self" || f.params[0].ty != "&$owner" || f.result != owner {
+                fail p.error("expected fn clone(&self) -> Self")
+            }
         }
         p.implements.push("$owner:$trait_name")
     } else if trait_name == "Default" {
@@ -337,11 +389,14 @@ fn Parser.params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
     params
 }
 
+@derive(Copy)
+enum GenericSite { Item, Trait, Function }
+
 fn Parser.generic_params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
-    p.type_parameters(false)?
+    p.type_parameters(.Item)?
 }
 
-fn Parser.type_parameters(mut p: Parser, defaults: bool) -> Vec<Binding> fails { Diagnostic } {
+fn Parser.type_parameters(mut p: Parser, site: GenericSite) -> Vec<Binding> fails { Diagnostic } {
     let result: Vec<Binding> = []
     if !p.eat("<") { return result }
     let lifetimes: Vec<str> = []
@@ -362,10 +417,17 @@ fn Parser.type_parameters(mut p: Parser, defaults: bool) -> Vec<Binding> fails {
                     if !p.eat("+") { break }
                 }
             }
+        } else if site is .Function && p.eat("const") {
+            let name = p.ident()?
+            for prev in result { if prev.name == name { fail p.error("duplicate generic parameter '$name'") } }
+            p.expect(":")?
+            p.expect("usize")?
+            result.push(Binding { name, ty: "", code: "", const_usize: true })
         } else {
             let name = p.ident()?
             for prev in result { if prev.name == name { fail p.error("duplicate type parameter '$name'") } }
             let bounds: Vec<str> = []
+            let type_lifetimes: Vec<str> = []
             let static_bound = false
             let relaxed_size = false
             let callback_bounds: Vec<(str, str)> = []
@@ -373,6 +435,7 @@ fn Parser.type_parameters(mut p: Parser, defaults: bool) -> Vec<Binding> fails {
                 while true {
                     if p.tokens[p.pos].kind == "lifetime" {
                         if p.at("'static") { static_bound = true }
+                        type_lifetimes.push(p.peek().clone())
                         let _ = p.take()?
                     }
                     else if p.eat("?") {
@@ -389,11 +452,11 @@ fn Parser.type_parameters(mut p: Parser, defaults: bool) -> Vec<Binding> fails {
                 }
             }
             let ty = ""
-            if defaults && p.eat("=") { ty = p.read_type()? }
+            if site is .Trait && p.eat("=") { ty = p.read_type()? }
             else if !result.is_empty() && result[result.len()-1].ty != "" {
                 fail p.error("type parameters with defaults must be trailing")
             }
-            result.push(Binding { name, code: std.text.join(bounds, "+"), ty, static_bound, relaxed_size, callback_bounds })
+            result.push(Binding { name, code: std.text.join(bounds, "+"), ty, type_lifetimes, static_bound, relaxed_size, callback_bounds })
         }
         if !p.eat(",") { p.close_type()?; break }
     }
@@ -442,7 +505,8 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             return
         }
         let name = p.ident()?
-        if (part == "cmp" && (name == "min" || name == "max")) ||
+        if (part == "iter" && name == "repeat") || (part == "hint" && name == "unreachable_unchecked") ||
+            (part == "cmp" && (name == "min" || name == "max")) ||
             (part == "mem" && (name == "swap" || name == "drop" || name == "size_of" ||
                 name == "size_of_val" || name == "align_of" || name == "align_of_val")) {
             let local = if p.eat("as") { p.ident()? } else { name.clone() }
@@ -480,6 +544,10 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             return
         }
         if (part == "pin" && name == "Pin") || (part == "task" && (name == "Context" || name == "Poll")) ||
+            (part == "hash" && (name == "Hash" || name == "Hasher")) ||
+            (part == "iter" && (name == "FromIterator" || name == "IntoIterator" || name == "FusedIterator")) ||
+            (part == "ops" && (name == "RangeBounds" || name == "Range")) ||
+            (part == "slice" && name == "SliceIndex") || (part == "ptr" && name == "NonNull") ||
             (part == "arch" && name == "asm") || (part == "error" && name == "Error") ||
             (part == "ops" && operator_trait(name)) || (origin == "std" && part == "vec" && name == "IntoIter") ||
             (part == "convert" && (name == "From" || name == "Into" || name == "TryFrom" || name == "TryInto")) ||
@@ -638,6 +706,14 @@ fn Parser.drop_value(mut p: Parser) -> Expr fails { Diagnostic } {
 }
 
 // Layout queries use the 64-bit target shared by the supported backends.
+fn Record.requested_alignment(record: Record) -> u64 {
+    let minimum = 1u64
+    for attr in record.derives {
+        if attr.starts_with("align:") { minimum = std.num.max(minimum, std.num.parse_u64(attr[6..]) ?? 1) }
+    }
+    minimum
+}
+
 priv fn Parser.rust_alignment(p: Parser, ty: str, at: lex.Token, depth: u64) -> u64 fails { Diagnostic } {
     if depth > 32 { fail error_at(at, "recursive layout") }
     if ty.starts_with("[") && !slice_type(ty) { return p.rust_alignment(element(ty), at, depth+1)? }
@@ -653,7 +729,7 @@ priv fn Parser.rust_alignment(p: Parser, ty: str, at: lex.Token, depth: u64) -> 
             for f in record.union_members { align = std.num.max(align, p.rust_alignment(f.ty, at, depth+1)?) }
             return align
         }
-        let alignment = 1u64
+        let alignment = record.requested_alignment()
         let subst = record.types_for(ty)
         for field in record.fields {
             let width = p.rust_alignment(substitute(field.ty, subst), at, depth+1)?
@@ -701,7 +777,10 @@ fn Parser.rust_width(p: Parser, ty: str, at: lex.Token, depth: u64) -> u64 fails
         }
         let width = p.rust_width(substitute(first, subst), at, depth+1)?
         if width > std.u64.MAX / fields.len() { fail error_at(at, "record size overflow") }
-        return width * fields.len()
+        let raw = width * fields.len()
+        let alignment = p.records[i].requested_alignment()
+        if raw > std.u64.MAX - (alignment-1) { fail error_at(at, "aligned record size overflow") }
+        return (raw + alignment-1) / alignment * alignment
     }
     match ty {
         "u8" | "i8" | "bool" => 1u64,

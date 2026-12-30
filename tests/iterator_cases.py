@@ -11,6 +11,15 @@ from textwrap import dedent
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAMS = {
+    "repeat": """
+        use core::iter::repeat;
+        fn main() {
+            let mut xs: Vec<i32> = repeat(7).take(2).collect();
+            xs.extend(repeat(8).take(xs.len()));
+            let ys = std::iter::repeat(1u32).take(0).collect::<Vec<_>>();
+            println!("{xs:?} {ys:?}");
+        }
+    """,
     "mapped_strings": """
         fn main() {
             let numbers = vec![-73, 0, 2048];

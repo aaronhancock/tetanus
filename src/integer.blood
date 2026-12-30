@@ -29,6 +29,17 @@ priv fn max_value(ty: str) -> u64 {
 
 pub fn valid(ty: str) -> bool { max_value(ty) != 0 }
 
+// Fold the logarithm without representing a 128-bit maximum in a
+// runtime register. Both 128-bit maxima have 39 decimal digits.
+pub fn max_log10(ty: str) -> Option<u64> {
+    if ty == "u128" || ty == "i128" { return .Some(38) }
+    let n = max_value(ty)
+    if n == 0 { return .None }
+    let digits = 0u64
+    while n >= 10 { n /= 10; digits += 1 }
+    .Some(digits)
+}
+
 priv fn radix(token: str) -> u64 {
     if token.starts_with("0x") { return 16 }
     if token.starts_with("0o") { return 8 }

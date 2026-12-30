@@ -51,6 +51,7 @@ fn Parser.object_context(p: Parser, path: str, env: Vec<Binding>, require_impl: 
         seen.push(next.clone())
         let (plain, aliases) = trait_parts(next)
         let .Some(j) = p.trait_index(type_name(plain)) else { continue }
+        if !p.traits[j].constants.is_empty() { fail p.error("trait with an associated constant is not dyn compatible") }
         let context = p.trait_context("Self", plain)
         for t in context {
             if t.name != "Self" && t.ty == "Self" {
@@ -95,7 +96,16 @@ fn Parser.object_context(p: Parser, path: str, env: Vec<Binding>, require_impl: 
 // In a single-file crate the set of concrete implementors is closed.
 // Encode a trait object as a tagged union, borrowing its payload during
 // dispatch. A Box remains the owning allocation around that union.
-fn Parser.trait_objects(mut p: Parser) -> str fails { Diagnostic } {
+fn Parser.prepare_objects(mut p: Parser) fails { Diagnostic } {
+    // Normalize projections in concrete impl heads before checking
+    // overlap and bounds. Selection also proves the projected receiver
+    // satisfies the named trait, even for an otherwise unused impl.
+    for i in 0..p.trait_impls.len() {
+        let entry = p.trait_impls[i]
+        if !entry.generic.is_empty() || !entry.name.contains("#Projection") { continue }
+        let concrete = p.concrete_type(entry.name, [], p.tokens[0])?
+        p.trait_impls[i].name = move concrete
+    }
     p.validate_impls()?
     // Resolve explicit paths in concrete signatures after collecting all
     // impls, including ones declared below their callers.
@@ -114,58 +124,58 @@ fn Parser.trait_objects(mut p: Parser) -> str fails { Diagnostic } {
             }
         }
     }
-    let out = ""
-    let used: Vec<str> = []
-    for i in 0..p.tokens.len()-1 {
-        if p.tokens[i].text == "dyn" { used.push(p.tokens[i+1].text.clone()) }
-    }
-    let uninhabited = false
-    for item in p.traits {
-        let variants: Vec<str> = []
-        for n in 0..p.trait_impls.len() {
-            let entry = p.trait_impls[n]
-            if type_name(entry.name) != item.name { continue }
-            if used.contains(item.name) {
-                if !entry.generic.is_empty() { fail p.error("generic impls cannot be used as trait objects") }
-                if entry.name.contains("<") || !entry.associated.is_empty() { uninhabited = true }
-                variants.push("Case$n(${blood_type(entry.owner)})")
-            }
-        }
-        if !used.contains(item.name) { continue }
-        if variants.is_empty() {
-            // No object of this interface can be constructed. Keep its
-            // signature usable from other, equally uninhabited functions.
-            out.push("\nstruct Dyn_${item.name} {}\n")
-            uninhabited = true
-        } else {
-            out.push("\nenum Dyn_${item.name} { ${std.text.join(variants, ", ")} }\n")
-        }
-    }
-    if uninhabited {
-        out.push("\nfn tt_uninhabited<T>() -> T {\n    let empty: Option<T> = .None\n")
-        out.push("    let .Some(v) = move empty else { assert false }\n    v\n}\n")
-    }
-    out
 }
 
-fn Parser.object_value(p: Parser, value: Expr, name: str, at: lex.Token) -> str fails { Diagnostic } {
+// Record only concrete conversions. A generic impl can supply many
+// different payload types, including ones discovered late in a caller.
+struct Dispatch {
+    name: str,
+    interface: str,
+    signature: Requirement,
+    at: lex.Token,
+    io: bool,
+    next: u64 = 0,
+    arms: Vec<str> = [],
+}
+
+fn Parser.object_value(mut p: Parser, value: Expr, name: str, at: lex.Token) -> str fails { Diagnostic } {
     let (path, markers) = object_bounds(name)
     p.object_context(path, [], true)?
     for required in markers {
         if !p.supports_bound(value.ty, required) { fail error_at(at, "trait object requires $required") }
     }
     for i in 0..p.trait_impls.len() {
-        let entry = p.trait_impls[i]
-        if entry.owner == value.ty && p.match_impl(i, value.ty, path, [], []).is_some() {
-            return "Dyn_${type_name(name)}.Case$i(${value.code})"
+        if p.match_impl(i, value.ty, path, [], []).is_none() { continue }
+        let index = 0u64
+        while index < p.object_cases.len() {
+            let item = p.object_cases[index]
+            if item.0 == path && item.1 == value.ty { break }
+            index += 1
         }
+        if index == p.object_cases.len() { p.object_cases.push((path.clone(), value.ty.clone())) }
+        return "Dyn_${type_name(name)}.Case$index(${value.code})"
     }
     fail error_at(at, "'${value.ty}' does not implement '$name'")
 }
 
-fn Parser.box_object(p: Parser, value: Expr, inner: str, at: lex.Token) -> Expr fails { Diagnostic } {
+fn Parser.box_roots(p: Parser, value: Expr) -> Vec<str> {
+    if tracked_reference(value.ty) {
+        for field in p.regions.fields { if field.place == value.code { return [value.code.clone()] } }
+        return borrow_roots(value)
+    }
+    if value.ty.starts_with("Box<") || value.ty == "Vec<&str>" { return value.roots.clone() }
+    if p.record(value.ty).is_none() { return [] }
+    let roots = value.roots.clone()
+    for field in p.regions.fields {
+        if field.owner == value.code { roots.push(field.place.clone()) }
+    }
+    roots
+}
+
+fn Parser.box_object(mut p: Parser, value: Expr, inner: str, at: lex.Token) -> Expr fails { Diagnostic } {
     let object = p.object_value(value, inner[4..inner.len()], at)?
-    expr("Box.new($object)", "Box<$inner>")
+    let roots = p.box_roots(value)
+    Expr { code: "Box.new($object)", ty: "Box<$inner>", roots }
 }
 
 priv fn Parser.dynamic_signature(p: Parser, name: str, at: lex.Token) -> (str, Requirement) fails { Diagnostic } {
@@ -208,7 +218,9 @@ fn Parser.dynamic_call(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails {
     let inner = if boxed { type_args(ty)[0].clone() } else { ty.clone() }
     let (name, _) = object_bounds(inner[4..].clone())
     let (interface, signature) = p.dynamic_signature(name, at)?
-    let args: Vec<str> = ["payload"]
+    let args: Vec<str> = []
+    if p.cell_mode { args.push("heap") }
+    args.push(if boxed { "(${recv.code}).view()" } else { recv.code.clone() })
     p.expect("(")?
     for i in 1..signature.params.len() {
         if i > 1 { p.expect(",")? }
@@ -218,26 +230,100 @@ fn Parser.dynamic_call(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails {
         require_type(at, param, v.ty)?
         args.push("${mode_for(param)}${v.code}")
     }
-    if args.len() > 1 { let _ = p.eat(",") }
+    if signature.params.len() > 1 { let _ = p.eat(",") }
     p.expect(")")?
-    let arms: Vec<str> = []
-    for i in 0..p.trait_impls.len() {
-        let entry = p.trait_impls[i]
-        if type_name(entry.name) != type_name(name) { continue }
-        // All instantiations share the same tagged union. A mismatched
-        // variant cannot be constructed for this receiver type.
-        if p.match_impl(i, entry.owner, name, [], []).is_none() {
-            arms.push(".Case$i(_) => { assert false; tt_uninhabited<${blood_type(signature.result)}>() }")
-            continue
+    let index = 0u64
+    while index < p.dispatches.len() {
+        let prev = p.dispatches[index]
+        if prev.name == name && prev.at.text == at.text { break }
+        index += 1
+    }
+    if index == p.dispatches.len() {
+        let io = for f in p.functions { if f.source_name == at.text && f.io { break true } } else { false }
+        p.dispatches.push(Dispatch { name, interface, signature: signature.clone(), at: at.clone(), io })
+    }
+    let suffix = if p.dispatches[index].io { "?" } else { "" }
+    expr("tt_dyn_$index(${std.text.join(args, ", ")})$suffix", signature.result)
+}
+
+// Each newly discovered constructor can require another method body.
+// Specializing that body feeds the ordinary lowering queue and may expose
+// more constructors. Visit each (dispatch, constructor) pair once.
+fn Parser.resolve_dispatches(mut p: Parser) fails { Diagnostic } {
+    for i in 0..p.dispatches.len() {
+        let call = p.dispatches[i].clone()
+        let args: Vec<str> = []
+        if p.cell_mode { args.push("heap") }
+        args.push("payload")
+        for k in 1..call.signature.params.len() {
+            args.push("${mode_for(call.signature.params[k].ty)}arg$k")
         }
-        let n = p.resolve_method(entry.owner, interface, at.text, at)?
-        let suffix = if p.functions[n].io { "?" } else { "" }
-        let target = target_fn(p.functions[n], n)
-        arms.push(".Case$i(payload) => $target(${std.text.join(args, ", ")})$suffix")
+        for j in call.next..p.object_cases.len() {
+            let (path, owner) = p.object_cases[j].clone()
+            if type_name(path) != type_name(call.name) { continue }
+            if path != call.name {
+                // Parameterizations share the enum but cannot be interchanged.
+                p.dispatches[i].arms.push(".Case$j(_) => tt_uninhabited<${blood_type(call.signature.result)}>()")
+                continue
+            }
+            let method = p.resolve_method(owner, call.interface, call.at.text, call.at)?
+            let f = p.functions[method].clone()
+            let n = method
+            if !f.generic.is_empty() {
+                let rule = for k in 0..p.trait_impls.len() {
+                    if p.trait_impls[k].methods.contains(method) { break k }
+                } else { fail error_at(call.at, "unknown trait implementation") }
+                let .Some(types) = p.match_impl(rule, owner, call.interface, [], []) else {
+                    fail error_at(call.at, "unsatisfied trait object bounds")
+                }
+                n = p.specialize(f, types, call.at)?
+            }
+            let suffix = if f.io { "?" } else { "" }
+            let target = target_fn(p.functions[n], n)
+            p.dispatches[i].arms.push(".Case$j(payload) => $target(${std.text.join(args, ", ")})$suffix")
+        }
+        p.dispatches[i].next = p.object_cases.len()
     }
-    if arms.is_empty() {
-        return expr("tt_uninhabited<${blood_type(signature.result)}>()", signature.result)
+}
+
+fn Parser.object_code(p: Parser) -> str {
+    let out = ""
+    let used: Vec<str> = []
+    for i in 0..p.tokens.len()-1 {
+        if p.tokens[i].text == "dyn" { used.push(p.tokens[i+1].text.clone()) }
     }
-    let code = if boxed { "(${recv.code}).view()" } else { recv.code.clone() }
-    expr("(match $code { ${std.text.join(arms, ", ")} })", signature.result)
+    for item in p.traits {
+        if !used.contains(item.name) { continue }
+        let variants: Vec<str> = []
+        for j in 0..p.object_cases.len() {
+            let entry = p.object_cases[j]
+            if type_name(entry.0) == item.name { variants.push("Case$j(${blood_type(entry.1)})") }
+        }
+        if variants.is_empty() { out.push("\nstruct Dyn_${item.name} {}\n") }
+        else { out.push("\nenum Dyn_${item.name} { ${std.text.join(variants, ", ")} }\n") }
+    }
+    for i in 0..p.dispatches.len() {
+        let call = p.dispatches[i]
+        let args: Vec<str> = []
+        if p.cell_mode { args.push("heap: TtHeap") }
+        args.push("value: Dyn_${type_name(call.name)}")
+        for k in 1..call.signature.params.len() {
+            let ty = call.signature.params[k].ty
+            args.push("${mode_for(ty)}arg$k: ${blood_type(ty)}")
+        }
+        let result = blood_type(call.signature.result)
+        out.push("\nfn tt_dyn_$i(${std.text.join(args, ", ")}) -> $result")
+        let services = p.services.clone()
+        if !p.foreign.is_empty() { services.push(", TtLibm") }
+        if p.has_statics() { services.push(", TtStatics") }
+        if call.io { out.push(" needs { std.sys.Stdio$services } fails { std.sys.IoError }") }
+        else if services != "" { out.push(" needs { ${services[2..]} }") }
+        if call.arms.is_empty() { out.push(" { tt_uninhabited<$result>() }\n") }
+        else { out.push(" { match value { ${std.text.join(call.arms, ", ")} } }\n") }
+    }
+    if out.contains("tt_uninhabited") {
+        out.push("\nfn tt_uninhabited<T>() -> T {\n    let empty: Option<T> = .None\n")
+        out.push("    let .Some(v) = move empty else { assert false }\n    v\n}\n")
+    }
+    out
 }
