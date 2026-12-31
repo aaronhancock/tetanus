@@ -20,7 +20,8 @@ ANALYSIS = {"results": "REPORT.md", "v0.2-results": "PROGRESS.md",
             "v0.15-results": "V15.md",
             "v0.16-results": "V16.md", "v0.17-results": "V17.md",
             "v0.18-results": "V18.md", "v0.19-results": "V19.md",
-            "v0.20-results": "V20.md"}.get(RESULTS.name, "V21.md")
+            "v0.20-results": "V20.md",
+            "v0.21-results": "V21.md"}.get(RESULTS.name, "V22.md")
 SIDES = {"rust": "Rust", "tetanus": "Tetanus", "emit": "Emit", "blood": "Blood only"}
 LABELS = {"functions": "Startup", "collatz": "Collatz", "recursion": "Fibonacci",
           "sieve": "Sieve", "strings": "Strings"}

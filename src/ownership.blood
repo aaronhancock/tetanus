@@ -41,30 +41,85 @@ priv fn drop_element(ty: str) -> str {
     ""
 }
 
-fn Parser.needs_drop(p: Parser, ty: str) -> bool {
-    if p.destructors.is_empty() { return false }
-    let inner = ty.clone()
-    while !inner.is_empty() {
-        if p.destructors.contains(type_name(inner)) { return true }
-        inner = drop_element(inner)
+// Enumerate owned components in Rust drop order. References never
+// transfer destruction of the referent to the containing value.
+priv fn Parser.drop_parts(p: Parser, ty: str) -> Vec<Binding> {
+    if is_ref(ty) { return [] }
+    let item = drop_element(ty)
+    if item != "" { return [Binding { name: "loop", code: "", ty: item }] }
+    if ty.starts_with("Box<") { return [Binding { name: "box", code: "", ty: type_args(ty)[0].clone() }] }
+    let parts: Vec<Binding> = []
+    if ty.starts_with("(") {
+        let fields = type_args(ty)
+        for i in 0..fields.len() { parts.push(Binding { name: "field", code: "$i", ty: fields[i].clone() }) }
+    } else if p.record(ty) is .Some(i) {
+        let r = p.records[i]
+        let params = r.types_for(ty)
+        for f in r.fields { parts.push(Binding { name: "field", code: f.code.clone(), ty: substitute(f.ty, params) }) }
+    } else if p.enum_index(type_name(ty)) is .Some(i) {
+        let e = p.enums[i]
+        let params = e.arguments(ty)
+        for v in e.variants { parts.push(Binding { name: "variant", code: v.code.clone(), ty: substitute(v.ty, params) }) }
+    }
+    parts
+}
+
+priv fn Parser.has_destructor(p: Parser, ty: str, mut seen: Vec<str>) -> bool {
+    if ty == "" || is_ref(ty) || seen.contains(ty) { return false }
+    if p.destructors.contains(type_name(ty)) { return true }
+    if seen.len() >= 128 || ty.len() > 4096 { return true }
+    seen.push(ty.clone())
+    for part in p.drop_parts(ty) {
+        if p.has_destructor(part.ty, mut seen) { return true }
     }
     false
 }
 
+fn Parser.needs_drop(p: Parser, ty: str) -> bool {
+    if p.destructors.is_empty() { return false }
+    let seen: Vec<str> = []
+    p.has_destructor(ty, mut seen)
+}
+
 fn Parser.drop_call(mut p: Parser, ty: str, code: str, at: lex.Token) -> str fails { Diagnostic } {
-    let loops: Vec<str> = []
-    let target = code.clone()
-    let inner = ty.clone()
-    while !p.destructors.contains(type_name(inner)) {
-        inner = drop_element(inner)
-        if inner == "" { fail error_at(at, "missing element destructor") }
-        let idx = "drop_index_${loops.len()}"
-        loops.push("for $idx in 0u64..${target}.len() { ")
-        target.push("[$idx]")
+    p.drop_tree(ty, code, at, 0)?
+}
+
+priv fn Parser.drop_tree(mut p: Parser, ty: str, code: str, at: lex.Token, depth: u64) -> str fails { Diagnostic } {
+    if depth >= 32 || ty.len() > 4096 { fail error_at(at, "recursive destructor requires dynamic traversal") }
+    if depth > 0 && p.owns_files(ty) { fail error_at(at, "nested destructors with file resources are unsupported") }
+    let body: Vec<str> = []
+    if p.destructors.contains(type_name(ty)) { body.push(p.direct_drop(ty, code, at)?) }
+    let arms: Vec<str> = []
+    let payload = "drop_value_$depth"
+    for part in p.drop_parts(ty) {
+        let needed = p.needs_drop(part.ty)
+        if part.name == "variant" {
+            let pattern = if part.ty == "" { "" } else { "(part_$depth)" }
+            let action = ""
+            if needed {
+                let nested = p.drop_tree(part.ty, payload, at, depth+1)?
+                action = "let $payload = part_$depth.clone(); $nested"
+            }
+            arms.push(".${part.code}$pattern => { $action }")
+        } else if needed {
+            if part.name == "loop" {
+                let idx = "drop_index_$depth"
+                let nested = p.drop_tree(part.ty, "$code[$idx]", at, depth+1)?
+                body.push("for $idx in 0u64..${code}.len() { $nested }")
+            } else if part.name == "box" {
+                let nested = p.drop_tree(part.ty, payload, at, depth+1)?
+                body.push("({ let $payload = ($code).view().to_owned(); $nested })")
+            } else {
+                body.push(p.drop_tree(part.ty, "$code.${part.code}", at, depth+1)?)
+            }
+        }
     }
-    if !loops.is_empty() && p.owns_files(inner) {
-        fail error_at(at, "collection elements with file resources are unsupported")
-    }
+    if !arms.is_empty() { body.push("match $code { ${std.text.join(arms, ", ")} }") }
+    std.text.join(body, "; ")
+}
+
+priv fn Parser.direct_drop(mut p: Parser, inner: str, target: str, at: lex.Token) -> str fails { Diagnostic } {
     let .Some(index) = p.function("${type_name(inner)}::drop") else { fail error_at(at, "missing drop implementation") }
     let template = p.functions[index].clone()
     let args = template.generic.clone()
@@ -77,11 +132,7 @@ fn Parser.drop_call(mut p: Parser, ty: str, code: str, at: lex.Token) -> str fai
     let heap = if p.cell_mode { "heap, " } else { "" }
     let call = "${target_fn(f, i)}(${heap}mut $target)"
     if f.io { call = "($call catch { _ => { assert false } })" }
-    if loops.is_empty() { return call }
-    let body = std.text.join(loops, "")
-    body.push(call)
-    for _ in loops { body.push(" }") }
-    body
+    call
 }
 
 // A destructor observes a stored borrow after its last explicit use. A

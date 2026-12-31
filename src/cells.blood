@@ -5,7 +5,7 @@ namespace tetanus
 // Handles are one-based indices. Zero denotes an empty Weak; a slot is
 // never reused while an expired Weak could still refer to its index.
 fn cell_type(ty: str) -> bool {
-    ty.starts_with("#Rc<") || ty.starts_with("Weak<") || ty.starts_with("RefCell<")
+    ty.starts_with("#Rc<") || ty.starts_with("Weak<") || ty.starts_with("#Cell<") || ty.starts_with("RefCell<")
 }
 
 priv fn cell_tag(ty: str) -> str {
@@ -23,7 +23,7 @@ priv fn cell_owned(code: str, ty: str) -> Expr {
 }
 
 fn Parser.cell_call(mut p: Parser, at: lex.Token, base: str, name: str, hint: str) -> Expr fails { Diagnostic } {
-    let kind = if base == "Rc" { "#Rc" } else { base.clone() }
+    let kind = if base == "Rc" || base == "Cell" { "#$base" } else { base.clone() }
     if name == "new" {
         let inner = if type_name(hint) == kind && type_args(hint).len() == 1 { type_args(hint)[0].clone() } else { "" }
         if base == "Weak" {
@@ -36,9 +36,11 @@ fn Parser.cell_call(mut p: Parser, at: lex.Token, base: str, name: str, hint: st
         require_type(at, inner, v.ty)?
         p.finish_args()?
         if v.ty == "Vec<_>" || is_ref(v.ty) { fail error_at(at, "expected a concrete owned payload") }
+        if base == "Cell" && p.needs_drop(v.ty) { fail error_at(at, "Cell payload needs a custom destructor") }
         let tag = p.cell_table(v.ty)
         return cell_owned("tt_put(heap.t_$tag, move ${v.code})", "$kind<${v.ty}>")
     }
+    if base == "Cell" { fail error_at(at, "unsupported Cell function '$name'") }
     let v = p.expression(0, "")?
     if name == "ptr_eq" && base != "RefCell" && is_ref(v.ty) && type_name(pointee(v.ty)) == kind {
         p.expect(",")?
@@ -69,6 +71,30 @@ fn Parser.cell_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Ex
         return p.member(expr("tt_get_$tag($args)", "&$inner"), hint)?
     }
     p.expect("(")?
+    if ty.starts_with("#Cell<") {
+        if at.text == "swap" {
+            let other = p.arg_code("&$ty")?
+            p.finish_args()?
+            let body = "let a = ($code).clone(); let b = ($other).clone(); "
+            body.push("let value = tt_get_$tag(heap.t_$tag, a); let old = tt_swap_$tag(heap.t_$tag, b, value); ")
+            return expr("({ $body let _ = tt_swap_$tag(heap.t_$tag, a, old) })", "()")
+        }
+        if at.text == "set" || at.text == "replace" || at.text == "take" {
+            let v = if at.text == "take" { p.entry_default(inner, at)?.code.clone() } else { p.arg_code(inner)? }
+            p.finish_args()?
+            let setup = "let cell = ($code).clone(); let next = move $v; "
+            let swap = "tt_swap_$tag(heap.t_$tag, cell, next)"
+            if at.text != "set" { return cell_owned("({ $setup $swap })", inner) }
+            let release = p.cell_release(inner, "old", 0)?
+            return expr("({ $setup let old = $swap; $release })", "()")
+        }
+        p.expect(")")?
+        if at.text != "get" && at.text != "clone" { fail error_at(at, "unsupported Cell method '${at.text}'") }
+        if !p.copy_capture(inner) { fail error_at(at, "Cell::${at.text} requires Copy") }
+        let read = "tt_get_$tag($args)"
+        if at.text == "clone" { return cell_owned("tt_put(heap.t_$tag, $read)", ty) }
+        return expr(read, inner)
+    }
     if ty.starts_with("RefCell<") && at.text == "replace" {
         let v = p.arg_code(inner)?
         p.finish_args()?
@@ -117,6 +143,11 @@ fn Parser.cell_render(p: Parser, code: str, ty: str, spec: literal.Spec, depth: 
         return p.render(read, inner, spec, depth + 1, at)?
     }
     if spec.mode != "?" || spec.alternate { fail error_at(at, "shared node formatting requires {:?}") }
+    if ty.starts_with("#Cell<") {
+        if !p.copy_capture(inner) { fail error_at(at, "Cell debug formatting requires Copy") }
+        let text = p.render(read, inner, spec, depth+1, at)?
+        return "({ let cell_text = \"Cell { value: \"; cell_text.push($text); cell_text.push(\" }\"); cell_text })"
+    }
     if ty.starts_with("Weak<") { return literal.quote("(Weak)") }
     let v = if p.record(inner).is_some() || p.enum_index(inner).is_some() {
         "tt_node_$tag(heap, $read)"
@@ -383,4 +414,19 @@ priv fn Parser.check_cell_owner(p: Parser, code: str) fails { Diagnostic } {
             fail p.error("cannot release a value while its RefCell is borrowed")
         }
     }
+}
+
+fn Parser.move_handle(mut p: Parser, value: Expr) -> str fails { Diagnostic } {
+    if !value.cell_owned {
+        for b in p.locals {
+            if b.code == value.code && b.ty == value.ty {
+                // Transfer the sole release obligation to the new binding.
+                // The old defer still needs a readable handle at scope exit.
+                p.check_cell_owner(value.code)?
+                p.transfer_local(value.code)
+                return "({ live_${value.code} = false; ${value.code}.clone() })"
+            }
+        }
+    }
+    value.code.clone()
 }

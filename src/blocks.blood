@@ -134,6 +134,11 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         let field = p.owner_field(name)
         if field.starts_with("Vec<") && p.handle_record(element(field)) { hint = field }
     }
+    if hint == "" && p.cell_mode && (p.at("Cell") || sequence_at(p.tokens, p.pos, ["&", "Cell"])) {
+        let inferred = p.next_context(name)
+        if pointee(inferred).starts_with("#Cell<") && p.at("&") == is_ref(inferred) { hint = inferred }
+    }
+    if hint == "" && p.cell_mode { hint = p.cell_context(name) }
     if hint == "" && (p.at("Box") || p.at("vec")) {
         let inferred = p.next_context(name)
         if (p.at("Box") && inferred.starts_with("Box<")) || (p.at("vec") && inferred.starts_with("Vec<")) {
@@ -218,6 +223,7 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         value.ty = if writable { "&mut ${value.ty}" } else { "&${value.ty}" }
     }
     p.check_move(value, at)?
+    if cell_type(value.ty) { value.code = p.move_handle(value)? }
     if split_result(value.ty) { fail error_at(at, "bind a split result with a tuple pattern") }
     if value.ty.starts_with("&mut [") && value.slice_span != "" { return p.bind_slice(value, name, at)? }
     if value.ty.starts_with("&mut ") { return p.exclusive_binding(name, value, at)? }
@@ -596,6 +602,25 @@ fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {
         let writable = p.eat("mut")
         let name = p.ident()?
         p.expect("in")?
+        if (p.at("std") || p.at("core")) && sequence_at(p.tokens, p.pos+1, ["::", "iter", "::", "once", "("]) {
+            // Evaluate the argument once before entering the loop. Keep the
+            // yielded value alive through the body even for a wildcard.
+            p.pos += 6
+            let item = p.expression(0, "")?
+            p.finish_args()?
+            p.check_move(item, start)?
+            if deref && (!is_ref(item.ty) || !p.copy_capture(pointee(item.ty))) {
+                fail error_at(start, "expected a borrowed Copy item")
+            }
+            let ty = if deref { pointee(item.ty) } else { item.ty.clone() }
+            let var = p.bind(name, ty, writable)
+            let cleanup = if p.needs_drop(ty) { p.drop_call(ty, var, start)? }
+                else if p.cell_mode { p.cell_release(ty, var, 0)? } else { "" }
+            let guard = if cleanup == "" { "" } else { "let live_$var = true; defer { if live_$var { $cleanup } }; " }
+            let body = p.iter_body(start, base)?
+            let initial = if is_ref(item.ty) { copy_borrow(item) } else { stored_value(item) }
+            return "for once_${p.pos} in 0u64..1u64 { let $var = $initial; $guard $body }"
+        }
         let first_token = p.tokens[p.pos].clone()
         let lo = if p.at("(") { p.pos+1 } else { p.pos }
         let range_hint = ""

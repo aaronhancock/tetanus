@@ -284,6 +284,10 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         let array_temp = p.at("[")
         let start = p.pos
         let v = p.expression(11, pointee(hint))?
+        if v.ty == "Vec<_>" && is_ref(hint) && pointee(hint).starts_with("Vec<") && pointee(hint) != "Vec<_>" {
+            p.infer_vec(v.code, element(pointee(hint)), t)?
+            v.ty = pointee(hint)
+        }
         if v.static_slot != "" { fail error_at(t, "use a raw address to access a mutable static") }
         let record_temp = p.tokens[start+1].text == "{" && p.tokens[p.pos-1].text == "}" &&
             p.tokens[start].text == type_name(v.ty) && p.record(v.ty).is_some()

@@ -14,7 +14,7 @@ fn runtime_requirements(tokens: Vec<lex.Token>) -> (str, bool, bool) {
     for i in 0..tokens.len() {
         let t = tokens[i]
         if t.kind != "id" { continue }
-        if t.text == "RefCell" || t.text == "Weak" || t.text == "downgrade" || t.text == "weak_count" { cells = true }
+        if t.text == "Cell" || t.text == "RefCell" || t.text == "Weak" || t.text == "downgrade" || t.text == "weak_count" { cells = true }
         if t.text == "dyn" && i+1 < tokens.len() && (tokens[i+1].text == "Fn" || tokens[i+1].text == "FnMut" || tokens[i+1].text == "FnOnce") {
             indirect = true
         }
@@ -72,7 +72,7 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
             "process" => ["Command", "Stdio", "Child", "Output", "ExitStatus"],
             "os" => ["unix"],
             "rc" => ["Rc", "Weak"],
-            "cell" => ["RefCell"],
+            "cell" => ["Cell", "RefCell"],
             "sync" => ["Arc", "Mutex", "mpsc"],
             "mpsc" => ["Sender", "Receiver"],
             "time" => ["Duration"],
@@ -172,12 +172,14 @@ fn Parser.os_call(p: Parser, name: str) -> bool {
     if name == "read_to_string" && p.at("(") { return true }
     if !p.at("::") { return false }
     let item = p.tokens[p.pos+1].text
+    if name == "Cell" && (p.record(name).is_some() || p.enum_index(name).is_some()) { return false }
+    if name == "core" { return item == "cell" }
     if name == "std" { return os_module(item) }
     if name == "net" || name == "TcpListener" || name == "TcpStream" || name == "BufReader" { return true }
     if name == "String" { return item == "from_utf8_lossy" }
     match name {
         "Path" | "PathBuf" | "File" | "OpenOptions" | "env" | "fs" | "io" | "unix" | "process" |
-        "Command" | "Rc" | "Weak" | "RefCell" | "Arc" | "Mutex" | "Duration" | "thread" | "mpsc" => true,
+        "Command" | "Rc" | "Weak" | "Cell" | "RefCell" | "Arc" | "Mutex" | "Duration" | "thread" | "mpsc" => true,
         _ => false,
     }
 }
@@ -194,7 +196,7 @@ fn Parser.path_arg(mut p: Parser) -> str fails { Diagnostic } {
 
 fn Parser.os_expression(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
     let base = at.text.clone()
-    if base == "std" {
+    if base == "std" || base == "core" {
         p.expect("::")?
         base = p.ident()?
     }
@@ -204,10 +206,10 @@ fn Parser.os_expression(mut p: Parser, at: lex.Token, hint: str) -> Expr fails {
     else {
         p.expect("::")?
         name = p.ident()?
-        if (os_type(name) || name == "BufReader" || (base == "rc" && (name == "Rc" || name == "Weak")) || (base == "cell" && name == "RefCell")) && p.eat("::") { base = name.clone(); name = p.ident()? }
+        if (os_type(name) || name == "BufReader" || (base == "rc" && (name == "Rc" || name == "Weak")) || (base == "cell" && (name == "Cell" || name == "RefCell"))) && p.eat("::") { base = name.clone(); name = p.ident()? }
     }
     p.expect("(")?
-    if p.cell_mode && (base == "Rc" || base == "RefCell" || base == "Weak") {
+    if p.cell_mode && (base == "Rc" || base == "Cell" || base == "RefCell" || base == "Weak") {
         return p.cell_call(at, base, name, hint)?
     }
     if base == "io" && name == "stdin" {

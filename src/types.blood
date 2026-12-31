@@ -362,9 +362,16 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
         if args.len() != 1 { fail p.error("MaybeUninit needs one type argument") }
         return compound("#MaybeUninit", args)
     }
+    if (p.at("std") || p.at("core")) && sequence_at(p.tokens, p.pos+1, ["::", "cell", "::", "Cell"]) {
+        p.pos += 5
+        let args = p.type_list()?
+        if args.len() != 1 { fail p.error("Cell needs one type argument") }
+        return compound("#Cell", args)
+    }
     if p.os_type_path() { return p.os_read_type()? }
     if p.tokens[p.pos].deny_elided { p.check_path_lifetimes()? }
     let name = p.ident()?
+    if p.cell_mode && name == "Cell" && p.record(name).is_none() && p.enum_index(name).is_none() { name = "#Cell" }
     if p.cell_mode && name == "Rc" { name = "#Rc" }
     if name == "fmt" && p.eat("::") {
         name = p.ident()?

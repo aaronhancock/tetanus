@@ -11,6 +11,57 @@ from textwrap import dedent
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAMS = {
+    "cell_reexport": """
+        mod facade {
+            mod base { pub use core::*; }
+            pub use self::base::cell::{Cell, RefCell};
+        }
+        use facade::Cell;
+        fn main() {
+            let n: Cell<u32> = core::cell::Cell::new(42);
+            let v = facade::RefCell::new(2);
+            println!("{}", n.get()+*v.borrow());
+        }
+    """,
+    "cell_alias": """
+        use std::cell::Cell;
+        fn bump(n:&Cell<i32>) { n.set(n.get()+1); }
+        fn main() {
+            let a=Cell::new(4);
+            let b=&a;
+            bump(b);
+            let c=a.clone();
+            let old=a.replace(11);
+            println!("{} {} {:?} {}", old, b.get(), a, c.get());
+            c.swap(&a);
+            a.swap(&a);
+            println!("{} {} {}", c.take(), c.get(), a.get());
+            let text=Cell::new(String::from("first"));
+            println!("{} {}", text.replace(String::from("second")), text.take());
+        }
+    """,
+    "move_cell": """
+        use std::cell::Cell;
+        fn consume(n:Cell<i32>) -> i32 { let moved=n; moved.get() }
+        fn main() {
+            let c=Cell::new(7);
+            println!("{}",consume(c));
+        }
+    """,
+    "nested_drop": """
+        use std::cell::Cell;
+        struct Mark<'a>(&'a Cell<i32>,i32);
+        impl<'a> Drop for Mark<'a> {
+            fn drop(&mut self) { self.0.set(self.0.get()*10+self.1); }
+        }
+        struct Pair<'a> { one: Mark<'a>, two: Mark<'a> }
+        fn main() {
+            let order=Cell::new(0);
+            { let _pair=Pair{two:Mark(&order,2),one:Mark(&order,1)}; }
+            for _ in std::iter::once(Mark(&order,3)) { println!("{}",order.get()); }
+            println!("{}",order.get());
+        }
+    """,
     "overwrite": """
         use std::rc::Rc;
         fn main() {
@@ -172,6 +223,10 @@ CONFLICT = """
 
 
 REJECTED = {
+    "non_copy_get": "let c=Cell::new(String::new()); let _x=c.get();",
+    "moved_cell": "let c=Cell::new(1); let d=c; c.set(3);",
+    "bad_cell_set": "let c=Cell::new(1); c.set(true);",
+    "borrowed_cell_move": "let c=Cell::new(1); let b=&c; let d=c; b.get();",
     "write_shared": "let c = RefCell::new(4); *c.borrow() = 8;",
     "wrong_value": "let c = RefCell::new(4); *c.borrow_mut() = false;",
     "wrong_clone": "let c = RefCell::new(4); let d = Rc::clone(&c);",
@@ -205,7 +260,7 @@ def main():
         for name, source in {**PROGRAMS, **REJECTED}.items():
             reject = name in REJECTED
             if reject:
-                source = "use std::rc::{Rc, Weak}; use std::cell::RefCell; fn main() { " + source + " }"
+                source = "use std::rc::{Rc, Weak}; use std::cell::{Cell, RefCell}; fn main() { " + source + " }"
             path = root / f"{name}.rs"
             path.write_text(dedent(source).strip() + "\n")
             binary = root / name

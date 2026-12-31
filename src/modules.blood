@@ -332,6 +332,10 @@ priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: 
         } else { entry.clone() }
         i += 1
         if i == path.len() { return target }
+        if target.kind == "standard" && (target.target == "std::cell" || target.target == "core::cell") &&
+            i+1 == path.len() && (path[i] == "Cell" || path[i] == "RefCell") {
+            return ModuleName { owner: target.target.clone(), visible: "", kind: "type", target: path[i].clone() }
+        }
         if target.kind == "standard" && target.target == "std::io" && i+1 == path.len() {
             if !io_import(path[i]) { fail error_at(at, "unsupported std::io import") }
             // A private alias can still name public items for a reexport.

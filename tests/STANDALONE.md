@@ -1,6 +1,6 @@
 # Standalone Rust UI cases
 
-tetanus 0.21.0 and rustc 1.94.1 on `aarch64-apple-darwin`. This expands the [292-case sample](UPSTREAM.md) to every eligible standalone case in the same 15 topics. The original sample is a subset. All 292 compile outcomes and 16 shared runtime outcomes agree across the two runs.
+tetanus 0.22.0 and rustc 1.94.1 on `aarch64-apple-darwin`. This expands the [292-case sample](UPSTREAM.md) to every eligible standalone case in the same 15 topics. The original sample is a subset. All 292 compile outcomes and 16 shared runtime outcomes agree across the two runs.
 
 The measured rustc outcome determines the valid and invalid denominators. 4 outcomes differ from the source labels under the standalone settings. The original compiletest flags, source annotations and rustc metadata checks serve different purposes. A matching rejection can have a different diagnostic.
 
@@ -8,9 +8,9 @@ The measured rustc outcome determines the valid and invalid denominators. 4 outc
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 24/46 | 17/17 | 22 | 0 |
 | async-await | 55/94 | 132/132 | 39 | 0 |
-| borrowck | 29/73 | 261/261 | 44 | 0 |
+| borrowck | 32/73 | 261/261 | 41 | 0 |
 | closures | 32/91 | 80/80 | 59 | 0 |
-| for-loop-while | 33/51 | 14/14 | 18 | 0 |
+| for-loop-while | 34/51 | 14/14 | 17 | 0 |
 | generics | 27/36 | 35/35 | 9 | 0 |
 | impl-trait | 47/116 | 150/150 | 69 | 0 |
 | lifetimes | 18/40 | 100/100 | 22 | 0 |
@@ -18,21 +18,21 @@ The measured rustc outcome determines the valid and invalid denominators. 4 outc
 | moves | 13/15 | 33/33 | 2 | 0 |
 | numbers-arithmetic | 19/27 | 2/2 | 8 | 0 |
 | pattern | 19/60 | 133/133 | 41 | 0 |
-| regions | 41/88 | 104/104 | 47 | 0 |
+| regions | 42/88 | 104/104 | 46 | 0 |
 | traits | 140/210 | 189/189 | 70 | 0 |
 | unsafe | 12/12 | 21/21 | 0 | 0 |
-| **All topics** | 524/987 | 1311/1311 | 463 | 0 |
+| **All topics** | 529/987 | 1311/1311 | 458 | 0 |
 
 ## Native execution
 
-The 987 valid cases include 572 run-pass programs. The [reviewed execution list](upstream-runtime.csv) covers 338 of them. Both compilers build separate executables. Each match requires the same exit code, stdout and stderr.
+The 987 valid cases include 572 run-pass programs. The [reviewed execution list](upstream-runtime.csv) covers 343 of them. Both compilers build separate executables. Each match requires the same exit code, stdout and stderr.
 
-- Nonempty entry points matched in 289/289 cases.
+- Nonempty entry points matched in 294/294 cases.
 - Empty entry points matched in 49/49 cases. These check build, link and startup only.
-- 234 run-pass cases failed translation and 0 accepted cases still need execution review.
+- 229 run-pass cases failed translation and 0 accepted cases still need execution review.
 
 See the [case list](upstream-standalone.csv) for all measured outcomes.
 
-Compiler SHA-256 `354727734959f6e2894f4e74543930a7b6d28fe3cb08ca13f7adeb91a15cf0e7`
+Compiler SHA-256 `f3d6108bf3f32c654e11811f789f433e31bb78f65092ea1e435a4d563c6b4a72`
 
 Input digest `d83905c611c95014b1f6911e8b523b881299ddb6a4dbc983ee8a9a18c9b2bf6e`
