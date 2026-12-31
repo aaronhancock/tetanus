@@ -18,6 +18,8 @@ WIDTH = ("trait Width: Copy { const N: usize; } impl Width for u8 { const N: usi
          "const fn width<T: Width>(_: T) -> usize { <T as Width>::N } ")
 
 VALID = {
+    "reverse_lifetimes": ("fn seq<'a,'b>(v:Vec<(&'a u32,&'b u32)>) -> "
+                          "impl DoubleEndedIterator<Item=(&'a u32,&'b u32)> {v.into_iter()}"),
     "boxed_invariant_same": (
         "struct P<'a>(Box<dyn FnOnce(&mut &'a isize)+'static>);"
         "fn convert<'b>(x:P<'b>)->P<'b>{let y=x;y}"),
@@ -78,6 +80,22 @@ DROP_PAIR = ("struct Tag(i32); impl Drop for Tag {fn drop(&mut self){}} struct P
              "fn f(){let pair=Pair(Tag(1),Tag(2));let c=||{let t=pair.1;};c();")
 
 INVALID = {
+    "reverse_second_field": ("fn seq<'a,'b>(v:Vec<(&'a u32,&'b u32)>) -> "
+                             "impl DoubleEndedIterator<Item=(&'a u32,&'a u32)> {v.into_iter()}",
+                             "tuple field does not live long enough"),
+    "forward_only": ("fn seq(v:Vec<i32>)->impl Iterator<Item=i32>{v.into_iter()}"
+                     "fn f(){seq(vec![1]).next_back();}", "next_back requires DoubleEndedIterator"),
+    "reverse_item": ("fn seq(v:Vec<i32>)->impl DoubleEndedIterator<Item=u32>{v.into_iter()}",
+                     "expected u32, found i32"),
+    "reverse_static": ("fn seq<'a>(v:Vec<(u32,&'a u32)>)->impl DoubleEndedIterator<Item=(u32,&'static u32)>"
+                       "{v.into_iter()}", "does not live long enough"),
+    "reverse_drop": ("fn seq<'a>(v:Vec<(u32,&'a u32)>)->impl DoubleEndedIterator<Item=(u32,&'a u32)>"
+                     "{v.into_iter()} fn f(){let mut n=1u32;let mut it=seq(vec![(1u32,&n)]);"
+                     "it.next_back(); n=2;}", "assignment requires a mutable binding"),
+    "reverse_loan": ("fn seq<'a>(v:Vec<(u32,&'a u32)>)->impl DoubleEndedIterator<Item=(u32,&'a u32)>"
+                     "{v.into_iter()} fn f(){let mut n=1u32;let mut it=seq(vec![(1u32,&n)]);"
+                     "let (_,v)=it.next_back().unwrap(); drop(it); n=2; let x=*v;}",
+                     "assignment requires a mutable binding"),
     "ord_float": ("#[derive(PartialEq, Eq, PartialOrd, Ord)] struct X(f32);",
                   "deriving Ord requires Ord fields"),
     "ord_missing_eq": ("#[derive(PartialEq, PartialOrd, Ord)] struct X(i32);",
@@ -530,6 +548,36 @@ def run(driver, work):
             println!("{}", out.len());
         }
     """
+    runtime["double_ended"] = """
+fn seq(v: Vec<i32>) -> impl DoubleEndedIterator<Item = i32> { v.into_iter() }
+fn back<T: DoubleEndedIterator<Item = i32>>(mut it: T) -> i32 { it.next_back().unwrap() }
+fn main() {
+    let mut it = seq(vec![1, 2, 3, 4]);
+    println!("{}", it.next_back().unwrap());
+    println!("{}", it.next().unwrap());
+    println!("{}", it.next_back().unwrap());
+    println!("{}", it.next().unwrap());
+    println!("{} {}", it.next().is_none(), it.next_back().is_none());
+    println!("{}", back(seq(vec![3, 5])));
+    let mut r = 1..4;
+    println!("{} {} {}", r.next().unwrap(), r.next_back().unwrap(), r.next_back().unwrap());
+    println!("{}", r.next().is_none());
+}
+"""
+    runtime["reverse_pair"] = """
+fn seq<'a>(v: Vec<(u32, &'a u32)>) -> impl DoubleEndedIterator<Item = (u32, &'a u32)> {
+    v.into_iter()
+}
+fn main() {
+    let mut n = 19u32;
+    let mut it = seq(vec![(1u32, &n), (2u32, &n)]);
+    let (i, v) = it.next_back().unwrap();
+    println!("{} {}", i, *v);
+    drop(it);
+    n = 22;
+    println!("{}", n);
+}
+"""
     runtime["constant_text"] = """
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Name<'a> { source: &'a str }

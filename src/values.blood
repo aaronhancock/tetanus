@@ -15,6 +15,12 @@ fn Parser.collection(mut p: Parser, at: lex.Token, hint: str, dynamic: bool) -> 
             item = value.ty.clone()
             references = scalar_reference(item)
         }
+        if dynamic && borrowed_tuple(item) {
+            for field in value.tuple_roots {
+                for root in field { if !roots.contains(root) { roots.push(root.clone()) } }
+            }
+            if !value.roots.is_empty() { add_roots(mut roots, value) }
+        }
         if references {
             add_roots(mut roots, value)
             if dynamic && value.temporary_storage != "" { roots.push("#temporary") }

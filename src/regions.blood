@@ -54,7 +54,14 @@ fn scalar_reference(ty: str) -> bool {
     tracked_reference(ty) && copy_scalar(pointee(ty))
 }
 
+fn borrowed_tuple(ty: str) -> bool {
+    if !ty.starts_with("(") || !ty.contains("&") { return false }
+    for part in type_args(ty) { if tracked_reference(part) { return true } }
+    false
+}
+
 fn reference_collection(ty: str) -> bool {
+    if ty.starts_with("#Sequence<(") || ty.starts_with("Vec<(") { return borrowed_tuple(type_args(ty)[0]) }
     if ty.starts_with("#Sequence<&") { return tracked_reference(type_args(ty)[0]) }
     (ty.starts_with("Vec<&") || ty.starts_with("[&")) && tracked_reference(element(ty))
 }
@@ -227,7 +234,7 @@ fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, param
                 }
                 if r.output == "" { fail p.error("missing lifetime for borrowed result") }
             }
-            r.output_args = [r.output.clone()]
+            if r.output_args.is_empty() { r.output_args = [r.output.clone()] }
         }
         if result.starts_with("Result<") && type_args(result).len() == 2 && type_args(result)[1] == "&str" {
             // Find the explicit region of a direct borrowed error. Ignore
@@ -327,8 +334,23 @@ fn Parser.type_lifetimes(p: Parser, start: u64) -> Vec<str> {
     if i > start && p.tokens[i].text == "&" && explicit_lifetime(p.tokens[i+1]) {
         return [p.tokens[i+1].text.clone()]
     }
-    if sequence_at(p.tokens, i, ["impl", "Iterator", "<", "Item", "=", "&"]) && explicit_lifetime(p.tokens[i+6]) {
-        return [p.tokens[i+6].text.clone()]
+    // A tuple item can carry a collection's input lifetime even when
+    // the reference is not the first field.
+    let item = if sequence_at(p.tokens, i, ["Vec", "<"]) { i+2 }
+        else if sequence_at(p.tokens, i, ["impl", "Iterator", "<", "Item", "="]) ||
+            sequence_at(p.tokens, i, ["impl", "DoubleEndedIterator", "<", "Item", "="]) { i+5 }
+        else { i }
+    if item != i && item+1 < p.tokens.len() {
+        if p.tokens[item].text == "&" && explicit_lifetime(p.tokens[item+1]) { return [p.tokens[item+1].text.clone()] }
+        if p.tokens[item].text == "(" {
+            let end = p.outer_token(item+1, p.tokens.len(), ")")
+            for j in item+1..end {
+                if p.tokens[j].text == "&" && j+1 < end && explicit_lifetime(p.tokens[j+1]) {
+                    args.push(p.tokens[j+1].text.clone())
+                }
+            }
+            return args
+        }
     }
     if sequence_at(p.tokens, i, ["[", "&"]) && explicit_lifetime(p.tokens[i+2]) {
         return [p.tokens[i+2].text.clone()]
@@ -532,6 +554,23 @@ fn Parser.require_record(p: Parser, value: Expr, at: lex.Token) fails { Diagnost
         r.require(value, target, at)?
     }
     if reference_collection(value.ty) && !value.roots.is_empty() {
+        // Moving the input vector preserves the ordering of the tuple
+        // fields. Check each lifetime, including repeated output labels.
+        if r.output_args.len() > 1 && value.ty.starts_with("#Sequence<(") {
+            for root in value.roots {
+                let fields = for b in p.locals {
+                    if b.code == root && b.ty.starts_with("Vec<(") { break b.type_lifetimes.clone() }
+                } else { [] }
+                for j in 0..r.output_args.len() {
+                    let target = r.output_args[j]
+                    if j < fields.len() {
+                        if !r.outlives(fields[j], target) {
+                            fail error_at(at, "tuple field does not live long enough for the iterator item")
+                        }
+                    } else { r.require(Expr { code: root.clone(), ty: value.ty.clone(), roots: [root.clone()] }, target, at)? }
+                }
+            }
+        }
         let target = if r.output_args.is_empty() { "#unbound" } else { r.output_args[0].clone() }
         r.require(value, target, at)?
     }

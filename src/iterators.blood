@@ -12,6 +12,10 @@ fn hidden_iterator(ty: str) -> bool {
     ty.starts_with("#Hidden") && type_args(ty)[1].starts_with("#Sequence<")
 }
 
+fn double_ended_sequence(ty: str) -> bool {
+    ty.starts_with("#Sequence<") && ty.ends_with(", #DoubleEnded>")
+}
+
 fn iterator_type(ty: str) -> bool {
     ty.starts_with("#Iter<") || ty.starts_with("#Range<") || ty.starts_with("#Sequence<") ||
         ty.starts_with("#Reverse<") || ty.starts_with("#Adapter<") || ty.starts_with("#AdaptedLoop<")
@@ -20,7 +24,7 @@ fn iterator_type(ty: str) -> bool {
 // A returned impl Iterator can run a destructor that observes its loans.
 // A move transfers that responsibility, while next() only reborrows it.
 fn Parser.consume_sequence(mut p: Parser, value: Expr) -> bool {
-    if !value.ty.starts_with("#Sequence<&") { return false }
+    if !value.ty.starts_with("#Sequence<") || !reference_collection(value.ty) { return false }
     if !value.named_place { return value.opaque_iterator }
     for i in 0..p.locals.len() {
         if p.locals[i].code != value.code { continue }
@@ -214,6 +218,16 @@ fn Parser.iterator(mut p: Parser, recv: Expr, hint: str, statement: bool) -> Exp
         // A plain iterator used directly as a for loop's source.
         return expr(recv.code, if borrowed { "&$base" } else { base.clone() })
     }
+    // Transfer the vector directly to the returned iterator. The front
+    // cursor and the length of the remaining backing vector delimit
+    // the unconsumed interval, even when the caller alternates ends.
+    if !borrowed && base.starts_with("Vec<") && hint.starts_with("#Sequence<") &&
+        (p.at("}") || p.at(")") || p.at(",")) {
+        require_type(method, type_args(hint)[0], item)?
+        p.check_move(recv, method)?
+        let roots = if reference_collection(base) && recv.named_place { borrow_roots(recv) } else { recv.roots.clone() }
+        return Expr { code: "(move ${recv.code}, 0u64, false)", ty: hint.clone(), roots }
+    }
     // Predicate consumers only need a view for the current iteration.
     // No borrowed aggregate has to be stored in the result.
     if borrowed && (item.starts_with("Box<") || p.record(item).is_some()) && p.at(".") {
@@ -235,10 +249,6 @@ fn Parser.iterator(mut p: Parser, recv: Expr, hint: str, statement: bool) -> Exp
     }
     if consume && p.at(".") && p.tokens[p.pos+1].text == "chain" {
         return p.chain_iterators(recv, item)?
-    }
-    if consume && hint.starts_with("#Sequence<") && (p.at(")") || p.at(",")) {
-        require_type(method, type_args(hint)[0], item)?
-        return Expr { code: "(move ${recv.code}, 0u64, false)", ty: "#Sequence<$item>", roots: recv.roots.clone() }
     }
     if p.at(";") || ((p.at(")") || p.at(",") || (hint.starts_with("#Iter<") && p.at("}"))) && (consume || borrowed)) {
         let source = if borrowed { "&$base" } else { base.clone() }
@@ -646,6 +656,7 @@ priv fn Parser.chain_body(mut p: Parser, source: str, initial: str, hint: str,
             break
         }
         if p.at("}") && hint.starts_with("#Sequence<") {
+            if double_ended_sequence(hint) { fail p.error("cannot prove this adapter is double-ended") }
             if inspecting { fail p.error("consume inspect before returning the iterator") }
             if deferred_scan { fail p.error("consume effectful scan before returning the iterator") }
             if source == "" { fail p.error("cannot materialize a returned open-ended range") }
@@ -1088,7 +1099,9 @@ priv fn Parser.sequence_consumer(mut p: Parser, recv: Expr, hint: str) -> Expr f
         let code = "({ let seq = move $value; assert !seq.2 || seq.0.is_empty(); seq.0.slice(seq.1, seq.0.len()) })"
         return Expr { code, ty: "Vec<$item>", roots: recv.roots.clone() }
     }
-    if at.text != "next" || (!recv.writable && recv.named_place) { fail error_at(at, "expected next() on a mutable iterator") }
+    let back = at.text == "next_back"
+    if back && !range && !double_ended_sequence(recv.ty) { fail error_at(at, "next_back requires DoubleEndedIterator") }
+    if (!back && at.text != "next") || (!recv.writable && recv.named_place) { fail error_at(at, "expected next() on a mutable iterator") }
     // A temporary receiver can be mutably borrowed. Evaluate it exactly once.
     let setup = ""
     if !recv.named_place {
@@ -1098,7 +1111,11 @@ priv fn Parser.sequence_consumer(mut p: Parser, recv: Expr, hint: str) -> Expr f
     p.expect("(")?
     p.expect(")")?
     let next = "({ ${setup}let result: Option<${blood_type(item)}> = .None; "
-    if range {
+    if back && range {
+        next.push("if $value.0 < $value.1 { $value.1 -= 1; result = .Some($value.1) }; ")
+    } else if back {
+        next.push("if $value.1 < $value.0.len() { result = $value.0.try_pop() }; ")
+    } else if range {
         next.push("if $value.0 < $value.1 { result = .Some($value.0); $value.0 += 1 }; ")
     } else {
         next.push("if $value.2 && $value.1 == $value.0.len() { $value.1 = 0 }; ")

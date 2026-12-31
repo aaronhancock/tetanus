@@ -47,7 +47,10 @@ fn Parser.collect_record(mut p: Parser, owner: str, item: str, source: str, at: 
 }
 
 fn Parser.opaque_type(mut p: Parser, trait_output: bool) -> str fails { Diagnostic } {
-    if !p.eat("Iterator") {
+    let double = p.at("DoubleEndedIterator") && p.trait_index("DoubleEndedIterator").is_none() &&
+        p.pos >= 2 && p.tokens[p.pos-2].text == "->"
+    if double { p.pos += 1 }
+    else if !p.eat("Iterator") {
         let direct_return = trait_output || p.pos >= 2 && (p.tokens[p.pos-2].text == "->" || p.tokens[p.pos-2].text == "=")
         let captured = false
         let bounds: Vec<str> = [p.bound_name()?]
@@ -74,6 +77,7 @@ fn Parser.opaque_type(mut p: Parser, trait_output: bool) -> str fails { Diagnost
         if p.tokens[p.pos].kind != "lifetime" { fail p.error("expected lifetime bound") }
         let _ = p.take()?
     }
+    if double { return "#Sequence<$ty, #DoubleEnded>" }
     "#Sequence<$ty>"
 }
 

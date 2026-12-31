@@ -13,9 +13,13 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 844/987 standalone programs that passed rustc metadata checks (+315 since 0.22), rejected 1,311/1,311 invalid ones and matched 530/572 valid run-pass programs (+187). The [reviewed list](../tests/upstream-runtime.csv) includes 471 nonempty and 59 empty entry points. All earlier compile agreements and runtime matches held. The remaining 143 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 845/987 standalone programs that passed rustc metadata checks (+316 since 0.22), rejected 1,311/1,311 invalid ones and matched 530/572 valid run-pass programs (+187). The [reviewed list](../tests/upstream-runtime.csv) includes 471 nonempty and 59 empty entry points. All earlier compile agreements and runtime matches held. The remaining 142 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 143 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 142 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+A function can return `impl DoubleEndedIterator<Item = T>` directly from a vector's `into_iter()`. Alternating `next()` and `next_back()` consumes the same remaining interval. Stored integer ranges also support `next_back()`. An opaque `impl Iterator` exposes only forward iteration. Returning arbitrary double-ended adapter chains remains unsupported.
+
+For tuple items with shared references, Tetanus checks the lifetimes of the input vector against the returned iterator. It keeps the owner borrowed until the opaque iterator is consumed or dropped, and tracks references extracted from a tuple after the iterator is dropped.
 
 Tuple matches can infer the type of a bare `None` from `Some(CONST)` in the same column. Record constants can contain string slices. For a Rust `Copy` record containing a string slice, Tetanus clones the owned Blood text when passing the record by value. Derived `Ord` checks the required comparison traits and field bounds.
 
@@ -729,7 +733,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | closures | 75/91 | 80/80 | 53/57 | 16 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 35/36 | 35/35 | 33/33 | 1 |
-| impl-trait | 84/116 | 150/150 | 17/19 | 32 |
+| impl-trait | 85/116 | 150/150 | 17/19 | 31 |
 | lifetimes | 28/40 | 100/100 | 5/8 | 12 |
 | match | 24/28 | 40/40 | 21/22 | 4 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
@@ -738,7 +742,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 78/88 | 104/104 | 56/63 | 10 |
 | traits | 188/210 | 189/189 | 133/140 | 22 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 844/987 | 1311/1311 | 530/572 | 143 |
+| Total | 845/987 | 1311/1311 | 530/572 | 142 |
 
 ## Language changes in 0.22
 
