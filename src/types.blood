@@ -102,7 +102,7 @@ fn blood_type(ty: str) -> str {
     if ty.starts_with("#SmallVec<") { return "Vec<${blood_type(element(ty))}>" }
     if ty.starts_with("#OneTx<") { return "std.sync.Sink<${blood_type(type_args(ty)[0])}>" }
     if ty.starts_with("#OneRx<") { return "std.sync.Channel<${blood_type(type_args(ty)[0])}>" }
-    if ty == "!" || ty.starts_with("#FnItem") || ty.starts_with("#PhantomData<") { return "()" }
+    if ty == "!" || ty.starts_with("#FieldFn") || ty.starts_with("#FnItem") || ty.starts_with("#PhantomData<") { return "()" }
     if ty.starts_with("#Range<") {
         let item = blood_type(type_args(ty)[0])
         return "($item, $item)"
@@ -463,7 +463,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
         for part in type_args(ty) { p.validate_type(part)? }
         return
     }
-    if ty.starts_with("#FnItem") { return }
+    if ty.starts_with("#FieldFn") || ty.starts_with("#FnItem") { return }
     if ty.starts_with("#EnumLink<") { return p.validate_type(type_args(ty)[0])? }
     if ty.starts_with("#Hidden") { return p.validate_type(type_args(ty)[0])? }
     if ty == "#TryFromIntError" || ty == "#Infallible" { return }
@@ -526,7 +526,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
 }
 
 fn copy_scalar(ty: str) -> bool {
-    stored_fn(ty) || ty == "bool" || ty == "()" || integer.valid(ty) || scalar_type(ty) || ty.starts_with("#PhantomData<")
+    ty.starts_with("#FieldFn") || stored_fn(ty) || ty == "bool" || ty == "()" || integer.valid(ty) || scalar_type(ty) || ty.starts_with("#PhantomData<")
 }
 
 fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {

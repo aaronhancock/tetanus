@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 729/987 valid standalone programs (+200 since 0.22), rejected 1,311/1,311 invalid ones and matched 478/572 valid run-pass programs (+135). The [reviewed list](../tests/upstream-runtime.csv) includes 423 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 258 valid programs failed translation or validation. The [performance rerun](#performance-at-723-valid-programs) covers the earlier compiler at 723 valid programs. The current compiler emitted byte-identical Blood for all five workloads. Fresh compile times were not remeasured for this revision.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 730/987 valid standalone programs (+201 since 0.22), rejected 1,311/1,311 invalid ones and matched 479/572 valid run-pass programs (+136). The [reviewed list](../tests/upstream-runtime.csv) includes 424 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 257 valid programs failed translation or validation. The [performance rerun](#performance-at-730-valid-programs) covers this compiler.
+
+Generic struct fields can now hold noncapturing closures. Calls in the defining function preserve the closure's identity and signature through destructuring and copying. Upstream issue 22864 now matches Rust at runtime. [Local tests](../tests/upstream_cases.py) exercise direct field calls, callback arguments, type inference, conflicting calls and unused bodies. Captured environments in generic fields and calls across function boundaries still need work.
 
 Two additional region tests now match rustc at runtime. Both use a generic record named `Box` and a trait bound that constrains a borrowed integer. Tetanus can infer the integer type through a single-field wrapper passed directly to a generic function in the next statement. It also preserves a shared reference when cloning a field through a `T: Clone` bound on the receiver. The [trait tests](../tests/trait_cases.py) cover tuple fields, concrete cloning and mismatched result types. General inference across statements and full name resolution remain incomplete.
 
@@ -122,6 +124,39 @@ Generic structs can store associated types such as `T::Item` and `<T as Source>:
 All five standalone `impl-trait/in-ctfe` cases now compile. These are compile checks. Three [local runtime comparisons](../tests/upstream_cases.py) exercise associated constants, array lengths, enum discriminants, promoted integer expressions, function pointer result layouts and exhaustive matches. Constant evaluation supports single-expression scalar calls with checked `usize` arithmetic. General control flow and arbitrary Rust constant functions remain open.
 
 [Local tests](../tests/upstream_cases.py) check that discarded closures constrain types without executing, including an empty vector whose element type comes from a closure. They also cover capture conflicts, moves in loops and invariant lifetimes in opaque cell results. Discarding closures that own non-Copy captures still requires destructor support.
+
+## Performance at 730 valid programs
+
+Across five checked-release workloads on the same Apple Silicon host, fresh builds took 0.8947× as long as Tetanus 0.6 and 2.2459× as long as rustc. Build CPU time was 1.928× Rust and peak build RSS was 1.433× Rust. The generated Blood matched the earlier 723-program compiler byte for byte. The [samples](../benchmarks/730-results/samples.json) include source and compiler hashes. Recheck with `python3 benchmarks/targets.py benchmarks/730-results --require-complete`.
+
+All performance thresholds passed.
+
+Ratios use Tetanus as the numerator. Smaller values are better. A dash means there is no threshold for that statistic. Use the unrounded measurements for pass or fail.
+
+| Workload | Fresh / 0.6 | Fresh / Rust | Build RSS / 0.6 | Run / Rust | Run CPU / Rust | Run RSS / Rust | Binary / Rust |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| functions | 0.9304× | 2.5514× | 0.9413× | 0.9538× | 0.9486× | 0.9600× | 0.3451× |
+| collatz | 0.9261× | 2.4184× | 0.9364× | 1.0124× | 1.0121× | 0.9400× | 0.3451× |
+| recursion | 0.9037× | 2.6515× | 0.9371× | 0.7818× | 0.7795× | 0.9400× | 0.3452× |
+| sieve | 0.8490× | 2.1299× | 0.9027× | 0.9857× | 0.9854× | 0.9947× | 0.3455× |
+| strings | 0.8669× | 1.6399× | 0.9062× | 0.3977× | 0.3692× | 0.9515× | 0.3817× |
+| Geometric mean | 0.8947× | 2.2459× | 0.9246× | 0.7839× | 0.7709× | 0.9570× | 0.3522× |
+| Mean limit | 0.9000× | 2.5000× | — | 1.0000× | 1.0000× | — | — |
+| Per-case limit | — | 3.0000× | 1.1000× | 1.1000× | — | 1.1000× | 1.0000× |
+
+The original 0.6 driver re-prepared its installation store. All query records matched the archived store. The installation identity, preparation process ID and scratch paths differ. The 0.6 comparisons use twelve rounds of the [interleaved control](../benchmarks/730-results/seed-control.json), with each release using its own verified installation store. The Rust comparisons use the [main experiment](../benchmarks/730-results/samples.json). Each fresh project starts without any project data. Both experiments run and check each binary. Peak RSS is the median of the observed per-invocation peaks.
+
+### Variation
+
+Times are median milliseconds with inclusive 25th–75th percentiles in parentheses. Each cold build has an empty XDG cache (four samples per side). Fresh builds share a warmed toolchain cache (eight). Native runs include launch time (24). The OS page cache is uncontrolled.
+
+| Workload | Cold Rust | Cold Tetanus | Fresh Rust | Fresh Tetanus | Run Rust | Run Tetanus |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| functions | 60.36 (60.11–62.36) | 386.98 (382.34–392.44) | 61.58 (60.90–62.60) | 157.12 (155.73–159.25) | 1.19 (1.12–1.25) | 1.13 (1.09–1.17) |
+| collatz | 61.19 (60.27–62.00) | 386.53 (376.29–399.97) | 62.19 (61.09–63.25) | 150.39 (148.34–151.13) | 72.06 (71.19–72.24) | 72.96 (72.46–73.07) |
+| recursion | 57.47 (57.05–58.47) | 380.47 (373.79–390.39) | 57.28 (57.15–57.87) | 151.88 (151.00–153.92) | 87.05 (85.25–88.45) | 68.06 (67.09–69.21) |
+| sieve | 68.45 (67.43–69.97) | 375.78 (366.71–383.87) | 67.86 (66.42–68.15) | 144.54 (142.64–148.53) | 34.06 (33.72–34.27) | 33.57 (33.41–33.91) |
+| strings | 92.30 (92.07–93.58) | 386.44 (382.04–390.05) | 94.20 (93.45–95.19) | 154.48 (153.15–156.11) | 37.61 (36.68–85.65) | 14.96 (14.04–30.92) |
 
 ## Performance at 723 valid programs
 
@@ -293,7 +328,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | array-slice-vec | 40/46 | 17/17 | 38/43 | 6 |
 | async-await | 66/94 | 132/132 | 7/12 | 28 |
 | borrowck | 45/73 | 261/261 | 29/45 | 28 |
-| closures | 57/91 | 80/80 | 43/57 | 34 |
+| closures | 58/91 | 80/80 | 44/57 | 33 |
 | for-loop-while | 46/51 | 14/14 | 45/50 | 5 |
 | generics | 33/36 | 35/35 | 32/33 | 3 |
 | impl-trait | 70/116 | 150/150 | 13/19 | 46 |
@@ -305,7 +340,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 70/88 | 104/104 | 49/63 | 18 |
 | traits | 172/210 | 189/189 | 124/140 | 38 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 729/987 | 1311/1311 | 478/572 | 258 |
+| Total | 730/987 | 1311/1311 | 479/572 | 257 |
 
 ## Language changes in 0.22
 

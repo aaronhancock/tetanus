@@ -60,6 +60,15 @@ VALID = {
     "field_static": SLOT + "fn set<'r>(mut s:Slot<'r>, x:&'static i32){s.value=x;}",
 }
 INVALID = {
+    "distinct_field_closures": (
+        "struct Pair<T>(T,T); fn test(){ let pair=Pair(||3,||4); }", "expected #FieldFn"),
+    "shared_field_signature": (
+        "struct Pair<T>(T,T); fn test(){ let f=|x|x+1; let Pair(a,b)=Pair(f,f); a(1u16); b(2u8); }",
+        "expected u16, found u8"),
+    "unused_field_callback": (
+        "struct W<F:Fn(i32)->i32>(F); fn test(){ let w=W(|x|false); }", "expected i32, found bool"),
+    "unconstrained_field_closure": (
+        "struct W<T>(T); fn test(){ let w=W(|x| x+1); }", "cannot infer closure parameter type"),
     "shadow_variant": ("fn f(){match Some(1){None @ _=>{}}}", "cannot shadow variant"),
     "shadow_constant": ("const K:i32=1; fn f(){match 2{K @ 2=>{},_=>{}}}", "cannot shadow constant"),
     "move_twice": ("fn f(x:Option<String>){match x{a @ Some(b)=>{},_=>{}}}", "cannot move both"),
@@ -433,6 +442,20 @@ fn main() {
             let a=Some(4);
             let b:Result<i32,i32>=Ok(4);
             println!("{} {} {}",a==Some(4),a!=None,b!=Err(4));
+        }
+    """
+    runtime["record_callbacks"] = """
+        struct Pair<A,B> { left: A, right: B }
+        struct Wrapper<F: Fn(i32) -> i32>(F);
+        fn apply<F: Fn(i32) -> i32>(f: F) -> i32 { f(4) }
+        fn main() {
+            let left = |x, y| x + y;
+            let p = Pair { left, right: |x| x * 2 };
+            let Pair { left, right } = p;
+            let w = Wrapper(|x| x + 3);
+            let n = (w.0)(9);
+            let Wrapper(g) = w;
+            println!("{} {} {} {}", left(2u32, 6), right(4i32), n, apply(g));
         }
     """
     runtime["constant_pattern"] = """

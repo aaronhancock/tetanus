@@ -45,6 +45,11 @@ priv fn Parser.item_signature(p: Parser, ty: str, bound: str) -> str {
     if ty.starts_with("#FnPtr<") || ty.starts_with("#StoredFn<") {
         return compound(type_name(bound), type_args(ty))
     }
+    if p.field_closure_id(ty) is .Some(id) {
+        let args = [param.ty.clone() for param in p.closures[id].params]
+        args.push(p.closures[id].result.clone())
+        return compound(type_name(bound), args)
+    }
     if !ty.starts_with("#FnItem") { return "" }
     let index = std.num.parse_u64(ty[7..]) ?? std.u64.MAX
     if index >= p.functions.len() { return "" }
@@ -234,7 +239,7 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
         if markers.contains(bound) || p.bound_includes(ty, principal, bound) { return true }
     }
     if p.trait_index(type_name(bound)).is_none() {
-        if ty.starts_with("#FnItem") || ty.starts_with("#FnPtr<") || ty.starts_with("#StoredFn<") {
+        if ty.starts_with("#FieldFn") || ty.starts_with("#FnItem") || ty.starts_with("#FnPtr<") || ty.starts_with("#StoredFn<") {
             if callable_type(bound) { return p.item_signature(ty, bound) == bound }
             if bound == "Send" || bound == "Sync" || bound == "Unpin" { return true }
         }

@@ -305,12 +305,53 @@ fn Parser.immediate_closure(mut p: Parser, at: lex.Token, hint: str) -> Expr fai
     value
 }
 
-fn Parser.closure_id(p: Parser, name: str) -> Option<u64> {
+// A noncapturing closure has no environment to store. Keep the source
+// identity in the record type and infer the signature from actual calls.
+fn Parser.field_closure(mut p: Parser, close: str) -> Expr fails { Diagnostic } {
+    let at = p.tokens[p.pos].clone()
+    let base = p.locals.len()
+    let id = p.closures.len()
+    let _ = p.capture_closure("_", false, close)?
+    p.locals.truncate(base)
+    p.closures[id].stored = true
+    p.closure_marker(id, at)?
+}
+
+fn Parser.closure_marker(p: Parser, id: u64, at: lex.Token) -> Expr fails { Diagnostic } {
+    if p.closures[id].taken || p.closures[id].target != std.u64.MAX ||
+        !p.closures[id].captures.is_empty() || !p.closures[id].loans.is_empty() {
+        fail error_at(at, "captured environments in generic fields are unsupported")
+    }
+    expr("()", "#FieldFn${p.closures[id].start}")
+}
+
+fn Parser.field_closure_id(p: Parser, ty: str) -> Option<u64> {
+    if !ty.starts_with("#FieldFn") { return .None }
+    let start = std.num.parse_u64(ty[8..]) ?? std.u64.MAX
+    for id in 0..p.closures.len() {
+        if p.closures[id].start == start { return .Some(id) }
+    }
+    .None
+}
+
+fn Parser.call_field_closure(mut p: Parser, value: Expr, hint: str) -> Expr fails { Diagnostic } {
+    let at = p.tokens[p.pos].clone()
+    let .Some(id) = p.field_closure_id(pointee(value.ty)) else {
+        fail error_at(at, "closure field outside its defining function")
+    }
+    let result = p.call_closure(id, at, hint)?
+    // Evaluate the receiver exactly once before evaluating the arguments.
+    result.code = "({ let _ = ${value.code}; ${result.code} })"
+    result
+}
+
+fn Parser.closure_id(p: Parser, name: str, fields: bool = false) -> Option<u64> {
     let i = p.locals.len()
     while i > 0 {
         i -= 1
         let b = p.locals[i]
         if b.name != name { continue }
+        if fields && b.ty.starts_with("#FieldFn") { return p.field_closure_id(b.ty) }
         if !b.ty.starts_with("#closure") { return .None }
         return try std.num.parse_u64(b.ty[8..b.ty.len()])
     }
@@ -385,6 +426,18 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
     for i in 0..f.params.len() {
         let param = f.params[i].clone()
         if i > 0 { p.expect(",")? }
+        // Primitive arithmetic requires matching operand widths. Use the
+        // first operand's type before an unsuffixed second literal defaults.
+        if i == 1 && f.params.len() == 2 && param.ty == "" && f.end == f.start+3 &&
+            p.tokens[p.pos].kind == "num" && integer.valid(p.closures[index].params[0].ty) {
+            let a = p.tokens[f.start].text
+            let b = p.tokens[f.start+2].text
+            let op = p.tokens[f.start+1].text
+            if ((a == f.params[0].name && b == param.name) || (a == param.name && b == f.params[0].name)) &&
+                (op == "+" || op == "-" || op == "*" || op == "/" || op == "%") {
+                param.ty = p.closures[index].params[0].ty.clone()
+            }
+        }
         let v = p.expression(0, param.ty)?
         require_type(at, param.ty, v.ty)?
         let exclusive = v.ty.starts_with("&mut ")
@@ -860,7 +913,8 @@ fn Parser.callback_argument(mut p: Parser, pointer: bool, signature: str, stop: 
         if pointer && !signature.starts_with("#FnPtr<") { p.closures[call].stored = false }
         p.locals.truncate(base)
         if !declarations.starts_with("//") { code.push("$declarations; ") }
-    } else if p.closure_id(token.text) is .Some(j) {
+    } else if p.closure_id(token.text, true) is .Some(j) {
+        if p.closure_id(token.text).is_none() { let _ = p.local(token.text, token)? }
         let _ = p.take()?
         call = j
     } else {
