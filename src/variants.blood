@@ -503,6 +503,77 @@ priv fn Parser.initializing_arm(mut p: Parser, name: str, hint: str, base: u64) 
     value
 }
 
+// Blood match bindings are read-only. For a mutable scalar payload,
+// retain every untouched field and rebuild the selected variant on exit.
+// Keep alternatives separate because they can borrow different fields.
+priv fn Parser.variant_loans(mut p: Parser, subject: Expr) -> Vec<(str, str)> fails { Diagnostic } {
+    let arms: Vec<(str, str)> = []
+    if !option_type(subject.ty) || !option_variant(p.peek()) { return arms }
+    let end = p.outer_token(p.pos, p.tokens.len(), "=>")
+    if end == p.tokens.len() { return arms }
+    let guard = p.outer_token(p.pos, end, "if")
+    if !(for j in p.pos..guard { if sequence_at(p.tokens, j, ["ref", "mut"]) { break true } } else { false }) { return arms }
+    if !subject.writable || !p.copy_capture(subject.ty) || !(for local in p.locals { if local.code == subject.code { break true } } else { false }) {
+        fail p.error("ref mut requires a writable Copy variant place")
+    }
+    let base = p.locals.len()
+    while true {
+        let at = p.take()?
+        let path = p.variant_path(at)?
+        if path.family != type_name(subject.ty) || path.name == "None" { fail error_at(at, "expected a matching payload variant") }
+        if !path.args.is_empty() { require_type(at, subject.ty, compound(path.family, path.args))? }
+        let payload = type_args(subject.ty)[if path.name == "Err" { 1u64 } else { 0u64 }]
+        p.expect("(")?
+        let tuple = payload.starts_with("(") && payload != "()"
+        let fields: Vec<str> = [payload.clone()]
+        if tuple { fields = type_args(payload) }
+        if tuple { p.expect("(")? }
+        let before: Vec<str> = []
+        let after: Vec<str> = []
+        let used: Vec<str> = []
+        for j in 0..fields.len() {
+            if j > 0 { p.expect(",")? }
+            let field = fields[j]
+            if !copy_scalar(field) { fail p.error("expected scalar variant fields") }
+            if p.eat("_") {
+                let kept = "kept_${p.pos}"
+                before.push(kept.clone())
+                after.push(kept)
+                continue
+            }
+            p.expect("ref")?
+            p.expect("mut")?
+            let name = p.ident()?
+            if name == "_" { fail p.error("expected a named mutable binding") }
+            if used.contains(name) { fail p.error("duplicate pattern binding '$name'") }
+            used.push(name.clone())
+            if arms.is_empty() {
+                if option_variant(name) { fail p.error("binding cannot shadow a variant") }
+                for b in p.constants { if b.name == name { fail p.error("binding cannot shadow a constant") } }
+                let _ = p.bind(name, "&$field", false)
+                p.locals[p.locals.len()-1].ref_pattern = true
+            }
+            let slot = for k in base..p.locals.len() {
+                if p.locals[k].name == name && p.locals[k].ty == "&$field" { break k }
+            } else { fail p.error("inconsistent or-pattern bindings") }
+            before.push(p.locals[slot].code.clone())
+            after.push("edit_${p.locals[slot].code}")
+        }
+        if used.len() != p.locals.len()-base || used.is_empty() { fail p.error("inconsistent or-pattern bindings") }
+        if tuple {
+            if fields.len() == 1 { p.expect(",")? } else { let _ = p.eat(",") }
+            p.expect(")")?
+        }
+        let _ = p.eat(",")
+        p.expect(")")?
+        let pattern = if tuple { compound("", before) } else { before[0].clone() }
+        let updated = if tuple { compound("", after) } else { after[0].clone() }
+        arms.push((".${path.name}($pattern)", ".${path.name}($updated)"))
+        if !p.eat("|") { break }
+    }
+    arms
+}
+
 fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr fails { Diagnostic } {
     p.expect("match")?
     let expected = p.parse_match_hint(hint)
@@ -622,9 +693,11 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         let bracket = singleton && p.eat("[")
         if singleton && !bracket && !p.at("_") { fail p.error("expected an array pattern") }
         let key = "range_$start"
-        let choices = p.scalar_alternatives(subject.ty, key)?
+        let loans = p.variant_loans(subject)?
+        let choices: Vec<str> = []
+        if loans.is_empty() { choices = p.scalar_alternatives(subject.ty, key)? }
         let guarded_prefix = !choices.is_empty() && p.at("if") && code == ""
-        let pattern = if singleton && !bracket { p.expect("_")?; "_" }
+        let pattern = if !loans.is_empty() { "" } else if singleton && !bracket { p.expect("_")?; "_" }
             else if choices.is_empty() { p.match_pattern(subject.ty, mut checks, whole)? } else { key.clone() }
         if bracket {
             let _ = p.eat(",")
@@ -716,6 +789,8 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
                 if p.locals[j].name == b.name { fail p.error("duplicate pattern binding '${b.name}'") }
             }
         }
+        let mark = p.reservations.len()
+        if !loans.is_empty() { p.reservations.push("#exclusive:${subject.code}") }
         let block_guard = ""
         if p.eat("if") {
             let start = p.tokens[p.pos].clone()
@@ -746,6 +821,14 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         // Rust mut bindings of Copy fields own independent values.
         // A Blood match binding is read-only unless the whole input moves.
         let copies = ""
+        if !loans.is_empty() {
+            for i in base..p.locals.len() {
+                let original = p.locals[i].code.clone()
+                copies.push("let edit_$original = $original; ")
+                p.locals[i].code = "edit_$original"
+                p.locals[i].ty = "&mut ${pointee(p.locals[i].ty)}"
+            }
+        }
         for i in base..p.locals.len() {
             if !p.locals[i].writable || (!copy_scalar(p.locals[i].ty) && !scalar_reference(p.locals[i].ty)) { continue }
             let original = p.locals[i].code.clone()
@@ -785,7 +868,10 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
                 else { copies.push("defer ${p.release_handle(b)}; ") }
             }
         }
-        if copies != "" { arm.code = "{ $copies${arm.code} }" }
+        if !loans.is_empty() {
+            p.reservations.truncate(mark)
+            if tracked_reference(arm.ty) { fail error_at(at, "cannot return a mutable pattern loan") }
+        } else if copies != "" { arm.code = "{ $copies${arm.code} }" }
         if tracked_reference(arm.ty) {
             add_roots(mut roots, arm)
             if arm.code.ends_with(".view()") && p.enum_index(pointee(arm.ty)) is .Some(e) && p.enums[e].recursive_borrow {
@@ -802,7 +888,11 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         // Blood rejects those arms, so emit only the reachable prefix.
         // Blood match guards must be pure. Evaluate a leading guarded
         // disjunction before dispatching the remaining arms on the saved input.
-        if block_guard != "" && !exhaustive {
+        if !loans.is_empty() && !exhaustive {
+            for pair in loans {
+                code.push("$pad${pair.0}$pattern => { ${copies}defer { ${subject.code} = ${pair.1} }; ${arm.code} },\n")
+            }
+        } else if block_guard != "" && !exhaustive {
             // A block guard can mutate or jump. Evaluate it in the arm,
             // retrying the remaining patterns on the same scalar if false.
             code.push("$pad$pattern => { if ($block_guard) { ${arm.code} } else { match $pattern {\n")

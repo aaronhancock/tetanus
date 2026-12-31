@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 803/987 standalone programs that passed rustc metadata checks (+274 since 0.22), rejected 1,311/1,311 invalid ones and matched 516/572 valid run-pass programs (+173). The [reviewed list](../tests/upstream-runtime.csv) includes 459 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 184 programs failed translation or validation. The [performance rerun](#performance-at-800-valid-programs) covers commit `1682ebb`. All five workloads still emit identical Blood source. Timings have not been repeated for this change.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 804/987 standalone programs that passed rustc metadata checks (+275 since 0.22), rejected 1,311/1,311 invalid ones and matched 517/572 valid run-pass programs (+174). The [reviewed list](../tests/upstream-runtime.csv) includes 460 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 183 programs failed translation or validation. The [performance rerun](#performance-at-800-valid-programs) covers commit `1682ebb`. All five workloads still emit identical Blood source. Timings have not been repeated for this change.
 
-Four of the 184 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 183 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The upstream `issue-51348-multi-ref-mut-in-guard` case now matches Rust at runtime. Guarded alternatives can bind different scalar fields by `ref mut` in a Copy `Option` or `Result`. Guards can read the selected fields. On exit from the selected arm, the generated code writes changes back to the original variant. [Regression tests](../tests/upstream_cases.py) cover failed guards, reordered bindings, early returns, argument evaluation order and invalid borrows. Nested payloads beyond flat scalar tuples, escaping pattern loans and general non-Copy variants remain open.
 
 The upstream large-array pattern check now passes, and the driftsort regression matches Rust at runtime. The latter checks successful completion when sorting 127 arrays of 125,001 bytes. [Array tests](../tests/array_cases.py) also check lexicographic order, repeated keys, array layout and first and last elements. Tetanus uses Blood's sort with a slice comparator. Fixed arrays of primitive scalars can now hold up to one MiB. The 65,536-element cap remains for aggregate elements and unresolved types. Larger arrays remain a compatibility gap.
 
@@ -624,7 +626,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 43/46 | 17/17 | 40/43 | 3 |
 | async-await | 77/94 | 132/132 | 9/12 | 17 |
-| borrowck | 54/73 | 261/261 | 34/45 | 19 |
+| borrowck | 55/73 | 261/261 | 35/45 | 18 |
 | closures | 67/91 | 80/80 | 49/57 | 24 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 33/36 | 35/35 | 32/33 | 3 |
@@ -637,7 +639,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 74/88 | 104/104 | 53/63 | 14 |
 | traits | 186/210 | 189/189 | 132/140 | 24 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 803/987 | 1311/1311 | 516/572 | 184 |
+| Total | 804/987 | 1311/1311 | 517/572 | 183 |
 
 ## Language changes in 0.22
 

@@ -65,6 +65,18 @@ VALID = {
 MOVED = "struct S; impl Drop for S { fn drop(&mut self) {} } fn f(b:bool){ let mut g=S; "
 
 INVALID = {
+    "immutable_variant": (
+        "fn f(x:Option<i32>){match x{Some(ref mut n)=>{*n+=1;},None=>()}}",
+        "ref mut requires a writable"),
+    "write_in_guard": (
+        "fn f(mut x:Option<i32>){match x{Some(ref mut n) if {*n=2;true}=>(),_=>()}}",
+        "assignment requires a mutable"),
+    "replace_borrowed_variant": (
+        "fn f(mut x:Option<i32>){match x{Some(ref mut n)=>{x=None;*n+=1;},None=>()}}",
+        "already exclusively borrowed"),
+    "variant_binding_type": (
+        "fn f(mut x:Result<u8,i32>){match x{Ok(ref mut n)|Err(ref mut n)=>()}}",
+        "inconsistent or-pattern bindings"),
     "recursive_immutable_callback": (
         "fn apply<F:FnMut(i32)->i32>(n:i32,f:F)->i32 {"
         "if n==0 {f(n)} else {apply(n-1,f)}} fn use_it(){apply(2,|x|x);}",
@@ -311,6 +323,50 @@ fn main() {
 
 def run(driver, work):
     runtime = {"drop_order": DROP, "inference": INFERENCE, "boxed": BOXED}
+    runtime["temporary_variant_order"] = """
+        fn note(n: i32) -> i32 { print!("{} ", n); n }
+        fn change(a: i32, b: &mut Option<i32>, c: i32) -> i32 {
+            match *b { Some(ref mut x) => { *x += a + c; *x }, None => 0 }
+        }
+        fn main() {
+            let result = change(note(1), &mut Some(note(2)), note(3));
+            println!("{}", result);
+        }
+    """
+    runtime["guarded_variant_loans"] = """
+        fn update(x: &mut Result<(u32, u32), (u32, u32)>) -> u32 {
+            match *x {
+                Ok((ref mut v, _)) | Err((_, ref mut v)) if *v > 0 => { *v += 10; *v }
+                _ => 0
+            }
+        }
+        fn main() {
+            let mut a: Result<(u32, u32), (u32, u32)> = Ok((3, 4));
+            let mut b: Result<(u32, u32), (u32, u32)> = Err((3, 4));
+            let mut c: Result<(u32, u32), (u32, u32)> = Err((8, 0));
+            println!("{} {} {}", update(&mut a), update(&mut b), update(&mut c));
+            println!("{:?} {:?} {:?}", a, b, c);
+            let mut z = Some(5);
+            match z { Some(ref mut x) => { *x += 9; }, None => () }
+            println!("{:?}", z);
+        }
+    """
+    runtime["reordered_variant_loans"] = """
+        fn edit(x: &mut Result<(i32, i32), (i32, i32)>) -> i32 {
+            match *x {
+                Ok((ref mut a, ref mut b)) | Err((ref mut b, ref mut a)) => {
+                    *a += 4;
+                    *b -= 1;
+                    return *a;
+                }
+            }
+        }
+        fn main() {
+            let mut x: Result<(i32, i32), (i32, i32)> = Err((2, 7));
+            let n = edit(&mut x);
+            println!("{} {:?}", n, x);
+        }
+    """
     runtime["recursive_callback"] = """
         fn apply<F: Fn(i32) -> i32>(n:i32, x:i32, f:F) -> i32 {
             if n == 0 { x } else { apply(n-1, f(x), f) }

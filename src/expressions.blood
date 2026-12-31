@@ -481,7 +481,9 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         if v.static_slot != "" { fail error_at(t, "use a raw address to access a mutable static") }
         let record_temp = p.tokens[start+1].text == "{" && p.tokens[p.pos-1].text == "}" &&
             p.tokens[start].text == type_name(v.ty) && p.record(v.ty).is_some()
-        let temporary = record_temp || (array_temp && v.ty.starts_with("[") && v.ty.contains(";")) || v.literal_num != ""
+        let variant_temp = exclusive && option_type(v.ty) && !v.named_place && option_variant(p.tokens[start].text) &&
+            p.tokens[p.pos-1].text == ")" && p.copy_capture(v.ty)
+        let temporary = variant_temp || record_temp || (array_temp && v.ty.starts_with("[") && v.ty.contains(";")) || v.literal_num != ""
         if exclusive && !v.writable && !temporary { fail error_at(t, "cannot mutably borrow an immutable binding") }
         if exclusive && v.element_index != "" && p.result.starts_with("&mut ") && !mutable_slice(p.result) {
             return Expr { code: v.code.clone(), ty: "&mut ${v.ty}", slice_origin: v.slice_origin.clone(),

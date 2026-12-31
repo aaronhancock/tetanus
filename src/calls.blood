@@ -283,7 +283,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     let roots: Vec<str> = []
     let object_mark = p.reservations.len()
     let staged = f.params.len() > 1 && (for param in f.params {
-        if param.ty.starts_with("&mut dyn ") || (param.ty.starts_with("&mut ") && copy_scalar(pointee(param.ty))) { break true }
+        if param.ty.starts_with("&mut dyn ") || (param.ty.starts_with("&mut ") && (copy_scalar(pointee(param.ty)) || option_type(pointee(param.ty)))) { break true }
     } else { false })
     let object_setup = ""
     let box_views: Vec<(str, str)> = []
@@ -376,6 +376,12 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         // Infer T from the slice view, not from the Vec container.
         if unresolved && shared_slice(expected) && value.ty.starts_with("&Vec<") {
             value = value.vector_slice()
+        }
+        if value.ty.starts_with("&mut ") && option_type(value.temporary_storage) && !expected.starts_with("&mut dyn ") {
+            let slot = "variant_${p.pos}"
+            object_setup.push("let $slot: ${blood_type(value.temporary_storage)} = ${value.code}; ")
+            value.code = slot.clone()
+            value.roots = ["#statement"]
         }
         if value.ty.starts_with("&mut ") && value.projected_slot != "" {
             // Disjoint fields of one box must use the same mutable view.
