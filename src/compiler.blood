@@ -7,6 +7,7 @@ pub struct Diagnostic {
 }
 
 struct Binding {
+    dynamic_case: u64 = std.u64.MAX,
     folded: Option<u64> = .None,
     immutable_static: bool = false,
     const_start: u64 = 0,
@@ -159,6 +160,7 @@ struct Parser {
 }
 
 struct Expr {
+    dynamic_case: u64 = std.u64.MAX,
     named_place: bool = false,
     temporary_callable: bool = false,
     box_setup: str = "",
@@ -274,6 +276,9 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool) ->
             if b.ty == "#uninitialized" { fail error_at(at, "use of uninitialized binding '$name'") }
             if b.ty == "#dropped" || b.ty == "#consumed_receiver" { fail error_at(at, "use after drop") }
             if b.cell_lock { return cell_guard_read(b) }
+            if !p.reservations.is_empty() && p.reservations.contains("#exclusive:${b.code}") {
+                fail error_at(at, "trait object is already exclusively borrowed")
+            }
             let borrowed = p.reservations.contains(b.code)
             let writable = b.writable && !borrowed
             let access = b.ty.clone()
@@ -320,7 +325,7 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool) ->
                     fail error_at(at, "cannot use '$name' while it is exclusively borrowed")
                 }
             }
-            return Expr { code: b.code.clone(), ty: access, writable, named_place: true, borrowed_place: borrowed, shared_owner: b.shared_owner.clone(), roots: b.roots.clone(),
+            return Expr { code: b.code.clone(), ty: access, dynamic_case: b.dynamic_case, writable, named_place: true, borrowed_place: borrowed, shared_owner: b.shared_owner.clone(), roots: b.roots.clone(),
                           field_borrows: b.field_borrows.clone(), static_slot: b.static_slot.clone(), slice_origin: b.slice_origin.clone(), slice_span: b.slice_span.clone() }
         }
     }

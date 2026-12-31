@@ -148,7 +148,11 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
                 left.ty = ty.clone()
                 continue
             }
-            if ty.starts_with("&dyn ") && tracked_reference(left.ty) {
+            if ty.starts_with("&mut dyn ") {
+                left = p.mutable_object(left, ty, op)?
+                continue
+            }
+            if ty.starts_with("&dyn ") && is_ref(left.ty) {
                 p.check_upcast_regions(left, ty, p.type_lifetimes(type_start), op)?
                 if left.ty != ty { left = p.borrow_object(left, ty, op)? }
                 continue
@@ -336,6 +340,10 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
         let array_temp = p.at("[")
         let start = p.pos
         let v = p.expression(11, pointee(hint))?
+        if exclusive && v.dynamic_case != std.u64.MAX && v.ty.starts_with("dyn ") {
+            if !v.writable { fail error_at(t, "cannot reborrow a shared trait object as mutable") }
+            return Expr { code: v.exclusive_root.clone(), ty: "&mut ${v.ty}", dynamic_case: v.dynamic_case }
+        }
         // Shared arrays of scalar literals can be promoted. A single
         // runtime element keeps the entire borrow local.
         if array_temp && !exclusive && v.ty.starts_with("[") && (copy_scalar(element(v.ty)) || element(v.ty) == "&str") &&
@@ -456,6 +464,10 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
             return Expr { code: v.code.clone(), ty: "&str", roots: ["#static"] }
         }
         if !is_ref(v.ty) { fail error_at(t, "cannot dereference '${v.ty}'") }
+        if v.dynamic_case != std.u64.MAX {
+            return Expr { code: v.tagged(), ty: pointee(v.ty), roots: borrow_roots(v), borrowed_place: true,
+                          writable: v.ty.starts_with("&mut dyn "), dynamic_case: v.dynamic_case, exclusive_root: v.code.clone() }
+        }
         if v.ty.starts_with("&&") && v.roots.is_empty() {
             for field in p.regions.fields {
                 if field.place == "#inner:${v.code}" { v.roots.push(field.place.clone()); break }

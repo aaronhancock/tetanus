@@ -217,6 +217,10 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
         }
         return projected
     }
+    if (p.at("std") || p.at("core")) && sequence_at(p.tokens, p.pos+1, ["::", "num", "::", "TryFromIntError"]) {
+        p.pos += 5
+        return "#TryFromIntError"
+    }
     if p.at("for") {
         let names = p.late_parameters()?
         let start = p.pos
@@ -451,6 +455,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
     }
     if ty.starts_with("#FnItem") { return }
     if ty.starts_with("#Hidden") { return p.validate_type(type_args(ty)[0])? }
+    if ty == "#TryFromIntError" || ty == "#Infallible" { return }
     if ty == "#Layout" || ty == "#LayoutError" || ty == "#JsonError" || ty == "#TryRecvError" { return }
     if ty.starts_with("#SmallVec<") || oneshot(ty) { return p.validate_type(type_args(ty)[0])? }
     if integer_pointer(ty) || ty.starts_with("#NonNull<") { return p.validate_type(type_args(ty)[0])? }
@@ -521,6 +526,9 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let v = p.expression(0, inner)?
     if p.at("..") || p.at("..=") { return p.iterator_range(v, first, hint)? }
     if p.eat(")") {
+        // Grouping an erased receiver preserves the concrete place used
+        // for mutation and for loan conflict checks.
+        if v.dynamic_case != std.u64.MAX { return v }
         return Expr { code: "(${v.code})", ty: v.ty.clone(), writable: v.writable, indexed: v.indexed, borrowed_place: v.borrowed_place,
                       box_setup: v.box_setup.clone(), projected_slot: v.projected_slot.clone(),
                       temporary_callable: v.temporary_callable, roots: v.roots.clone(), named_place: v.named_place,

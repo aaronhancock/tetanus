@@ -67,6 +67,9 @@ fn infer(mut params: Vec<Binding>, pattern: str, actual: str, at: lex.Token) fai
 }
 
 fn Parser.builtin_bound(p: Parser, ty: str, bound: str) -> bool {
+    if ty == "#TryFromIntError" || ty == "#Infallible" {
+        return bound == "Copy" || bound == "Clone" || bound == "PartialEq" || bound == "Eq" || bound == "Debug"
+    }
     if ty.starts_with("#FnItem") { return bound == "Copy" || bound == "Clone" }
     if ty.starts_with("#Hidden") { return p.bound_includes(ty, type_args(ty)[1], bound) }
     if bound.starts_with("Into<") || bound.starts_with("From<") {
@@ -244,6 +247,12 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     let args: Vec<str> = []
     let slice_origin = ""
     let roots: Vec<str> = []
+    let object_mark = p.reservations.len()
+    let staged = f.params.len() > 1 && (for param in f.params {
+        if param.ty.starts_with("&mut dyn ") { break true }
+    } else { false })
+    let object_setup = ""
+    let restore = ""
     let loan_input = pointer_source(pointer_contract)
     let exclusive_root = ""
     if receiver is .Some(v) {
@@ -318,8 +327,19 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if unresolved && shared_slice(expected) && value.ty.starts_with("&Vec<") {
             value = value.vector_slice()
         }
+        if expected.starts_with("&mut dyn ") {
+            value = p.mutable_object(value, expected, at)?
+            if value.temporary_storage == "" {
+                if p.reservations.contains(value.code) { fail error_at(at, "trait object is already borrowed") }
+                p.reservations.push("#exclusive:${value.code}")
+            }
+            value.code = value.stage_object("object_${p.pos}", mut object_setup, mut restore)
+        }
         if expected.starts_with("&dyn ") && is_ref(value.ty) && value.ty != expected {
             value = p.borrow_object(value, expected, at)?
+        }
+        if staged && is_ref(expected) && !expected.starts_with("&mut dyn ") {
+            for root in borrow_roots(value) { p.reservations.push(root.clone()) }
         }
         if value.ty == "Vec<_>" && expected.starts_with("Vec<") && !unresolved {
             p.infer_vec(value.code, element(expected), at)?
@@ -399,9 +419,16 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if pointer_contract != "" { p.check_pointer_input(pointer_contract, i, value, at)? }
         if i == loan_input { add_roots(mut roots, value) }
         if cell_type(ty) { value.code = p.move_handle(value)? }
-        args.push("${mode_for(ty)}${p.by_value(value)}")
+        // Materializing an object reads its owner. Evaluate earlier value
+        // arguments first, since they can update that same owner.
+        if staged && !is_ref(ty) {
+            let slot = "argument_${p.pos}"
+            object_setup.push("let $slot = ${mode_for(ty)}${p.by_value(value)}; ")
+            args.push("${mode_for(ty)}$slot")
+        } else { args.push("${mode_for(ty)}${p.by_value(value)}") }
         if !p.eat(",") { p.expect(")")?; break }
     }
+    p.reservations.truncate(object_mark)
     if args.len() < f.params.len() { fail error_at(at, "too few arguments to '${at.text}'") }
     let needs_hint = false
     for param in types { if param.ty == "" { needs_hint = true } }
@@ -461,7 +488,9 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
                       slice_origin: slice_origin.clone(), slice_span: span, slice_parent: slice_origin.clone() }
     }
     if pointer_contract.starts_with("#FnPtrStatic") || (f.regions.output == "'static" && loan_input == std.u64.MAX) { roots = ["#static"] }
-    Expr { code: "$code(${std.text.join(args, ", ")})$suffix", ty: result.clone(), roots, slice_origin, exclusive_root,
+    let invoke = "$code(${std.text.join(args, ", ")})$suffix"
+    if object_setup != "" { invoke = "({ ${object_setup}let answer = $invoke; ${restore}answer })" }
+    Expr { code: invoke, ty: result.clone(), roots, slice_origin, exclusive_root,
            temporary_callable: result.starts_with("Box<#Callable") }
 }
 

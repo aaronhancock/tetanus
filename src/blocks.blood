@@ -258,6 +258,9 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         value = p.box_object(item, type_args(hint)[0], at)?
         value.roots = roots
     }
+    if hint.starts_with("&mut dyn ") && value.ty != hint {
+        value = p.mutable_object(value, hint, at)?
+    }
     if hint.starts_with("&dyn ") && is_ref(value.ty) {
         p.check_upcast_regions(value, hint, p.type_lifetimes(type_start), at)?
         if value.ty != hint { value = p.borrow_object(value, hint, at)? }

@@ -739,6 +739,13 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             p.imported.push(Binding { name, code: "", ty: "#HashTrait" })
             return
         }
+        if part == "num" && name == "TryFromIntError" {
+            let local = if p.eat("as") { p.ident()? } else { name.clone() }
+            p.expect(";")?
+            for alias in p.aliases { if alias.name == local { fail p.error("duplicate import '$local'") } }
+            p.aliases.push(Binding { name: local, code: "", ty: "#TryFromIntError" })
+            return
+        }
         if part == "cmp" && name == "Ordering" {
             p.install_ordering()
             let local = if p.eat("as") { p.ident()? } else { name.clone() }

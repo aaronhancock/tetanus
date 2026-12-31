@@ -17,7 +17,59 @@ impl Deref for Wrap {
 }
 """
 
+COUNTER = """
+trait Counter { fn inc(&mut self, n: i32) -> i32; fn value(&self) -> i32; }
+impl Counter for i32 {
+    fn inc(&mut self, n: i32) -> i32 { *self += n; *self }
+    fn value(&self) -> i32 { *self }
+}
+fn bump(c: &mut dyn Counter) -> i32 { c.inc(2) }
+fn read(c: &dyn Counter) -> i32 { c.value() }
+"""
+
 VALID = {
+    "mutable_object_reborrow": COUNTER + """
+struct Count { n: i32 }
+impl Counter for Count {
+    fn inc(&mut self, n: i32) -> i32 { self.n += n; self.n }
+    fn value(&self) -> i32 { self.n }
+}
+fn main() {
+    let mut x = Count { n: 5 };
+    bump(&mut x);
+    println!("{}", x.n);
+    let mut y = 1;
+    let c = &mut y as &mut dyn Counter;
+    let d = &mut *c;
+    d.inc(3);
+    c.inc(2);
+    println!("{}", read(c));
+    println!("{}", y);
+}
+""",
+    "mutable_object_order": COUNTER + """
+fn call(n: i32, c: &mut dyn Counter) { c.inc(n); }
+fn main() {
+    let mut x = 1;
+    call({ x += 1; x }, &mut x);
+    println!("{}", x);
+}
+""",
+    "mutable_boxed_object": COUNTER + """
+fn main() {
+    let mut x = Box::new(1) as Box<dyn Counter>;
+    println!("{}", x.inc(2));
+    println!("{}", x.value());
+}
+""",
+    "integer_conversion_error": """
+use std::num::TryFromIntError as E;
+fn main() {
+    let a: Result<u8, E> = u8::try_from(999u32);
+    let b: Result<u8, std::num::TryFromIntError> = u8::try_from(888u32);
+    println!("{} {}", a == b, a != Ok(1));
+}
+""",
     "dynamic_deref": DYNAMIC_DEREF + """
 fn main() {
     let mut w = Wrap { n: 42 };
@@ -558,6 +610,36 @@ fn main() {
 }
 
 INVALID = {
+    "shared_object_mutation": COUNTER + """
+fn main() { let x = 1; let c = &x as &dyn Counter; c.inc(1); }
+""",
+    "mutable_object_alias": COUNTER + """
+fn both(a: &mut dyn Counter, b: &mut dyn Counter) {}
+fn main() { let mut x = 1; both(&mut x, &mut x); }
+""",
+    "mixed_object_alias": COUNTER + """
+fn both(a: &i32, b: &mut dyn Counter) {}
+fn main() { let mut x = 1; both(&x, &mut x); }
+""",
+    "mutable_object_move": COUNTER + """
+fn main() { let mut x = 1; let c = &mut x as &mut dyn Counter; let a = c; let b = c; }
+""",
+    "mutable_object_nested": COUNTER + """
+fn main() { let mut x = 1; let c = &mut x as &mut dyn Counter; c.inc(c.inc(2)); }
+""",
+    "mutable_object_live_shared": COUNTER + """
+fn main() {
+    let mut x = 1;
+    let c = &mut x as &mut dyn Counter;
+    let r: &dyn Counter = c;
+    c.inc(1);
+    println!("{}", r.value());
+}
+""",
+    "wrong_conversion_error": """
+use std::num::TryFromIntError;
+fn main() { let x: Result<u8, TryFromIntError> = u8::try_from(2u8); }
+""",
     "derived_copy_requires_copy": """
 #[derive(Copy,Clone)] struct W<T>(T);
 fn take<T:Copy>(x:T){}

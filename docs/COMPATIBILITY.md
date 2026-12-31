@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 698/987 valid standalone programs (+169 since 0.22), rejected 1,311/1,311 invalid ones and matched 455/572 valid run-pass programs (+112). The [reviewed list](../tests/upstream-runtime.csv) includes 402 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 289 valid programs failed translation or validation. The [performance rerun](#performance-at-698-valid-programs) covers this compiler snapshot.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 700/987 valid standalone programs (+171 since 0.22), rejected 1,311/1,311 invalid ones and matched 457/572 valid run-pass programs (+114). The [reviewed list](../tests/upstream-runtime.csv) includes 404 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 287 valid programs failed translation or validation. The [performance rerun](#performance-at-700-valid-programs) covers this compiler snapshot.
+
+Two more upstream programs match Rust at runtime. One passes a mutable trait object to a shared method. The other compares integer conversion results containing `TryFromIntError`. [Trait tests](../tests/trait_cases.py) also check mutable methods on borrowed and boxed receivers, argument order, overlapping borrows and moved references. Mutable dispatch copies the payload and writes back the updated value. Rebinding a mutable trait object to another owner remains unsupported, as do indexed loans and loans of payloads with destructors.
 
 Three more upstream programs match Rust at runtime. They index and update boxed arrays, slice through nested shared references and search records by a borrowed string key. [Collection tests](../tests/collections_cases.py) check duplicate keys, insertion positions, empty input, callback counts, evaluation order for boxed writes and rejection of conflicting borrows. Nested lifetime tracking covers direct shared inputs with an explicit inner lifetime. General lifetime inference and mutable subslices through boxes remain open.
 
@@ -95,20 +97,20 @@ All five standalone `impl-trait/in-ctfe` cases now compile. These are compile ch
 
 [Local tests](../tests/upstream_cases.py) check that discarded closures constrain types without executing, including an empty vector whose element type comes from a closure. They also cover capture conflicts, moves in loops and invariant lifetimes in opaque cell results. Discarding closures that own non-Copy captures still requires destructor support.
 
-## Performance at 698 valid programs
+## Performance at 700 valid programs
 
-All seven [targets](../benchmarks/targets.py) passed on the five checked-release workloads. Fresh compilation took 11.17% less time than 0.6 and 2.28 times as long as rustc. Native runs averaged 0.78 times Rust's elapsed time. The highest runtime ratio was 1.0118× on collatz.
+All seven [targets](../benchmarks/targets.py) passed on the five checked-release workloads. Fresh compilation took 10.97% less time than 0.6 and 2.25 times as long as rustc. Native runs averaged 0.79 times Rust's elapsed time. The highest runtime ratio was 1.0131× on collatz.
 
 Each ratio divides the Tetanus median by the indicated baseline on the same Apple Silicon host. The [0.6 comparison](../benchmarks/seed_control.py) interleaved 12 rounds with a verified, re-prepared 0.6 installation store. The [Rust comparison](../benchmarks/measure.py) used rustc 1.94.1. Both checked outputs and excluded project cache hits. RSS measures peak resident memory. Binary sizes are unstripped.
 
 | Workload | Fresh / 0.6 | Fresh / Rust | Build RSS / 0.6 | Run / Rust | Run CPU / Rust | Run RSS / Rust | Binary / Rust |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| functions | 0.9225× | 2.6332× | 0.9417× | 0.9853× | 0.9855× | 0.9600× | 0.3451× |
-| collatz | 0.9053× | 2.4457× | 0.9355× | 1.0118× | 1.0114× | 0.9400× | 0.3451× |
-| recursion | 0.8843× | 2.6791× | 0.9364× | 0.7805× | 0.7794× | 0.9400× | 0.3452× |
-| sieve | 0.8491× | 2.1687× | 0.9017× | 0.9897× | 0.9900× | 0.9947× | 0.3455× |
-| strings | 0.8819× | 1.6307× | 0.9086× | 0.3734× | 0.3660× | 0.9515× | 0.3817× |
-| Geometric mean | 0.8883× | 2.2756× | 0.9246× | 0.7794× | 0.7761× | 0.9570× | 0.3522× |
+| functions | 0.9333× | 2.5649× | 0.9412× | 0.9950× | 0.9876× | 0.9600× | 0.3451× |
+| collatz | 0.9149× | 2.4492× | 0.9369× | 1.0131× | 1.0133× | 0.9400× | 0.3451× |
+| recursion | 0.9111× | 2.5958× | 0.9358× | 0.7857× | 0.7846× | 0.9400× | 0.3452× |
+| sieve | 0.8351× | 2.1648× | 0.9000× | 0.9937× | 0.9915× | 0.9947× | 0.3455× |
+| strings | 0.8611× | 1.6329× | 0.9077× | 0.3791× | 0.3716× | 0.9515× | 0.3817× |
+| Geometric mean | 0.8903× | 2.2498× | 0.9242× | 0.7852× | 0.7803× | 0.9570× | 0.3522× |
 | Mean limit | 0.9000× | 2.5000× | — | 1.0000× | 1.0000× | — | — |
 | Per-case limit | — | 3.0000× | 1.1000× | 1.1000× | — | 1.1000× | 1.0000× |
 
@@ -116,21 +118,21 @@ Times below are median milliseconds with the 25th–75th percentiles in parenthe
 
 | Workload | Cold Rust | Cold Tetanus | Fresh Rust | Fresh Tetanus | Run Rust | Run Tetanus |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| functions | 62.69 (61.85–65.93) | 404.11 (399.24–410.87) | 61.54 (61.01–62.30) | 162.04 (161.03–162.94) | 1.31 (1.27–1.34) | 1.29 (1.26–1.32) |
-| collatz | 64.46 (63.91–65.15) | 396.60 (390.84–404.45) | 64.27 (63.89–66.09) | 157.18 (155.91–159.50) | 72.47 (72.33–72.57) | 73.33 (73.14–73.47) |
-| recursion | 61.39 (60.79–63.00) | 402.18 (400.52–410.08) | 58.94 (58.60–60.71) | 157.89 (155.27–163.37) | 87.19 (84.76–89.20) | 68.05 (67.07–68.87) |
-| sieve | 67.58 (67.38–68.03) | 374.11 (372.33–384.63) | 68.07 (66.57–68.58) | 147.62 (145.92–149.23) | 34.16 (33.93–34.48) | 33.81 (33.58–34.13) |
-| strings | 92.70 (92.16–97.17) | 384.37 (382.64–393.91) | 94.51 (94.06–96.09) | 154.12 (151.94–156.61) | 36.00 (35.57–36.41) | 13.44 (13.36–13.63) |
+| functions | 65.33 (64.02–68.98) | 400.43 (396.53–440.80) | 62.60 (62.22–65.32) | 160.58 (159.55–163.33) | 1.23 (1.21–1.31) | 1.23 (1.19–1.30) |
+| collatz | 63.32 (62.45–64.03) | 396.00 (391.02–402.51) | 63.83 (62.50–64.91) | 156.32 (152.89–163.90) | 72.06 (71.12–72.26) | 73.01 (72.02–73.26) |
+| recursion | 59.30 (58.86–61.23) | 388.25 (386.35–393.51) | 59.24 (59.05–60.11) | 153.78 (152.86–155.68) | 86.45 (84.93–87.55) | 67.92 (67.25–68.75) |
+| sieve | 73.23 (67.86–171.66) | 382.11 (380.10–384.11) | 68.32 (67.87–69.91) | 147.89 (146.82–148.94) | 35.45 (34.61–36.73) | 35.23 (34.38–36.06) |
+| strings | 98.93 (97.77–100.31) | 391.21 (388.98–397.86) | 96.75 (96.36–98.10) | 157.98 (155.01–164.21) | 35.69 (35.42–35.96) | 13.53 (13.32–13.68) |
 
 Each cell shows Rust followed by Tetanus. CPU time is in milliseconds, peak RSS in MiB and unstripped size in KiB. Build measurements use fresh projects with warm toolchain caches.
 
 | Workload | Build CPU | Build RSS | Run CPU | Run RSS | Binary size |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| functions | 105.21 / 223.19 | 86.01 / 131.55 | 0.93 / 0.92 | 1.56 / 1.50 | 431.1 / 148.8 |
-| collatz | 107.90 / 219.36 | 89.69 / 128.88 | 71.93 / 72.75 | 1.56 / 1.47 | 431.0 / 148.7 |
-| recursion | 106.71 / 218.44 | 85.49 / 128.23 | 86.66 / 67.54 | 1.56 / 1.47 | 430.8 / 148.7 |
-| sieve | 109.50 / 203.01 | 95.27 / 127.09 | 33.51 / 33.18 | 17.58 / 17.48 | 430.8 / 148.8 |
-| strings | 138.45 / 223.53 | 100.23 / 136.81 | 35.58 / 13.02 | 1.61 / 1.53 | 432.1 / 164.9 |
+| functions | 101.66 / 223.54 | 85.95 / 131.57 | 0.85 / 0.84 | 1.56 / 1.50 | 431.1 / 148.8 |
+| collatz | 109.78 / 216.54 | 89.67 / 128.81 | 71.49 / 72.44 | 1.56 / 1.47 | 431.0 / 148.7 |
+| recursion | 105.31 / 214.35 | 85.42 / 128.49 | 85.80 / 67.33 | 1.56 / 1.47 | 430.8 / 148.7 |
+| sieve | 108.32 / 206.97 | 95.32 / 127.45 | 34.72 / 34.43 | 17.58 / 17.48 | 430.8 / 148.8 |
+| strings | 143.50 / 224.90 | 100.20 / 136.76 | 35.26 / 13.10 | 1.61 / 1.53 | 432.1 / 164.9 |
 
 ## Coverage at 0.22
 
@@ -169,7 +171,7 @@ The reference is stable Rust with rustc 1.94.1 and Cargo on Apple Silicon macOS.
 | Generics and constraints | Partial | Specialization, selected defaults, associated types, const parameters and where clauses. General inference and coherence remain open. |
 | [Trait resolution](../tests/resolution_cases.py) | Partial | Selected blanket implementations, defaults, supertraits, indexing, binary and compound assignment operators, and associated type inference. Some valid implementations fail to resolve. |
 | [Opaque types](../tests/opaque_cases.py) | Partial | Selected `impl Trait` bounds, nested iterator arguments, nested results and precise captures. General hidden type and lifetime solving remain open. |
-| Dynamic dispatch | Partial | Selected borrowed and boxed trait objects, shared methods through `Deref` wrappers, upcasts through multiple supertraits, formatting and equality. Arbitrary trait object combinations remain open. |
+| Dynamic dispatch | Partial | Selected shared and mutable methods on borrowed and boxed trait objects, shared methods through `Deref` wrappers, upcasts through multiple supertraits, formatting and equality. Arbitrary trait object combinations remain open. |
 | [Closures](../tests/boxed_cases.py) | Partial | Local, moving and boxed callbacks, selected function pointer arrays and matches, and selected `FnMut` and `FnOnce` forms. Boxed captures need supported owned types. |
 | [Declarative macros and configuration](../tests/cfg_cases.py) | Partial | Token trees, scoped rules, first matching arm, selected repetitions, patterns, `cfg` and built-ins. Cargo supports selected exported rules, reexports, `$crate` and `local_inner_macros`. Full hygiene and arbitrary macro expansion remain open. |
 | [Procedural macros](../tests/build_inputs.py) | External | Trusted Cargo plus cargo-expand can expand a selected target. The resulting Rust still has to translate. |
@@ -228,9 +230,9 @@ These results cover the current compiler. The runtime denominator includes valid
 | numbers-arithmetic | 26/27 | 2/2 | 26/27 | 1 |
 | pattern | 30/60 | 133/133 | 26/32 | 30 |
 | regions | 64/88 | 104/104 | 43/63 | 24 |
-| traits | 165/210 | 189/189 | 117/140 | 45 |
+| traits | 167/210 | 189/189 | 119/140 | 43 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 698/987 | 1311/1311 | 455/572 | 289 |
+| Total | 700/987 | 1311/1311 | 457/572 | 287 |
 
 ## Language changes in 0.22
 

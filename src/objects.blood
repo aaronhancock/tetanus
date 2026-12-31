@@ -205,9 +205,39 @@ struct Dispatch {
     arms: Vec<str> = [],
 }
 
+// Keep a concrete loan attached to its original place. Materialize the
+// tagged value only across a dynamic call, then restore the same case.
+fn Parser.mutable_object(mut p: Parser, value: Expr, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    if value.ty == ty { return value.clone() }
+    if !value.ty.starts_with("&mut ") { fail error_at(at, "expected an exclusive trait object borrow") }
+    let owner = pointee(value.ty)
+    if value.code.contains("[") || owner.starts_with("dyn ") || p.needs_drop(owner)? || p.owns_files(owner) {
+        fail error_at(at, "unsupported mutable trait object payload")
+    }
+    let path = p.checked_object_path(owner, ty[9..], at)?
+    if !p.supports_bound(owner, path) { fail error_at(at, "'$owner' does not implement '$path'") }
+    let loan = value.clone()
+    loan.dynamic_case = p.object_case(path, owner)
+    loan.ty = ty.clone()
+    loan
+}
+
+fn Expr.tagged(v: Expr) -> str {
+    if v.dynamic_case == std.u64.MAX { return v.code.clone() }
+    "${blood_type(v.ty)}.Case${v.dynamic_case}((${v.code}).clone())"
+}
+
+fn Expr.stage_object(v: Expr, temp: str, mut setup: str, mut restore: str) -> str {
+    if v.dynamic_case == std.u64.MAX { return v.code.clone() }
+    setup.push("let $temp = ${v.tagged()}; ")
+    if v.temporary_storage != "" { return temp.clone() }
+    restore.push("let .Case${v.dynamic_case}(updated_$temp) = move $temp else { assert false }; ${v.code} = move updated_$temp; ")
+    temp.clone()
+}
+
 fn Parser.borrow_object(mut p: Parser, value: Expr, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
     let inner = pointee(value.ty)
-    let code = copy_borrow(value)
+    let code = if value.dynamic_case != std.u64.MAX { value.tagged() } else { copy_borrow(value) }
     // A named shared local has a Blood view type. Cloning the view
     // itself would not materialize the payload for the tagged union.
     for b in p.locals {
@@ -232,12 +262,17 @@ priv fn Parser.object_case(mut p: Parser, path: str, ty: str) -> u64 {
     p.object_cases.len()-1
 }
 
-fn Parser.object_value(mut p: Parser, value: Expr, name: str, at: lex.Token) -> str fails { Diagnostic } {
+priv fn Parser.checked_object_path(p: Parser, owner: str, name: str, at: lex.Token) -> str fails { Diagnostic } {
     let (path, markers) = object_bounds(name)
     p.object_context(path, [], true)?
     for required in markers {
-        if !p.supports_bound(value.ty, required) { fail error_at(at, "trait object requires $required") }
+        if !p.supports_bound(owner, required) { fail error_at(at, "trait object requires $required") }
     }
+    path
+}
+
+fn Parser.object_value(mut p: Parser, value: Expr, name: str, at: lex.Token) -> str fails { Diagnostic } {
+    let path = p.checked_object_path(value.ty, name, at)?
     if value.ty.starts_with("dyn ") {
         let (source, _) = object_bounds(value.ty[4..].clone())
         if source == path { return value.code.clone() }
@@ -299,8 +334,8 @@ priv fn Parser.dynamic_signature(p: Parser, name: str, at: lex.Token) -> (str, R
             }
             if method.name != at.text { continue }
             if method.params.is_empty() || method.params[0].name != "self" ||
-                method.params[0].ty != "&Self" || method.result.contains("Self") {
-                fail error_at(at, "dynamic dispatch requires a shared self method with concrete result")
+                (method.params[0].ty != "&Self" && method.params[0].ty != "&mut Self") || method.result.contains("Self") {
+                fail error_at(at, "dynamic dispatch requires a borrowed self method with concrete result")
             }
             if found is .Some(prev) {
                 if type_name(prev.0) != type_name(next) { fail error_at(at, "ambiguous inherited method '${at.text}'") }
@@ -350,6 +385,11 @@ fn Parser.dynamic_equality(mut p: Parser, lhs: Expr, rhs: Expr, op: str, at: lex
 }
 
 fn Parser.dynamic_call(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    if recv.ty.starts_with("dyn ") && recv.dynamic_case != std.u64.MAX {
+        let mode = if recv.writable { "&mut " } else { "&" }
+        let loan = Expr { code: recv.exclusive_root.clone(), ty: "$mode${recv.ty}", dynamic_case: recv.dynamic_case }
+        return p.dynamic_invoke(loan, at, false)?
+    }
     p.dynamic_invoke(recv, at, false)?
 }
 
@@ -361,7 +401,25 @@ fn Parser.dynamic_invoke(mut p: Parser, recv: Expr, at: lex.Token, ufcs: bool) -
     let (interface, signature) = p.dynamic_signature(name, at)?
     let args: Vec<str> = []
     if p.cell_mode { args.push("heap") }
-    args.push(if boxed { "(${recv.code}).view()" } else { recv.code.clone() })
+    let setup = ""
+    let restore = ""
+    let mark = p.reservations.len()
+    if signature.params[0].ty == "&mut Self" {
+        if p.reservations.contains(recv.code) { fail error_at(at, "trait object is already borrowed") }
+        // A two-phase method borrow permits shared reads in arguments,
+        // but a second exclusive call must not overwrite this update.
+        p.reservations.push(recv.code.clone())
+        if boxed && ((!is_ref(recv.ty) && recv.writable) || recv.ty.starts_with("&mut Box<")) {
+            setup = "let receiver_${p.pos} = ${recv.code}.view_of_mut(); "
+            args.push("mut receiver_${p.pos}[0]")
+        } else {
+            if !recv.ty.starts_with("&mut dyn ") {
+                fail error_at(at, "method requires a mutable trait object")
+            }
+            let place = recv.stage_object("object_${p.pos}", mut setup, mut restore)
+            args.push("mut $place")
+        }
+    } else { args.push(if boxed { "(${recv.code}).view()" } else { recv.tagged() }) }
     if !ufcs { p.expect("(")? }
     for i in 1..signature.params.len() {
         if i > 1 || ufcs { p.expect(",")? }
@@ -371,6 +429,7 @@ fn Parser.dynamic_invoke(mut p: Parser, recv: Expr, at: lex.Token, ufcs: bool) -
         require_type(at, param, v.ty)?
         args.push("${mode_for(param)}${v.code}")
     }
+    p.reservations.truncate(mark)
     if signature.params.len() > 1 || ufcs { let _ = p.eat(",") }
     p.expect(")")?
     let index = 0u64
@@ -384,7 +443,9 @@ fn Parser.dynamic_invoke(mut p: Parser, recv: Expr, at: lex.Token, ufcs: bool) -
         p.dispatches.push(Dispatch { name, interface, signature: signature.clone(), at: at.clone(), io })
     }
     let suffix = if p.dispatches[index].io { "?" } else { "" }
-    expr("tt_dyn_$index(${std.text.join(args, ", ")})$suffix", signature.result)
+    let call = "tt_dyn_$index(${std.text.join(args, ", ")})$suffix"
+    if setup != "" { call = "({ ${setup}let answer = $call; ${restore}answer })" }
+    expr(call, signature.result)
 }
 
 // Each newly discovered constructor can require another method body.
@@ -405,7 +466,8 @@ fn Parser.resolve_dispatches(mut p: Parser) fails { Diagnostic } {
         let call = p.dispatches[i].clone()
         let args: Vec<str> = []
         if p.cell_mode { args.push("heap") }
-        args.push("payload")
+        let exclusive = call.signature.params[0].ty == "&mut Self"
+        args.push(if exclusive { "mut updated" } else { "payload" })
         for k in 1..call.signature.params.len() {
             args.push("${mode_for(call.signature.params[k].ty)}arg$k")
         }
@@ -414,7 +476,9 @@ fn Parser.resolve_dispatches(mut p: Parser) fails { Diagnostic } {
             if type_name(path) != type_name(call.name) { continue }
             if path != call.name {
                 // Parameterizations share the enum but cannot be interchanged.
-                p.dispatches[i].arms.push(".Case$j(_) => tt_uninhabited<${blood_type(call.signature.result)}>()")
+                let result = blood_type(call.signature.result)
+                if exclusive { result = "(Dyn_${type_name(call.name)}, $result)" }
+                p.dispatches[i].arms.push(".Case$j(_) => tt_uninhabited<$result>()")
                 continue
             }
             if call.signature.name == "#eq" {
@@ -437,7 +501,11 @@ fn Parser.resolve_dispatches(mut p: Parser) fails { Diagnostic } {
             }
             let suffix = if f.io { "?" } else { "" }
             let target = target_fn(p.functions[n], n)
-            p.dispatches[i].arms.push(".Case$j(payload) => $target(${std.text.join(args, ", ")})$suffix")
+            let invoke = "$target(${std.text.join(args, ", ")})$suffix"
+            if exclusive {
+                invoke = "({ let updated = payload.clone(); let answer = $invoke; (Dyn_${type_name(path)}.Case$j(move updated), move answer) })"
+            }
+            p.dispatches[i].arms.push(".Case$j(payload) => $invoke")
         }
         p.dispatches[i].next = p.object_cases.len()
     }
@@ -508,7 +576,8 @@ fn Parser.object_code(p: Parser, code: str) -> str fails { Diagnostic } {
         let call = p.dispatches[i]
         let args: Vec<str> = []
         if p.cell_mode { args.push("heap: TtHeap") }
-        args.push("value: Dyn_${type_name(call.name)}")
+        let mode = mode_for(call.signature.params[0].ty)
+        args.push("${mode}value: Dyn_${type_name(call.name)}")
         for k in 1..call.signature.params.len() {
             let ty = call.signature.params[k].ty
             args.push("${mode_for(ty)}arg$k: ${blood_type(ty)}")
@@ -521,7 +590,9 @@ fn Parser.object_code(p: Parser, code: str) -> str fails { Diagnostic } {
         if call.io { out.push(" needs { std.sys.Stdio$services } fails { std.sys.IoError }") }
         else if services != "" { out.push(" needs { ${services[2..]} }") }
         if call.arms.is_empty() { out.push(" { tt_uninhabited<$result>() }\n") }
-        else { out.push(" { match value { ${std.text.join(call.arms, ", ")} } }\n") }
+        else if mode == "mut " {
+            out.push(" { let (next, answer) = match value { ${std.text.join(call.arms, ", ")} }; value = move next; answer }\n")
+        } else { out.push(" { match value { ${std.text.join(call.arms, ", ")} } }\n") }
     }
     if out.contains("tt_uninhabited") {
         out.push("\nfn tt_uninhabited<T>() -> T {\n    let empty: Option<T> = .None\n")

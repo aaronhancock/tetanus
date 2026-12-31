@@ -251,9 +251,23 @@ fn Parser.next_context(mut p: Parser, name: str) -> str {
 // A reference to a plain local can reuse the same Blood place. Keep the
 // original name inaccessible through the last lexical use of the reborrow.
 fn Parser.exclusive_binding(mut p: Parser, name: str, v: Expr, at: lex.Token) -> str fails { Diagnostic } {
+    if v.ty.starts_with("&mut dyn ") && v.named_place {
+        // Moving an exclusive object binding transfers the loan. Find
+        // the alias first because its storage is shared with its owner.
+        let i = p.locals.len()
+        while i > 0 {
+            i -= 1
+            if p.locals[i].code != v.code || p.locals[i].ty != v.ty { continue }
+            p.locals[i].ty = "#dropped"
+            p.locals[i].loan_end = 0
+            let last = p.last_local_use(name)
+            p.locals.push(Binding { name: name.clone(), ty: v.ty.clone(), code: v.code.clone(), dynamic_case: v.dynamic_case, loan_end: last })
+            return "// moved exclusive object"
+        }
+    }
     let found = for b in p.locals {
         if !b.writable && !b.ty.starts_with("&mut ") { continue }
-        if b.code == v.code && b.writable { break true }
+        if b.code == v.code && (b.writable || b.ty.starts_with("&mut dyn ")) { break true }
         if !v.code.starts_with("${b.code}.f_") { continue }
         let ty = pointee(b.ty)
         let path = b.code.clone()
@@ -271,11 +285,12 @@ fn Parser.exclusive_binding(mut p: Parser, name: str, v: Expr, at: lex.Token) ->
     } else { false }
     if !found && v.temporary_storage != "" {
         let place = p.bind(name, v.ty, false)
+        if v.dynamic_case != std.u64.MAX { return "let $place = ${v.tagged()}" }
         return "let $place: ${blood_type(v.temporary_storage)} = ${v.code}"
     }
     if !found { fail error_at(at, "exclusive bindings require a mutable local") }
     let last = p.last_local_use(name)
-    p.locals.push(Binding { name: name.clone(), ty: v.ty.clone(), code: v.code.clone(), loan_end: last })
+    p.locals.push(Binding { name: name.clone(), ty: v.ty.clone(), code: v.code.clone(), dynamic_case: v.dynamic_case, loan_end: last })
     "// &mut $name"
 }
 
