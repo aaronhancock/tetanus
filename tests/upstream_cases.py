@@ -65,6 +65,14 @@ VALID = {
 MOVED = "struct S; impl Drop for S { fn drop(&mut self) {} } fn f(b:bool){ let mut g=S; "
 
 INVALID = {
+    "overlapping_enum_captures": (
+        "enum E{V(u8,u8)} fn f(mut x:E){"
+        "let mut a=||{let E::V(ref mut n,_)=x;*n=1;};"
+        "let mut b=||{let E::V(ref mut n,_)=x;*n=2;};a();b();}",
+        "overlapping closure captures"),
+    "immutable_enum_capture": (
+        "enum E{V(u8,u8)} fn f(x:E){let E::V(ref mut a,_)=x;*a=1;}",
+        "expected a mutable enum binding"),
     "duplicate_param_field": ("struct P{x:i32} fn f(P{x,x:y}:P){}", "duplicate field"),
     "missing_param_field": ("struct P{x:i32,y:i32} fn f(P{x}:P){}", "incomplete struct"),
     "wrong_param_type": ("struct P<T>{x:T} fn f(P::<u8>{..}:P<u16>){}", "expected P<u16>"),
@@ -340,6 +348,23 @@ def run(driver, work):
         fn main() {
             let result = change(note(1), &mut Some(note(2)), note(3));
             println!("{}", result);
+        }
+    """
+    runtime["enum_field_captures"] = """
+        #[derive(Debug)]
+        enum Pair<T> { Both(T, T) }
+        fn main() {
+            let mut c = Pair::Both(1u16, 2u16);
+            let mut right = || { let Pair::Both(_, ref mut b) = c; *b += 20; };
+            let mut left = |x| { let Pair::Both(ref mut a, _) = c; *a = x; right(); };
+            left(10);
+            left(380);
+            println!("{:?}", c);
+            {
+                let Pair::Both(ref a, ref mut b) = c;
+                *b += *a;
+            }
+            println!("{:?}", c);
         }
     """
     runtime["struct_parameters"] = """

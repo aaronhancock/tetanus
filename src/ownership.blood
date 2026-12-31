@@ -331,6 +331,62 @@ fn Parser.field_names(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
     bindings
 }
 
+// Only a single-variant enum has irrefutable, disjoint payload places.
+// Keep the field indices identical during closure capture and lowering.
+fn Parser.tuple_variant(p: Parser, start: u64) -> Option<Binding> {
+    if start+3 >= p.tokens.len() || p.tokens[start+1].text != "::" || p.tokens[start+3].text != "(" { return .None }
+    let .Some(index) = p.enum_index(p.tokens[start].text) else { return .None }
+    let item = p.enums[index]
+    if item.variants.len() != 1 || !item.multi.contains(p.tokens[start+2].text) { return .None }
+    .Some(item.variants[0].clone())
+}
+
+fn Parser.variant_fields(mut p: Parser, variant: Binding) -> str fails { Diagnostic } {
+    let at = p.tokens[p.pos].clone()
+    let slot = "payload_${p.pos}"
+    p.pos += 3
+    let parts = p.field_names()?
+    p.expect("=")?
+    let local = p.take()?
+    p.expect(";")?
+    // Check every projection before introducing names that may shadow
+    // the scrutinee. Wildcards neither read nor reserve their fields.
+    let owner = ""
+    let actual = ""
+    for part in parts {
+        if part.name == "_" { continue }
+        if part.ty != "&" { fail error_at(at, "expected a field reference") }
+        let place = p.local_access(local.text, local, false, [], ".f_${part.code}")?
+        require_type(at, at.text, type_name(place.ty))?
+        if !place.named_place { fail error_at(at, "expected an enum binding") }
+        if part.writable && !place.writable { fail error_at(at, "expected a mutable enum binding") }
+        owner = place.code.clone()
+        actual = place.ty.clone()
+    }
+    if owner == "" { fail error_at(at, "expected a field binding") }
+    let .Some(index) = p.enum_index(at.text) else { fail error_at(at, "expected an enum") }
+    let ty = substitute(variant.ty, p.enums[index].arguments(actual))
+    let fields = type_args(ty)
+    if parts.len() != fields.len() { fail error_at(at, "wrong variant field count") }
+    let updates = ""
+    let setup = "let $slot: ${blood_type(ty)} = match $owner { .${variant.code}(v) => v }"
+    for i in 0..parts.len() {
+        let b = parts[i]
+        if !copy_scalar(fields[i]) { fail error_at(at, "expected a scalar variant field") }
+        if b.name == "_" { continue }
+        if b.writable {
+            updates.push("current.$i = $slot.$i; ")
+        }
+        let mode = if b.writable { "&mut " } else { "&" }
+        p.locals.push(Binding { name: b.name.clone(), code: "$slot.$i", ty: "$mode${fields[i]}",
+            pattern_owner: "${owner}.f_$i", loan_end: if b.writable { std.u64.MAX } else { p.last_local_use(b.name) } })
+    }
+    if updates == "" { return setup }
+    // Merge just the modified fields on all exits. A nested callback
+    // may have changed a disjoint field since the initial projection.
+    "$setup; defer { let current: ${blood_type(ty)} = match $owner { .${variant.code}(v) => v }; $updates$owner = .${variant.code}(current) }"
+}
+
 fn Parser.field_bindings(mut p: Parser, subject: Option<Expr> = .None) -> str fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
     let positional = at.text == "("

@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 808/987 standalone programs that passed rustc metadata checks (+279 since 0.22), rejected 1,311/1,311 invalid ones and matched 519/572 valid run-pass programs (+176). The [reviewed list](../tests/upstream-runtime.csv) includes 462 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 179 programs failed translation or validation. The [performance rerun](#performance-at-800-valid-programs) covers commit `1682ebb`. All five workloads still emit identical Blood source. Timings have not been repeated for this change.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 809/987 standalone programs that passed rustc metadata checks (+280 since 0.22), rejected 1,311/1,311 invalid ones and matched 520/572 valid run-pass programs (+177). The [reviewed list](../tests/upstream-runtime.csv) includes 463 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 178 programs failed translation or validation. The [performance rerun](#performance-at-800-valid-programs) covers commit `1682ebb`. All five workloads still emit identical Blood source. Timings have not been repeated for this change.
 
-Four of the 179 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 178 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The upstream `capture-enum-field` run-pass program now matches Rust. Closures can independently borrow scalar fields of a single-variant tuple enum. On scope exit, Tetanus writes back only the fields borrowed mutably, preserving updates from nested callbacks. [Regression tests](../tests/upstream_cases.py) cover repeated calls, generic payloads, and rejection of overlapping mutable captures. Mutable projections remain reserved until block exit, which can reject some valid uses after the last reference access.
 
 Two additional lifetime checks pass, `elided-lifetime-in-param-pat` and `elided-lifetime-in-path-in-pat`. Function parameters can destructure named and tuple structs, including nested patterns, explicit generic arguments and trailing `..`. Shared reference fields retain their declared lifetimes. [Paired tests](../tests/regions_cases.py) verify that returning the wrong field fails when the input lifetimes are independent. General moves from types with destructors and mutable reference fields remain limited.
 
@@ -583,7 +585,7 @@ The reference is stable Rust with rustc 1.94.1 and Cargo on Apple Silicon macOS.
 | [Trait resolution](../tests/resolution_cases.py) | Partial | Selected blanket implementations, defaults, supertraits, indexing, binary and compound assignment operators, and associated type inference. Some valid implementations fail to resolve. |
 | [Opaque types](../tests/opaque_cases.py) | Partial | Selected `impl Trait` bounds, nested iterator arguments, nested results and precise captures. General hidden type and lifetime solving remain open. |
 | Dynamic dispatch | Partial | Selected shared and mutable methods on borrowed and boxed trait objects, shared methods through `Deref` wrappers and local `Rc` or `Arc` handles to scalars, upcasts through multiple supertraits, formatting and equality. Arbitrary trait object combinations remain open. |
-| [Closures](../tests/boxed_cases.py) | Partial | Local, moving, shared and boxed callbacks, recursive folds with noncapturing callbacks, selected function pointer arrays and matches, and selected `FnMut` and `FnOnce` forms. Boxed captures need supported owned types. |
+| [Closures](../tests/boxed_cases.py) | Partial | Local, moving, shared and boxed callbacks, disjoint captures of scalar tuple variant fields, recursive folds with noncapturing callbacks, selected function pointer arrays and matches, and selected `FnMut` and `FnOnce` forms. Boxed captures need supported owned types. |
 | [Declarative macros and configuration](../tests/cfg_cases.py) | Partial | Token trees, scoped rules, first matching arm, selected repetitions, patterns, `cfg` and built-ins. Cargo supports selected exported rules, reexports, `$crate` and `local_inner_macros`. Full hygiene and arbitrary macro expansion remain open. |
 | [Procedural macros](../tests/build_inputs.py) | External | Trusted Cargo plus cargo-expand can expand a selected target. The resulting Rust still has to translate. |
 
@@ -631,7 +633,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | array-slice-vec | 43/46 | 17/17 | 40/43 | 3 |
 | async-await | 77/94 | 132/132 | 9/12 | 17 |
 | borrowck | 55/73 | 261/261 | 35/45 | 18 |
-| closures | 67/91 | 80/80 | 49/57 | 24 |
+| closures | 68/91 | 80/80 | 50/57 | 23 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 33/36 | 35/35 | 32/33 | 3 |
 | impl-trait | 78/116 | 150/150 | 17/19 | 38 |
@@ -643,7 +645,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 75/88 | 104/104 | 54/63 | 13 |
 | traits | 186/210 | 189/189 | 132/140 | 24 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 808/987 | 1311/1311 | 519/572 | 179 |
+| Total | 809/987 | 1311/1311 | 520/572 | 178 |
 
 ## Language changes in 0.22
 

@@ -153,8 +153,9 @@ fn Parser.discard_closure(mut p: Parser, stop: str) fails { Diagnostic } {
 // Use the same field list for capture analysis and for the eventual
 // bindings. A wildcard does not borrow its field. Fall back to the whole
 // owner when the pattern is not a flat tuple or record.
-priv fn Parser.pattern_captures(mut p: Parser, b: Binding, start: u64, j: u64, end: u64) -> Option<Vec<Binding>> {
-    if j <= start || (!b.ty.starts_with("(") && p.record(b.ty).is_none()) { return .None }
+priv fn Parser.pattern_captures(mut p: Parser, b: Binding, start: u64, j: u64, end: u64,
+                                mut params: Vec<Binding>) -> Option<Vec<Binding>> {
+    if j <= start { return .None }
     let pattern = if p.tokens[j-1].text == "match" && j+2 < end && p.tokens[j+1].text == "{" { j+2 }
         else if j >= start+3 && p.tokens[j-1].text == "=" && (p.tokens[j-2].text == ")" || p.tokens[j-2].text == "}") {
             let k = j-2
@@ -164,11 +165,34 @@ priv fn Parser.pattern_captures(mut p: Parser, b: Binding, start: u64, j: u64, e
         } else { return .None }
     if p.tokens[pattern].text != "(" && p.tokens[pattern].text != type_name(b.ty) { return .None }
     let saved = p.pos
-    p.pos = pattern
+    let variant = p.tuple_variant(pattern)
+    if variant.is_none() && !b.ty.starts_with("(") && p.record(b.ty).is_none() { return .None }
+    p.pos = if variant.is_some() { pattern+3 } else { pattern }
     let fields = try p.field_names()
     let after = p.peek()
     p.pos = saved
-    if fields is .Ok(parts) && (after == "=" || after == "=>") { return .Some(parts) }
+    if fields is .Ok(parts) && (after == "=" || after == "=>") {
+        // A direct assignment through a field loan constrains an untyped
+        // callback argument before an integer literal defaults to i32.
+        if variant is .Some(member) && p.enum_index(type_name(b.ty)) is .Some(index) && after == "=" {
+            let types = type_args(substitute(member.ty, p.enums[index].arguments(b.ty)))
+            if parts.len() != types.len() { return .None }
+            for i in 0..parts.len() {
+                if parts[i].ty != "&" || !parts[i].writable || !copy_scalar(types[i]) { continue }
+                for k in j+1..end {
+                    if p.tokens[k].text == "let" || p.tokens[k].text == "}" { break }
+                    if k+4 >= end || !sequence_at(p.tokens, k, ["*", parts[i].name.clone(), "="]) { continue }
+                    if p.tokens[k+4].text != ";" && p.tokens[k+4].text != "}" { continue }
+                    for n in 0..params.len() {
+                        if params[n].ty == "" && params[n].name == p.tokens[k+3].text && !params[n].ref_pattern && !params[n].deref_pattern {
+                            params[n].ty = types[i].clone()
+                        }
+                    }
+                }
+            }
+        }
+        return .Some(parts)
+    }
     .None
 }
 
@@ -286,7 +310,7 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
                 let token = p.tokens[j]
                 if token.text == b.name && (j == start || p.tokens[j-1].text != ".") {
                     if j > start && p.tokens[j-1].text == "match" && sequence_at(p.tokens, j+1, ["{", "_", "=>"]) { continue }
-                    if p.pattern_captures(b, start, j, end) is .Some(fields) {
+                    if p.pattern_captures(b, start, j, end, mut params) is .Some(fields) {
                         for part in fields {
                             if part.name == "_" { continue }
                             let exclusive = part.ty == "&" && part.writable

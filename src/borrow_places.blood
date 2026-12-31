@@ -40,13 +40,12 @@ fn Parser.capture_loan(p: Parser, owner: str, start: u64, pos: u64) -> CaptureLo
     CaptureLoan { owner: owner.clone(), field: p.capture_field(pos), exclusive }
 }
 
-fn Parser.capture_writable(p: Parser, closure: str, owner: str, at: lex.Token) -> bool fails { Diagnostic } {
+fn Parser.capture_writable(p: Parser, closure: str, owner: str, at: lex.Token, field: str) -> bool fails { Diagnostic } {
     let index = std.num.parse_u64(closure[8..]) ?? std.u64.MAX
     if index >= p.closures.len() { return true }
     let writable = true
     for loan in p.closures[index].loans {
         if owner != loan.owner { continue }
-        let field = p.capture_field(p.pos)
         if !overlapping_fields(field, loan.field) { continue }
         if loan.exclusive { fail error_at(at, "closure holds an exclusive borrow of '${at.text}'") }
         writable = false

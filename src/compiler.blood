@@ -284,7 +284,8 @@ fn Parser.local(p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic 
     p.local_access(name, at, false)?
 }
 
-fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, replaced: Vec<str> = []) -> Expr fails { Diagnostic } {
+fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, replaced: Vec<str> = [],
+                       projection: str = "") -> Expr fails { Diagnostic } {
     let i = p.locals.len()
     while i > 0 {
         i -= 1
@@ -305,6 +306,7 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
             let borrowed = p.reservations.contains(b.code)
             let writable = b.writable && !borrowed
             let access = b.ty.clone()
+            let field = if projection != "" { projection.clone() } else { p.capture_field(p.pos) }
             for j in 0..i {
                 if p.locals[j].loan_end >= p.pos && reference_collection(p.locals[j].ty) && p.locals[j].roots.contains(b.code) {
                     writable = false
@@ -317,7 +319,7 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
                     if loan.exclusive { fail error_at(at, "array element is mutably borrowed") }
                 }
                 if p.locals[j].loan_end >= p.pos && !p.locals[j].ref_pattern && p.locals[j].pattern_owner != "" &&
-                    overlapping_fields(p.locals[j].pattern_owner, "${b.code}${p.capture_field(p.pos)}") {
+                    overlapping_fields(p.locals[j].pattern_owner, "${b.code}${field}") {
                     if p.locals[j].ty.starts_with("&mut ") { fail error_at(at, "field is already mutably borrowed") }
                     writable = false
                 }
@@ -325,7 +327,7 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
                 // which may itself be the last use of the binding.
                 if !p.locals[j].ref_pattern && p.locals[j].loan_end >= p.pos &&
                     (p.locals[j].shared_owner == b.code || p.locals[j].roots.contains(b.code)) &&
-                    (p.locals[j].pattern_owner == "" || overlapping_fields(p.locals[j].pattern_owner, "${b.code}${p.capture_field(p.pos)}")) {
+                    (p.locals[j].pattern_owner == "" || overlapping_fields(p.locals[j].pattern_owner, "${b.code}${field}")) {
                     if p.locals[j].drop_writeback != "" {
                         fail error_at(at, "cannot use '$name' while exclusively borrowed by a destructor")
                     }
@@ -338,11 +340,11 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
                     }
                 }
                 if p.locals[j].loan_end >= p.pos && p.locals[j].ty.starts_with("#closure") {
-                    if !p.capture_writable(p.locals[j].ty, b.code, at)? { writable = false }
+                    if !p.capture_writable(p.locals[j].ty, b.code, at, field)? { writable = false }
                 }
                 if p.locals[j].loan_end >= p.pos && p.locals[j].ty.starts_with("&mut ") &&
                     p.locals[j].code.starts_with("${b.code}.f_") &&
-                    overlapping_fields(p.locals[j].code, "${b.code}${p.capture_field(p.pos)}") {
+                    overlapping_fields(p.locals[j].code, "${b.code}${field}") {
                     // Struct update reads only fields not explicitly supplied.
                     let loan = p.locals[j].code
                     if for field in replaced { if overlapping_fields(loan, "${b.code}.f_$field") { break true } } else { false } {
