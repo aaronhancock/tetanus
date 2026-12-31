@@ -133,6 +133,9 @@ fn Parser.iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnos
     if base.starts_with("HashMap<") && method.text == "iter" {
         p.expect("(")?
         p.expect(")")?
+        if p.at(";") && recv.named_place && !unknown_hash(base) {
+            return Expr { code: "0u64", ty: compound("#MapCursor", type_args(base)), roots: [recv.code.clone()] }
+        }
         if !p.at("{") { fail error_at(method, "expected a for loop after map.iter()") }
         return expr(recv.code, compound("#MapEntries", type_args(base)))
     }

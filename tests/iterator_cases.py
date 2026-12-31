@@ -11,6 +11,37 @@ from textwrap import dedent
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAMS = {
+    "nested_loop_result": """
+        fn answer() -> u8 { loop { break 7; } }
+        fn main() {
+            let n: u64 = loop { loop { break; } break 12; };
+            println!("{} {}", answer(), n);
+            for ref mut a in std::iter::once(1) {
+                *a += 2;
+                println!("{}", *a);
+            }
+        }
+    """,
+    "resume_map": """
+        use std::collections::HashMap;
+        fn main() {
+            let mut h = HashMap::new();
+            let pairs = [(1, 10), (2, 20), (3, 30)];
+            for &(k, v) in &pairs { h.insert(k, v); }
+            let mut it = h.iter();
+            let mut sum = 0;
+            let mut count = 0;
+            for (&k, &v) in it.by_ref() {
+                sum += k + v;
+                count += 1;
+                if count == 1 { continue; }
+                break;
+            }
+            for (&k, &v) in it { sum += k + v; }
+            h.insert(4, 40);
+            println!("{} {} {}", sum, count, h.len());
+        }
+    """,
     "unsafe_closure_body": """
         unsafe fn value() -> i32 { 7 }
         fn main() {
@@ -362,6 +393,37 @@ fn main() {
 }
 
 REJECTED = {
+    "bad_loop_result": "fn f() -> i32 { loop { break; } } fn main() {}",
+    "break_argument_outside_loop": "fn f(_: i32) {} fn main() { f(break); }",
+    "reuse_map_iterator": """
+        use std::collections::HashMap;
+        fn main() {
+            let mut h = HashMap::new();
+            h.insert(1, 2);
+            let it = h.iter();
+            for (&k, &v) in it {}
+            for (&k, &v) in it {}
+        }
+    """,
+    "immutable_by_ref": """
+        use std::collections::HashMap;
+        fn main() {
+            let mut h = HashMap::new();
+            h.insert(1, 2);
+            let it = h.iter();
+            for (&k, &v) in it.by_ref() {}
+        }
+    """,
+    "mutate_borrowed_map": """
+        use std::collections::HashMap;
+        fn main() {
+            let mut h = HashMap::new();
+            h.insert(1, 2);
+            let it = h.iter();
+            h.clear();
+            for (&k, &v) in it {}
+        }
+    """,
     "unsafe_selection_site": "unsafe fn f()->i32{1} fn main(){let g=||f();unsafe{let _=[g,||1];}}",
     "unsafe_invocation_site": "unsafe fn f()->i32{1} fn main(){let g=||f();unsafe{g();}}",
     "choice_capture": "fn f(x:i32)->i32{x} fn main(){let a=1;let _=[f,|x|x+a];}",

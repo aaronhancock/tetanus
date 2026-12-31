@@ -332,6 +332,7 @@ fn Parser.open_range_loop(mut p: Parser, name: str, first: Expr, first_token: le
 }
 
 fn Parser.enumerated_loop(mut p: Parser, start: lex.Token) -> str fails { Diagnostic } {
+    let pair_ref = p.eat("&")
     p.expect("(")?
     let key_ref = p.eat("&")
     let index = p.ident()?
@@ -341,15 +342,59 @@ fn Parser.enumerated_loop(mut p: Parser, start: lex.Token) -> str fails { Diagno
     if name != "_" && name == index { fail error_at(start, "duplicate for loop bindings") }
     p.expect(")")?
     p.expect("in")?
-    let source = p.expression(0, "")?
-    if source.ty.starts_with("#MapEntries<") || source.ty.starts_with("&HashMap<") {
+    let resume = sequence_at(p.tokens, p.pos+1, [".", "by_ref", "(", ")", "{"])
+    let source = if resume {
+        let token = p.take()?
+        let cursor = p.local_access(token.text, token, false)?
+        if !cursor.ty.starts_with("#MapCursor<") || !cursor.writable {
+            fail error_at(token, "by_ref requires a mutable iterator")
+        }
+        p.pos += 4
+        cursor
+    } else { p.expression(0, "")? }
+    if pair_ref {
+        let item = element(pointee(source.ty))
+        let fields = type_args(item)
+        if !tracked_reference(source.ty) || !item.starts_with("(") || fields.len() != 2 || key_ref || deref {
+            fail error_at(start, "expected borrowed pairs")
+        }
+        let base = p.locals.len()
+        let pair = "pair_${p.pos}"
+        let unpack = ""
+        let names = [index.clone(), name.clone()]
+        for i in 0..2 {
+            if names[i] == "_" { continue }
+            if !p.copy_capture(fields[i]) { fail error_at(start, "cannot move out of a borrowed pair") }
+            let variable = p.bind(names[i], fields[i], false)
+            unpack.push("let $variable = $pair.$i; ")
+        }
+        p.reservations.push(source.code.clone())
+        let body = p.iter_body(start, base)?
+        p.reservations.truncate(p.reservations.len()-1)
+        return "for $pair in ${source.code} { $unpack$body }"
+    }
+    let stored = source.ty.starts_with("#MapCursor<")
+    if stored || source.ty.starts_with("#MapEntries<") || source.ty.starts_with("&HashMap<") {
         let args = type_args(source.ty)
         let pair = [index.clone(), name.clone()]
         let unwrap = [key_ref, deref]
         let base = p.locals.len()
         let map = "map_${p.pos}"
         let cursor = "idx_${p.pos}"
-        let init = "let $map = ${source.code}\n${p.indent()}for $cursor in 0u64..$map.len() { "
+        if stored && (!source.named_place || source.roots.len() != 1) {
+            fail error_at(start, "expected a bound map iterator")
+        }
+        let owner = if stored { source.roots[0].clone() } else { source.code.clone() }
+        let slot = if stored {
+            for i in 0..base { if p.locals[i].code == source.code { break i } } else { fail error_at(start, "expected a bound map iterator") }
+        } else { base }
+        let init = if stored {
+            // Advance before the body, so break and continue both consume
+            // exactly the yielded entry. The map stays borrowed throughout.
+            p.transfer_local(source.code)
+            map = owner.clone()
+            "while ${source.code} < $map.len() { let $cursor = ${source.code}; ${source.code} += 1u64; "
+        } else { "let $map = $owner\n${p.indent()}for $cursor in 0u64..$map.len() { " }
         for i in 0..2 {
             if unwrap[i] && !copy_scalar(args[i]) && args[i] != "&str" {
                 fail error_at(start, "reference pattern requires a Copy value")
@@ -359,7 +404,10 @@ fn Parser.enumerated_loop(mut p: Parser, start: lex.Token) -> str fails { Diagno
             let view = if i == 0 { "keys_view" } else { "values_view" }
             init.push("let $variable = $map.$view()[$cursor]; ")
         }
+        p.reservations.push(owner.clone())
         let body = p.iter_body(start, base)?
+        p.reservations.truncate(p.reservations.len()-1)
+        if resume { p.locals[slot].ty = source.ty.clone() }
         return "$init$body }"
     }
     if key_ref { fail error_at(start, "enumerate() yields owned indices") }

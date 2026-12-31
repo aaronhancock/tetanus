@@ -355,6 +355,14 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     if cleanup != "" {
         return "let $code: ${p.storage_type(value.ty)?} = ${stored_value(value)}; defer $cleanup(move $code)"
     }
+    if value.ty.starts_with("#MapCursor<") {
+        if value.named_place { p.transfer_local(value.code) }
+        let end = p.last_local_use(name)
+        let i = p.locals.len()-1
+        p.locals[i].roots = value.roots.clone()
+        p.locals[i].loan_end = end
+        return "let $code = ${value.code}"
+    }
     if iterator_type(value.ty) { return iterator_binding(code, value) }
     if value.ty == "Vec<_>" && value.code == "Vec.new()" && p.services.contains("Threads") {
         return "let $code = Vec.new_linear()"
@@ -613,17 +621,19 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             } else { out.push(kind.text) }
             if kind.text == "break" && !p.breaks.is_empty() {
                 let index = p.breaks.len() - 1
+                let expected = p.break_hint()
                 let v = if p.at(";") || p.at("}") { expr("", "()") }
-                    else { p.expression(0, "")? }
-                require_type(kind, p.breaks[index], v.ty)?
+                    else { p.expression(0, expected)? }
+                require_type(kind, expected, v.ty)?
                 p.breaks[index] = v.ty.clone()
                 if v.code != "" { out.push(" ${v.code}") }
             }
             ty = "!"
             if !p.at("}") { p.expect(";")? }
-        } else if p.at("loop") && hint != "()" && p.diverging_loop() {
-            out.push(p.loop_value("!")?.code)
-            ty = "!"
+        } else if p.at("loop") && hint != "()" && p.loop_tail() {
+            let value = p.loop_value(hint)?
+            out.push(value.code)
+            ty = value.ty.clone()
         } else if at.kind == "lifetime" || p.at("while") || p.at("for") || p.at("loop") {
             out.push(p.labelled_loop()?)
         } else {
@@ -728,7 +738,9 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
 
 fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {
     let start = p.take()?
-    if start.text == "for" && p.at("(") { return p.enumerated_loop(start)? }
+    if start.text == "for" && (p.at("(") || sequence_at(p.tokens, p.pos, ["&", "("])) {
+        return p.enumerated_loop(start)?
+    }
     if start.text == "while" && p.at("let") { return p.while_let(start)? }
     let base = p.locals.len()
     let header = "while true"
@@ -739,6 +751,7 @@ fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {
         header = "while ${guard.code}"
     } else if start.text == "for" {
         let deref = p.eat("&")
+        let by_ref = !deref && p.eat("ref")
         let writable = p.eat("mut")
         let name = p.ident()?
         p.expect("in")?
@@ -752,8 +765,13 @@ fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {
             if deref && (!is_ref(item.ty) || !p.copy_capture(pointee(item.ty))) {
                 fail error_at(start, "expected a borrowed Copy item")
             }
-            let ty = if deref { pointee(item.ty) } else { item.ty.clone() }
-            let var = p.bind(name, ty, writable)
+            if by_ref && (!copy_scalar(item.ty) || name == "_") {
+                fail error_at(start, "expected a named scalar reference")
+            }
+            let ty = if deref { pointee(item.ty) }
+                else if by_ref && writable { "&mut ${item.ty}" }
+                else if by_ref { "&${item.ty}" } else { item.ty.clone() }
+            let var = p.bind(name, ty, writable && !by_ref)
             let cleanup = if p.needs_drop(ty)? { p.drop_call(ty, var, start)? }
                 else if p.cell_mode { p.cell_release(ty, var, 0)? } else { "" }
             let guard = if cleanup == "" { "" } else { "let live_$var = true; defer { if live_$var { $cleanup } }; " }
@@ -761,6 +779,7 @@ fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {
             let initial = if is_ref(item.ty) { copy_borrow(item) } else { stored_value(item) }
             return "for once_${p.pos} in 0u64..1u64 { let $var = $initial; $guard $body }"
         }
+        if by_ref { fail error_at(start, "ref pattern requires iter::once") }
         let first_token = p.tokens[p.pos].clone()
         let lo = if p.at("(") { p.pos+1 } else { p.pos }
         let range_hint = ""
@@ -878,26 +897,22 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     Expr { code, ty, block_like: true, roots }
 }
 
-// Without a break a loop can supply any result type, including when
-// it exits via return. Keep nested breaks on the ordinary statement path.
-priv fn Parser.diverging_loop(p: Parser) -> bool {
-    let depth = 0u64
-    for i in p.pos+1..p.tokens.len() {
-        let t = p.tokens[i].text
-        if t == "break" { return false }
-        if t == "{" { depth += 1 }
-        if t == "}" {
-            if depth <= 1 { return depth == 1 }
-            depth -= 1
-        }
-    }
-    false
+priv fn Parser.loop_tail(p: Parser) -> bool {
+    let end = p.outer_token(p.pos+2, p.tokens.len(), "}")
+    end+1 < p.tokens.len() && p.tokens[end+1].text == "}"
+}
+
+// The first break fixes the loop type. Until then the context only
+// supplies a hint, since a loop with no exits coerces to any type.
+fn Parser.break_hint(p: Parser) -> str {
+    let expected = p.breaks[p.breaks.len()-1]
+    if expected.starts_with("?") { expected[1..].clone() } else { expected.clone() }
 }
 
 fn Parser.loop_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let at = p.take()?
     p.loops += 1
-    p.breaks.push(if hint == "()" { "" } else { hint.clone() })
+    p.breaks.push("?$hint")
     let body = p.loop_body()?
     p.loops -= 1
     require_type(at, "()", body.ty)?
@@ -905,7 +920,11 @@ fn Parser.loop_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         fail error_at(at, "every poll path must return Ready or Pending")
     }
     let result = p.breaks.pop() ?? ""
-    if result == "" { fail error_at(at, "expected a loop with a break value") }
+    if result.starts_with("?") {
+        // Blood needs an explicit result even when the end is unreachable.
+        let ty = if hint == "" || hint == "_" { "!" } else { hint.clone() }
+        return Expr { code: "({ while true ${body.code}; tt_abort<${blood_type(ty)}>() })", ty, block_like: true }
+    }
     Expr { code: "loop ${body.code}", ty: result, block_like: true }
 }
 

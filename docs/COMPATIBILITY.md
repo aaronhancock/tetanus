@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 636/987 valid standalone programs (+107 since 0.22), rejected 1,311/1,311 invalid ones and matched 404/572 valid run-pass programs (+61). The [reviewed list](../tests/upstream-runtime.csv) includes 352 nonempty and 52 empty entry points. All earlier compile agreements and runtime matches held. The remaining 351 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 643/987 valid standalone programs (+114 since 0.22), rejected 1,311/1,311 invalid ones and matched 411/572 valid run-pass programs (+68). The [reviewed list](../tests/upstream-runtime.csv) includes 358 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 344 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+
+Seven more upstream loop programs compile and match at runtime, one with an empty entry point. They cover diverging loops, `break` in call arguments, a mutable reference pattern over `iter::once`, borrowed pairs and resuming a map iterator. [Iterator tests](../tests/iterator_cases.py) check the values after resumption, loan conflicts and reuse after a move. Map iteration order can differ from Rust. These comparisons use order-independent sums. Reinitializing a moved value only on paths that repeat a loop remains unsupported in some cases.
 
 Two more upstream async programs pass compilation checks for conversions to boxed trait objects and slices. [Async tests](../tests/async_cases.py) compare polling and dropping futures that return a boxed value or a static slice of strings. [Lifetime tests](../tests/lifetime_cases.py) check early returns, branches with different array lengths, shared views of mutable slices and invalid references to temporary arrays. Static slice results use owned Blood vectors, which can allocate and copy elements on return. This representation does not guarantee Rust pointer identity.
 

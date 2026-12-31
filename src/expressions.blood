@@ -246,6 +246,13 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
     }
     if t.kind == "api" { return p.library_call(t, hint)? }
     let name = t.text
+    if name == "break" && (p.at(")") || p.at(",") || p.at("]")) {
+        if p.loops == 0 || p.breaks.is_empty() { fail error_at(t, "break outside a loop") }
+        require_type(t, p.break_hint(), "()")?
+        p.breaks[p.breaks.len()-1] = "()"
+        let ty = if hint == "" || hint == "_" { "()" } else { hint.clone() }
+        return expr("({ if true { break }; tt_abort<${blood_type(ty)}>() })", ty)
+    }
     if name == "<" { return p.qualified_call(t, hint)? }
     if name == "(" && (p.at("||") || p.at("|") || p.at("move")) {
         return p.immediate_closure(t, hint)?
