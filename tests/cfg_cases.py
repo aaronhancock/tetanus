@@ -33,11 +33,11 @@ def exercise(work, driver):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(contents, encoding="utf-8")
 
-    def compare(path):
+    def compare(path, edition="2021"):
         executable = work / "reference"
-        call(rust, "--edition=2021", path, "-o", executable)
+        call(rust, f"--edition={edition}", path, "-o", executable)
         reference = call(executable)
-        assert reference and call(driver, "run", path) == reference
+        assert reference and call(driver, f"--edition={edition}", "run", path) == reference
 
     # Derive values from the selected toolchain, including one unsupported
     # feature to verify negative as well as positive selection.
@@ -412,6 +412,15 @@ fn main() {
 """)
     compare(src)
 
+    keyword_src = work / "keywords/main.rs"
+    write(keyword_src.parent / "async.rs", "pub fn answer() -> i32 { 42 }")
+    write(keyword_src, 'mod async; fn main() { println!("{}", async::answer()); }')
+    compare(keyword_src, "2015")
+    call(rust, "--edition=2021", keyword_src, reject=b"expected identifier")
+    call(driver, "--edition=2021", "check", keyword_src, reject=b"expected a module name")
+    write(keyword_src, 'mod r#async; fn main() { println!("{}", r#async::answer()); }')
+    compare(keyword_src)
+
     # Cross the Cargo boundary with the same cfg in a manifest, in a caller
     # and inside an imported no_std crate. Only the projected library gets
     # the no_std allowance.
@@ -428,19 +437,21 @@ helper={path="helper"}
 [package]
 name="helper"
 version="0.1.0"
-edition="2021"
+edition="2015"
 """)
     dep = work / "helper/src/lib.rs"
+    write(dep.parent / "async.rs", "pub fn enabled() -> bool { true }")
     write(dep, """
 #![no_std]
 extern crate alloc;
+mod async;
 use alloc::{vec, vec::Vec, boxed::Box, alloc::Layout};
 macro_rules! has { ($x:literal) => { cfg!(target_feature=$x) }; }
 pub fn active() -> bool {
     let values: Vec<u64> = vec![1u64, 2u64];
     let n = Box::new(2u64);
     let layout = Layout::new::<[i32; 3]>();
-    has!("FEATURE") && values[1] == *n && layout.size() == 12 && layout.align() == 4
+    async::enabled() && has!("FEATURE") && values[1] == *n && layout.size() == 12 && layout.align() == 4
 }
 """.replace("FEATURE", feature))
     write(src, """

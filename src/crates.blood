@@ -104,20 +104,20 @@ priv fn append_crate(mut out: Vec<lex.Token>, ts: Vec<lex.Token>, edges: Vec<Bin
 }
 
 priv fn crate_source(path: str, features: Vec<str>, testing: bool, release: bool, info: BuildInfo,
-                     wanted: Vec<str>, alias: str, mut inputs: Vec<str>, module: str, mut exports: Vec<MacroExport>) -> Vec<lex.Token>
+                     wanted: Vec<str>, alias: str, mut inputs: Vec<str>, module: str, mut exports: Vec<MacroExport>, edition: str) -> Vec<lex.Token>
     needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Diagnostic, std.sys.IoError } {
     let cfg = features.clone()
     cfg.push("#cargo")
     if testing { cfg.push("#test") }
     if release { cfg.push("#release") }
     for v in info.cfg { cfg.push(v.clone()) }
-    let ts = load_sources(path, mut cfg, info.env, mut inputs)?
+    let ts = load_sources(path, mut cfg, info.env, mut inputs, edition)?
     let project = alias != "" && wanted.contains(alias)
     let names = if project { wanted.clone() } else { [] }
     if module != "" { collect_exports(ts, module, mut exports, mut names)? }
     if project { ts = reachable_items(ts, names)? }
     if for t in ts { if t.text == "macro_rules" || t.text == "stringify" { break true } } else { false } {
-        ts = expand_file_macros(ts, path, info.env, mut cfg, mut inputs)?
+        ts = expand_file_macros(ts, path, info.env, mut cfg, mut inputs, edition)?
         // Item macros can generate definitions with no direct textual
         // reference to the macro itself. Select their expanded items.
         if project { ts = reachable_items(ts, names)? }
@@ -136,6 +136,7 @@ fn cargo_tokens(nodes: Vec<CrateNode>, target: CargoTarget, mode: CargoMode, fil
     let edges = nodes[0].edges.clone()
     let library = target.kind == "lib" || target.kind == "rlib"
     let pkg = nodes[0].pkg
+    let edition = if target.edition == "" { pkg.edition.clone() } else { target.edition.clone() }
     if !library && pkg.library() is .Some(lib) {
         edges.push(Binding { name: lib.name.clone(), code: "__tetanus_crate_0", ty: "" })
     }
@@ -144,9 +145,9 @@ fn cargo_tokens(nodes: Vec<CrateNode>, target: CargoTarget, mode: CargoMode, fil
         inputs.push(target.path.clone())
         expanded_tokens(mode.build[mode.build.len()-1].expanded, pkg, edges)?
     } else {
-        crate_source(target.path, nodes[0].features, testing, release, crate_info(pkg, target, mode.build), [], "", mut inputs, "", mut exports)?
+        crate_source(target.path, nodes[0].features, testing, release, crate_info(pkg, target, mode.build), [], "", mut inputs, "", mut exports, edition)?
     }
-    apply_edition(mut ts, if target.edition == "" { pkg.edition.clone() } else { target.edition.clone() })
+    apply_edition(mut ts, edition)
     if testing { ts = filtered_tests(ts, filters, mut panics)? }
     let names: Vec<str> = []
     if mode.reachable {
@@ -168,8 +169,9 @@ fn cargo_tokens(nodes: Vec<CrateNode>, target: CargoTarget, mode: CargoMode, fil
             let alias = if i != 0 && !names.is_empty() { direct_import(nodes, name) } else { "" }
             // Expansion consumes macro-only dependencies before translation.
             if alias != "" && mode.expanded && !names.contains(alias) { continue }
-            let dep = crate_source(lib.path, node.features, false, release, crate_info(node.pkg, lib, mode.build), names, alias, mut inputs, name, mut exports)?
-            apply_edition(mut dep, if lib.edition == "" { node.pkg.edition.clone() } else { lib.edition.clone() })
+            let dep_edition = if lib.edition == "" { node.pkg.edition.clone() } else { lib.edition.clone() }
+            let dep = crate_source(lib.path, node.features, false, release, crate_info(node.pkg, lib, mode.build), names, alias, mut inputs, name, mut exports, dep_edition)?
+            apply_edition(mut dep, dep_edition)
             append_crate(mut out, dep, node.edges, name)?
         }
     }

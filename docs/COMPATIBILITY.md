@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 885/987 standalone programs that passed rustc metadata checks (+356 since 0.22), rejected 1,311/1,311 invalid ones and matched 544/572 valid run-pass programs (+201). The [reviewed list](../tests/upstream-runtime.csv) includes 484 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 102 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 886/987 standalone programs that passed rustc metadata checks (+357 since 0.22), rejected 1,311/1,311 invalid ones and matched 544/572 valid run-pass programs (+201). The [reviewed list](../tests/upstream-runtime.csv) includes 484 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 101 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 102 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 101 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The upstream `edition-2015-not-async-bound` case now builds. Module loading uses the declaring crate's edition, including for dependencies in mixed-edition Cargo workspaces. Raw module identifiers resolve to ordinary file names. The [configuration tests](../tests/cfg_cases.py) exercise Rust 2015 and 2021 module lookup and a Rust 2015 dependency imported by a Rust 2021 application.
 
 The upstream `async-closure-matches-expr` case now builds. Macro expansion can check and discard simple expressions, including zero-argument async closures with simple bodies, without resolving names or evaluating the discarded code. Arbitrary discarded expression and item syntax still requires a fuller Rust grammar.
 
@@ -788,7 +790,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | Rust UI topic | Valid accepted | Invalid rejected | Runtime matched | Valid blocked |
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 44/46 | 17/17 | 41/43 | 2 |
-| async-await | 82/94 | 132/132 | 9/12 | 12 |
+| async-await | 83/94 | 132/132 | 9/12 | 11 |
 | borrowck | 63/73 | 261/261 | 41/45 | 10 |
 | closures | 80/91 | 80/80 | 55/57 | 11 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
@@ -802,7 +804,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 81/88 | 104/104 | 59/63 | 7 |
 | traits | 194/210 | 189/189 | 134/140 | 16 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 885/987 | 1311/1311 | 544/572 | 102 |
+| Total | 886/987 | 1311/1311 | 544/572 | 101 |
 
 ## Language changes in 0.22
 
