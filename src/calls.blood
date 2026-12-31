@@ -401,6 +401,15 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
                 value.code = value.projected_slot.clone()
             }
         }
+        // Unsizing to &dyn Trait<T> can determine T from the receiver's
+        // unique impl before the concrete owner is erased.
+        if unresolved && is_ref(expected) && pointee(expected).starts_with("dyn ") && is_ref(value.ty) {
+            let (path, _) = object_bounds(pointee(expected)[4..].clone())
+            types.push(Binding { name: "#receiver", ty: pointee(value.ty), code: path })
+            p.infer_bounds(mut types, at, [], [])?
+            types.truncate(types.len()-1)
+            expected = p.concrete_type(pattern, types, at)?
+        }
         if expected.starts_with("&mut dyn ") {
             value = p.mutable_object(value, expected, at)?
             if value.temporary_storage == "" {

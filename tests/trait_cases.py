@@ -71,6 +71,52 @@ fn main() { let _x: Box<dyn Derived<Key=i32, Item=i32>> = Box::new(2i32); }
 """
 
 VALID = {
+    "borrow_projected": """
+use std::borrow::Borrow;
+trait A { type B; }
+impl A for u8 { type B = i32; }
+fn value() -> impl core::borrow::Borrow<<u8 as A>::B> { 42 }
+fn main() {
+    let x = value();
+    let y: &i32 = x.borrow();
+    println!("{}", y);
+}
+""",
+    "local_borrow_forward": """
+trait Source { type Output: Borrow; }
+trait Borrow {}
+impl Borrow for i32 {}
+impl Source for () { type Output = i32; }
+fn main() {}
+""",
+    "object_string_view": """
+trait Text: AsRef<str> {}
+impl Text for String {}
+fn text(x: &dyn Text) -> &str { x.as_ref() }
+fn main() { println!("{}", text(&String::from("hello"))); }
+""",
+    "opaque_views": """
+fn text() -> impl AsRef<str> { String::from("hello") }
+fn values() -> impl AsRef<[i32]> { vec![4, 7] }
+fn main() {
+    let s = text();
+    let v = values();
+    let name: &str = s.as_ref();
+    let items: &[i32] = v.as_ref();
+    println!("{} {}", name, items[1]);
+}
+""",
+    "infer_object_supertrait": """
+trait Key { type Value; }
+struct Id;
+impl Key for Id { type Value = i32; }
+struct Number(i32);
+impl AsRef<i32> for Number { fn as_ref(&self) -> &i32 { &self.0 } }
+trait View<K: Key>: AsRef<<K as Key>::Value> {}
+impl View<Id> for Number {}
+fn read<K: Key>(x: &dyn View<K>) -> &K::Value { x.as_ref() }
+fn main() { println!("{}", read(&Number(13))); }
+""",
     "inherited_object_item": INHERITED,
     "iterator_supertrait": ITER_KEY + """
         fn sum<I: Keyed<Key=i32>>(it: I) -> i32 { it.fold(0, |a, b| a + b) }
@@ -791,6 +837,30 @@ fn main() {
 }
 
 INVALID = {
+    "unimported_borrow": "fn value() -> impl Borrow<i32> { 1 } fn main() {}",
+    "wrong_borrow_projection": """
+trait A { type B; }
+impl A for u8 { type B = bool; }
+fn value() -> impl std::borrow::Borrow<<u8 as A>::B> { 42 }
+fn main() {}
+""",
+    "ambiguous_object_argument": """
+trait View<T> {}
+struct A;
+impl View<i32> for A {}
+impl View<bool> for A {}
+fn read<T>(x: &dyn View<T>) {}
+fn main() { read(&A); }
+""",
+    "missing_as_ref": "trait View: AsRef<i32> {} struct A; impl View for A {} fn main() {}",
+    "opaque_view_temporary": """
+fn text() -> impl AsRef<str> { String::from("hello") }
+fn main() { let y: &str = text().as_ref(); println!("{}", y); }
+""",
+    "opaque_view_hidden": """
+fn text() -> impl AsRef<str> { String::from("hello") }
+fn main() { let x = text(); let y: &String = x.as_ref(); }
+""",
     "missing_object_item": INHERITED.replace(", Item=i32", ""),
     "inconsistent_object_item": INHERITED.replace(", Item=i32", ", Item=u32"),
     "wrong_supertrait_item": ITER_KEY.replace("type Key = i32", "type Key = u32") + "fn main() {}",

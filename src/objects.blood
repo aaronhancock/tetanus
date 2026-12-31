@@ -29,6 +29,8 @@ fn Parser.standard_bound_path(mut p: Parser) fails { Diagnostic } {
     let family = p.tokens[p.pos+2].text
     let name = p.tokens[p.pos+4].text
     if (family == "ops" && operator_trait(name)) ||
+        (family == "borrow" && (name == "Borrow" || name == "BorrowMut")) ||
+        (family == "convert" && (name == "AsRef" || name == "AsMut")) ||
         (family == "fmt" && (name == "Debug" || name == "Display")) ||
         (family == "marker" && (marker_trait(name) || name == "Copy" || name == "Sized")) ||
         (family == "cmp" && (name == "Eq" || name == "PartialEq" || name == "Ord" || name == "PartialOrd")) {
@@ -335,7 +337,16 @@ priv fn Parser.dynamic_signature(p: Parser, name: str, at: lex.Token) -> (str, R
         if visited.contains(next) { continue }
         visited.push(next.clone())
         let (plain, aliases) = trait_parts(next)
-        let .Some(j) = p.trait_index(type_name(plain)) else { continue }
+        let .Some(j) = p.trait_index(type_name(plain)) else {
+            if borrow_method(plain) == at.text && type_args(plain).len() == 1 {
+                if found.is_some() { fail error_at(at, "ambiguous inherited method '${at.text}'") }
+                let mode = if at.text.ends_with("_mut") { "&mut " } else { "&" }
+                let args: Vec<Binding> = [Binding { name: "self", ty: "${mode}Self", code: "" }]
+                let result = "$mode${type_args(plain)[0]}"
+                found = .Some((plain.clone(), Requirement { name: at.text.clone(), generic: [], params: move args, result }))
+            }
+            continue
+        }
         let map = p.trait_context("Self", plain)
         for alias in aliases { map.push(alias.clone()) }
         for original in p.traits[j].methods {
@@ -359,7 +370,7 @@ priv fn Parser.dynamic_signature(p: Parser, name: str, at: lex.Token) -> (str, R
             }
             found = .Some((next.clone(), method.clone()))
         }
-        for parent in p.traits[j].parents { work.push(substitute(parent, map)) }
+        for parent in p.traits[j].parents { work.push(p.concrete_type(parent, map, at)?) }
     }
     if repeated {
         if typed is .Some(selected) { return selected.clone() }
@@ -457,6 +468,9 @@ fn Parser.dynamic_invoke(mut p: Parser, recv: Expr, at: lex.Token, ufcs: bool) -
     let suffix = if p.dispatches[index].io { "?" } else { "" }
     let call = "tt_dyn_$index(${std.text.join(args, ", ")})$suffix"
     if setup != "" { call = "({ ${setup}let answer = $call; ${restore}answer })" }
+    if borrow_method(p.dispatches[index].interface) == at.text && is_ref(signature.result) {
+        return Expr { code: call, ty: signature.result.clone(), roots: borrow_roots(recv) }
+    }
     expr(call, signature.result)
 }
 
@@ -498,6 +512,17 @@ fn Parser.resolve_dispatches(mut p: Parser) fails { Diagnostic } {
                 let comparison = p.overload(expr("payload", owner), call.at, expr("arg1", rhs))?
                 p.dispatches[i].arms.push(".Case$j(payload) => ${comparison.code}")
                 continue
+            }
+            if !exclusive && borrow_method(call.interface) == call.at.text && p.trait_index(type_name(call.interface)).is_none() {
+                let ty = call.signature.result
+                if (owner == "String" || owner == "&str") && ty == "&str" {
+                    p.dispatches[i].arms.push(".Case$j(payload) => payload.clone()")
+                    continue
+                }
+                if owner.starts_with("Vec<") && ty == "&[${element(owner)}]" {
+                    p.dispatches[i].arms.push(".Case$j(payload) => payload.view_of()")
+                    continue
+                }
             }
             let method = p.resolve_method(owner, call.interface, call.at.text, call.at)?
             let f = p.functions[method].clone()

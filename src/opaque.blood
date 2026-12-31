@@ -473,7 +473,10 @@ fn Parser.check_hidden(p: Parser, f: Function, ty: str) fails { Diagnostic } {
             if !captured && (precise || (!tail.edition2024 && f.owner == "")) { fail error_at(tail, "hidden type captures an unlisted lifetime") }
         }
     }
-    for bound in f.result.split("+") { p.hidden_bound(f, ty, bound)? }
+    for bound in f.result.split("+") {
+        let required = if f.generic.is_empty() { p.concrete_type(bound, [], p.tokens[f.start])? } else { bound.clone() }
+        p.hidden_bound(f, ty, required)?
+    }
 }
 
 priv fn Parser.hidden_bound(p: Parser, f: Function, ty: str, bound: str) fails { Diagnostic } {

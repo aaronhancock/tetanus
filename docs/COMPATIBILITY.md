@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 754/987 standalone programs that passed rustc metadata checks (+225 since 0.22), rejected 1,311/1,311 invalid ones and matched 492/572 valid run-pass programs (+149). The [reviewed list](../tests/upstream-runtime.csv) includes 436 nonempty and 56 empty entry points. All earlier compile agreements and runtime matches held. The remaining 233 programs failed translation or validation. The [performance rerun](#performance-at-748-valid-programs) covers the 748-program compiler. This revision emits identical Blood for all five workloads. Timings were not rerun.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 756/987 standalone programs that passed rustc metadata checks (+227 since 0.22), rejected 1,311/1,311 invalid ones and matched 492/572 valid run-pass programs (+149). The [reviewed list](../tests/upstream-runtime.csv) includes 436 nonempty and 56 empty entry points. All earlier compile agreements and runtime matches held. The remaining 231 programs failed translation or validation. The [performance rerun](#performance-at-748-valid-programs) covers the 748-program compiler. This revision emits identical Blood for all five workloads. Timings were not rerun.
 
-Four of the 233 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 231 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Two more upstream trait programs compile. A return type can promise `Borrow` of a concrete associated type. A call taking `&dyn Trait<T>` can infer `T` from a unique implementation and dispatch an inherited `AsRef` method with a projected target. Both programs also matched Rust when executed separately. Their upstream directive is `check-pass`, so they do not increase the runtime count. [Trait tests](../tests/trait_cases.py) cover opaque string and slice views, mismatched projections, temporary lifetimes and ambiguous implementations. Inference still requires a unique candidate at the coercion site.
 
 Two additional loop programs pass. One moves a value with a destructor and reinitializes it before continuing. The other has an empty entry point and checks an unreachable assignment after a loop without a break. [Local regressions](../tests/upstream_cases.py) compare drop order with Rust and cover reachable immutable writes, missing reinitialization and type errors in unreachable code. This covers direct moves of local values with deferred destructors and no borrowed roots. General path-sensitive move analysis remains incomplete.
 
@@ -380,9 +382,9 @@ These results cover the current compiler. The runtime denominator includes valid
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 37/60 | 133/133 | 27/32 | 23 |
 | regions | 70/88 | 104/104 | 49/63 | 18 |
-| traits | 175/210 | 189/189 | 126/140 | 35 |
+| traits | 177/210 | 189/189 | 126/140 | 33 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 754/987 | 1311/1311 | 492/572 | 233 |
+| Total | 756/987 | 1311/1311 | 492/572 | 231 |
 
 ## Language changes in 0.22
 

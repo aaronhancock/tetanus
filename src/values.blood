@@ -304,6 +304,30 @@ priv fn Expr.box_field(v: Expr, field: str) -> str {
 fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
     let ty = pointee(recv.ty)
+    if ty.starts_with("#Hidden") && (at.text == "borrow" || at.text == "as_ref") && p.tokens[p.pos+1].text == "(" {
+        let parts = type_args(ty)
+        let target = ""
+        for bound in parts[1].split("+") {
+            if borrow_method(bound) != at.text || p.trait_index(type_name(bound)).is_some() { continue }
+            let args = type_args(bound)
+            if args.len() != 1 { continue }
+            let item = p.concrete_type(args[0], [], at)?
+            if is_ref(hint) && hint != "&$item" { continue }
+            if target != "" { fail error_at(at, "ambiguous borrow target") }
+            target = item.clone()
+        }
+        if target == "" || (at.text == "borrow" && !is_ref(hint)) {
+            fail error_at(at, "expected an exposed, unambiguous borrow target")
+        }
+        // Resolve the operation only after checking the public bound. Keep
+        // the loan tied to the opaque value, including statement temporaries.
+        let inner = recv.clone()
+        inner.ty = parts[0].clone()
+        let result = p.member(inner, "&$target")?
+        require_type(at, "&$target", result.ty)?
+        result.roots = if recv.named_place || is_ref(recv.ty) { borrow_roots(recv) } else { ["#temporary"] }
+        return result
+    }
     if ty.starts_with("Box<") && p.pos+1 < p.tokens.len() && p.tokens[p.pos+1].text != "::" {
         let inner = type_args(ty)[0]
         let method = p.tokens[p.pos+1].text == "("
@@ -425,6 +449,14 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         (element(ty) != "" && (name == "as_mut_ptr" || name == "as_ptr" || name == "split_at_mut" ||
             (name == "as_mut_slice" && ty.starts_with("Vec<"))))) {
         return p.slice_method(recv, at)?
+    }
+    if name == "as_ref" && p.at("(") && (((ty == "String" || recv.ty == "&str") && hint == "&str") ||
+        (ty.starts_with("Vec<") && hint == "&[${element(ty)}]")) {
+        p.expect("(")?
+        p.expect(")")?
+        let code = if hint == "&str" { recv.code.clone() } else { "(${recv.code}).view_of()" }
+        let roots: Vec<str> = if recv.named_place || is_ref(recv.ty) { borrow_roots(recv) } else { ["#temporary"] }
+        return Expr { code, ty: hint.clone(), roots }
     }
     if (name == "borrow" || name == "borrow_mut") && p.at("(") &&
         (ty == "String" || ty.starts_with("Vec<") || copy_scalar(ty)) {
