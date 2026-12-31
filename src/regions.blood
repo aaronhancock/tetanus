@@ -298,6 +298,9 @@ fn Parser.check_upcast_regions(p: Parser, value: Expr, target: str, requested: V
 fn Parser.type_lifetimes(p: Parser, start: u64) -> Vec<str> {
     let args: Vec<str> = []
     let i = start
+    if p.tokens[start].text == "&&" && explicit_lifetime(p.tokens[start+1]) {
+        return [p.tokens[start+1].text.clone()]
+    }
     if sequence_at(p.tokens, start, ["*", "mut", "&"]) && explicit_lifetime(p.tokens[start+3]) {
         return [p.tokens[start+3].text.clone()]
     }
@@ -305,6 +308,9 @@ fn Parser.type_lifetimes(p: Parser, start: u64) -> Vec<str> {
         i += 1
         if p.tokens[i].kind == "lifetime" { i += 1 }
         if p.tokens[i].text == "mut" { i += 1 }
+    }
+    if i > start && p.tokens[i].text == "&" && explicit_lifetime(p.tokens[i+1]) {
+        return [p.tokens[i+1].text.clone()]
     }
     if sequence_at(p.tokens, i, ["[", "&"]) && explicit_lifetime(p.tokens[i+2]) {
         return [p.tokens[i+2].text.clone()]
@@ -377,6 +383,13 @@ fn Parser.check_field_regions(p: Parser, field: Binding, value: Expr, at: lex.To
 fn Parser.record_regions(mut p: Parser) {
     for index in 0..p.locals.len() {
         let b = p.locals[index]
+        // Dereferencing a shared reference can expose a longer inner loan.
+        if b.ty.starts_with("&&") && !b.type_lifetimes.is_empty() && index < p.regions.inputs.len() {
+            let inner = b.type_lifetimes[0]
+            p.regions.edges.push((inner.clone(), p.regions.inputs[index].1.clone()))
+            p.regions.fields.push(FieldRegion { owner: b.code.clone(), place: "#inner:${b.code}",
+                source: inner.clone(), output: "", parameter: 0 })
+        }
         // A by-value T can specialize to a reference. Its source lifetime
         // satisfies each declared T: 'a bound in the generic signature.
         if tracked_reference(b.ty) && index < p.regions.inputs.len() && p.regions.inputs[index].1 == "" {
@@ -539,7 +552,14 @@ fn Parser.borrow_argument(p: Parser, f: Function, index: u64, v: Expr, at: lex.T
         let param = f.params[index]
         let args = if param.name == "self" { f.regions.owner_args.clone() } else { param.type_lifetimes.clone() }
         for arg in args {
-            if f.regions.outlives(arg, output) { add_roots(mut roots, v); break }
+            if f.regions.outlives(arg, output) {
+                let loan = v.clone()
+                if param.ty.starts_with("&&") && loan.roots[loan.roots.len()-1].starts_with("#binding:") {
+                    loan.roots.truncate(loan.roots.len()-1)
+                }
+                add_roots(mut roots, loan)
+                break
+            }
         }
     }
     if label == "" { return }

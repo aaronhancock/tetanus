@@ -303,7 +303,11 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
         }
         return expr("($name${v.code})", v.ty)
     }
-    if name == "&&" { let v = p.expression(11, pointee(pointee(hint)))?; return expr(v.code, "&&${v.ty}") }
+    if name == "&&" {
+        let v = p.expression(11, pointee(pointee(hint)))?
+        let roots: Vec<str> = if v.literal_num != "" { ["#static"] } else { borrow_roots(v) }
+        return Expr { code: v.code.clone(), ty: "&&${v.ty}", roots }
+    }
     if name == "&" {
         if p.at("raw") && (p.tokens[p.pos+1].text == "const" || p.tokens[p.pos+1].text == "mut") {
             p.pos += 1
@@ -382,6 +386,12 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
         let storage = if !exclusive && v.ty.starts_with("Vec<") && v.temporary_vector() { v.ty.clone() }
             else if !exclusive && copy_scalar(v.ty) && p.tokens[start].kind == "id" && p.tokens[p.pos-1].text == ")" && !v.named_place { v.ty.clone() }
             else { "" }
+        // Borrowing a reference binding borrows the local slot as well
+        // as its referent. Only the inner loan survives dereferencing.
+        if !exclusive && v.named_place && tracked_reference(v.ty) && (hint == "" || hint == "&${v.ty}") {
+            v.roots = borrow_roots(v)
+            v.roots.push("#binding:${v.code}")
+        }
         if !exclusive && hint.starts_with("&") && !hint.starts_with("&mut ") {
             let result = p.deref_coercion(v, hint, t)?
             if tracked_reference(result.ty) {
@@ -446,6 +456,14 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
             return Expr { code: v.code.clone(), ty: "&str", roots: ["#static"] }
         }
         if !is_ref(v.ty) { fail error_at(t, "cannot dereference '${v.ty}'") }
+        if v.ty.starts_with("&&") && v.roots.is_empty() {
+            for field in p.regions.fields {
+                if field.place == "#inner:${v.code}" { v.roots.push(field.place.clone()); break }
+            }
+        }
+        if v.ty.starts_with("&&") && !v.roots.is_empty() && v.roots[v.roots.len()-1].starts_with("#binding:") {
+            v.roots.truncate(v.roots.len()-1)
+        }
         return Expr { code: v.code.clone(), ty: pointee(v.ty), writable: v.ty.starts_with("&mut "),
                       roots: v.roots.clone(), borrowed_place: true, entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone(),
                       cell_guard: v.cell_guard.clone(), cell_owned: v.cell_owned }
@@ -711,7 +729,18 @@ fn assertion_macro(name: str) -> bool {
 fn Parser.assertion(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
     p.expect("(")?
     let token = p.tokens[p.pos].clone()
-    let x = p.expression(0, "")?
+    // A leading Result constructor needs the other operand to infer
+    // the missing variant type. Probe privately to preserve evaluation order.
+    let hint = ""
+    if (p.at("Ok") || p.at("Err") || p.at("None")) && at.text != "assert" && at.text != "debug_assert" {
+        let comma = p.outer_token(p.pos, p.tokens.len(), ",")
+        if comma+1 < p.tokens.len() {
+            let probe = p.clone()
+            probe.pos = comma+1
+            if (try probe.expression(0, "")) is .Ok(rhs) && option_type(rhs.ty) { hint = rhs.ty.clone() }
+        }
+    }
+    let x = p.expression(0, hint)?
     let condition = x.code.clone()
     if at.text == "assert" || at.text == "debug_assert" {
         require_type(at, "bool", x.ty)?
@@ -774,6 +803,18 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str) -> Expr fails { Diagnost
         writable = writable && ty.starts_with("&mut ")
         ty = pointee(ty)
     }
+    if ty.starts_with("Box<[") || ty.starts_with("Box<Vec<") {
+        let view = Expr { code: "(${v.code}).view()", ty: type_args(ty)[0].clone(), roots: borrow_roots(v) }
+        // Delay the exclusive view until the RHS has finished. Reading
+        // through view() must not consume the boxed allocation.
+        if writable {
+            let place = if v.projected_slot == "" { v.code.clone() } else { v.projected_slot.clone() }
+            let slot = "box_items_${p.pos}"
+            view.box_setup = "${v.box_setup}let $slot = $place.view_of_mut(); "
+            view.projected_slot = "$slot[0]"
+        }
+        return p.subscript(view, close)?
+    }
     if ty.starts_with("HashMap<") { return p.hash_index(v, at)? }
     let item = element(ty)
     let text = ty == "String" || ty == "&str"
@@ -817,7 +858,9 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str) -> Expr fails { Diagnost
             return Expr { code: "${v.slice_origin}[tt_index(${v.slice_span}, $first)]", ty: item, writable, indexed: true, roots: v.roots.clone() }
         }
         if text { fail error_at(at, "strings require a UTF-8 byte range") }
-        return Expr { code: "${v.code}[$first]", ty: item, writable, indexed: true, roots: borrow_roots(v) }
+        let slot = if v.projected_slot != "" { "${v.projected_slot}[$first]" } else { "" }
+        return Expr { code: "${v.code}[$first]", ty: item, writable: writable || slot != "", indexed: true,
+                      projected_slot: slot, box_setup: v.box_setup.clone(), roots: borrow_roots(v) }
     }
     let inclusive = p.eat("..=")
     if !inclusive { p.expect("..")? }

@@ -440,7 +440,9 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     if value.ty == "&&str" { return "let $code: str = (${value.code}).clone()" }
     if is_ref(value.ty) && !value.ty.starts_with("&[u8;") {
         if shared_slice(value.ty) && writable { return "let $code: ${p.storage_type(value.ty)?} = ${value.code}" }
-        if value.ty.starts_with("&[") { return "let $code = ${value.code}" }
+        let base = value.ty.clone()
+        while base.starts_with("&&") { base = pointee(base) }
+        if base.starts_with("&[") { return "let $code = ${value.code}" }
         if value.block_like && copy_scalar(pointee(value.ty)) {
             return "let $code: ${p.storage_type(value.ty)?} = ${value.code}"
         }

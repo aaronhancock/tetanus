@@ -245,7 +245,53 @@ fn keep<'a>(s:&'a str)->Vec<&'a str>{vec![s,"x"]}
 fn main(){let s=String::from("in");let v=keep(&s);println!("{} {}",v[0],s);}
 """
 
-ACCEPT = [borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
+key_search = """
+fn main() {
+    let a = [1, 2, 2, 2, 5];
+    let mut calls = 0;
+    let hit = a.binary_search_by_key(&2, |v| { calls += 1; *v });
+    println!("{} {}", hit.unwrap(), calls);
+    assert_eq!(Err(4), a.binary_search_by_key(&4, |v| *v));
+    assert_eq!(Err(0), a.binary_search_by_key(&0, |v| *v));
+    assert_eq!(Err(5), a.binary_search_by_key(&6, |v| *v));
+    let empty: Vec<i32> = Vec::new();
+    assert_eq!(Err(0), empty.binary_search_by_key(&3, |v| { calls += 1; *v }));
+    let bytes = [1u8, 3];
+    assert_eq!(Ok(1), bytes.binary_search_by_key(&3, |v| *v));
+    let k = 2;
+    println!("{} {}", a.binary_search_by_key(&&k, |x| x).unwrap(), calls);
+}
+"""
+nested_slices = """
+fn inner<'a>(x: &&'a i32) -> &'a i32 { *x }
+fn get(x: &i32) -> &i32 { inner(&x) }
+fn first(s: &&[i32]) -> i32 { s[0] }
+fn main() {
+    let a = [1, 2];
+    let s: &[i32] = &a;
+    let r: &&[i32] = &s;
+    println!("{} {} {}", first(r), r[1], *get(&7));
+}
+"""
+
+boxed_index = """
+fn pos()->usize { println!("index"); 1 }
+fn value()->i32 { println!("value"); 5 }
+fn main() {
+    let x = [1, 2, 3];
+    let mut b: Box<[i32; 3]> = x.into();
+    b[pos()] = value();
+    b[2] += b[1];
+    println!("{} {} {}", x[1], b[1], b[2]);
+    let mut a: Box<[i32]> = Box::new([1, 2]);
+    a[1] = 7;
+    let mut v = Box::new(vec![3, 4]);
+    v[0] = a[1];
+    println!("{} {}", a[1], v[0]);
+}
+"""
+
+ACCEPT = [boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
           reassign, wrappers, sharing, typed, array_keys, large_keys]
 
 REJECT = {
@@ -285,6 +331,21 @@ BAD_WRAPPERS = {
 }
 
 REJECT.update(BAD_WRAPPERS)
+REJECT["boxed_immutable"] = "fn main(){let b=Box::new([1,2]);b[0]=4;}"
+REJECT["boxed_loan"] = 'fn main(){let mut a=Box::new([1,2]);let b=&a[1];a[1]=4;println!("{}",b);}'
+REJECT["boxed_move"] = 'fn main(){let a=String::from("abc");let b:Box<String>=a.into();println!("{}",a);}'
+REJECT["search_bad_key"] = "fn main(){let a=[1,2];let r=a.binary_search_by_key(&2,|v|true);}"
+REJECT["search_unordered"] = "fn main(){let a=[1,2];let r=a.binary_search_by_key(&2.0,|v|2.0);}"
+REJECT["search_key_mutation"] = """
+fn main(){let mut k=1;let a=[1,2];let r=a.binary_search_by_key(&k,|v|{k+=1;*v});}
+"""
+REJECT["search_receiver_mutation"] = """
+fn main(){let mut a=vec![1,2];let r=a.binary_search_by_key(&1,|v|{a.push(3);*v});}
+"""
+REJECT["nested_wrong_lifetime"] = "fn bad<'a,'b>(x:&&'a i32)->&'b i32{*x} fn main(){}"
+REJECT["search_key_overflow"] = "fn main(){let a=[1u8,3];let x=a.binary_search_by_key(&300,|v|*v);}"
+REJECT["nested_slice_escape"] = "fn bad(v:&[i32])->&&[i32]{&v} fn main(){}"
+REJECT["nested_slice_write"] = "fn main(){let a=[1,2];let s:&[i32]=&a;let r:&&[i32]=&s;r[0]=3;}"
 REJECT["temporary_string_vector"] = """
 struct Guard<'a> { values: &'a [&'a str] }
 impl<'a> Drop for Guard<'a> { fn drop(&mut self) { println!("{}",self.values[0]); } }

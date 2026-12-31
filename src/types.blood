@@ -295,6 +295,14 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
         }
         return compound("", args)
     }
+    // In type position &&T is two reference layers. Restore the
+    // original token when replaying a generic body.
+    if p.at("&&") {
+        p.split_tokens.push((p.pos, p.tokens[p.pos].clone()))
+        p.tokens[p.pos].text = "&"
+        p.tokens[p.pos].col += 1
+        return "&${p.read_type()?}"
+    }
     if p.eat("&") {
         if p.tokens[p.pos].kind == "lifetime" { let _ = p.take()? }
         let exclusive = p.eat("mut")

@@ -141,7 +141,7 @@ fn Parser.conversion_bound(p: Parser, ty: str, bound: str) -> bool {
     let into = bound.starts_with("Into<")
     let src = if into { ty.clone() } else { args[0].clone() }
     let dest = if into { args[0].clone() } else { ty.clone() }
-    if src == dest || lossless_scalar(src, dest) { return true }
+    if src == dest || (dest == "Box<$src>" && sized_type(src)) || lossless_scalar(src, dest) { return true }
     if dest == "String" && (src == "&str" || src == "&String") { return true }
     for c in p.conversions {
         if c.source == src && c.target == dest && (c.method == "from" || (into && c.method == "into")) { return true }
@@ -176,6 +176,11 @@ fn Parser.convert_value(mut p: Parser, value: Expr, target: str, method: str, at
             let index = p.specialize(f, args, at)?
             return p.convert_call(index, value.code)
         }
+    }
+    if !fallible && target == "Box<${value.ty}>" && sized_type(value.ty) {
+        p.check_move(value, at)?
+        let mode = if p.copy_capture(value.ty) { "" } else { "move " }
+        return Expr { code: "Box.new($mode${value.code})", ty: target.clone(), roots: p.box_roots(value) }
     }
     if fallible && integer.valid(value.ty) && integer.valid(target) {
         // A round trip catches truncated high bits. Also check the sign

@@ -28,7 +28,7 @@ fn standard_method_name(ty: str, name: str) -> bool {
     let vector = ty.starts_with("Vec<")
     if !vector && !ty.starts_with("[") { return false }
     match name {
-        "contains" | "swap" | "sort" | "sort_unstable" | "sort_by_key" | "reverse" | "binary_search" |
+        "contains" | "swap" | "sort" | "sort_unstable" | "sort_by_key" | "reverse" | "binary_search" | "binary_search_by_key" |
         "get" | "first" | "last" | "to_vec" => true,
         "push" | "pop" | "remove" | "insert" | "swap_remove" | "reserve" |
         "truncate" | "dedup" | "join" | "extend" | "extend_from_slice" | "append" |
@@ -251,6 +251,31 @@ fn Parser.standard_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -
     if name == "to_vec" {
         p.expect(")")?
         return Expr { code: "tt_vec($code)", ty: "Vec<$item>", roots: recv.roots.clone() }
+    }
+    if name == "binary_search_by_key" {
+        let start = p.pos
+        let key = p.expression(0, "")?
+        let literal = p.pos == start+2 && p.tokens[start].text == "&" &&
+            p.tokens[start+1].kind == "num" && integer.valid(pointee(key.ty))
+        if !is_ref(key.ty) { fail error_at(at, "expected a borrowed search key") }
+        let expected = pointee(key.ty)
+        if !p.supports_bound(expected, "Ord") { fail error_at(at, "search key must implement Ord") }
+        p.expect(",")?
+        // The receiver and the borrowed key stay live for every comparison.
+        let mark = p.reservations.len()
+        p.reservations.push(code.clone())
+        for root in borrow_roots(key) { p.reservations.push(root.clone()) }
+        let cb = p.callback("&$item", if literal { "" } else { expected.clone() }, true)?
+        p.reservations.truncate(mark)
+        if literal && integer.valid(cb.body.ty) {
+            let n = number(p.tokens[start+1], cb.body.ty, false)?
+            expected = n.ty.clone()
+            key.code = n.code.clone()
+        }
+        require_type(at, expected, cb.body.ty)?
+        p.finish_args()?
+        let projection = "{ ${cb.arg}, needle_${cb.arg} => tt_key_order(${cb.body.code}, needle_${cb.arg}) }"
+        return expr("tt_binary_search_by_key($code, ${key.code}, $projection)", "Result<usize, usize>")
     }
     if name == "contains" || name == "binary_search" {
         let value = p.arg_code("&$item")?
@@ -670,6 +695,31 @@ fn tt_get<T: std.Clone>(v: [T], index: u64, last: bool) -> Option<T> {
     }
     if code.contains("tt_reverse(") {
         out.push("\nfn tt_reverse<T>(mut v: [T]) { for i in 0..v.len() / 2 { std.slice.swap(mut v, i, v.len() - i - 1) } }\n")
+    }
+    if code.contains("tt_binary_search_by_key(") {
+        out.push(r#"
+fn tt_key_order<K: std.Ord + std.Eq>(value: K, key: K) -> i32 {
+    if value == key { return 0 }
+    if value < key { return -1 }
+    1
+}
+
+fn tt_binary_search_by_key<T, K>(xs: [T], key: K, compare: |T, K| -> i32) -> Result<u64, u64> {
+    let size = xs.len()
+    if size == 0 { return .Err(0u64) }
+    let base = 0u64
+    while size > 1 {
+        let half = size / 2
+        let mid = base + half
+        if compare(xs[mid], key) <= 0 { base = mid }
+        size -= half
+    }
+    let last = compare(xs[base], key)
+    if last == 0 { return .Ok(base) }
+    if last < 0 { return .Err(base + 1) }
+    .Err(base)
+}
+"#)
     }
     if code.contains("tt_binary_search(") {
         out.push(r#"
