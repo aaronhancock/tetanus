@@ -18,6 +18,11 @@ WIDTH = ("trait Width: Copy { const N: usize; } impl Width for u8 { const N: usi
          "const fn width<T: Width>(_: T) -> usize { <T as Width>::N } ")
 
 VALID = {
+    "slice_alternatives": (
+        "#![deny(unreachable_patterns)] fn f(s:&[bool]){match s {[true,..] => (),[..,true] => (),"
+        "[false] if s[0] => (),[false] => (),_ => ()}}"),
+    "type_case": ("#![deny(non_camel_case_types)] struct _Version1_2; #[allow(non_camel_case_types)] "
+                  "struct lower_name; #[repr(C)] struct c_type { field:u8 }"),
     "static_supertrait": ("trait Q: 'static {} trait Child: Q {} struct X<T>(T); "
                           "impl<T: Child> Q for X<T> {} impl Q for &'static i32 {}"),
     "sized_associated": "trait Tr {type Item where Self:Sized;} fn f(_: &dyn Tr){}",
@@ -65,6 +70,29 @@ VALID = {
 MOVED = "struct S; impl Drop for S { fn drop(&mut self) {} } fn f(b:bool){ let mut g=S; "
 
 INVALID = {
+    "shadowed_suffix": (
+        "#![deny(unreachable_patterns)] fn f(s:&[bool]){match s {[..,true] => (),[true] => (),_ => ()}}",
+        "unreachable pattern"),
+    "shadowed_fixed": (
+        "#![deny(unreachable_patterns)] fn f(s:[i32;3]){match s {[1,ref x,3] => (),[1,2,3] => (),_ => ()}}",
+        "unreachable pattern"),
+    "type_case_generic": ("#![deny(non_camel_case_types)] fn f<bad>(_:bad){}", "upper camel case"),
+    "type_case_variant": ("#![deny(non_camel_case_types)] enum State { Not_ready }", "upper camel case"),
+    "type_case_alias": ("#![deny(non_camel_case_types)] type bad_name = i32;", "upper camel case"),
+    "shadowed_option": (
+        "#![deny(unreachable_patterns)] fn f(x:Option<i32>){match x {Some(_) => (),Some(2) => (),None => ()}}",
+        "unreachable pattern"),
+    "covered_bool": (
+        "#![deny(unreachable_patterns)] fn f(x:bool){match x {true | false => (),_ => ()}}",
+        "unreachable pattern"),
+    "byte_overlap": (
+        "#![deny(unreachable_patterns)] fn f(s:&[u8]){match s {[1..=12] => (),[4..6] => (),_ => ()}}",
+        "unreachable pattern"),
+    "byte_gap": ("fn f(s:&[u8]){match s {[] => (),[0..128] => (),[129..=255] => (),[_,_,..] => ()}}",
+                 "not exhaustive"),
+    "byte_guard": ("fn f(s:&[u8],b:bool){match s {[] => (),[0..=255] if b => (),[_,_,..] => ()}}",
+                   "not exhaustive"),
+    "open_slice_range": ("fn f(s:&[u8]){match s {[1..] => (),_ => ()}}", "open-ended slice range"),
     "different_generic_cast": (
         "struct S<T>(T);fn f(x:S<u32>){let _=x as S::<i32>;}", "only integer casts"),
     "unknown_layout_payload": (
@@ -358,6 +386,25 @@ def run(driver, work):
         fn main() {
             let result = change(note(1), &mut Some(note(2)), note(3));
             println!("{}", result);
+        }
+    """
+    runtime["slice_ranges"] = """
+        #![deny(unreachable_patterns)]
+        const ZERO: &[u8] = b"\\x00";
+        fn classify(s: &[u8]) -> i32 {
+            match s {
+                [] => 0,
+                [1..128] if s[0] == 9 => 1,
+                [1..128] => 2,
+                ZERO => 3,
+                [128..=255] => 4,
+                [1..=4, .., 7..=9] => 5,
+                [_, _, ..] => 6,
+            }
+        }
+        fn main() {
+            println!("{} {} {} {}", classify(&[]), classify(&[0]), classify(&[9]), classify(&[127]));
+            println!("{} {} {} {}", classify(&[128]), classify(&[255]), classify(&[1,9]), classify(&[4,10]));
         }
     """
     runtime["option_layout"] = """

@@ -21,7 +21,7 @@ fn Parser.enum_index(p: Parser, name: str) -> Option<u64> {
 // Collect variants before resolving their payload types. An empty type denotes
 // a unit variant, which is distinct from a variant with one () payload.
 fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
-    let name = p.ident()?
+    let name = p.type_ident(derives.contains("repr(C)"))?
     if name == "_" || p.enum_index(name).is_some() || p.record(name).is_some() ||
         integer.valid(name) || name == "String" || name == "bool" || name == "Vec" {
         fail p.error("invalid or duplicate enum '$name'")
@@ -36,7 +36,7 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
     let tags: Vec<i64> = []
     while !p.eat("}") {
         if p.at("#") && !p.attributes()?.is_empty() { fail p.error("unsupported variant attribute") }
-        let member = p.ident()?
+        let member = p.type_ident()?
         if member == "_" { fail p.error("expected an enum variant name") }
         for previous in variants {
             if previous.name == member { fail p.error("duplicate variant '$name::$member'") }
@@ -686,6 +686,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
     let whole = "whole_${p.pos}"
     let saved_subject = false
     let move_subject = false
+    let seen_patterns: Vec<str> = []
     let covered = 0u64
     while !p.eat("}") {
         let checks: Vec<str> = []
@@ -705,6 +706,9 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
             for i in base..p.locals.len() {
                 if !copy_scalar(p.locals[i].ty) || p.locals[i].ref_pattern { fail p.error("expected a scalar enum payload") }
             }
+        }
+        if p.tokens[start].deny_patterns {
+            p.check_usefulness(subject.ty, start, base, mut seen_patterns)?
         }
         // A match that restores the payload immediately can take the
         // option. The None path retains its original, empty state.

@@ -120,21 +120,37 @@ fn Parser.pattern_literal(mut p: Parser, ty: str) -> str fails { Diagnostic } {
     fail error_at(at, "expected a scalar literal in pattern")
 }
 
-priv fn Parser.range_start(p: Parser) -> bool {
+fn Parser.range_start(p: Parser) -> bool {
     p.at("..") || p.at("..=") || p.at("...")
 }
 
 // Blood lacks range patterns. Bind the matched value exactly once and
 // attach a guard at the outer arm, even for a pattern nested in a variant.
 priv fn Parser.scalar_condition(mut p: Parser, subject: str, ty: str, lower: str) -> str fails { Diagnostic } {
-    if !p.range_start() { return "$subject == $lower" }
+    p.scalar_range(ty, lower)?.condition(subject)
+}
+
+struct ScalarRange {
+    lower: str,
+    upper: str = "",
+    cmp: str = "",
+}
+
+fn ScalarRange.condition(r: ScalarRange, subject: str) -> str {
+    if r.cmp == "" { return "$subject == ${r.lower}" }
+    let terms: Vec<str> = []
+    if !r.lower.is_empty() { terms.push("$subject >= ${r.lower}") }
+    if !r.upper.is_empty() { terms.push("$subject ${r.cmp} ${r.upper}") }
+    std.text.join(terms, " && ")
+}
+
+fn Parser.scalar_range(mut p: Parser, ty: str, lower: str) -> ScalarRange fails { Diagnostic } {
+    if !p.range_start() { return ScalarRange { lower: lower.clone() } }
     let op = p.take()?
     if !integer.valid(ty) && ty != "char" { fail error_at(op, "expected an integer or char range") }
-    let terms: Vec<str> = []
-    if !lower.is_empty() { terms.push("$subject >= $lower") }
-    if op.text == ".." && (p.at("=>") || p.at("if") || p.at(",") || p.at(")") || p.at("|") || p.at("=")) {
+    if op.text == ".." && (p.at("=>") || p.at("if") || p.at(",") || p.at(")") || p.at("]") || p.at("|") || p.at("=")) {
         if lower.is_empty() { fail error_at(op, "missing range bounds") }
-        return terms[0].clone()
+        return ScalarRange { lower: lower.clone(), cmp: ">=" }
     }
     let upper = p.pattern_literal(ty)?
     let cmp = if op.text == ".." { "<" } else { "<=" }
@@ -153,8 +169,7 @@ priv fn Parser.scalar_condition(mut p: Parser, subject: str, ty: str, lower: str
         }
         if descending { fail error_at(op, "empty or reversed pattern range") }
     }
-    terms.push("$subject $cmp $upper")
-    std.text.join(terms, " && ")
+    ScalarRange { lower: lower.clone(), upper, cmp }
 }
 
 // An ordinary let requires coverage of the entire scalar domain.
@@ -263,6 +278,54 @@ priv fn Parser.tuple_fields(mut p: Parser, types: Vec<str>, mut checks: Vec<str>
 
 fn Parser.tuple_pattern(mut p: Parser, ty: str, mut checks: Vec<str>) -> str fails { Diagnostic } {
     compound("", p.tuple_fields(type_args(ty), mut checks)?)
+}
+
+// Compare source patterns before lowering constants and ranges to guards.
+// A guarded arm can be shadowed but cannot cover later alternatives.
+fn Parser.check_usefulness(p: Parser, ty: str, start: u64, base: u64, mut seen: Vec<str>) fails { Diagnostic } {
+    let family = type_name(if is_ref(ty) { pointee(ty) } else { ty.clone() })
+    let variants: Vec<str> = []
+    if family == "bool" { variants = ["true", "false"] }
+    else if family == "Option" { variants = ["None", "Some"] }
+    else if family == "Result" { variants = ["Ok", "Err"] }
+    else if p.enum_index(family) is .Some(i) {
+        for v in p.enums[i].variants { variants.push(v.name.clone()) }
+    }
+    let first = if p.tokens[start].text == "|" { start+1 } else { start }
+    while first < p.pos {
+        let end = p.outer_token(first, p.pos, "|")
+        let words: Vec<str> = []
+        for i in first..end {
+            let word = p.tokens[i].text
+            if word == "ref" || word == "mut" { continue }
+            if i+1 < end && p.tokens[i+1].text == "@" { continue }
+            if word == "@" { continue }
+            if i == first && word == family && i+1 < end && p.tokens[i+1].text == "::" { continue }
+            if i == first+1 && word == "::" && p.tokens[first].text == family { continue }
+            let binding = for j in base..p.locals.len() {
+                if p.locals[j].name == word && p.tokens[i+1].text != ":" { break true }
+            } else { false }
+            words.push(if binding { "_" } else { word.clone() })
+        }
+        if !words.is_empty() {
+            let key = std.text.join(words, " ")
+            let tag = words[0]
+            if seen.contains("_") || seen.contains(key) || seen.contains("#$tag") {
+                fail error_at(p.tokens[first], "unreachable pattern")
+            }
+            if !p.at("if") {
+                seen.push(key)
+                if variants.contains(tag) && (words.len() == 1 ||
+                    (words.len() == 4 && words[1] == "(" && (words[2] == "_" || words[2] == "..") && words[3] == ")")) {
+                    seen.push("#$tag")
+                    if for v in variants { if !seen.contains("#$v") { break false } } else { true } {
+                        seen.push("_")
+                    }
+                }
+            }
+        }
+        first = end+1
+    }
 }
 
 fn Parser.match_pattern(mut p: Parser, expected: str, mut checks: Vec<str>, whole: str = "") -> str fails { Diagnostic } {

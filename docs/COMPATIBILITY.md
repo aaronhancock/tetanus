@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 813/987 standalone programs that passed rustc metadata checks (+284 since 0.22), rejected 1,311/1,311 invalid ones and matched 522/572 valid run-pass programs (+179). The [reviewed list](../tests/upstream-runtime.csv) includes 465 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 174 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 817/987 standalone programs that passed rustc metadata checks (+288 since 0.22), rejected 1,311/1,311 invalid ones and matched 522/572 valid run-pass programs (+179). The [reviewed list](../tests/upstream-runtime.csv) includes 465 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 170 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 174 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 170 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Slice patterns support bounded scalar ranges. For one-byte slices the compiler combines literal byte constants and ranges to check coverage, excluding guarded arms. It checks `deny(unreachable_patterns)` for repeated patterns, simple variant and boolean coverage, slice prefixes and suffixes, and overlapping one-byte patterns that are fully shadowed. General pattern subsumption, multi-element range coverage and nested lint overrides remain incomplete. `deny(non_camel_case_types)` checks ASCII type names, variants and generic type parameters.
 
 On the 64-bit target, layout queries track how many invalid payload values remain available to encode `None` in nested `Option` types. Tests cover references, arrays, wrappers, `MaybeUninit`, `String` and `Vec`. Mixed-field record sizes remain unsupported. The crate recursion limit applies to layout queries up to depth 256. Macro expansion and trait solving still have separate limits. Type annotations and identity casts now accept paths such as `Foo::<i32>`.
 
@@ -701,16 +703,16 @@ These results cover the current compiler. The runtime denominator includes valid
 | closures | 69/91 | 80/80 | 51/57 | 22 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 35/36 | 35/35 | 33/33 | 1 |
-| impl-trait | 78/116 | 150/150 | 17/19 | 38 |
+| impl-trait | 79/116 | 150/150 | 17/19 | 37 |
 | lifetimes | 26/40 | 100/100 | 5/8 | 14 |
 | match | 23/28 | 40/40 | 21/22 | 5 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
-| pattern | 40/60 | 133/133 | 27/32 | 20 |
+| pattern | 43/60 | 133/133 | 27/32 | 17 |
 | regions | 75/88 | 104/104 | 54/63 | 13 |
 | traits | 187/210 | 189/189 | 132/140 | 23 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 813/987 | 1311/1311 | 522/572 | 174 |
+| Total | 817/987 | 1311/1311 | 522/572 | 170 |
 
 ## Language changes in 0.22
 

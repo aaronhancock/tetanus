@@ -131,7 +131,47 @@ priv fn ArrayLoan.before(a: ArrayLoan, b: ArrayLoan) -> bool {
 
 // Length tests precede every element read. An unguarded slice arm either
 // covers a single length or all lengths at least its number of fixed fields.
+// A single-byte pattern contributes a half-open interval in 0..256.
+// Keep the bounds separate from the generated Blood comparison.
+priv fn ScalarRange.byte_interval(r: ScalarRange) -> Option<(u64, u64)> {
+    let lo = 0u64
+    let end = 256u64
+    if r.lower != "" {
+        if !r.lower.ends_with("u8") { return .None }
+        lo = std.num.parse_u64(r.lower[..r.lower.len()-2]) ?? return .None
+    }
+    if r.cmp == "" { end = lo+1 }
+    else if r.upper != "" {
+        if !r.upper.ends_with("u8") { return .None }
+        end = std.num.parse_u64(r.upper[..r.upper.len()-2]) ?? return .None
+        if r.cmp == "<=" { end += 1 }
+    }
+    if end > 256 || lo >= end { return .None }
+    .Some((lo, end))
+}
+
+// A rest pattern constrains positions relative to either end. At a
+// known length both sets of positions can be compared from the left.
+struct SliceShape {
+    width: u64,
+    rest: bool,
+    tests: Vec<(bool, u64, str)> = [],
+}
+
+priv fn SliceShape.covers(a: SliceShape, b: SliceShape) -> bool {
+    if a.width > b.width || (!a.rest && (b.rest || a.width != b.width)) { return false }
+    for (suffix, offset, expected) in a.tests {
+        let index = if suffix && !b.rest { b.width-1-offset } else { offset }
+        if !(for (right, i, value) in b.tests {
+            if right == (suffix && b.rest) && i == index && value == expected { break true }
+        } else { false }) { return false }
+    }
+    true
+}
+
 struct ArrayPattern {
+    shape: Option<SliceShape> = .None,
+    bytes: Option<(u64, u64)> = .None,
     condition: str = "",
     binds: str = "",
     width: u64 = 0,
@@ -249,7 +289,14 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
         let at = p.take()?
         if b.immutable_static || b.writable { fail error_at(at, "static variable cannot be used as a pattern") }
         if b.ty != subject.ty { fail error_at(at, "expected ${subject.ty}, found ${b.ty}") }
-        return ArrayPattern { condition: "std.slice.eq($tmp, ${b.code})", literals: true }
+        let result = ArrayPattern { condition: "std.slice.eq($tmp, ${b.code})", literals: true }
+        if b.ty == "&[u8]" && p.tokens[b.const_start].kind == "bytes" && p.tokens[b.const_start+1].text == ";" {
+            let bytes = literal.byte_string(p.tokens[b.const_start].text) catch {
+                literal.Invalid { message } => fail error_at(at, message)
+            }
+            if bytes.len() == 1 { result.bytes = .Some((bytes[0].to_u64(), bytes[0].to_u64()+1)) }
+        }
+        return result
     }
     let ty = pointee(subject.ty)
     let item = element(ty)
@@ -291,6 +338,7 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
     let borrowed = !explicit && is_ref(subject.ty)
     let fields: Vec<Binding> = []
     let rest = false
+    let ranges: Vec<ScalarRange> = []
     let tuples: Vec<(u64, Vec<Binding>)> = []
     p.expect("[")?
     while !p.eat("]") {
@@ -338,7 +386,13 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
                 value = c.code.clone()
                 break
             }
-        } else if !spread { value = p.pattern_literal(item)? }
+        } else if !spread && !p.range_start() { value = p.pattern_literal(item)? }
+        if !spread && key == "_" && p.range_start() {
+            let range = p.scalar_range(item, value)?
+            if range.upper == "" { fail p.error("open-ended slice range requires parentheses") }
+            ranges.push(move range)
+            value = "#range"
+        }
         if key == "_" && (by_ref || writable) { fail p.error("expected a binding name") }
         if spread {
             if rest { fail p.error("duplicate rest pattern") }
@@ -359,6 +413,7 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
     }
     let suffix = false
     let literals = false
+    let range_index = 0u64
     for i in 0..fields.len() {
         let f = fields[i]
         if cleanup && (f.name == "_" || f.ref_pattern || f.ty == "..") {
@@ -427,7 +482,11 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
                 else { value = "({ let part = [$value; $count]; for j in 0u64..${count}u64 { part[j] = $tmp[$index + j] }; part })" }
             }
         }
-        if f.code != "" { literals = true; checks.push("$value == ${f.code}") }
+        if f.code == "#range" {
+            literals = true
+            checks.push(ranges[range_index].condition(value))
+            range_index += 1
+        } else if f.code != "" { literals = true; checks.push("$value == ${f.code}") }
         if f.name == "_" { continue }
         if loan.exclusive {
             let end = p.last_local_use(f.name)
@@ -459,7 +518,28 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
             if !owned && f.ref_pattern { p.locals[p.locals.len()-1].array_loan = .Some(loan) }
         }
     }
-    ArrayPattern { condition: std.text.join(checks, " && "), binds, width, rest, literals }
+    let result = ArrayPattern { condition: std.text.join(checks, " && "), binds, width, rest, literals }
+    if p.tokens[base_pos].deny_patterns && tuples.is_empty() {
+        let shape = SliceShape { width: n, rest: dynamic && rest }
+        let right = false
+        let j = 0u64
+        for i in 0..fields.len() {
+            let f = fields[i]
+            if f.ty == ".." { right = true; continue }
+            if f.code == "" { continue }
+            // Unconstrained bindings, including ref bindings, add no test.
+            let offset = if right { fields.len()-1-i } else { i }
+            let index = if right && !dynamic { n-1-offset } else { offset }
+            let expected = if f.code == "#range" { j += 1; ranges[j-1].condition("") } else { f.code.clone() }
+            shape.tests.push((right && dynamic, index, move expected))
+        }
+        result.shape = .Some(move shape)
+    }
+    if dynamic && item == "u8" && !rest && width == 1 && literals {
+        let range = if ranges.is_empty() { ScalarRange { lower: fields[0].code.clone() } } else { ranges[0].clone() }
+        result.bytes = range.byte_interval()
+    }
+    result
 }
 
 fn Parser.array_match(mut p: Parser, subject: Expr, hint: str) -> Expr fails { Diagnostic } {
@@ -468,13 +548,40 @@ fn Parser.array_match(mut p: Parser, subject: Expr, hint: str) -> Expr fails { D
     let ty = "!"
     let done = false
     let roots: Vec<str> = []
+    let prior: Vec<SliceShape> = []
+    let bytes: Vec<bool> = []
+    let count = 0u64
     let exact = Map.new<u64, bool>()
     let missing = 0u64
     let minimum = std.u64.MAX
     while !p.eat("}") {
         if done { fail p.error("unreachable pattern after unconditional arm") }
         let base = p.locals.len()
+        let at_pattern = p.tokens[p.pos].clone()
         let pattern = p.array_pattern(subject, tmp)?
+        if pattern.shape is .Some(shape) {
+            for old in prior {
+                if old.covers(shape) { fail error_at(at_pattern, "unreachable pattern") }
+            }
+            if !p.at("if") { prior.push(shape.clone()) }
+        }
+        if pattern.bytes is .Some(interval) {
+            if bytes.is_empty() { bytes = Vec.filled<bool>(256, false) }
+            let useful = false
+            for n in interval.0..interval.1 {
+                if bytes[n] { continue }
+                useful = true
+                if !p.at("if") { bytes[n] = true; count += 1 }
+            }
+            if at_pattern.deny_patterns && (!useful || exact.contains(1) || minimum <= 1) {
+                fail error_at(at_pattern, "unreachable pattern")
+            }
+            if count == 256 {
+                exact.insert(1, true)
+                while exact.contains(missing) { missing += 1 }
+                if missing >= minimum { done = true }
+            }
+        }
         let condition = pattern.condition.clone()
         if p.eat("if") {
             let start = p.tokens[p.pos].clone()

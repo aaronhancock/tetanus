@@ -283,9 +283,30 @@ priv fn live_names(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64, mu
     }
 }
 
+// Source identifiers are ASCII. Rust allows leading/trailing underscores
+// and underscores separating digits, e.g. _Version1_2.
+fn Parser.type_ident(mut p: Parser, c_layout: bool = false) -> str fails { Diagnostic } {
+    let at = p.tokens[p.pos].clone()
+    let name = p.ident()?
+    if !at.deny_type_names || c_layout { return name }
+    let start = 0u64
+    let end = name.len()
+    while start < end && name.byte(start) == '_' { start += 1 }
+    while end > start && name.byte(end-1) == '_' { end -= 1 }
+    for i in start..end {
+        let b = name.byte(i)
+        if (i == start && b >= 'a' && b <= 'z') ||
+            (b == '_' && (!std.text.is_ascii_digit(name.byte(i-1)) || !std.text.is_ascii_digit(name.byte(i+1)))) {
+            fail error_at(at, "'$name' should have an upper camel case name")
+        }
+    }
+    name
+}
+
 priv fn item_lint(name: str) -> bool {
     name == "missing_debug_implementations" || name == "single_use_lifetimes" || name == "dead_code" ||
-        name == "unused_mut" || name == "unreachable_code"
+        name == "unused_mut" || name == "unreachable_code" || name == "unreachable_patterns" ||
+        name == "non_camel_case_types"
 }
 
 fn has_item_lints(ts: Vec<lex.Token>) -> bool {
@@ -352,10 +373,14 @@ fn item_lints(mut ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
         let dead = local.get("dead_code") ?? false
         let unused_mut = local.get("unused_mut") ?? false
         let unreachable = local.get("unreachable_code") ?? false
-        if kind == "fn" && (unused_mut || unreachable) {
+        let patterns = local.get("unreachable_patterns") ?? false
+        let type_names = local.get("non_camel_case_types") ?? false
+        if patterns || type_names || (kind == "fn" && (unused_mut || unreachable)) {
             for j in i..item.end {
                 ts[j].deny_unused_mut = unused_mut
                 ts[j].deny_unreachable = unreachable
+                ts[j].deny_patterns = patterns
+                ts[j].deny_type_names = type_names
             }
         }
         if (kind == "mod" && (single || missing || dead || unused_mut || unreachable)) || (single && (kind == "impl" || kind == "trait")) {
