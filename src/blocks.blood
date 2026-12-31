@@ -9,7 +9,7 @@ fn Record.has_text_slice(record: Record) -> bool {
 // Deriving Copy on the entire Blood record would also copy non-Copy instances.
 fn Parser.by_value(p: Parser, v: Expr) -> str {
     let clone_record = p.record(v.ty) is .Some(i) && (v.ty.contains("<") || p.records[i].has_text_slice())
-    if (clone_record || (v.ty.contains("<") && v.ty.starts_with("#Hidden"))) && p.copy_capture(v.ty) {
+    if (clone_record || (v.ty.starts_with("#Hidden") && v.ty.contains("<")) || (v.named_place && option_slice(v.ty))) && p.copy_capture(v.ty) {
         return "(${v.code}).clone()"
     }
     v.code.clone()
@@ -1363,6 +1363,10 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             ty = if yes.ty == "!" { other.ty.clone() } else { yes.ty.clone() }
         }
         if tracked_reference(ty) { add_roots(mut roots, yes); add_roots(mut roots, other) }
+        else if option_slice(ty) {
+            if !yes.roots.is_empty() { add_roots(mut roots, yes) }
+            if !other.roots.is_empty() { add_roots(mut roots, other) }
+        }
         if yes.exclusive_root != "" && other.exclusive_root != "" && ty.starts_with("&mut ") {
             return Expr { code: "$code else ${other.code}", ty, block_like: true,
                 branch_borrow: .Some((cond.code.clone(), yes.exclusive_root.clone(), other.exclusive_root.clone())) }

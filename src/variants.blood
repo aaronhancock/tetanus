@@ -455,6 +455,10 @@ priv fn Parser.let_guard(mut p: Parser) -> (str, str, str) fails { Diagnostic } 
     }
     for i in base..p.locals.len() {
         for j in base..i { if p.locals[j].name == p.locals[i].name { fail p.error("duplicate pattern binding") } }
+        if option_slice(ty) && shared_slice(p.locals[i].ty) {
+            p.locals[i].roots = borrow_roots(subject)
+            p.locals[i].loan_end = p.last_local_use(p.locals[i].name)
+        }
         if p.locals[i].subpattern == "" { continue }
         let b = p.locals[i].clone()
         if !p.copy_capture(b.ty) {
@@ -499,6 +503,10 @@ fn Parser.if_let(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         if yes.ty != "!" { require_type(at, yes.ty, other.ty)? }
         ty = if yes.ty == "!" { other.ty.clone() } else { yes.ty.clone() }
         if tracked_reference(ty) { add_roots(mut roots, yes); add_roots(mut roots, other) }
+        else if option_slice(ty) {
+            if !yes.roots.is_empty() { add_roots(mut roots, yes) }
+            if !other.roots.is_empty() { add_roots(mut roots, other) }
+        }
         code.push(" else ${other.code}")
     } else {
         require_type(at, "()", yes.ty)?
@@ -928,6 +936,10 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
                     (scalar_reference(subject.ty) || !subject.roots.is_empty())) {
                 p.locals[i].roots = borrow_roots(subject)
             }
+            if option_slice(subject.ty) && shared_slice(p.locals[i].ty) {
+                p.locals[i].roots = borrow_roots(subject)
+                p.locals[i].loan_end = p.last_local_use(p.locals[i].name)
+            }
             if p.locals[i].ref_pattern {
                 // A tuple of borrowed places still aliases its original
                 // components. Save only the component this pattern binds.
@@ -1054,6 +1066,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
                 arm.code = copy_borrow(arm)
             }
         }
+        if option_slice(arm.ty) && !arm.roots.is_empty() { add_roots(mut roots, arm) }
         // Distinct constructor items coerce to a common pointer only
         // when the match joins compatible signatures.
         if ty == "!" { ty = arm.ty.clone() }

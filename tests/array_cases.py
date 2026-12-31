@@ -61,6 +61,31 @@ PATTERN_ERRORS = {
 }
 
 RUNTIME = {
+    "optional_slice_const_and_match": """
+#[derive(Clone, PartialEq)]
+struct N(u8);
+const DATA: [N; 4] = [N(1), N(2), N(3), N(4)];
+const OPTIONAL: Option<&[N]> = if let [_, tail @ .., _] = &DATA as &[_] { Some(tail) } else { None };
+fn middle(xs:&[N]) -> Option<&[N]> {
+    match xs { [_, tail @ .., _] => Some(tail), _ => None }
+}
+fn main() {
+    assert!(OPTIONAL == middle(&DATA));
+    assert!(middle(&[N(1)]).is_none());
+    println!("{}", middle(&DATA).unwrap().len());
+}
+""",
+    "optional_slice_copy": """
+fn echo(view: Option<&[i32]>) -> Option<&[i32]> { view }
+fn main(){
+    let mut xs=[1,2,3,4];
+    let view = Some(&xs as &[i32]);
+    let another = echo(view);
+    println!("{} {}",view.unwrap()[0],another.unwrap()[1]);
+    xs[0] = 8;
+    println!("{}",xs[0]);
+}
+""",
     "owned_temporary_rest": """
 #[derive(Debug, PartialEq, Clone)]
 struct N(u8);
@@ -437,9 +462,26 @@ def main():
         for name, (body, reason) in PATTERN_ERRORS.items():
             source = "fn main() { let s: &[i32] = &[1, 2]; " + body + " }"
             exercise(driver, work, name, source, reason)
+        exercise(driver, work, "optional_slice_live_loan", """
+fn borrow(xs: &[i32]) -> Option<&[i32]> { Some(xs) }
+fn main() {
+    let mut xs = [0];
+    let view = borrow(&xs);
+    xs[0] = 1;
+    assert_eq!(view.unwrap()[0], 0);
+}
+""", "assignment requires a mutable")
+        exercise(driver, work, "optional_slice_escapes_branch", """
+fn bad<'a>(b:bool) -> Option<&'a [i32]> {
+    let mut xs = [0];
+    xs[0] += 1;
+    if b { Some(&xs as &[i32]) } else { None }
+}
+fn main(){}
+""", "does not live long enough")
         for name, source in RUNTIME.items():
             exercise(driver, work, name, source, execute=True)
-    print(f"Arrays and patterns matched Rust on {len(VALID)} valid, {2 * len(INVALID) + 24 + len(PATTERN_ERRORS)} invalid "
+    print(f"Arrays and patterns matched Rust on {len(VALID)} valid, {2 * len(INVALID) + 26 + len(PATTERN_ERRORS)} invalid "
           f"and {len(RUNTIME)} executions")
 
 

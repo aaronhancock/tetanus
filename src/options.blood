@@ -100,11 +100,17 @@ fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fa
             p.check_move(value, at)?
             if value.named_place { p.transfer_local(value.code) }
         }
-        args[index] = value.ty.clone()
+        let payload_type = if name == "Some" && shared_slice(args[index]) { args[index].clone() } else { value.ty.clone() }
+        let item = if name == "Some" { option_slice_element("Option<$payload_type>") } else { "" }
+        if item != "" && item != "String" && !p.constant_data(item, false) {
+            fail error_at(at, "optional slice needs elements with supported value storage")
+        }
+        args[index] = payload_type
         let _ = p.eat(",")
         p.expect(")")?
-        let payload = if shared { copy_borrow(value) }
+        let payload = if item != "" { "tt_vec(${value.code})" }
             else if value.ty.starts_with("&RefCell<") { "(${value.code}).clone()" }
+            else if shared { copy_borrow(value) }
             else { stored_value(value) }
         code = "($payload)"
     }
@@ -124,7 +130,8 @@ fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fa
     if args.contains("") { fail error_at(at, "$name needs a $family type annotation") }
     let ty = "$family<${std.text.join(args, ", ")}>"
     let types: Vec<str> = []
-    for t in args { types.push(blood_type(t)) }
+    if option_slice(ty) { types.push("Vec<${blood_type(option_slice_element(ty))}>") }
+    else { for t in args { types.push(blood_type(t)) } }
     Expr { code: "$family.$name<${std.text.join(types, ", ")}>$code", ty, roots }
 }
 
@@ -477,7 +484,9 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token, expected: str 
             if !copy_scalar(t) && t != "String" && !tracked_reference(t) { fail error_at(at, "unsupported borrowed payload") }
         }
         let view = if result { "Result<&${types[0]}, &${types[1]}>" } else { "Option<&${types[0]}>" }
-        return Expr { code: "($code).clone()", ty: view, roots: borrow_roots(recv) }
+        let roots = borrow_roots(recv)
+        if option_slice(ty) && !roots.contains(recv.code) { roots.push(recv.code.clone()) }
+        return Expr { code: "($code).clone()", ty: view, roots }
     }
     if name != "take" && name != "get_or_insert" && name != "get_or_insert_with" {
         if is_ref(recv.ty) && !p.copy_capture(ty) { fail error_at(at, "cannot move out of a borrowed enum") }
@@ -522,7 +531,9 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token, expected: str 
     if !result && name == "take" {
         if !recv.writable && !recv.ty.starts_with("&mut ") { fail error_at(at, "take requires a mutable option") }
         p.expect(")")?
-        return expr("$code.take()", ty)
+        let value = expr("$code.take()", ty)
+        if option_slice(ty) { value.roots = borrow_roots(recv) }
+        return value
     }
     if name == "unwrap_or" || (!result && name == "ok_or") {
         let hint = if name == "unwrap_or" { types[0].clone() } else { "" }

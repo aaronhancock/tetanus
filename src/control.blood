@@ -736,7 +736,7 @@ fn Parser.array_match(mut p: Parser, subject: Expr, hint: str) -> Expr fails { D
         let at = p.tokens[p.pos].clone()
         let expected = if ty == "!" { hint } else { ty }
         let arm = if p.at("{") { p.block(expected)? } else { p.match_arm(expected)? }
-        if tracked_reference(arm.ty) { add_roots(mut roots, arm) }
+        if tracked_reference(arm.ty) || (option_slice(arm.ty) && !arm.roots.is_empty()) { add_roots(mut roots, arm) }
         if ty == "!" { ty = arm.ty.clone() } else { require_type(at, ty, arm.ty)? }
         if !done { out.push("if $condition ") }
         out.push("{ ${pattern.binds}${arm.code} }")

@@ -61,7 +61,18 @@ fn borrowed_tuple(ty: str) -> bool {
     false
 }
 
+fn option_slice_element(ty: str) -> str {
+    if !ty.starts_with("Option<&") { return "" }
+    let view = type_args(ty)[0].clone()
+    while view.starts_with("&&") { view = pointee(view) }
+    if shared_slice(view) { return element(pointee(view)) }
+    ""
+}
+
+fn option_slice(ty: str) -> bool { option_slice_element(ty) != "" }
+
 fn reference_collection(ty: str) -> bool {
+    if option_slice(ty) { return true }
     if ty.starts_with("#Sequence<(") || ty.starts_with("Vec<(") { return borrowed_tuple(type_args(ty)[0]) }
     if ty.starts_with("#Sequence<&") { return tracked_reference(type_args(ty)[0]) }
     (ty.starts_with("Vec<&") || ty.starts_with("[&")) && tracked_reference(element(ty))
