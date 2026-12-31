@@ -111,25 +111,55 @@ fn Parser.comparison_call(mut p: Parser, x: Expr, y: Expr, op: str, at: lex.Toke
 
 // Keep the ordinary expression parser for argument evaluation. Both
 // operands have already been parsed once before operator selection.
-fn Parser.overload(mut p: Parser, lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
-    if op.text == "+" {
-        for entry in p.trait_impls {
-            if type_name(entry.name) != "Add" || !entry.accepts(lhs.ty) { continue }
-            let index = entry.methods[0]
+fn Parser.custom_operator(mut p: Parser, lhs: Expr, op: lex.Token, rhs: Expr) -> Option<Expr> fails { Diagnostic } {
+    let operator = arithmetic_trait(op.text)
+    if operator != "" && p.trait_index(operator).is_none() {
+        // Only an unsuffixed integer can be constrained by the impl.
+        // Keep i32 fallback when multiple widths remain viable.
+        if rhs.literal_num != "" && !rhs.literal_num.ends_with(rhs.ty) && p.record(pointee(lhs.ty)).is_some() {
+            let candidate = ""
+            for i in 0..p.trait_impls.len() {
+                let entry = p.trait_impls[i]
+                if type_name(entry.name) != operator || !entry.accepts(lhs.ty) { continue }
+                let args = type_args(entry.name)
+                if args.len() != 1 || !integer.valid(args[0]) { continue }
+                if p.match_impl(i, lhs.ty, "$operator<${args[0]}>", [], []).is_none() { continue }
+                if candidate != "" && candidate != args[0] { candidate = ""; break }
+                candidate = args[0].clone()
+            }
+            if candidate != "" && candidate != rhs.ty {
+                let n = integer.parse(rhs.literal_num, candidate, false) catch {
+                    integer.Invalid { message } => fail error_at(op, message),
+                }
+                return p.custom_operator(lhs, op, expr(n.code, n.ty))?
+            }
+        }
+        for i in 0..p.trait_impls.len() {
+            if type_name(p.trait_impls[i].name) != operator { continue }
+            let .Some(types) = p.match_impl(i, lhs.ty, "$operator<${rhs.ty}>", [], []) else { continue }
+            let assign = operator.ends_with("Assign")
+            if !assign { p.check_move(lhs, op)? }
+            else if lhs.entry_setup != "" || lhs.projected_slot != "" || lhs.static_slot != "" || lhs.cell_guard != "" || lhs.box_place != "" {
+                fail error_at(op, "unsupported compound assignment target")
+            }
+            p.check_move(rhs, op)?
+            let index = p.trait_impls[i].methods[0]
             let f = p.functions[index].clone()
-            let args = f.generic.clone()
-            infer(mut args, f.params[0].ty, lhs.ty, op)?
-            let expected = substitute(f.params[1].ty, args)
-            if expected != rhs.ty && args.is_empty() { continue }
-            infer(mut args, f.params[1].ty, rhs.ty, op)?
-            require_type(op, substitute(f.params[0].ty, args), lhs.ty)?
-            require_type(op, substitute(f.params[1].ty, args), rhs.ty)?
+            let args = types.clone()
+            p.resolve_bounds(mut args, op)?
             let n = if args.is_empty() { index } else { p.specialize(f, args, op)? }
             let suffix = if f.io { "?" } else { "" }
-            let code = "${target_fn(p.functions[n], n)}(move ${lhs.code}, move ${rhs.code})$suffix"
-            return expr(code, p.functions[n].result)
+            let heap = if p.cell_mode { "heap, " } else { "" }
+            let receiver = if assign { "mut ${lhs.code}" } else { "${mode_for(lhs.ty)}${p.by_value(lhs)}" }
+            let code = "${target_fn(p.functions[n], n)}($heap$receiver, ${mode_for(rhs.ty)}${p.by_value(rhs)})$suffix"
+            return .Some(expr(code, p.functions[n].result))
         }
     }
+    .None
+}
+
+fn Parser.overload(mut p: Parser, lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
+    if !p.trait_impls.is_empty() && p.custom_operator(lhs, op, rhs)? is .Some(v) { return v.clone() }
     if precedence(op.text) == 3 && p.enum_index(pointee(lhs.ty)) is .Some(i) {
         require_type(op, lhs.ty, rhs.ty)?
         let equality = op.text == "==" || op.text == "!="

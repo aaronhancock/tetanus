@@ -52,7 +52,26 @@ fn Parser.check_default_calls(p: Parser, item: Interface, f: Function, env: Vec<
     }
 }
 
+fn arithmetic_base(name: str) -> str {
+    if name.ends_with("Assign") { return name[..name.len()-6].clone() }
+    name.clone()
+}
+
+fn arithmetic_bound(name: str) -> bool {
+    match arithmetic_base(name) {
+        "Add" | "Sub" | "Mul" | "Div" | "Rem" | "BitAnd" | "BitOr" | "BitXor" | "Shl" | "Shr" => true,
+        _ => false,
+    }
+}
+
+fn arithmetic_method(name: str) -> str {
+    let method = std.text.ascii_lower_str(arithmetic_base(name))
+    if name.ends_with("Assign") { method.push("_assign") }
+    method
+}
+
 fn arithmetic_trait(op: str) -> str {
+    if op != "=" && assignment(op) { return "${arithmetic_trait(op[..op.len()-1])}Assign" }
     match op {
         "+" => "Add", "-" => "Sub", "*" => "Mul", "/" => "Div", "%" => "Rem",
         "&" => "BitAnd", "|" => "BitOr", "^" => "BitXor", "<<" => "Shl", ">>" => "Shr",

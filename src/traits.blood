@@ -301,17 +301,22 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
             f.generic.len() != p.impl_types.len() || f.result != iter { fail p.error("invalid IntoIterator signature") }
         methods.push(index)
         p.expect("}")?
-    } else if base == "Add" && p.trait_index(base).is_none() {
-        p.impl_associated(["Output"], free)?
+    } else if arithmetic_bound(base) && p.trait_index(base).is_none() {
+        let assign = base.ends_with("Assign")
+        if !assign { p.impl_associated(["Output"], free)? }
+        let _ = p.attributes()?
         p.expect("fn")?
-        if !p.at("add") { fail p.error("expected add method") }
+        let method = arithmetic_method(base)
+        if !p.at(method) { fail p.error("expected $method method") }
         let index = p.trait_signature()?
         let f = p.functions[index]
         let args = type_args(name)
         let rhs = if args.is_empty() { owner.clone() } else { args[0].clone() }
-        if args.len() > 1 || f.params.len() != 2 || f.params[0].name != "self" ||
-            f.params[0].ty != owner || f.params[1].ty != rhs || f.result != p.associated_types[0].ty {
-            fail p.error("expected fn add(self, rhs: $rhs) -> Self::Output")
+        let receiver = if assign { "&mut $owner" } else { owner.clone() }
+        let output = if assign { "()" } else { p.associated_types[0].ty.clone() }
+        if args.len() > 1 || f.generic.len() != p.impl_types.len() || f.params.len() != 2 || f.params[0].name != "self" ||
+            f.params[0].ty != receiver || f.params[1].ty != rhs || f.result != output {
+            fail p.error("expected fn $method(self: $receiver, rhs: $rhs) -> $output")
         }
         methods.push(index)
         p.expect("}")?

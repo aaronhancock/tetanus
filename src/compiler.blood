@@ -425,7 +425,13 @@ fn Parser.signature(mut p: Parser) fails { Diagnostic } {
         let t = p.take()?
         if t.text == "{" { balance += 1 }
         if t.text == "}" { balance -= 1 }
-        if t.text == "+" { calls.push("add") }
+        // Overloaded operators can call effectful implementations too.
+        if t.text.len() <= 3 && t.kind != "id" {
+            let operator = arithmetic_trait(t.text)
+            if operator != "" { calls.push(arithmetic_method(operator)) }
+        }
+        if t.text == "==" || t.text == "!=" || (p.at("!") && assertion_macro(t.text)) { calls.push("eq") }
+        if t.text == "!=" { calls.push("ne") }
         // A local function pointer can invoke its initializer indirectly.
         if t.kind == "id" && (p.at("(") || p.at("::") ||
             (p.at(";") && p.tokens[p.pos-2].text == "=") ||

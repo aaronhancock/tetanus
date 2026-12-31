@@ -218,9 +218,6 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
     }
     if (trait_name == "Send" || trait_name == "Sync") && p.trait_index(trait_name).is_none() {
         if !unchecked { fail p.error("implementing $trait_name requires unsafe impl") }
-        if p.record(owner).is_none() && p.enum_index(type_name(owner)).is_none() {
-            fail p.error("expected local type for marker impl")
-        }
         if p.implements.contains("$owner:$trait_name") { fail p.error("duplicate marker impl") }
         p.expect("{")?
         p.expect("}")?
@@ -258,7 +255,7 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
     if (trait_name == "Deref" || trait_name == "DerefMut") && p.trait_index(trait_name).is_none() {
         return p.deref_impl(owner, trait_name)?
     }
-    if p.trait_index(type_name(trait_name)).is_some() || type_name(trait_name) == "Add" || trait_name == "IntoIterator" {
+    if p.trait_index(type_name(trait_name)).is_some() || arithmetic_bound(type_name(trait_name)) || trait_name == "IntoIterator" {
         let regions = Regions { inputs: [], owner_args: p.type_lifetimes(head) }
         p.outlives_edges(mut regions, params_start, p.pos)
         // Only the trait and self type identify an impl. An associated
@@ -626,11 +623,7 @@ fn Parser.type_parameters(mut p: Parser, site: GenericSite) -> Vec<Binding> fail
 }
 
 priv fn operator_trait(name: str) -> bool {
-    match name {
-        "Add" | "Sub" | "Mul" | "Div" | "Rem" | "Index" | "IndexMut" | "BitAnd" | "BitOr" |
-        "BitXor" | "Shl" | "Shr" | "Deref" | "DerefMut" => true,
-        _ => false,
-    }
+    arithmetic_bound(name) || name == "Index" || name == "IndexMut" || name == "Deref" || name == "DerefMut"
 }
 
 fn Parser.import_item(mut p: Parser) fails { Diagnostic } {

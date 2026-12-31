@@ -173,6 +173,9 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         return p.transfer_closure(id, name, writable, at)?
     }
     if p.function(p.peek()) is .Some(i) && callable_type(p.functions[i].result) { return p.closure_factory(i, name, writable)? }
+    if hint == "" && !p.trait_impls.is_empty() && p.record(at.text).is_some() {
+        hint = p.integer_container(p.pos, "", name)
+    }
     if hint == "" && p.at("Vec") {
         let field = p.owner_field(name)
         if field.starts_with("Vec<") && p.handle_record(element(field)) { hint = field }
@@ -455,16 +458,8 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
         }
         return "${lhs.code}.push($append)"
     }
-    if op.text != "=" && !integer.valid(lhs.ty) && !is_float(lhs.ty) {
-        fail error_at(op, "unsupported compound assignment on ${lhs.ty}")
-    }
     let shift = op.text == "<<=" || op.text == ">>="
     let rhs = p.expression(0, if shift { "" } else { lhs.ty.clone() })?
-    if shift {
-        if !integer.valid(lhs.ty) { fail error_at(op, "shift requires an integer") }
-        let count = shift_count(lhs.ty, rhs, op)?
-        rhs = expr(count, if integer.wide(lhs.ty) { "u64" } else { lhs.ty.clone() })
-    }
     p.check_move(rhs, op)?
     if lhs.ty.contains("&") && !is_ref(lhs.ty) { p.nested_assignment(lhs, rhs, op)? }
     // The right side can be the last use of a ref binding. The write
@@ -473,6 +468,17 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
         if b.ref_pattern && b.loan_end > p.pos && overlapping_fields(b.pattern_owner, lhs.code) {
             fail error_at(op, "cannot assign to a value borrowed by a pattern")
         }
+    }
+    if op.text != "=" && !p.trait_impls.is_empty() && p.custom_operator(lhs, op, rhs)? is .Some(v) {
+        return v.code.clone()
+    }
+    if op.text != "=" && !integer.valid(lhs.ty) && !is_float(lhs.ty) {
+        fail error_at(op, "unsupported compound assignment on ${lhs.ty}")
+    }
+    if shift {
+        if !integer.valid(lhs.ty) { fail error_at(op, "shift requires an integer") }
+        let count = shift_count(lhs.ty, rhs, op)?
+        rhs = expr(count, if integer.wide(lhs.ty) { "u64" } else { lhs.ty.clone() })
     }
     if op.text != "=" && integer.wide(lhs.ty) {
         // Only a direct binding can be read and written without evaluating

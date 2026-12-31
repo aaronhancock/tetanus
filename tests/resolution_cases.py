@@ -15,7 +15,67 @@ struct A(u32);
 impl Build<u32> for A { fn build<U>(n:u32, _: U) -> Self { A(n) } }
 """
 
+RECURSIVE = """
+unsafe impl<T: Send> Send for Link<T>{}
+struct Link<T>{ptr:*const T}
+struct Node<V>{val:V, next:Link<Node<V>>}
+fn check<T:Send>(){}
+"""
+
 PAIRS = {
+    "recursive_marker": (
+        RECURSIVE + "fn f(){check::<Node<i32>>();}",
+        RECURSIVE + "fn f(){check::<Node<*const u8>>();}",
+        "unsatisfied bound",
+    ),
+    "assign_receiver": (
+        "use std::ops::SubAssign; struct X; impl SubAssign for X{fn sub_assign(&mut self,x:X){}}",
+        "use std::ops::SubAssign; struct X; impl SubAssign for X{fn sub_assign(self,x:X){}}",
+        "expected fn sub_assign",
+    ),
+    "assign_bound": (
+        "use std::ops::AddAssign;fn update<T:AddAssign>(mut x:T,y:T){x+=y;}",
+        "use std::ops::Add;fn update<T:Add>(mut x:T,y:T){x+=y;}",
+        "requires T: AddAssign",
+    ),
+    "operator_output": (
+        "use std::ops::Mul; struct X; impl Mul for X {type Output=u8; fn mul(self,x:X)->u8{1}}",
+        "use std::ops::Mul; struct X; impl Mul for X {type Output=u8; fn mul(self,x:X)->u16{1}}",
+        "expected fn mul",
+    ),
+    "operator_locality": (
+        "use std::ops::Sub; struct X; impl Sub<X> for i32{type Output=i32;fn sub(self,x:X)->i32{self}}",
+        "use std::ops::Sub; impl Sub<u8> for i32{type Output=i32;fn sub(self,x:u8)->i32{self}}",
+        "requires a local operand",
+    ),
+    "operator_overlap": (
+        "use std::ops::Mul; struct X; impl Mul for X{type Output=X;fn mul(self,x:X)->X{x}}",
+        "use std::ops::Mul; struct X; impl Mul for X{type Output=X;fn mul(self,x:X)->X{x}}"
+        "impl Mul<X> for X{type Output=X;fn mul(self,x:X)->X{x}}",
+        "overlapping implementations",
+    ),
+    "shift_bound": (
+        "use std::ops::Shl; trait A<T:Shl<u16,Output=T>>{} impl A<i32> for (){}",
+        "use std::ops::Shl; trait A<T:Shl<u16,Output=T>>{} impl A<f32> for (){}",
+        "unsatisfied trait parameter bound",
+    ),
+    "dynamic_rhs": (
+        "struct X; struct Y; trait A:PartialEq<X>{} fn f(a:&dyn A)->bool{*a==X}",
+        "struct X; struct Y; trait A:PartialEq<X>{} fn f(a:&dyn A)->bool{*a==Y}",
+        "trait object lacks PartialEq<Y>",
+    ),
+    "later_marker": (
+        "unsafe impl Send for Local {} struct Local;",
+        "unsafe impl Send for u32 {} struct Local;",
+        "expected local type for marker impl",
+    ),
+    "nested_receiver": (
+        "trait Read {fn read(&self){}} struct Wrap<T>(T); impl Read for Wrap<u16>{}"
+        "fn f(){let w=Wrap(7); w.read();}",
+        "trait Read {fn read(&self){}} struct Wrap<T>(T); impl Read for Wrap<u16>{}"
+        "fn f(){let w=Wrap(7u32); w.read();}",
+        "unsupported method",
+    ),
     "constant_range": (
         "const LO:char='a';const HI:char='z';fn test(c:char){match c{LO..=HI=>(),_=>()}}",
         "const LO:char='a';const HI:char='z';fn test(c:char){match c{HI..=LO=>(),_=>()}}",
@@ -313,6 +373,92 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "operator_output_projection": """
+use std::ops::{Mul, Sub};
+struct Factor(i32);
+impl Mul<Factor> for i32 {
+    type Output = i64;
+    fn mul(self, f:Factor)->i64 { (self*f.0) as i64 }
+}
+impl Sub<u8> for Factor {
+    type Output = i32;
+    fn sub(self, n:u8)->i32 { println!("subtract"); self.0 - n as i32 }
+}
+fn scale<T:Mul<Factor,Output=i64>>(x:T)->i64{x*Factor(3)}
+fn product<T:Mul>(x:T,y:T)->T::Output{x*y}
+fn difference(x:Factor)->i32{x-2}
+fn main(){
+    println!("{} {} {}",scale(5),product(3,4),difference(Factor(8)));
+}
+""",
+    "assignment_operators": """
+use std::ops::{AddAssign, ShlAssign};
+struct Score<T>(T);
+impl<T:AddAssign> AddAssign for Score<T> {
+    fn add_assign(&mut self, n: Self) { self.0 += n.0; }
+}
+impl ShlAssign<u8> for Score<i32> {
+    fn shl_assign(&mut self, n:u8) { self.0 <<= n; }
+}
+fn update<T:AddAssign>(mut x:T,y:T)->T{x+=y;x}
+fn main(){
+    let mut x=Score(2);
+    x+=Score(3);
+    x<<=2u8;
+    println!("{} {} {}", x.0, update(Score(2u16),Score(7u16)).0, update(2,3));
+}
+""",
+    "operator_specialization": """
+use std::ops::{Mul, Sub, Shl};
+struct Wrap<T>(T);
+impl<T: Mul<Output=T>> Mul for Wrap<T> {
+    type Output = T;
+    fn mul(self, rhs: Self) -> T { self.0 * rhs.0 }
+}
+impl Sub<i32> for Wrap<i32> {
+    type Output = i32;
+    fn sub(self, rhs:i32) -> i32 { self.0 - rhs }
+}
+impl Shl<u8> for Wrap<i32> {
+    type Output = i32;
+    fn shl(self, rhs:u8) -> i32 { self.0 << rhs }
+}
+fn product<T:Mul<Output=T>>(a:T,b:T)->T {a*b}
+fn main(){
+    println!("{} {} {} {}", Wrap(3u16)*Wrap(8u16), Wrap(9)-2, Wrap(2)<<3u8, product(4,7));
+}
+""",
+    "dynamic_record_equality": """
+#[derive(Debug)] struct Left(i32);
+#[derive(Debug)] struct Right(i32);
+#[derive(Debug)] struct Value(i32);
+trait Both: PartialEq<Left> + PartialEq<Right> + std::fmt::Debug {}
+impl PartialEq<Left> for Value {
+    fn eq(&self, other:&Left)->bool { self.0 == other.0 }
+}
+impl PartialEq<Right> for Value {
+    fn eq(&self, other:&Right)->bool { self.0 + 1 == other.0 }
+    fn ne(&self, other:&Right)->bool { self.0 + 1 != other.0 }
+}
+impl Both for Value {}
+fn compare(x:&dyn Both) {
+    let r=Right(4);
+    println!("{} {} {} {}", *x==Left(4), *x==r, *x!=r, r.0);
+    assert_ne!(*x, r);
+}
+fn main(){let v=Value(4);compare(&v);}
+""",
+    "numeric_wrapper": """
+trait Read {fn read(&self)->u16;}
+struct Wrap<T>{v:T}
+impl Read for u16 {fn read(&self)->u16{*self}}
+impl<T:Read> Read for Wrap<T>{fn read(&self)->u16{self.v.read()}}
+fn main(){
+    let w=Wrap{v:Wrap{v:7}};
+    w.read();
+    println!("{} {}", w.read(), Wrap{v:9}.read());
+}
+""",
     "range_endpoints": """
 #![deny(dead_code)]
 const LOW:i32 = -4;

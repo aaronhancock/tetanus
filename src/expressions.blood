@@ -230,7 +230,7 @@ fn number(t: lex.Token, hint: str, negative: bool) -> Expr fails { Diagnostic } 
 
 fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
     let hint = expected.clone()
-    if !p.trait_impls.is_empty() && (p.at("(") || p.at("Some") || p.at("vec")) {
+    if (hint == "" || hint == "()" || hint == "_") && !p.trait_impls.is_empty() && (p.at("(") || p.at("Some") || p.at("vec") || p.record(p.peek()).is_some()) {
         let inferred = p.integer_container(p.pos, "")
         if inferred != "" { hint = inferred }
     }
@@ -730,8 +730,11 @@ fn Parser.assertion(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
             }
         }
         if x.ty.starts_with("dyn ") {
-            if !p.supports_bound(x.ty, "Debug") { fail error_at(at, "assertion requires Debug") }
-            comparison = p.dynamic_equality(x, y, op, at)?
+            if !p.supports_bound(x.ty, "Debug") || !p.supports_bound(y.ty, "Debug") {
+                fail error_at(at, "assertion requires Debug")
+            }
+            comparison = p.dynamic_equality(x, y, "==", at)?
+            if op == "!=" { comparison = "!($comparison)" }
         }
         let text_pair = (pointee(x.ty) == "String" && y.ty == "&str") || (x.ty == "&str" && pointee(y.ty) == "String")
         if comparison == "" && !text_pair && !inferred_type(y.ty, x.ty) { require_type(at, x.ty, y.ty)? }

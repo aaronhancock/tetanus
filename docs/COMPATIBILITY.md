@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 673/987 valid standalone programs (+144 since 0.22), rejected 1,311/1,311 invalid ones and matched 436/572 valid run-pass programs (+93). The [reviewed list](../tests/upstream-runtime.csv) includes 383 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 314 valid programs failed translation or validation. The [performance rerun](#performance-at-673-valid-programs) covers this compiler snapshot.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 679/987 valid standalone programs (+150 since 0.22), rejected 1,311/1,311 invalid ones and matched 441/572 valid run-pass programs (+98). The [reviewed list](../tests/upstream-runtime.csv) includes 388 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 308 valid programs failed translation or validation. The [performance rerun](#performance-at-679-valid-programs) covers this compiler snapshot.
+
+Five more upstream programs match at runtime. They cover arithmetic supertraits, compound assignments, trait objects with multiple `PartialEq` implementations, recursive `Send` bounds and integer inference through nested records. A sixth program checks an `AddAssign` implementation at compile time. [Trait resolution tests](../tests/resolution_cases.py) cover associated outputs, operator side effects and invalid implementations. Operator selection still has gaps for complex places, overlapping generic implementations and inference across multiple statements.
 
 Six additional upstream programs match at runtime. They cover signed and mixed-width shifts, enum discriminants, integer operator methods, float casts and block-scoped statics. [Numeric tests](../tests/units_cases.py) compare negative and oversized counts, compound assignment, and saturation at the limits of 128-bit integers. The upstream float test checks compilation and execution without printing the converted values. The numeric tests also compare the values with Rust. General constant evaluation and implicit format captures of renamed local items remain incomplete.
 
@@ -79,20 +81,20 @@ All five standalone `impl-trait/in-ctfe` cases now compile. These are compile ch
 
 [Local tests](../tests/upstream_cases.py) check that discarded closures constrain types without executing, including an empty vector whose element type comes from a closure. They also cover capture conflicts, moves in loops and invariant lifetimes in opaque cell results. Discarding closures that own non-Copy captures still requires destructor support.
 
-## Performance at 673 valid programs
+## Performance at 679 valid programs
 
-All seven [targets](../benchmarks/targets.py) passed on the five checked-release workloads. Fresh compilation took 11.27% less time than 0.6 and 2.26 times as long as rustc. Native runs averaged 0.78 times Rust's elapsed time. String formatting contributed the largest gain. Collatz ran 1.31% slower than Rust.
+All seven [targets](../benchmarks/targets.py) passed on the five checked-release workloads. Fresh compilation took 11.16% less time than 0.6 and 2.21 times as long as rustc. Native runs averaged 0.78 times Rust's elapsed time. The highest runtime ratio was 1.0097× on collatz.
 
 Each ratio divides the Tetanus median by the indicated baseline on the same Apple Silicon host. The [0.6 comparison](../benchmarks/seed_control.py) interleaved 12 rounds with a verified, re-prepared 0.6 installation store. The [Rust comparison](../benchmarks/measure.py) used rustc 1.94.1. Both checked outputs and excluded project cache hits. RSS measures peak resident memory. Binary sizes are unstripped.
 
 | Workload | Fresh / 0.6 | Fresh / Rust | Build RSS / 0.6 | Run / Rust | Run CPU / Rust | Run RSS / Rust | Binary / Rust |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| functions | 0.9251× | 2.6054× | 0.9401× | 0.9934× | 0.9828× | 0.9600× | 0.3451× |
-| collatz | 0.9024× | 2.4685× | 0.9367× | 1.0131× | 1.0130× | 0.9400× | 0.3451× |
-| recursion | 0.9055× | 2.6648× | 0.9360× | 0.7744× | 0.7742× | 0.9400× | 0.3452× |
-| sieve | 0.8461× | 2.1421× | 0.9003× | 0.9757× | 0.9745× | 0.9947× | 0.3455× |
-| strings | 0.8598× | 1.6103× | 0.9056× | 0.3791× | 0.3722× | 0.9515× | 0.3817× |
-| Geometric mean | 0.8873× | 2.2612× | 0.9236× | 0.7798× | 0.7750× | 0.9570× | 0.3522× |
+| functions | 0.9253× | 2.4685× | 0.9390× | 0.9693× | 0.9597× | 0.9600× | 0.3451× |
+| collatz | 0.8954× | 2.4652× | 0.9356× | 1.0097× | 1.0093× | 0.9400× | 0.3451× |
+| recursion | 0.9176× | 2.5673× | 0.9357× | 0.7986× | 0.7984× | 0.9400× | 0.3452× |
+| sieve | 0.8570× | 2.0959× | 0.9030× | 0.9788× | 0.9784× | 0.9947× | 0.3455× |
+| strings | 0.8495× | 1.6097× | 0.9052× | 0.3821× | 0.3758× | 0.9515× | 0.3817× |
+| Geometric mean | 0.8884× | 2.2099× | 0.9236× | 0.7819× | 0.7776× | 0.9570× | 0.3522× |
 | Mean limit | 0.9000× | 2.5000× | — | 1.0000× | 1.0000× | — | — |
 | Per-case limit | — | 3.0000× | 1.1000× | 1.1000× | — | 1.1000× | 1.0000× |
 
@@ -100,21 +102,21 @@ Times below are median milliseconds with the 25th–75th percentiles in parenthe
 
 | Workload | Cold Rust | Cold Tetanus | Fresh Rust | Fresh Tetanus | Run Rust | Run Tetanus |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| functions | 60.42 (59.45–62.85) | 381.63 (380.07–421.72) | 61.20 (60.60–63.12) | 159.44 (157.99–161.95) | 1.19 (1.16–1.27) | 1.18 (1.15–1.22) |
-| collatz | 60.98 (60.82–61.19) | 381.38 (375.88–439.22) | 61.74 (60.99–63.02) | 152.41 (150.09–153.58) | 72.18 (72.07–72.71) | 73.13 (72.97–73.61) |
-| recursion | 59.37 (58.18–60.26) | 379.19 (377.60–383.03) | 58.05 (57.41–59.66) | 154.71 (150.51–160.62) | 88.51 (86.19–89.84) | 68.54 (68.04–69.11) |
-| sieve | 69.67 (69.40–70.09) | 393.12 (385.89–397.37) | 67.52 (67.04–68.29) | 144.64 (143.63–145.73) | 34.66 (33.70–34.97) | 33.81 (33.52–34.62) |
-| strings | 96.66 (94.72–99.18) | 391.23 (389.62–401.89) | 95.09 (93.57–96.48) | 153.13 (150.44–156.87) | 35.82 (35.48–36.35) | 13.58 (13.41–13.80) |
+| functions | 68.46 (68.24–68.78) | 456.93 (415.60–524.22) | 69.70 (63.71–71.16) | 172.06 (168.91–176.19) | 1.34 (1.28–1.40) | 1.29 (1.23–1.34) |
+| collatz | 64.84 (62.91–67.26) | 410.17 (407.09–412.40) | 67.10 (64.93–71.66) | 165.43 (160.93–176.36) | 72.66 (72.12–72.92) | 73.37 (72.90–73.95) |
+| recursion | 63.18 (62.73–63.60) | 408.61 (407.22–409.96) | 65.40 (61.84–68.03) | 167.89 (160.14–172.33) | 86.78 (85.98–87.80) | 69.31 (68.42–70.11) |
+| sieve | 72.97 (72.14–74.69) | 406.40 (404.75–409.02) | 72.59 (68.95–74.17) | 152.13 (149.54–155.27) | 34.46 (33.80–34.89) | 33.73 (33.40–35.01) |
+| strings | 96.40 (95.74–99.81) | 411.19 (393.67–428.16) | 98.83 (95.86–99.43) | 159.09 (156.89–165.02) | 37.01 (36.48–37.85) | 14.14 (13.84–14.40) |
 
 Each cell shows Rust followed by Tetanus. CPU time is in milliseconds, peak RSS in MiB and unstripped size in KiB. Build measurements use fresh projects with warm toolchain caches.
 
 | Workload | Build CPU | Build RSS | Run CPU | Run RSS | Binary size |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| functions | 100.25 / 225.48 | 85.88 / 131.87 | 0.84 / 0.83 | 1.56 / 1.50 | 431.1 / 148.8 |
-| collatz | 102.73 / 212.62 | 89.66 / 128.84 | 71.61 / 72.54 | 1.56 / 1.47 | 431.0 / 148.7 |
-| recursion | 99.71 / 213.72 | 85.44 / 128.38 | 87.71 / 67.91 | 1.56 / 1.47 | 430.8 / 148.7 |
-| sieve | 110.11 / 202.44 | 95.34 / 127.46 | 34.00 / 33.13 | 17.58 / 17.48 | 430.8 / 148.8 |
-| strings | 140.46 / 219.60 | 100.23 / 136.98 | 35.41 / 13.18 | 1.61 / 1.53 | 432.1 / 164.9 |
+| functions | 113.05 / 241.85 | 85.88 / 131.62 | 0.97 / 0.93 | 1.56 / 1.50 | 431.1 / 148.8 |
+| collatz | 114.00 / 231.23 | 89.70 / 128.84 | 72.21 / 72.88 | 1.56 / 1.47 | 431.0 / 148.7 |
+| recursion | 116.49 / 225.91 | 85.43 / 128.48 | 86.20 / 68.82 | 1.56 / 1.47 | 430.8 / 148.7 |
+| sieve | 117.04 / 220.02 | 95.31 / 127.41 | 33.81 / 33.08 | 17.58 / 17.48 | 430.8 / 148.8 |
+| strings | 144.71 / 234.63 | 100.24 / 136.98 | 36.45 / 13.70 | 1.61 / 1.53 | 432.1 / 164.9 |
 
 ## Coverage at 0.22
 
@@ -151,7 +153,7 @@ The reference is stable Rust with rustc 1.94.1 and Cargo on Apple Silicon macOS.
 | Functions and methods | Partial | Forward calls, recursion, inherent methods and known function pointers. Complex inference can require annotations. |
 | Modules and visibility | Partial | Inline and file modules, aliases, reexports and selected grouped imports. Module globs support chained reexports, visibility checks, explicit overrides and selected standard library paths. Enum variant globs and general macro imports remain incomplete. |
 | Generics and constraints | Partial | Specialization, selected defaults, associated types, const parameters and where clauses. General inference and coherence remain open. |
-| [Trait resolution](../tests/resolution_cases.py) | Partial | Selected blanket implementations, defaults, supertraits, operators and associated type inference. Some valid implementations fail to resolve. |
+| [Trait resolution](../tests/resolution_cases.py) | Partial | Selected blanket implementations, defaults, supertraits, binary and compound assignment operators, and associated type inference. Some valid implementations fail to resolve. |
 | [Opaque types](../tests/opaque_cases.py) | Partial | Selected `impl Trait` bounds, nested iterator arguments, nested results and precise captures. General hidden type and lifetime solving remain open. |
 | Dynamic dispatch | Partial | Selected borrowed and boxed trait objects, shared methods through `Deref` wrappers, upcasts through multiple supertraits, formatting and equality. Arbitrary trait object combinations remain open. |
 | [Closures](../tests/boxed_cases.py) | Partial | Local, moving and boxed callbacks, selected function pointer arrays and matches, and selected `FnMut` and `FnOnce` forms. Boxed captures need supported owned types. |
@@ -201,7 +203,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 33/46 | 17/17 | 32/43 | 13 |
 | async-await | 64/94 | 132/132 | 6/12 | 30 |
-| borrowck | 42/73 | 261/261 | 26/45 | 31 |
+| borrowck | 43/73 | 261/261 | 27/45 | 30 |
 | closures | 53/91 | 80/80 | 40/57 | 38 |
 | for-loop-while | 42/51 | 14/14 | 41/50 | 9 |
 | generics | 31/36 | 35/35 | 30/33 | 5 |
@@ -212,9 +214,9 @@ These results cover the current compiler. The runtime denominator includes valid
 | numbers-arithmetic | 26/27 | 2/2 | 26/27 | 1 |
 | pattern | 26/60 | 133/133 | 22/32 | 34 |
 | regions | 61/88 | 104/104 | 41/63 | 27 |
-| traits | 158/210 | 189/189 | 113/140 | 52 |
+| traits | 163/210 | 189/189 | 117/140 | 47 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 673/987 | 1311/1311 | 436/572 | 314 |
+| Total | 679/987 | 1311/1311 | 441/572 | 308 |
 
 ## Language changes in 0.22
 

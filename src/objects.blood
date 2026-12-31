@@ -321,28 +321,31 @@ priv fn Parser.dynamic_signature(p: Parser, name: str, at: lex.Token) -> (str, R
     fail error_at(at, "no method '${at.text}' for dyn $name")
 }
 
-// Use the ordinary dispatch queue for a scalar PartialEq supertrait.
+// Use the ordinary dispatch queue for each PartialEq<Rhs> supertrait.
 // A receiver may acquire its concrete cases after this body is lowered.
 fn Parser.dynamic_equality(mut p: Parser, lhs: Expr, rhs: Expr, op: str, at: lex.Token) -> str fails { Diagnostic } {
     let (path, _) = object_bounds(lhs.ty[4..].clone())
     let bound = "PartialEq<${rhs.ty}>"
-    if !copy_scalar(rhs.ty) || !p.supports_bound(lhs.ty, bound) {
+    if !p.supports_bound(lhs.ty, bound) {
         fail error_at(at, "trait object lacks $bound")
     }
     let i = 0u64
     while i < p.dispatches.len() {
         let call = p.dispatches[i]
-        if call.name == path && call.interface == bound && call.signature.name == "#eq" { break }
+        if call.name == path && call.interface == bound && call.signature.name == "#eq" && call.at.text == op { break }
         i += 1
     }
     if i == p.dispatches.len() {
-        let args: Vec<Binding> = [Binding { name: "self", ty: "&Self", code: "" }, Binding { name: "rhs", ty: rhs.ty.clone(), code: "" }]
+        let args: Vec<Binding> = [Binding { name: "self", ty: "&Self", code: "" }, Binding { name: "rhs", ty: "&${rhs.ty}", code: "" }]
         let method = Requirement { name: "#eq", generic: [], params: move args, result: "bool" }
-        p.dispatches.push(Dispatch { name: path, interface: bound, signature: method, at: at.clone(), io: false })
+        let io = for f in p.functions { if f.io && (f.source_name == "eq" || f.source_name == "ne") { break true } } else { false }
+        let token = at.clone()
+        token.text = op.clone()
+        p.dispatches.push(Dispatch { name: path, interface: bound, signature: method, at: token, io })
     }
-    let prefix = if op == "!=" { "!" } else { "" }
+    let suffix = if p.dispatches[i].io { "?" } else { "" }
     let heap = if p.cell_mode { "heap, " } else { "" }
-    "${prefix}tt_dyn_$i($heap${lhs.code}, move ${rhs.code})"
+    "tt_dyn_$i($heap${lhs.code}, ${rhs.code})$suffix"
 }
 
 fn Parser.dynamic_call(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
@@ -414,8 +417,9 @@ fn Parser.resolve_dispatches(mut p: Parser) fails { Diagnostic } {
                 continue
             }
             if call.signature.name == "#eq" {
-                require_type(call.at, call.signature.params[1].ty, owner)?
-                p.dispatches[i].arms.push(".Case$j(payload) => payload == arg1")
+                let rhs = pointee(call.signature.params[1].ty)
+                let comparison = p.overload(expr("payload", owner), call.at, expr("arg1", rhs))?
+                p.dispatches[i].arms.push(".Case$j(payload) => ${comparison.code}")
                 continue
             }
             let method = p.resolve_method(owner, call.interface, call.at.text, call.at)?

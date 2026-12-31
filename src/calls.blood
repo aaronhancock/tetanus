@@ -288,7 +288,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
                 else { "" }
             if inner != "" { suggestion = if borrowed { "&$inner" } else { inner } }
         }
-        if unresolved && (p.at("vec") || p.at("Some") || p.at("(")) {
+        if unresolved && (p.at("vec") || p.at("Some") || p.at("(") || p.record(p.peek()).is_some()) {
             for param in types {
                 if param.name != expected || param.code == "" { continue }
                 for bound in param.code.split("+") {
@@ -519,18 +519,31 @@ priv fn Parser.numeric_argument(p: Parser, params: Vec<Binding>, key: str, at: l
 
 // Keep an integer element unresolved until the receiver method or argument
 // bound can be checked against the entire constructed type.
-fn Parser.integer_container(p: Parser, start: u64, bound: str) -> str {
+fn Parser.integer_container(p: Parser, start: u64, bound: str, local: str = "") -> str {
     let i = start
     let shape = "#"
-    let closes = 0u64
+    let closes: Vec<str> = []
     while i < p.tokens.len() {
-        if closes >= 48 { return "" }
+        if closes.len() >= 48 { return "" }
         if p.tokens[i].text == "(" { i += 1 }
         else if sequence_at(p.tokens, i, ["Some", "("]) {
             shape = shape.replace("#", "Option<#>")
             i += 2
+        } else if p.record(p.tokens[i].text) is .Some(r) {
+            // A single field of type T preserves the literal's position
+            // through nested wrappers. Leave other shapes to ordinary inference.
+            let record = p.records[r]
+            if record.generic.len() != 1 || record.fields.len() != 1 ||
+                record.fields[0].ty != record.generic[0].name { return "" }
+            shape = shape.replace("#", "${record.name}<#>")
+            if record.tuple && sequence_at(p.tokens, i+1, ["("]) { i += 2 }
+            else if !record.tuple && sequence_at(p.tokens, i+1, ["{", record.fields[0].name.clone(), ":"]) {
+                i += 4
+                closes.push("}")
+                continue
+            } else { return "" }
         } else { break }
-        closes += 1
+        closes.push(")")
     }
     let vector = sequence_at(p.tokens, i, ["vec", "!", "["])
     if vector {
@@ -552,11 +565,17 @@ fn Parser.integer_container(p: Parser, start: u64, bound: str) -> str {
         if i >= p.tokens.len() || p.tokens[i].text != "]" { return "" }
         i += 1
     }
-    for _ in 0..closes {
-        if i >= p.tokens.len() || p.tokens[i].text != ")" { return "" }
+    while !closes.is_empty() {
+        let end = closes.pop() ?? ""
+        if i < p.tokens.len() && p.tokens[i].text == "," && end == "}" { i += 1 }
+        if i >= p.tokens.len() || p.tokens[i].text != end { return "" }
         i += 1
     }
     if i >= p.tokens.len() { return "" }
+    if local != "" {
+        if !sequence_at(p.tokens, i, [";", local.clone(), "."]) { return "" }
+        i += 2
+    }
     if bound == "" {
         if i+2 >= p.tokens.len() || p.tokens[i].text != "." || p.tokens[i+2].text != "(" { return "" }
     } else if p.tokens[i].text != "," && p.tokens[i].text != ")" { return "" }
