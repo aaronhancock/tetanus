@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 879/987 standalone programs that passed rustc metadata checks (+350 since 0.22), rejected 1,311/1,311 invalid ones and matched 542/572 valid run-pass programs (+199). The [reviewed list](../tests/upstream-runtime.csv) includes 482 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 108 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 880/987 standalone programs that passed rustc metadata checks (+351 since 0.22), rejected 1,311/1,311 invalid ones and matched 543/572 valid run-pass programs (+200). The [reviewed list](../tests/upstream-runtime.csv) includes 483 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 107 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 108 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 107 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Upstream lifetime issue 13323 now matches Rust at runtime. Tetanus handles explicit `eq`, `ne`, `lt`, `le`, `gt` and `ge` calls on supported comparable types. The [trait tests](../tests/trait_cases.py) cover generic and borrowed receivers, argument evaluation order, custom comparison methods, NaN and missing bounds. Comparisons between different types remain limited.
 
 Tetanus now accepts the upstream raw lifetime equality test and trait issue 36839. In Rust 2021 and 2024, a raw lifetime such as `'r#a` refers to the same region as `'a`. Macro matching and `stringify!` retain the original spelling. Method bounds on associated types now apply at direct and dynamic calls, including checks on generic parameters in unused functions. The [trait tests](../tests/trait_cases.py) cover those calls and check that a blanket implementation can be used as a trait object without calling a restricted method. Both upstream cases are compile-only.
 
@@ -780,7 +782,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 35/36 | 35/35 | 33/33 | 1 |
 | impl-trait | 88/116 | 150/150 | 17/19 | 28 |
-| lifetimes | 30/40 | 100/100 | 5/8 | 10 |
+| lifetimes | 31/40 | 100/100 | 6/8 | 9 |
 | match | 25/28 | 40/40 | 21/22 | 3 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
@@ -788,7 +790,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 80/88 | 104/104 | 58/63 | 8 |
 | traits | 194/210 | 189/189 | 134/140 | 16 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 879/987 | 1311/1311 | 542/572 | 108 |
+| Total | 880/987 | 1311/1311 | 543/572 | 107 |
 
 ## Language changes in 0.22
 

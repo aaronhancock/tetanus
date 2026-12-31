@@ -54,6 +54,23 @@ fn Parser.generic_method_calls(p: Parser, f: Function) fails { Diagnostic } {
                 if !method.trait_predicates.is_empty() { restricted = .Some(method.clone()) }
             }
         }
+        if matches == 0 && ty != "" && !explicit && comparison_symbol(at.text) != "" {
+            let required = if at.text == "eq" || at.text == "ne" { "PartialEq" } else { "PartialOrd" }
+            let declared = false
+            for t in f.generic {
+                if t.name != ty { continue }
+                for bound in t.code.split("+") {
+                    let base = type_name(bound)
+                    if base == required || (required == "PartialEq" && base == "PartialOrd") { declared = true }
+                    if p.trait_index(base) is .Some(id) {
+                        for method in p.traits[id].methods { if method.name == at.text { declared = true } }
+                    }
+                }
+            }
+            if !declared && !p.standard_method_bound(ty, at.text, f.generic) {
+                fail error_at(at, "no bound on '$ty' provides '${at.text}'")
+            }
+        }
         if matches != 1 { continue }
         if ty != "" {
             if !p.standard_method_bound(ty, at.text, f.generic) && !p.prove_bound(ty, owner, f.generic, []) && !p.prove_bound("&$ty", owner, f.generic, []) {

@@ -325,20 +325,19 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
     fail error_at(at, "unsupported associated item '${at.text}::$name'")
 }
 
-// Resolve T.clone() under its declared Clone bound before specialization.
-// For T = &U this copies the reference, whereas a concrete &U can clone U.
-priv fn Parser.clone_field(p: Parser, recv: Expr, record: Record, field: str) -> bool {
-    if p.locals.is_empty() || p.locals[0].name != "self" || p.locals[0].code != recv.code { return false }
-    let .Some(id) = p.defining_function else { return false }
-    if p.functions[id].owner_pattern == "" { return false }
+// Method lookup on T uses its declared bounds before specialization.
+// For T = &U, Clone and PartialEq can apply to the reference itself.
+priv fn Parser.reference_bounds(p: Parser, recv: Expr, record: Record, field: str) -> str {
+    if p.locals.is_empty() || p.locals[0].name != "self" || p.locals[0].code != recv.code { return "" }
+    let .Some(id) = p.defining_function else { return "" }
+    if p.functions[id].owner_pattern == "" { return "" }
     for param in record.types_for(p.functions[id].owner_pattern) {
         if param.name != field { continue }
         for arg in p.substitutions {
-            if arg.name == param.ty && arg.ty.starts_with("&") && !arg.ty.starts_with("&mut ") &&
-                arg.code.split("+").contains("Clone") { return true }
+            if arg.name == param.ty && tracked_reference(arg.ty) { return arg.code.clone() }
         }
     }
-    false
+    ""
 }
 
 // Keep ordinary reads shared. Materialize a mutable view only when a
@@ -445,13 +444,13 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
             if shared_slice(f.ty) { code = "$code.view_of()" }
             let roots: Vec<str> = if f.lifetime == "'static" { ["#static"] } else { borrow_roots(recv) }
             return Expr { code, ty: p.concrete_type(f.ty, p.records[r].types_for(ty), at)?, writable, roots,
-                          clone_reference: p.clone_field(recv, p.records[r], f.ty), named_place: recv.named_place,
+                          reference_bounds: p.reference_bounds(recv, p.records[r], f.ty), named_place: recv.named_place,
                           box_setup: recv.box_setup.clone(), projected_slot: recv.box_field("f_$i") }
         }
         fail error_at(at, "invalid tuple field")
     }
     let name = p.ident()?
-    if recv.clone_reference && name == "clone" && p.eat("(") {
+    if name == "clone" && recv.reference_bounds.split("+").contains("Clone") && p.eat("(") {
         p.expect(")")?
         return Expr { code: recv.code.clone(), ty: recv.ty.clone(), roots: borrow_roots(recv) }
     }
@@ -640,6 +639,34 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
             return p.invoke(index, at, .Some(borrowed), hint)?
         }
     }
+    // An explicit comparison method borrows its right operand. Resolve
+    // inherent and user-defined methods first, then use operator dispatch
+    // for derived implementations and the standard trait defaults.
+    if p.at("(") && comparison_symbol(name) != "" {
+        let op = at.clone()
+        op.text = comparison_symbol(name)
+        p.pos += 1
+        // A parameter declared as &T and one declared as T can have
+        // identical specialized types but different comparison receivers.
+        let left = if recv.reference_bounds != "" { recv.ty.clone() } else { ty.clone() }
+        let generic = recv.reference_bounds != ""
+        for b in p.locals {
+            if b.code != recv.code || b.generic_receiver == "" { continue }
+            for arg in p.substitutions {
+                if arg.name != b.generic_receiver { continue }
+                left = arg.ty.clone()
+                generic = true
+            }
+        }
+        let argument = if left == "&str" && !generic && name != "eq" && name != "ne" { "&str" } else { "&$left" }
+        let rhs = p.expression(0, argument)?
+        p.finish_args()?
+        if !rhs.ty.starts_with("&") { fail error_at(at, "comparison method expects a borrowed argument") }
+        if left == "&str" && !generic && (name == "eq" || name == "ne") && rhs.ty == "&&str" {
+            fail error_at(at, "cannot compare str with &str")
+        }
+        return p.overload(expr(recv.code, left), op, expr(rhs.code, pointee(rhs.ty)))?
+    }
     if name == "deref" && p.at("(") && p.project_deref(Expr { code: recv.code.clone(), ty: ty.clone(), named_place: recv.named_place }, at)? is .Some(inner) {
         p.expect("(")?
         p.expect(")")?
@@ -740,7 +767,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
                     }
                     let access = if shared_slice(f.ty) { "$code.f_$field.view_of()" } else { "$code.f_$field" }
                     return Expr { code: access, ty: p.concrete_type(f.ty, p.records[i].types_for(ty), at)?, writable, roots,
-                                  clone_reference: p.clone_field(recv, p.records[i], f.ty), named_place: recv.named_place,
+                                  reference_bounds: p.reference_bounds(recv, p.records[i], f.ty), named_place: recv.named_place,
                                   box_setup: recv.box_setup.clone(), projected_slot: recv.box_field("f_$field"),
                                   borrowed_place: recv.borrowed_place || p.destructors.contains(type_name(ty)) }
                 }

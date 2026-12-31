@@ -156,6 +156,34 @@ UNSATISFIED_METHOD = PROJECTED_METHOD.replace("impl Ready for i32 {}", "").repla
 CALLS = 'println!("{} {}", s.read(), view.read());'
 
 VALID = {
+    "comparison_methods": """
+fn same<T: Eq>(a:T, b:T) -> bool { a.eq(&b) }
+fn less<T: PartialOrd>(a:T, b:T) -> bool { a.lt(&b) }
+fn next(t:&mut i32)->i32 { *t+=1; *t }
+fn main() {
+    let mut t=0;
+    println!("{} {} {}",same("rust","rust"),same(8,9),less(4,6));
+    println!("{} {} {}", next(&mut t).lt(&next(&mut t)), t, "x".ne("y"));
+    let x=9u64;
+    println!("{} {} {}", x.ge(&8), x.gt(&9), x.le(&10));
+}
+""",
+    "comparison_borrowed": """
+fn same<T:Eq>(a:&T,b:&T)->bool { a.eq(b) }
+fn main() {
+    let x=f64::NAN;
+    println!("{} {} {}", x.ne(&x), x.le(&x), x.ge(&x));
+    println!("{} {}", same(&1,&1), same(&"x",&"x"));
+}
+""",
+    "comparison_override": """
+struct S(i32);
+impl PartialEq for S {
+    fn eq(&self,b:&S)->bool { self.0==b.0 }
+    fn ne(&self,_:&S)->bool { true }
+}
+fn main() { println!("{} {}", S(1).ne(&S(1)), S(4).eq(&S(4))); }
+""",
     "projected_method": PROJECTED_METHOD,
     "projected_where": PROJECTED_METHOD + "fn call<T:Check>(v:T) where T::Item:Ready {v.read();}",
     "projected_qualified": PROJECTED_METHOD + "fn call<T:Check>(v:T) where <T as Check>::Item:Ready {v.read();}",
@@ -983,6 +1011,10 @@ fn main() {
 }
 
 INVALID = {
+    "comparison_missing_bound": "fn f<T>(x:T,y:T)->bool{x.eq(&y)} fn main(){}",
+    "comparison_wrong_type": "fn main(){let x=1i32; x.eq(&1u32);}",
+    "comparison_unborrowed": "fn main(){let x=1; x.eq(1);}",
+    "comparison_extra_ref": 'fn main(){let a="a"; a.eq(&"b");}',
     "projected_missing": PROJECTED_METHOD + "fn call<T:Check>(v:T) {v.read();}",
     "projected_wrong": PROJECTED_METHOD + "fn call<T:Check<Item=bool>>(v:T) {v.read();}",
     "projected_direct": UNSATISFIED_METHOD.replace(CALLS, "s.read();"),
