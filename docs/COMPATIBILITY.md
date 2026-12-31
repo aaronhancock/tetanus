@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 579/987 valid standalone programs (+50 since 0.22), rejected 1,311/1,311 invalid ones and matched 369/572 valid run-pass programs (+26). The [reviewed list](../tests/upstream-runtime.csv) includes 319 nonempty and 50 empty entry points. All earlier compile agreements and runtime matches held. The remaining 408 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 583/987 valid standalone programs (+54 since 0.22), rejected 1,311/1,311 invalid ones and matched 372/572 valid run-pass programs (+29). The [reviewed list](../tests/upstream-runtime.csv) includes 322 nonempty and 50 empty entry points. All earlier compile agreements and runtime matches held. The remaining 404 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+
+Three additional upstream programs match at runtime and one more passes compilation checks. [Lifetime tests](../tests/lifetime_cases.py) cover shared `ref` bindings in closure parameters and borrowed tuple structs, reborrows of slices and rejection of references escaping a callback. [Record pattern tests](../tests/borrow_cases.py) distinguish writes to a borrowed field from writes to its siblings. These changes do not cover general `ref mut` patterns.
 
 Six more upstream programs match at runtime. Integer literals can take their type from a later generic call, a callback signature or a typed assignment involving negation. [Regression tests](../tests/upstream_cases.py) cover signed limits, conflicting suffixes and nested type arguments. A [boxed `FnMut`](../tests/boxed_cases.py) returned by a function can be called immediately. The factory runs once, before its callback arguments.
 

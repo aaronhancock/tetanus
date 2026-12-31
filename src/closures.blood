@@ -66,11 +66,13 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
     if !p.eat("||") {
         p.expect("|")?
         while !p.eat("|") {
-            let mutable = p.eat("mut")
+            let by_ref = p.eat("ref")
+            let mutable = !by_ref && p.eat("mut")
             let arg = p.ident()?
+            if by_ref && arg == "_" { fail p.error("expected a named ref binding") }
             let ty = if p.eat(":") { p.read_type()? } else { "" }
             for b in params { if b.name == arg && arg != "_" { fail p.error("duplicate closure argument") } }
-            params.push(Binding { name: arg, code: "closure_${p.closures.len()}_${params.len()}", ty, writable: mutable })
+            params.push(Binding { name: arg, code: "closure_${p.closures.len()}_${params.len()}", ty, writable: mutable, ref_pattern: by_ref })
             if !p.eat(",") { p.expect("|")?; break }
         }
     }
@@ -291,7 +293,11 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
         }
         param.ty = v.ty.clone()
         p.closures[index].params[i].ty = v.ty.clone()
-        code.push("let ${param.code} = ${v.code}; ")
+        // A ref pattern borrows the callee's parameter, not the caller's
+        // place. Non-Copy arguments are still transferred at the call.
+        if param.ref_pattern { p.check_move(v, at)? }
+        let input = if param.ref_pattern && !p.copy_capture(v.ty) { stored_value(v) } else { v.code.clone() }
+        code.push("let ${param.code} = $input; ")
         locals.push(move param)
     }
     if !f.params.is_empty() { let _ = p.eat(",") }
@@ -307,6 +313,15 @@ fn Parser.inline_closure(mut p: Parser, index: u64, move locals: Vec<Binding>, m
     let f = p.closures[index].clone()
     let resume = p.pos
     let saved = p.locals.clone()
+    // The callback receives T by value. Only the binding in its body
+    // sees &T, so argument inference and the Fn signature still use T.
+    let borrowed_arguments: Vec<str> = []
+    for i in f.captures.len()..locals.len() {
+        if !locals[i].ref_pattern { continue }
+        borrowed_arguments.push(locals[i].code.clone())
+        locals[i].ty = "&${locals[i].ty}"
+        locals[i].roots = [locals[i].code.clone()]
+    }
     p.locals = move locals
     p.pos = f.start
     let mark = p.split_tokens.len()
@@ -317,6 +332,11 @@ fn Parser.inline_closure(mut p: Parser, index: u64, move locals: Vec<Binding>, m
     }
     p.restore_tokens(mark)
     if p.pos != f.end { fail p.error("unexpected tokens in closure") }
+    if !borrowed_arguments.is_empty() && value.ty.contains("&") {
+        for root in borrow_roots(value) {
+            if borrowed_arguments.contains(root) { fail error_at(at, "cannot return a borrow of a closure argument") }
+        }
+    }
     require_type(at, f.result, value.ty)?
     p.closures[index].result = value.ty.clone()
     p.closures[index].used = true

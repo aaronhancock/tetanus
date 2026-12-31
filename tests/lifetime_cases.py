@@ -10,6 +10,29 @@ FIRST = "fn first<'a,'b>(x:&'a str,y:&'b str)->&'a str{x}"
 LONG = "fn choose<'a>(x:&'a str,y:&'a str,b:bool)->&'a str{if b{x}else{y}}"
 DATA = 'let mut x=String::from("x"); let mut y=String::from("yy");'
 CASES = {
+    "borrowed_tuple_temporary": """
+        struct Pair(i32, String);
+        fn make() -> Pair { println!("make"); Pair(3, String::from("four")) }
+        fn main() {
+            let &Pair(ref a, ref b) = &make();
+            println!("{} {}", *a, b);
+            let f = |ref x: String| x.len();
+            println!("{}", f(String::from("hello")));
+        }
+    """,
+    "borrowed_and_copied_fields": """
+        struct Label { s: String, n: i32 }
+        fn main() {
+            let l = Label { s: String::from("foo"), n: 3 };
+            match l { Label { ref s, mut n } => { n += 2; println!("{} {}", s, n); } }
+            println!("{} {}", l.s, l.n);
+            let numbers = [1, 2, 3];
+            let &ref view = &numbers as &[_];
+            println!("{}", view[1]);
+            let f: Box<dyn Fn(i32) -> i32> = Box::new(|ref n| *n + 2);
+            println!("{}", f(5));
+        }
+    """,
     "borrowed_literal_context": """
         struct Pair<'a> { left: &'a u64 }
         fn sum(p: &Pair, right: &u64) -> u64 { *p.left + *right }
@@ -154,6 +177,34 @@ BAD_DECL = {
 }
 INVALID = {name: code+" fn main(){}" for name, code in BAD_DECL.items()}
 INVALID.update({
+    "mapper_borrow_escape": """
+        fn main(){
+            let f = |ref x: String| x.as_str();
+            let t = Some(String::from("a")).map(f);
+            println!("{}", t.unwrap());
+        }
+    """,
+    "closure_borrow_escape": """
+        fn main(){let f=|ref x:String| x.as_str();let z=f(String::from("abc"));println!("{}",z);}
+    """,
+    "closure_ref_consumes_argument": """
+        fn main(){let s=String::new();let f=|ref x:String|x.len();f(s);println!("{}",s);}
+    """,
+    "tuple_temporary_escape": """
+        struct P(i32);
+        fn make() -> P { P(1) }
+        fn bad() -> &'static i32 { let &P(ref a) = &make(); a }
+        fn main(){}
+    """,
+    "tuple_field_mutation": """
+        struct P(i32);
+        fn main(){let mut p=P(1);let &P(ref a)=&p;p.0=2;println!("{}",*a);}
+    """,
+    "reborrow_slice_mutation": """
+        fn main(){let mut xs=[1,2];let &ref r=&xs as &[_];xs[0]=2;println!("{}",r[0]);}
+    """,
+    "reborrow_owned_value": "fn main(){let &ref x=42;}",
+    "cast_slice_item_mismatch": "fn main(){let _=&[1i32] as &[u32];}",
     "borrowed_suffix": "fn f(x: &u32) {} fn main(){ let a = 1i32; f(&a); }",
     "match_string_alias": """
         fn main() {

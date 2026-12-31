@@ -120,6 +120,12 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str) -> Expr fails { Di
         if prec == 10 {
             let type_start = p.pos
             let ty = p.read_type()?
+            if shared_slice(ty) && left.ty.starts_with("&[") {
+                let item = element(pointee(left.ty))
+                require_type(op, element(pointee(ty)), item)?
+                left.ty = "&[$item]"
+                continue
+            }
             if ty.starts_with("Box<dyn ") && left.ty.starts_with("Box<") {
                 if !inferred_type(ty, left.ty) {
                     let value = expr("(${left.code}).into_inner()", type_args(left.ty)[0])

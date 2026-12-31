@@ -66,7 +66,13 @@ priv fn Parser.first_write(mut p: Parser, name: str, hint: str, depth: u64) -> E
 fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     if p.at("") { fail p.error("incomplete let statement") }
     if p.starts_array_pattern() { return p.array_let()? }
-    if p.eat("&") {
+    let reborrow = sequence_at(p.tokens, p.pos, ["&", "ref"])
+    if reborrow {
+        p.pos += 2
+        if p.tokens[p.pos].kind != "id" || p.at("_") || p.at("mut") || p.tokens[p.pos+1].text != "=" {
+            fail p.error("expected a named shared reborrow")
+        }
+    } else if p.eat("&") {
         let .Some(r) = p.record(p.peek()) else { fail p.error("expected borrowed record pattern") }
         if !p.records[r].union_members.is_empty() { fail p.error("borrowed union patterns are unsupported") }
         return p.borrowed_pattern(r)?
@@ -122,6 +128,9 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     } else { p.expect("=")? }
     let at = p.tokens[p.pos].clone()
     if delayed && !p.at("if") && !p.at(name) { fail error_at(at, "expected '=' to initialize '$name'") }
+    if reborrow && (p.at("|") || p.at("||") || p.at("move") || p.closure_id(at.text).is_some()) {
+        fail error_at(at, "expected a shared reference")
+    }
     if p.at("|") || p.at("||") || p.at("move") {
         if hint != "" && hint != "_" { fail error_at(at, "closure does not match the annotated binding type") }
         return p.closure_binding(name, writable)?
@@ -175,6 +184,7 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         if inferred.starts_with("[") { inferred } else { "" }
     } else { hint.clone() }
     let value = if delayed { p.first_write(name, hint, 0)? } else { p.expression(0, context)? }
+    if reborrow && !tracked_reference(value.ty) { fail error_at(at, "expected a shared reference") }
     if delayed { p.locals.truncate(p.locals.len()-1) }
     p.initializer = previous
     if hint.starts_with("Box<dyn ") && value.ty.starts_with("Box<") && !inferred_type(hint, value.ty) {
@@ -366,7 +376,7 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     // The right side can be the last use of a ref binding. The write
     // happens after that use, so check conflicts only at this point.
     for b in p.locals {
-        if b.ref_pattern && b.pattern_owner == lhs.code && b.loan_end > p.pos {
+        if b.ref_pattern && b.loan_end > p.pos && overlapping_fields(b.pattern_owner, lhs.code) {
             fail error_at(op, "cannot assign to a value borrowed by a pattern")
         }
     }

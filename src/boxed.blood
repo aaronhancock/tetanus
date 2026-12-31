@@ -99,7 +99,8 @@ fn Parser.box_callable(mut p: Parser, index: u64, at: lex.Token) -> Expr fails {
         for i in 0..count {
             let b = f.params[i]
             require_type(at, b.ty, sig.args[i])?
-            locals.push(Binding { name: b.name.clone(), code: "arg$i", ty: sig.args[i].clone(), writable: b.writable })
+            let ty = if b.ref_pattern { "&${sig.args[i]}" } else { sig.args[i].clone() }
+            locals.push(Binding { name: b.name.clone(), code: "arg$i", ty, writable: b.writable })
         }
         let saved = p.locals.clone()
         let resume = p.pos

@@ -8,6 +8,10 @@ import tempfile
 # Each pair differs in the use of a place, the type of an owner or the
 # lifetime of a loan. Check the reason for rejection on both compilers.
 PAIRS = {
+    "record_pattern_field": (
+        "struct P{a:i32,b:i32} let mut p=P{a:1,b:2};"
+        "match p {P{ref a,..}=>{p.FIELD=3;drop(*a);}}",
+        "FIELD", "b", "a", "E0506", "borrowed by a pattern"),
     "nested_field_capture": (
         "struct P{x:i32,y:i32} struct W{p:P} let mut w=W{p:P{x:1,y:2}};"
         "let a=&mut w.p.y; let c=||w.p.FIELD; c(); *a+=1;",

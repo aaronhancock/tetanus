@@ -221,8 +221,14 @@ fn Parser.borrowed_pattern(mut p: Parser, r: u64) -> str fails { Diagnostic } {
     if !record.tuple { fail error_at(at, "expected tuple struct") }
     p.expect("(")?
     let names: Vec<str> = []
+    let refs: Vec<bool> = []
     while !p.eat(")") {
-        names.push(p.ident()?)
+        let by_ref = p.eat("ref")
+        let name = p.ident()?
+        if name == "_" && by_ref { fail p.error("expected a named ref binding") }
+        if name != "_" && names.contains(name) { fail p.error("duplicate pattern binding") }
+        names.push(name)
+        refs.push(by_ref)
         if !p.eat(",") { p.expect(")")?; break }
     }
     p.expect("=")?
@@ -230,13 +236,23 @@ fn Parser.borrowed_pattern(mut p: Parser, r: u64) -> str fails { Diagnostic } {
     p.expect(";")?
     require_type(at, "&${record.name}", v.ty)?
     if names.len() != record.fields.len() { fail error_at(at, "wrong field count") }
-    let out: Vec<str> = []
+    // Evaluate the scrutinee once, including when several fields share
+    // a temporary. Preserve the Rust owner even for copied Blood scalars.
+    let tmp = "borrowed_${p.pos}"
+    let out: Vec<str> = ["let $tmp = ${v.code}"]
     for i in 0..names.len() {
         let field = record.fields[i]
         field.visible(at)?
-        if !copy_scalar(field.ty) { fail error_at(at, "cannot move from a shared borrow") }
-        let target = p.bind(names[i], field.ty, false)
-        out.push("let $target = ${v.code}.${field.code}")
+        if names[i] == "_" { continue }
+        if !refs[i] && !p.copy_capture(field.ty) { fail error_at(at, "cannot move from a shared borrow") }
+        let ty = if refs[i] { "&${field.ty}" } else { field.ty.clone() }
+        let target = p.bind(names[i], ty, false)
+        if refs[i] {
+            let last = p.last_local_use(names[i])
+            p.locals[p.locals.len()-1].roots = borrow_roots(v)
+            p.locals[p.locals.len()-1].loan_end = last
+        }
+        out.push("let $target = $tmp.${field.code}")
     }
     std.text.join(out, "; ")
 }
