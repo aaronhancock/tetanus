@@ -120,7 +120,9 @@ fn Parser.resume_iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { 
     let item = element(pointee(source))
     let ty = if is_ref(source) { "&$item" } else { item.clone() }
     p.pos -= 1
-    p.iter_chain("${recv.code}.0", ty, hint, false, "${recv.code}.1")?
+    let result = p.iter_chain("${recv.code}.0", ty, hint, false, "${recv.code}.1")?
+    if result.ty.starts_with("Option<&") { result.roots = recv.roots.clone() }
+    result
 }
 
 // Store one evaluated item in the same cursor representation as returned
@@ -230,10 +232,11 @@ fn Parser.iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnos
         require_type(method, type_args(hint)[0], item)?
         return Expr { code: "(move ${recv.code}, 0u64, false)", ty: "#Sequence<$item>", roots: recv.roots.clone() }
     }
-    if p.at(";") || ((p.at(")") || p.at(",")) && (consume || borrowed)) {
+    if p.at(";") || ((p.at(")") || p.at(",") || (hint.starts_with("#Iter<") && p.at("}"))) && (consume || borrowed)) {
         let source = if borrowed { "&$base" } else { base.clone() }
         let mode = if consume { "move " } else { "" }
-        return Expr { code: "($mode${recv.code}, 0u64)", ty: "#Iter<$source>", roots: recv.roots.clone() }
+        let roots = if borrowed && recv.named_place { borrow_roots(recv) } else { recv.roots.clone() }
+        return Expr { code: "($mode${recv.code}, 0u64)", ty: "#Iter<$source>", roots }
     }
     p.iter_chain(recv.code, ty, hint, consume, "")?
 }

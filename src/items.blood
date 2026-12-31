@@ -761,11 +761,12 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             p.aliases.push(Binding { name: local, code: "", ty: "TtOrdering" })
             return
         }
-        if part == "mem" && name == "MaybeUninit" {
+        if (part == "mem" && name == "MaybeUninit") || (origin == "std" && part == "vec" && name == "IntoIter") {
             let local = if p.eat("as") { p.ident()? } else { name.clone() }
             p.expect(";")?
             for alias in p.aliases { if alias.name == local { fail p.error("duplicate import '$local'") } }
-            p.aliases.push(Binding { name: local, code: "T", ty: "#MaybeUninit<T>" })
+            let ty = if name == "IntoIter" { "#Iter<Vec<T>>" } else { "#MaybeUninit<T>" }
+            p.aliases.push(Binding { name: local, code: "T", ty })
             return
         }
         if (part == "pin" && name == "Pin") || (part == "task" && (name == "Context" || name == "Poll")) ||
@@ -773,7 +774,6 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             (part == "ops" && (name == "RangeBounds" || name == "Range")) ||
             (part == "slice" && name == "SliceIndex") ||
             (part == "arch" && name == "asm") || (part == "error" && name == "Error") ||
-            (origin == "std" && part == "vec" && name == "IntoIter") ||
             (part == "convert" && (name == "From" || name == "Into" || name == "TryFrom" || name == "TryInto")) ||
             (part == "str" && name == "FromStr") ||
             (part == "num" && (name == "ParseIntError" || name == "ParseFloatError")) ||

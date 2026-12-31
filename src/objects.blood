@@ -128,6 +128,9 @@ fn Parser.object_context(p: Parser, path: str, env: Vec<Binding>, require_impl: 
             }
         }
         for b in aliases {
+            // Erasing Self also erases projections through Self. Such a
+            // parent equality cannot supply a missing object type argument.
+            if i > 1 && b.ty.contains("#Projection") && (b.ty.contains("<Self, ") || b.ty.contains("<Self>")) { continue }
             for other in fields {
                 if !require_impl || b.name != other.name || b.ty == other.ty { continue }
                 let at = p.tokens[0]

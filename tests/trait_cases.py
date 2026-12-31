@@ -54,7 +54,39 @@ trait X<'a> { type F: FnOnce(&i32) -> &'a i32; }
 fn apply<T: for<'a> X<'a> + ?Sized>() { None::<T::F>.map(|f| f(&0)); }
 """
 
+ITER_KEY = """
+use std::vec::IntoIter as Cursor;
+trait Keyed: Iterator<Item=<Self as Keyed>::Key> { type Key; }
+impl Keyed for Cursor<i32> { type Key = i32; }
+"""
+
+FIRST = "fn first<I: Iterator>(mut it: I) -> Option<I::Item> { it.next() }"
+
+INHERITED = """
+trait Base { type Item; }
+trait Derived: Base<Item=<Self as Derived>::Key> { type Key; }
+impl Base for i32 { type Item = i32; }
+impl Derived for i32 { type Key = i32; }
+fn main() { let _x: Box<dyn Derived<Key=i32, Item=i32>> = Box::new(2i32); }
+"""
+
 VALID = {
+    "inherited_object_item": INHERITED,
+    "iterator_supertrait": ITER_KEY + """
+        fn sum<I: Keyed<Key=i32>>(it: I) -> i32 { it.fold(0, |a, b| a + b) }
+        fn make() -> Cursor<i32> { vec![1,2,3].into_iter() }
+        fn main() {
+            let mut it = make();
+            it.next();
+            println!("{}", sum(it));
+        }
+    """,
+    "iterator_item": FIRST + """
+        fn main() {
+            let v = vec![7,8];
+            println!("{} {}", first(v.iter()).unwrap(), first(3..5).unwrap());
+        }
+    """,
     "returned_callback": CALLBACK_RECORD + """
         fn inc(n: i32) -> i32 { n + 1 }
         fn main() {
@@ -759,6 +791,17 @@ fn main() {
 }
 
 INVALID = {
+    "missing_object_item": INHERITED.replace(", Item=i32", ""),
+    "inconsistent_object_item": INHERITED.replace(", Item=i32", ", Item=u32"),
+    "wrong_supertrait_item": ITER_KEY.replace("type Key = i32", "type Key = u32") + "fn main() {}",
+    "ambiguous_item": FIRST.replace("I: Iterator", "I: Iterator + IntoIterator")
+        + "fn main() { let _ = first(vec![1,2].into_iter()); }",
+    "item_outlives_vector": FIRST + """
+        fn main() {
+            let x = { let v = vec![1,2]; first(v.iter()).unwrap() };
+            println!("{}", x);
+        }
+    """,
     "callback_strengthening": CALLBACK_RECORD.replace("wrap<T, F: Fn(", "wrap<T, F: FnOnce(")
         + "fn main() { let _ = wrap(4, |n| n + 3); }",
     "wrong_returned_callback": CALLBACK_RECORD

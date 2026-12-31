@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 744/987 standalone programs that passed rustc metadata checks (+215 since 0.22), rejected 1,311/1,311 invalid ones and matched 486/572 valid run-pass programs (+143). The [reviewed list](../tests/upstream-runtime.csv) includes 431 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 243 programs failed translation or validation. The [performance rerun](#performance-at-737-valid-programs) covers the compiler at 737 accepted programs. All five workloads still emit byte-identical Blood. Timings were not rerun for this revision.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 745/987 standalone programs that passed rustc metadata checks (+216 since 0.22), rejected 1,311/1,311 invalid ones and matched 487/572 valid run-pass programs (+144). The [reviewed list](../tests/upstream-runtime.csv) includes 432 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 242 programs failed translation or validation. The [performance rerun](#performance-at-737-valid-programs) covers the compiler at 737 accepted programs. All five workloads still emit byte-identical Blood. Timings were not rerun for this revision.
 
-Four of the 243 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 242 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The compiler now resolves associated types in supertrait constraints before checking the implementation. The upstream `assoc-type-in-supertrait` program folds a vector iterator through a generic trait whose key must equal the iterator item. [Trait tests](../tests/trait_cases.py) cover partially consumed iterators, borrowed items, ambiguous projections and incompatible keys. Trait objects must explicitly name inherited types when the parent equality depends on a projection through `Self`. More complex blanket implementations with several associated types, including upstream `issue-38033`, still fail.
 
 Methods that return their mutable receiver directly can chain mutations on an owned temporary or a mutable local. The upstream `borrowck-rvalues-mutable` assertions pass. [Memory tests](../tests/memory_cases.py) verify single evaluation, aliasing and rejection of borrows that outlive the temporary. This does not cover arbitrary mutable reference returns. The upstream `issue-63832-await-short-temporary-lifetime-1` checks an immediately awaited method on a temporary. Its main is empty, so a separate [async test](../tests/async_cases.py) runs a chain and compares the output with Rust.
 
@@ -358,9 +360,9 @@ These results cover the current compiler. The runtime denominator includes valid
 | numbers-arithmetic | 26/27 | 2/2 | 26/27 | 1 |
 | pattern | 34/60 | 133/133 | 27/32 | 26 |
 | regions | 70/88 | 104/104 | 49/63 | 18 |
-| traits | 174/210 | 189/189 | 125/140 | 36 |
+| traits | 175/210 | 189/189 | 126/140 | 35 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 744/987 | 1311/1311 | 486/572 | 243 |
+| Total | 745/987 | 1311/1311 | 487/572 | 242 |
 
 ## Language changes in 0.22
 

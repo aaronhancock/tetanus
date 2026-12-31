@@ -487,6 +487,12 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if tracked_reference(value.ty) && value.temporary_storage.starts_with("Vec<") {
             value.roots.push("#statement")
         }
+        // An associated Item can carry the iterator's loan even though
+        // the generic signature has no written lifetime on its result.
+        if (value.ty.starts_with("#Iter<&") || value.ty.starts_with("#Iter<Vec<&")) &&
+            (f.result.contains("#ProjectionItem<$pattern>") || f.result.contains("#ProjectionItem<$pattern, ")) {
+            add_roots(mut roots, value)
+        }
         p.borrow_argument(f, i, value, at, mut roots)?
         // A pointer can shorten a static return to an argument loan.
         // Callers see the pointer's promise, even for a known target.

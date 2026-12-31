@@ -135,6 +135,22 @@ fn Parser.match_impl(p: Parser, impl_index: u64, owner: str, bound: str,
                 }
             } else if value == alias.ty { found = true }
         }
+        // An inherited equality belongs to the parent implementation.
+        // Prove it there, without replacing a mismatching local definition.
+        let key = alias.name[6..].clone()
+        if !found && p.trait_index(type_name(plain)) is .Some(j) && !p.traits[j].associated.contains(key) {
+            let context = p.trait_context(owner, plain)
+            for parent in p.traits[j].parents {
+                let (base, _) = trait_parts(substitute(parent, context))
+                let .Some(k) = p.trait_index(type_name(base)) else { continue }
+                if !p.traits[k].associated.contains(key) { continue }
+                if found { return .None }
+                let args = type_args(base)
+                args.push("#Assoc$key<${alias.ty}>")
+                found = p.prove_bound(owner, compound(type_name(base), args), assumptions, path)
+                if !found { return .None }
+            }
+        }
         if !found { return .None }
     }
     for t in types {
@@ -200,6 +216,24 @@ fn Parser.bound_includes(p: Parser, owner: str, given: str, need: str) -> bool {
         for parent in p.traits[j].parents { work.push(substitute(parent, map)) }
     }
     false
+}
+
+priv fn standard_iterator_item(ty: str, family: str) -> str {
+    // Standard iterators yield the same item through IntoIterator.
+    // Borrowing a collection changes the item, not its element type.
+    let item = ""
+    if ty.starts_with("#SliceIter<") || ty.starts_with("#Range<") ||
+        ty.starts_with("#Reverse<") || ty.starts_with("#Sequence<") {
+        item = type_args(ty)[0].clone()
+    } else if ty.starts_with("#Iter<") || family == "IntoIterator" {
+        let source = if ty.starts_with("#Iter<") { type_args(ty)[0].clone() } else { ty.clone() }
+        let base = pointee(source)
+        if base.starts_with("Vec<") || (base.starts_with("[") && (is_ref(source) || !slice_type(base))) {
+            let prefix = if source.starts_with("&mut ") { "&mut " } else if is_ref(source) { "&" } else { "" }
+            item = "$prefix${element(base)}"
+        }
+    }
+    item
 }
 
 fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>, path: Vec<str>) -> bool {
@@ -328,20 +362,7 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
         }
         let family = type_name(bound)
         if family == "Iterator" || family == "IntoIterator" {
-            // Standard iterators yield the same item through IntoIterator.
-            // Borrowing a collection changes the item, not its element type.
-            let item = ""
-            if ty.starts_with("#SliceIter<") || ty.starts_with("#Range<") ||
-                ty.starts_with("#Reverse<") || ty.starts_with("#Sequence<") {
-                item = type_args(ty)[0].clone()
-            } else if ty.starts_with("#Iter<") || family == "IntoIterator" {
-                let source = if ty.starts_with("#Iter<") { type_args(ty)[0].clone() } else { ty.clone() }
-                let base = pointee(source)
-                if base.starts_with("Vec<") || (base.starts_with("[") && (is_ref(source) || !slice_type(base))) {
-                    let prefix = if source.starts_with("&mut ") { "&mut " } else if is_ref(source) { "&" } else { "" }
-                    item = "$prefix${element(base)}"
-                }
-            }
+            let item = standard_iterator_item(ty, family)
             if item != "" {
                 if bound == family || bound == "$family<#AssocItem<$item>>" { return true }
                 let (plain, aliases) = trait_parts(bound)
@@ -549,7 +570,8 @@ fn Parser.validate_impls(p: Parser) fails { Diagnostic } {
         let seen: Vec<str> = []
         let pos = 0u64
         while pos < pending.len() {
-            let parent = pending[pos].clone()
+            // Each ancestor already carries its own substituted parameters.
+            let parent = p.concrete_type(pending[pos], [], p.tokens[0])?
             pos += 1
             if seen.contains(parent) { continue }
             if seen.len() >= 256 || parent.len() > 4096 { fail p.error("supertrait expansion limit exceeded") }
@@ -709,6 +731,22 @@ priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, ar
         if is_ref(ty) { return pointee(ty) }
     }
     let value = ""
+    if key == "Item" {
+        for family in ["Iterator", "IntoIterator"] {
+            if p.trait_index(family).is_some() { continue }
+            let visible = wanted == family
+            if wanted == "" {
+                for arg in args {
+                    if arg.name == owner && p.bound_includes(ty, substitute(arg.code, args), family) { visible = true }
+                }
+            }
+            if !visible { continue }
+            let item = standard_iterator_item(ty, family)
+            if item == "" { continue }
+            if value != "" { fail error_at(at, "ambiguous associated type 'Item'") }
+            value = item
+        }
+    }
     if ty.starts_with("dyn ") {
         let (path, _) = object_bounds(ty[4..].clone())
         let (principal, fields) = trait_parts(path)
