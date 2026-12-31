@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 628/987 valid standalone programs (+99 since 0.22), rejected 1,311/1,311 invalid ones and matched 399/572 valid run-pass programs (+56). The [reviewed list](../tests/upstream-runtime.csv) includes 348 nonempty and 51 empty entry points. All earlier compile agreements and runtime matches held. The remaining 359 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 629/987 valid standalone programs (+100 since 0.22), rejected 1,311/1,311 invalid ones and matched 400/572 valid run-pass programs (+57). The [reviewed list](../tests/upstream-runtime.csv) includes 349 nonempty and 51 empty entry points. All earlier compile agreements and runtime matches held. The remaining 358 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+
+One additional upstream program runs with `impl IntoIterator<Item = impl Display>` across seven array and vector inputs. [Opaque type tests](../tests/opaque_cases.py) cover multiple item bounds, integer ranges, borrowed array iterators and the distinction between a promoted literal and a local array for `Item = &'static i32`. Nested opaque item bounds with explicit lifetimes remain unsupported.
 
 Two upstream borrow checks now accept disjoint array and slice patterns. [Array tests](../tests/array_cases.py) exercise writes through scalar elements and rest bindings, overlapping loans, shadowing and read-only match guards. Preserving the source of a reborrow also unlocks one upstream region program with an empty entry point. A separate [lifetime test](../tests/lifetime_cases.py) calls the function and reads its result.
 
@@ -89,7 +91,7 @@ The reference is stable Rust with rustc 1.94.1 and Cargo on Apple Silicon macOS.
 | Modules and visibility | Partial | Inline and file modules, aliases, reexports and selected grouped imports. Module globs support chained reexports, visibility checks, explicit overrides and selected standard library paths. Enum variant globs and general macro imports remain incomplete. |
 | Generics and constraints | Partial | Specialization, selected defaults, associated types, const parameters and where clauses. General inference and coherence remain open. |
 | [Trait resolution](../tests/resolution_cases.py) | Partial | Selected blanket implementations, defaults, supertraits, operators and associated type inference. Some valid implementations fail to resolve. |
-| [Opaque types](../tests/opaque_cases.py) | Partial | Selected `impl Trait` bounds, nested results and precise captures. General hidden type and lifetime solving remain open. |
+| [Opaque types](../tests/opaque_cases.py) | Partial | Selected `impl Trait` bounds, nested iterator arguments, nested results and precise captures. General hidden type and lifetime solving remain open. |
 | Dynamic dispatch | Partial | Selected borrowed and boxed trait objects, shared methods through `Deref` wrappers, upcasts through multiple supertraits, formatting and equality. Arbitrary trait object combinations remain open. |
 | [Closures](../tests/boxed_cases.py) | Partial | Local, moving and boxed callbacks, selected function pointer arrays and matches, and selected `FnMut` and `FnOnce` forms. Boxed captures need supported owned types. |
 | [Declarative macros and configuration](../tests/cfg_cases.py) | Partial | Token trees, scoped rules, first matching arm, selected repetitions, patterns, `cfg` and built-ins. Cargo supports selected exported rules, reexports, `$crate` and `local_inner_macros`. Full hygiene and arbitrary macro expansion remain open. |

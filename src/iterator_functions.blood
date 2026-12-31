@@ -418,7 +418,10 @@ fn Parser.stored_iter_loop(mut p: Parser, pattern: IterPattern, first: Expr, at:
             code.push("if skip_$state != 0 { skip_$state -= 1; continue }; $body }")
             return code
         }
-        code.push("while $state.1 < $state.0.len() { ")
+        let length = if source.starts_with("&[") && !slice_type(pointee(source)) {
+            "${array_extent(pointee(source))}u64"
+        } else { "$state.0.len()" }
+        code.push("while $state.1 < $length { ")
     } else { fail error_at(at, "unsupported stored iterator adapter") }
     code.push("let index_$state = $state.1; $state.1 += 1; let $var = $state.0[index_$state]; $body }")
     code

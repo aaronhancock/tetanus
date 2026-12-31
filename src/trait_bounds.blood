@@ -98,8 +98,10 @@ fn Parser.match_impl(p: Parser, impl_index: u64, owner: str, bound: str,
             let value = substitute(b.ty, types)
             if alias.ty.starts_with("#Opaque<") {
                 if value.contains("&") || !b.type_lifetimes.is_empty() { continue }
-                let required = type_args(alias.ty)[0]
-                if p.prove_bound(value, required, assumptions, path) { found = true }
+                found = true
+                for required in type_args(alias.ty) {
+                    if !p.prove_bound(value, required, assumptions, path) { found = false; break }
+                }
             } else if value == alias.ty { found = true }
         }
         if !found { return .None }
@@ -250,17 +252,32 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
                 return true
             }
         }
-        if type_name(bound) == "Iterator" && ty.starts_with("#SliceIter<") {
-            return bound == "Iterator" || bound == "Iterator<#AssocItem<${type_args(ty)[0]}>>"
-        }
-        if type_name(bound) == "Iterator" && ty.starts_with("#Iter<") {
-            let source = type_args(ty)[0]
-            let item = element(pointee(source))
-            let prefix = if is_ref(source) { "&" } else { "" }
-            return bound == "Iterator" || bound == "Iterator<#AssocItem<$prefix$item>>"
-        }
-        if type_name(bound) == "IntoIterator" && (ty.starts_with("Vec<") || (ty.starts_with("[") && !slice_type(ty))) {
-            return bound == "IntoIterator" || bound == "IntoIterator<#AssocItem<${element(ty)}>>"
+        let family = type_name(bound)
+        if family == "Iterator" || family == "IntoIterator" {
+            // Standard iterators yield the same item through IntoIterator.
+            // Borrowing a collection changes the item, not its element type.
+            let item = ""
+            if ty.starts_with("#SliceIter<") || ty.starts_with("#Range<") ||
+                ty.starts_with("#Reverse<") || ty.starts_with("#Sequence<") {
+                item = type_args(ty)[0].clone()
+            } else if ty.starts_with("#Iter<") || family == "IntoIterator" {
+                let source = if ty.starts_with("#Iter<") { type_args(ty)[0].clone() } else { ty.clone() }
+                let base = pointee(source)
+                if base.starts_with("Vec<") || (base.starts_with("[") && (is_ref(source) || !slice_type(base))) {
+                    let prefix = if source.starts_with("&mut ") { "&mut " } else if is_ref(source) { "&" } else { "" }
+                    item = "$prefix${element(base)}"
+                }
+            }
+            if item != "" {
+                if bound == family || bound == "$family<#AssocItem<$item>>" { return true }
+                let (plain, aliases) = trait_parts(bound)
+                if plain != family || aliases.len() != 1 || aliases[0].name != "Self::Item" ||
+                    !aliases[0].ty.starts_with("#Opaque<") { return false }
+                for required in type_args(aliases[0].ty) {
+                    if !p.prove_bound(item, required, assumptions, path) { return false }
+                }
+                return true
+            }
         }
         if bound == "ToString" && p.builtin_bound(ty, "Display") { return true }
         if ty.starts_with("#Cell<") && bound == "Clone" { return p.prove_bound(type_args(ty)[0], "Copy", assumptions, path) }
@@ -475,7 +492,7 @@ fn Parser.associated_bound(mut p: Parser) -> str fails { Diagnostic } {
             aliases.push(key.clone())
             p.expect("=")?
             let static_item = false
-            if name == "Iterator" && key == "Item" && p.at("&") && p.trait_index(name).is_none() {
+            if (name == "Iterator" || name == "IntoIterator") && key == "Item" && p.at("&") && p.trait_index(name).is_none() {
                 let label = p.tokens[p.pos+1]
                 if label.kind != "lifetime" || label.text == "'_" {
                     fail error_at(label, "borrowed iterator item requires an explicit lifetime")
@@ -483,12 +500,18 @@ fn Parser.associated_bound(mut p: Parser) -> str fails { Diagnostic } {
                 static_item = label.text == "'static"
             }
             let nested = p.at("impl")
+            let start = p.pos
             let ty = p.read_type()?
-            // A nested impl Trait in a return type constrains the associated
+            // A nested impl Trait constrains the associated
             // type without equating it to the spelling of the trait.
             if nested {
-                if ty.contains("+") { fail p.error("unsupported compound associated bound") }
-                args.push("#Assoc$key<#Opaque<$ty>>")
+                if name == "IntoIterator" {
+                    for i in start..p.pos {
+                        if p.tokens[i].kind == "lifetime" { fail error_at(p.tokens[i], "nested iterator item lifetime requires a proof") }
+                    }
+                } else if ty.contains("+") { fail p.error("unsupported compound associated bound") }
+                let requirements = compound("#Opaque", ty.split("+"))
+                args.push("#Assoc$key<$requirements>")
             } else if static_item {
                 // Keep this obligation distinct after read_type erases the
                 // region. A borrowed local cursor cannot prove it.

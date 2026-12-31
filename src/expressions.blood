@@ -309,6 +309,18 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
         let array_temp = p.at("[")
         let start = p.pos
         let v = p.expression(11, pointee(hint))?
+        // Shared arrays of scalar literals can be promoted. A single
+        // runtime element keeps the entire borrow local.
+        if array_temp && !exclusive && v.ty.starts_with("[") && copy_scalar(element(v.ty)) &&
+            p.tokens[p.pos-1].text == "]" {
+            let literal = for i in start+1..p.pos-1 {
+                let part = p.tokens[i]
+                if part.kind == "num" || scalar_token(part) || part.text == "true" || part.text == "false" ||
+                    part.text == "," || part.text == ";" { continue }
+                break false
+            } else { true }
+            if literal { v.roots = ["#static"] }
+        }
         // A slice of a vector borrows the allocation as well as the
         // elements. Even static string literals can live in a temporary Vec.
         if !exclusive && v.ty.starts_with("Vec<") && !v.roots.is_empty() && !v.roots.contains(v.code) {

@@ -87,7 +87,10 @@ fn Parser.builtin_bound(p: Parser, ty: str, bound: str) -> bool {
     if p.record(ty) is .Some(i) && p.records[i].derives.contains(bound) { return true }
     if p.enum_index(ty) is .Some(i) && p.enums[i].derives.contains(bound) { return true }
     if bound == "Hash" { return (copy_scalar(ty) && !is_float(ty)) || ty == "&str" || ty == "String" }
-    if bound == "Display" { return (copy_scalar(ty) && ty != "()") || ty == "&str" || ty == "String" }
+    if bound == "Display" {
+        if is_ref(ty) && ty != "&str" { return p.builtin_bound(pointee(ty), bound) }
+        return integer.valid(ty) || scalar_type(ty) || ty == "bool" || ty == "&str" || ty == "String"
+    }
     if bound != "Copy" && bound != "Clone" && bound != "Debug" && bound != "PartialEq" &&
         bound != "PartialOrd" && bound != "Eq" && bound != "Ord" { return false }
     if (bound == "Eq" || bound == "Ord") && is_float(ty) { return false }
@@ -294,7 +297,9 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
                 }
             }
         }
+        let first = p.tokens[p.pos].clone()
         let value = p.expression(0, suggestion)?
+        if p.at("..") { value = p.stored_range(value, first)? }
         // With an unresolved element type there was no expression hint.
         // Infer T from the slice view, not from the Vec container.
         if unresolved && shared_slice(expected) && value.ty.starts_with("&Vec<") {
@@ -330,6 +335,21 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if shared_slice(expected) && value.ty.starts_with("&[") &&
             element(pointee(expected)) == element(pointee(value.ty)) {
             value.ty = expected.clone()
+        }
+        // Prove the collection loan at each call, even if a specialization
+        // with the same erased type already exists.
+        if tracked_reference(value.ty) && value.ty.starts_with("&[") &&
+            f.params[i].anonymous.starts_with("IntoIterator<#AssocItem<#Static<") {
+            let loan = value.clone()
+            loan.roots = borrow_roots(value)
+            p.regions.require(loan, "'static", first)?
+            for j in 0..types.len() {
+                if types[j].name != pattern || types[j].code.contains("+") { continue }
+                let (plain, aliases) = trait_parts(types[j].code)
+                if plain == "IntoIterator" && aliases.len() == 1 && aliases[0].ty.starts_with("#Static<") {
+                    types[j].code = "IntoIterator<#AssocItem<${type_args(aliases[0].ty)[0]}>>"
+                }
+            }
         }
         infer(mut types, pattern, value.ty, at)?
         let ty = p.concrete_type(pattern, types, at)?

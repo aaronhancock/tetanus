@@ -102,6 +102,10 @@ fn blood_type(ty: str) -> str {
     if ty.starts_with("#OneTx<") { return "std.sync.Sink<${blood_type(type_args(ty)[0])}>" }
     if ty.starts_with("#OneRx<") { return "std.sync.Channel<${blood_type(type_args(ty)[0])}>" }
     if ty == "!" || ty.starts_with("#PhantomData<") { return "()" }
+    if ty.starts_with("#Range<") {
+        let item = blood_type(type_args(ty)[0])
+        return "($item, $item)"
+    }
     if ty.starts_with("#Iter<") {
         let source = type_args(ty)[0]
         let mode = if is_ref(source) { "view " } else { "" }
@@ -453,7 +457,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
         if arg == "str" || arg.starts_with("#FnPtr<") { return }
         return p.validate_type(arg)?
     }
-    if ty.starts_with("#Iter<") { return p.validate_type(type_args(ty)[0])? }
+    if ty.starts_with("#Iter<") || ty.starts_with("#Range<") { return p.validate_type(type_args(ty)[0])? }
     if ty.starts_with("#Sequence<") { return p.validate_type(type_args(ty)[0])? }
     if ty.starts_with("#Callable") {
         let n = std.num.parse_u64(ty[9..]) ?? std.u64.MAX

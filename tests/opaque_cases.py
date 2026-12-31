@@ -10,6 +10,26 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Test each distinction without specializing the unused generic bodies.
 PAIRS = {
+    "iterable_item": (
+        "fn f(xs:impl IntoIterator<Item=impl std::fmt::Display>){} fn run(){f(&[1]);}",
+        "fn f(xs:impl IntoIterator<Item=impl std::fmt::Display>){} fn run(){f(&[()]);}",
+        "unsatisfied bound",
+    ),
+    "iterable_compound": (
+        "fn f(xs:impl IntoIterator<Item=impl std::fmt::Display+Copy>){} fn run(){f(&[String::new()]);}",
+        "fn f(xs:impl IntoIterator<Item=impl std::fmt::Display+Copy>){} fn run(){f(vec![String::new()]);}",
+        "unsatisfied bound",
+    ),
+    "iterable_static": (
+        "fn f(xs:impl IntoIterator<Item=&'static i32>){} fn run(){f(&[1,2]);}",
+        "fn f(xs:impl IntoIterator<Item=&'static i32>){} fn run(){let a=[1,2]; f(&[1,2]); f(&a);}",
+        "does not live long enough",
+    ),
+    "iterable_declaration": (
+        "fn f(xs:impl IntoIterator<Item=impl Copy>){}",
+        "fn f(xs:impl IntoIterator<Item=impl Missing>){}",
+        "unknown associated type bound",
+    ),
     "recursive_fallback_bound": (
         "fn f()->impl Sized {f()}",
         "use std::fmt::Display; fn f()->impl Display {f()}",
@@ -190,6 +210,20 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "iterable_sources": """
+        use std::fmt::Display;
+        fn show(xs: impl IntoIterator<Item = impl Display + Copy>) {
+            for x in xs { println!("{}", x); }
+        }
+        fn main() {
+            let a = [5, 6];
+            show(&a);
+            show(vec!["ab", "cd"]);
+            show(1..4);
+            show(a.iter());
+            show(vec![7, 8].into_iter());
+        }
+    """,
     "conditional_and_recursive_results": """
         use std::fmt::Display;
         fn choose(c:bool)->impl Display {let y=3u32; if c {y} else {7u32}}
