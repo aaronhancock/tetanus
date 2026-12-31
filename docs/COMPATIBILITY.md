@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 875/987 standalone programs that passed rustc metadata checks (+346 since 0.22), rejected 1,311/1,311 invalid ones and matched 541/572 valid run-pass programs (+198). The [reviewed list](../tests/upstream-runtime.csv) includes 481 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 112 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 876/987 standalone programs that passed rustc metadata checks (+347 since 0.22), rejected 1,311/1,311 invalid ones and matched 542/572 valid run-pass programs (+199). The [reviewed list](../tests/upstream-runtime.csv) includes 482 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 111 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 112 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 111 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Upstream regions issue 6157 now matches Rust at runtime. Tetanus can infer a noncapturing closure’s signature from a blanket implementation when borrowing it as a shared or mutable trait object. The [trait tests](../tests/trait_cases.py) cover dispatch, reborrowing, overlapping loans, immutable bindings and incorrect return types. This conversion still excludes closures with captured state.
 
 Upstream closure issue 42463 now matches Rust at runtime. Field-based `Deref` and `DerefMut` implementations can run assertions before returning a reference. The [memory tests](../tests/memory_cases.py) compare callback order on vector access and scalar assignment, check that a failed assertion stops execution and reject mutations during a live shared borrow. Automatic method lookup through these wrappers covers selected vector and string operations. Arbitrary dereference bodies and general method lookup through nested wrappers remain incomplete.
 
@@ -779,10 +781,10 @@ These results cover the current compiler. The runtime denominator includes valid
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 55/60 | 133/133 | 30/32 | 5 |
-| regions | 79/88 | 104/104 | 57/63 | 9 |
+| regions | 80/88 | 104/104 | 58/63 | 8 |
 | traits | 193/210 | 189/189 | 134/140 | 17 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 875/987 | 1311/1311 | 541/572 | 112 |
+| Total | 876/987 | 1311/1311 | 542/572 | 111 |
 
 ## Language changes in 0.22
 

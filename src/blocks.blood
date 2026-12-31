@@ -348,7 +348,9 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         if id >= p.closures.len() { fail error_at(at, "invalid closure environment") }
         return "${value.code}${p.transfer_closure(id, name, writable, at)?}"
     }
-    if value.ty.contains("#closure") { fail error_at(at, "unsupported closure escape from an expression") }
+    if value.ty.contains("#closure") && !value.ty.starts_with("&mut #closure") {
+        fail error_at(at, "unsupported closure escape from an expression")
+    }
     if p.at("..") { value = p.stored_range(value, at)? }
     if wide_ptr(hint) && (is_ref(value.ty) || wide_ptr(value.ty)) {
         value = p.slice_pointer(value, hint, at)?

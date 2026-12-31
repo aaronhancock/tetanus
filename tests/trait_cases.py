@@ -118,7 +118,28 @@ fn main() {
 }
 """
 
+BORROWED_CALLBACK = """
+trait Apply<T> { fn apply(&mut self, a:T, b:T) -> T; }
+impl<T, F:FnMut(T,T)->T> Apply<T> for F {
+    fn apply(&mut self, a:T,b:T) -> T { (*self)(a,b) }
+}
+fn twice(f:&mut dyn Apply<i32>, n:i32)->i32 { f.apply(n,n) }
+fn main(){
+    let mut op = |a,b| a*b;
+    let r = &mut op;
+    let obj = r as &mut dyn Apply<i32>;
+    println!("{} {}",twice(obj,5),obj.apply(3,4));
+    println!("{}",op(4,8));
+}
+"""
+
 VALID = {
+    "borrowed_callback": BORROWED_CALLBACK,
+    "direct_callback": BORROWED_CALLBACK.split("    let r =")[0] + '    println!("{}", twice(&mut op,6));}',
+    "callback_reborrow": BORROWED_CALLBACK.replace("op(4,8)", "twice(r,4)"),
+    "shared_callback": BORROWED_CALLBACK.replace("&mut", "&").replace("FnMut", "Fn")
+        .replace("let mut op", "let op").replace("let r = & op;", "")
+        .replace("r as & dyn Apply<i32>", "&op as &dyn Apply<i32>"),
     "recursive_object": RECURSIVE_OBJECT,
     "shared_box_receiver": """
 trait Read { fn read(self) -> u64; }
@@ -925,6 +946,11 @@ fn main() {
 }
 
 INVALID = {
+    "callback_overlap": BORROWED_CALLBACK.replace("twice(obj,5)", "op(1,2)"),
+    "callback_alias_overlap": BORROWED_CALLBACK.replace("twice(obj,5)", "twice(r,5)"),
+    "callback_second_loan": BORROWED_CALLBACK.replace("twice(obj,5)", "twice(&mut op,5)"),
+    "callback_wrong_return": BORROWED_CALLBACK.replace("a*b", "a==b"),
+    "callback_immutable": BORROWED_CALLBACK.replace("mut op =", "op ="),
     "bad_inherited_output": RECURSIVE_OBJECT.replace("Read<()>>", "Read<(), Output=u32>>"),
     "fresh_local_lifetime": """
 trait Source { type Item<'a>; }

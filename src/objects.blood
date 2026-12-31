@@ -225,6 +225,34 @@ struct Dispatch {
     arms: Vec<str> = [],
 }
 
+// A blanket impl can fix the closure signature at the coercion site.
+// The ordinary trait solver still checks the complete impl after inference.
+priv fn Parser.object_callback(mut p: Parser, owner: str, path: str, at: lex.Token) -> str fails { Diagnostic } {
+    let id = std.num.parse_u64(owner[8..]) ?? std.u64.MAX
+    if id >= p.closures.len() { fail error_at(at, "unknown closure") }
+    if !p.closures[id].captures.is_empty() || p.closures[id].factory.is_some() {
+        fail error_at(at, "trait object requires a noncapturing closure")
+    }
+    let (plain, _) = trait_parts(path)
+    let signature = ""
+    for rule in p.trait_impls {
+        if type_name(rule.name) != type_name(plain) { continue }
+        let args = rule.generic.clone()
+        if (try infer(mut args, rule.name, plain, at)).is_err() || substitute(rule.name, args) != plain { continue }
+        for arg in args {
+            if arg.name != rule.owner { continue }
+            for bound in arg.code.split("+") {
+                if !callable_type(bound) { continue }
+                let candidate = substitute(bound, args)
+                if signature != "" && signature != candidate { fail error_at(at, "ambiguous closure signature") }
+                signature = candidate.clone()
+            }
+        }
+    }
+    if signature != "" { p.constrain_callback(id, signature, at)? }
+    p.materialize_callback(id, at)?.ty
+}
+
 // Keep a concrete loan attached to its original place. Materialize the
 // tagged value only across a dynamic call, then restore the same case.
 fn Parser.mutable_object(mut p: Parser, value: Expr, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
@@ -234,6 +262,9 @@ fn Parser.mutable_object(mut p: Parser, value: Expr, ty: str, at: lex.Token) -> 
     if value.code.contains("[") || owner.starts_with("dyn ") || p.needs_drop(owner)? || p.owns_files(owner) {
         fail error_at(at, "unsupported mutable trait object payload")
     }
+    if owner.starts_with("#closure") {
+        owner = p.object_callback(owner, object_bounds(ty[9..].clone()).0, at)?
+    }
     let path = p.checked_object_path(owner, ty[9..], at)?
     if !p.supports_bound(owner, path) { fail error_at(at, "'$owner' does not implement '$path'") }
     let loan = value.clone()
@@ -242,22 +273,29 @@ fn Parser.mutable_object(mut p: Parser, value: Expr, ty: str, at: lex.Token) -> 
     loan
 }
 
-fn Expr.tagged(v: Expr) -> str {
+// Function items have a zero-sized environment. Keep the local place
+// for borrow checking, but only the dispatch tag needs runtime storage.
+fn Parser.tagged(p: Parser, v: Expr) -> str {
     if v.dynamic_case == std.u64.MAX { return v.code.clone() }
-    "${blood_type(v.ty)}.Case${v.dynamic_case}((${v.code}).clone())"
+    let payload = if p.object_cases[v.dynamic_case].1.starts_with("#FnItem") { "()" } else { "(${v.code}).clone()" }
+    "${blood_type(v.ty)}.Case${v.dynamic_case}($payload)"
 }
 
-fn Expr.stage_object(v: Expr, temp: str, mut setup: str, mut restore: str) -> str {
+fn Parser.stage_object(p: Parser, v: Expr, temp: str, mut setup: str, mut restore: str) -> str {
     if v.dynamic_case == std.u64.MAX { return v.code.clone() }
-    setup.push("let $temp = ${v.tagged()}; ")
-    if v.temporary_storage != "" { return temp.clone() }
+    setup.push("let $temp = ${p.tagged(v)}; ")
+    if v.temporary_storage != "" || p.object_cases[v.dynamic_case].1.starts_with("#FnItem") { return temp.clone() }
     restore.push("let .Case${v.dynamic_case}(updated_$temp) = move $temp else { assert false }; ${v.code} = move updated_$temp; ")
     temp.clone()
 }
 
 fn Parser.borrow_object(mut p: Parser, value: Expr, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
     let inner = pointee(value.ty)
-    let code = if value.dynamic_case != std.u64.MAX { value.tagged() } else { copy_borrow(value) }
+    let code = if value.dynamic_case != std.u64.MAX { p.tagged(value) } else { copy_borrow(value) }
+    if inner.starts_with("#closure") {
+        inner = p.object_callback(inner, object_bounds(ty[5..].clone()).0, at)?
+        code = "()"
+    }
     // A named shared local has a Blood view type. Cloning the view
     // itself would not materialize the payload for the tagged union.
     for b in p.locals {
@@ -492,10 +530,10 @@ fn Parser.dynamic_invoke(mut p: Parser, recv: Expr, at: lex.Token, ufcs: bool) -
             if !recv.ty.starts_with("&mut dyn ") {
                 fail error_at(at, "method requires a mutable trait object")
             }
-            let place = recv.stage_object("object_${p.pos}", mut setup, mut restore)
+            let place = p.stage_object(recv, "object_${p.pos}", mut setup, mut restore)
             args.push("mut $place")
         }
-    } else { args.push(if boxed { "(${recv.code}).view()" } else { recv.tagged() }) }
+    } else { args.push(if boxed { "(${recv.code}).view()" } else { p.tagged(recv) }) }
     if !ufcs { p.expect("(")? }
     for i in 1..signature.params.len() {
         if i > 1 || ufcs { p.expect(",")? }
@@ -602,6 +640,7 @@ fn Parser.resolve_dispatches(mut p: Parser) fails { Diagnostic } {
                 let .Some(types) = p.match_impl(rule, owner, call.interface, [], []) else {
                     fail error_at(call.at, "unsatisfied trait object bounds")
                 }
+                p.resolve_bounds(mut types, call.at)?
                 n = p.specialize(f, types, call.at)?
             }
             let suffix = if f.io { "?" } else { "" }
