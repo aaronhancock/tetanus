@@ -385,6 +385,32 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
             if !p.eat(",") { p.expect("]")?; break }
             continue
         }
+        if record_item is .Some(r) && p.at(p.records[r].name) && p.tokens[p.pos+1].text == "(" {
+            let at = p.take()?
+            p.expect("(")?
+            let record = p.records[r]
+            if !record.tuple || cleanup { fail error_at(at, "expected a tuple struct pattern") }
+            let bindings: Vec<Binding> = []
+            for i in 0..record.fields.len() {
+                if i > 0 { p.expect(",")? }
+                let field = record.fields[i]
+                field.visible(at)?
+                let by_ref = p.eat("ref")
+                if (borrowed && p.edition2024 && by_ref) || p.at("mut") ||
+                    (borrowed && subject.ty.starts_with("&mut ") && !by_ref) {
+                    fail p.error("unsupported binding mode for an array element field")
+                }
+                let name = p.ident()?
+                let field_ty = p.concrete_type(field.ty, record.types_for(item), at)?
+                bindings.push(Binding { name, ty: field_ty, code: field.code.clone(), ref_pattern: by_ref || borrowed })
+            }
+            let _ = p.eat(",")
+            p.expect(")")?
+            components.push((fields.len(), move bindings))
+            fields.push(Binding { name: "_", code: "", ty: "record" })
+            if !p.eat(",") { p.expect("]")?; break }
+            continue
+        }
         if record_item is .Some(r) && p.at(p.records[r].name) && p.tokens[p.pos+1].text == "{" {
             let at = p.tokens[p.pos].clone()
             let record = p.records[r].clone()
@@ -734,6 +760,39 @@ fn Parser.scan_array_pattern(mut p: Parser) -> u64 fails { Diagnostic } {
     if rest { std.u64.MAX } else { width }
 }
 
+// Promotion requires a pure initializer. Restrict aggregate construction
+// to literals and tuple or unit structs with constant-compatible fields.
+fn Parser.promotable_array_literal(p: Parser, ty: str, start: u64, end: u64) -> bool {
+    if !ty.starts_with("[") || slice_type(ty) || !p.constant_data(ty, false) { return false }
+    let lo = start
+    let hi = end
+    while p.tokens[lo].text == "(" && p.outer_token(lo+1, hi, ")")+1 == hi {
+        lo += 1
+        hi -= 1
+    }
+    if p.tokens[lo].text != "[" || p.outer_token(lo+1, hi, "]")+1 != hi { return false }
+    for i in lo..hi {
+        let token = p.tokens[i]
+        if token.kind == "num" || token.kind == "float" || token.kind == "byte" || token.kind == "char" ||
+            token.text == "true" || token.text == "false" || token.text == "," || token.text == "-" ||
+            token.text == "(" || token.text == ")" || token.text == "[" || token.text == "]" { continue }
+        let .Some(id) = p.record(token.text) else { return false }
+        if !p.records[id].generic.is_empty() || !(p.records[id].tuple || p.records[id].unit) { return false }
+        if p.function(token.text).is_some() { return false }
+        for local in p.locals { if local.name == token.text { return false } }
+    }
+    true
+}
+
+fn Parser.promote_array(mut p: Parser, value: Expr) -> str {
+    let data = "${blood_type(value.ty)} = ${value.code}"
+    let key = std.enc.hex_32(std.hash.blake3(data))
+    let name = "C_promoted_$key"
+    let declaration = "const $name: $data"
+    if !p.definitions.contains(declaration) { p.definitions.push("\n$declaration\n") }
+    name
+}
+
 fn Parser.array_let(mut p: Parser) -> str fails { Diagnostic } {
     let begin = p.pos
     let width = p.scan_array_pattern()?
@@ -741,6 +800,7 @@ fn Parser.array_let(mut p: Parser) -> str fails { Diagnostic } {
     let annotation = if p.eat(":") { p.read_type(width)? } else { "" }
     p.expect("=")?
     let at = p.tokens[p.pos].clone()
+    let initializer = p.pos
     let hint = annotation.clone()
     if hint == "" && width != std.u64.MAX {
         if p.tokens[begin].text == "[" { hint = "[_; $width]" }
@@ -749,6 +809,28 @@ fn Parser.array_let(mut p: Parser) -> str fails { Diagnostic } {
     let subject = if p.tokens[begin].text == "[" { p.array_subject(hint, false)? } else { p.expression(0, hint)? }
     require_type(at, annotation, subject.ty)?
     if shared_slice(annotation) { subject.ty = annotation.clone() }
+    let init = subject.code.clone()
+    let local = "matched_$begin"
+    let tmp = if subject.code.starts_with("C_promoted_") { subject.code.clone() } else { local.clone() }
+    if subject.ty.starts_with("[") && !slice_type(subject.ty) && !subject.named_place &&
+        !p.needs_drop(element(subject.ty))? {
+        let lo = initializer
+        let hi = p.pos
+        while p.tokens[lo].text == "(" && p.outer_token(lo+1, hi, ")")+1 == hi {
+            lo += 1
+            hi -= 1
+        }
+        if p.tokens[lo].text == "[" && p.outer_token(lo+1, hi, "]")+1 == hi {
+            // The pattern owns this temporary. Track its moved ranges
+            // against the same storage used in the generated pattern.
+            if p.promotable_array_literal(subject.ty, lo, hi) {
+                tmp = p.promote_array(subject)
+                subject.roots = ["#static"]
+            }
+            subject.code = local.clone()
+            p.locals.push(Binding { name: "", code: local.clone(), ty: subject.ty.clone() })
+        }
+    }
     let fallback = ""
     if p.eat("else") {
         let block = p.block("!")?
@@ -757,12 +839,11 @@ fn Parser.array_let(mut p: Parser) -> str fails { Diagnostic } {
     }
     p.expect(";")?
     let resume = p.pos
-    let tmp = "matched_$begin"
     p.pos = begin
     let pattern = p.array_pattern(subject, tmp)?
     if p.pos != after { fail p.error("expected an array pattern") }
     p.pos = resume
-    let out = "let $tmp = ${subject.code}; "
+    let out = if tmp.starts_with("C_promoted_") { "" } else { "let $tmp = $init; " }
     if pattern.condition != "" {
         if fallback == "" { fail error_at(at, "refutable array or slice pattern in let binding") }
         out.push("if !(${pattern.condition}) $fallback; ")

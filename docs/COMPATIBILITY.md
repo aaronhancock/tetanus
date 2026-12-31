@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 893/987 standalone programs that passed rustc metadata checks (+364 since 0.22), rejected 1,311/1,311 invalid ones and matched 544/572 valid run-pass programs (+201). The [reviewed list](../tests/upstream-runtime.csv) includes 484 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 94 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 894/987 standalone programs that passed rustc metadata checks (+365 since 0.22), rejected 1,311/1,311 invalid ones and matched 545/572 valid run-pass programs (+202). The [reviewed list](../tests/upstream-runtime.csv) includes 485 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 93 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 94 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 93 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The upstream `array-slice-vec/subslice-patterns-const-eval` case now matches Rust at runtime. Generated declarative macros can forward the tested pattern tokens, and block-local constants and const functions work inside parenthesized operands. Tetanus lowers promoted literal arrays of tuple and unit structs to constant backing storage and supports moving owned subarrays and binding borrowed fields from the tested fixed-array patterns. The [array](../tests/array_cases.py) and [macro](../tests/cfg_cases.py) suites cover owned values, promoted borrows and shadowed bindings. Generated macros still reject forwarded locals whose bindings change, and constants containing optional borrowed slices remain unsupported.
 
 Upstream trait issue 58344 now passes. Tetanus can infer opaque payloads in the arms of a generic enum and preserve each slot's declared trait bounds through specialization and forwarding calls. The [opaque type tests](../tests/opaque_cases.py) run both enum arms and check that callers cannot name an opaque payload's concrete type. Payloads with borrowed data and general validation of unused generic bodies remain incomplete.
 
@@ -803,7 +805,7 @@ These results cover the current compiler. The runtime denominator includes valid
 
 | Rust UI topic | Valid accepted | Invalid rejected | Runtime matched | Valid blocked |
 | --- | ---: | ---: | ---: | ---: |
-| array-slice-vec | 44/46 | 17/17 | 41/43 | 2 |
+| array-slice-vec | 45/46 | 17/17 | 42/43 | 1 |
 | async-await | 83/94 | 132/132 | 9/12 | 11 |
 | borrowck | 64/73 | 261/261 | 41/45 | 9 |
 | closures | 83/91 | 80/80 | 55/57 | 8 |
@@ -818,7 +820,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 81/88 | 104/104 | 59/63 | 7 |
 | traits | 195/210 | 189/189 | 134/140 | 15 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 893/987 | 1311/1311 | 544/572 | 94 |
+| Total | 894/987 | 1311/1311 | 545/572 | 93 |
 
 ## Language changes in 0.22
 

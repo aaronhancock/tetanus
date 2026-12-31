@@ -1037,6 +1037,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     out.push(p.foreign_code()?)
     p.check_parent_lifetimes()?
     p.prepare_objects()?
+    let definitions_emitted = p.definitions.len()
     out.push(p.definitions)
     out.push(p.static_definitions())
     out.push(p.enum_code()?)
@@ -1106,6 +1107,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         i += 1
         if i == p.functions.len() && (!p.dispatches.is_empty() || !p.upcasts.is_empty()) { p.resolve_dispatches()? }
     }
+    out.push(p.definitions[definitions_emitted..])
     if out.contains("Dyn_") || !p.object_cases.is_empty() || !p.upcasts.is_empty() { out.push(p.object_code(out)?) }
     if out.contains("tt_uninhabited") {
         out.push("\nfn tt_uninhabited<T>() -> T {\n    let empty: Option<T> = .None\n")

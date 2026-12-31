@@ -108,7 +108,7 @@ fn Parser.attributes(mut p: Parser, pattern: bool = false) -> Vec<str> fails { D
 
 // Immutable array and tuple literals can contain enum values. Inspect
 // every payload, including inactive variants, before admitting a static.
-priv fn Parser.constant_data(p: Parser, ty: str, allow_pointer: bool, depth: u64 = 0) -> bool {
+fn Parser.constant_data(p: Parser, ty: str, allow_pointer: bool, depth: u64 = 0) -> bool {
     if integer_pointer(ty) { return allow_pointer }
     if depth > 32 { return false }
     if copy_scalar(ty) || ty == "()" { return true }
@@ -209,9 +209,24 @@ fn Parser.constant(mut p: Parser, scope: str, interface: str) fails { Diagnostic
     let folded: Option<u64> = .None
     let value = if integer.valid(ty) && !integer.wide(ty) && at.kind == "id" && p.tokens[p.pos+1].text == "(" &&
         p.function(at.text) is .Some(id) && p.functions[id].const_fn {
-        let n = p.integer_constant(ty)?
-        folded = .Some(n)
-        expr("$n${integer.target(ty)}", ty)
+        let probe = p.clone()
+        match try probe.integer_constant(ty) {
+            .Ok(n) => {
+                p.pos = probe.pos
+                folded = .Some(n)
+                expr("$n${integer.target(ty)}", ty)
+            },
+            .Err(why) => {
+                let f = p.functions[id]
+                // Array patterns are checked by the normal lowering pass.
+                // The scalar evaluator still owns all other diagnostics.
+                let pattern = for i in f.start..f.end {
+                    if sequence_at(p.tokens, i, ["let", "["]) { break true }
+                } else { false }
+                if !pattern { fail why }
+                p.expression(0, ty)?
+            },
+        }
     } else { p.expression(0, ty)? }
     p.const_context = previous
     p.callable_constant = false

@@ -193,6 +193,51 @@ fn main() {
 """)
     compare(src)
     write(src, """
+macro_rules! repeat {
+    (($($d:tt $key:ident)*); $($($val:ident),+);*: $($body:tt)*) => {
+        macro_rules! single {
+            ($($d $key:ident),*) => { $($body)* }
+        }
+        $(single!($($val),+);)*
+    }
+}
+macro_rules! show {
+    ($e:expr) => {{
+        const CONST_EVAL: i32 = $e;
+        const fn constant() -> i32 { $e }
+        static STATIC_EVAL: i32 = constant();
+        let runtime_eval = $e;
+        assert_eq!(CONST_EVAL, runtime_eval);
+        assert_eq!(STATIC_EVAL, runtime_eval);
+        CONST_EVAL
+    }}
+}
+fn main() {
+    println!("{} {}", show!(3), show!(4));
+    repeat! { ($fun); println:
+        let [_, middle @ .., _] = [1, 2, 3, 4];
+        $fun!("{:?}", middle);
+    }
+}
+""")
+    compare(src)
+    write(src, """
+macro_rules! generate {
+    ($value:ident) => {
+        macro_rules! use_it { () => { $value }; }
+    }
+}
+fn main() {
+    let x = 42;
+    generate!(x);
+    let x = 81;
+    println!("{}", use_it!());
+}
+""")
+    call(rust, "--edition=2021", src, "-o", work / "reference")
+    assert call(work / "reference") == b"42\n"
+    call(driver, "check", src, reject=b"would capture a different binding")
+    write(src, """
 macro_rules! locals {
     ($($x:ident),*) => { $( let mut $x = $x; $x += 3; )* };
 }

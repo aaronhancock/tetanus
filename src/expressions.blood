@@ -485,6 +485,10 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             if literal { v.roots = ["#static"] }
             else if !v.roots.is_empty() { v.roots.push(v.code.clone()) }
         }
+        if !exclusive && p.promotable_array_literal(v.ty, start, p.pos) {
+            v.code = p.promote_array(v)
+            v.roots = ["#static"]
+        }
         // A slice of a vector borrows the allocation as well as the
         // elements. Even static string literals can live in a temporary Vec.
         if !exclusive && v.ty.starts_with("Vec<") && !v.roots.is_empty() && !v.roots.contains(v.code) {

@@ -61,6 +61,19 @@ PATTERN_ERRORS = {
 }
 
 RUNTIME = {
+    "owned_temporary_rest": """
+#[derive(Debug, PartialEq, Clone)]
+struct N(u8);
+fn promoted() -> &'static [N;2] {
+    let [_, ref rest @ .., _] = &[N(1), N(2), N(3), N(4)];
+    rest
+}
+fn main() {
+    let [_, rest @ .., _] = ([N(1), N(2), N(3), N(4)]);
+    let [_, again @ .., _] = ([N(1), N(2), N(3), N(4)]);
+    println!("{:?} {:?} {:?}", rest, again, promoted());
+}
+""",
     "mutable_slice_tail": """
         fn update(v: &mut [i32]) {
             match *v {

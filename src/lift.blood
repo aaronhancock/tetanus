@@ -37,7 +37,7 @@ priv fn scan_locals(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64, b
         let k = i
         while k + 1 < end && ts[k].text == "#" && ts[k+1].text == "[" { k = mates[k+1] + 1 }
         if k < end && ts[k].text == "pub" { k += 1 }
-        if k+1 < end && ts[k].text == "async" && ts[k+1].text == "fn" { k += 1 }
+        if k+1 < end && (ts[k].text == "async" || ts[k].text == "const") && ts[k+1].text == "fn" { k += 1 }
         if k+1 < end && ts[k].text == "unsafe" && (ts[k+1].text == "fn" ||
             ts[k+1].text == "trait" || ts[k+1].text == "impl") { k += 1 }
         let kind = ts[k].text
@@ -87,9 +87,29 @@ priv fn scan_locals(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64, b
         } else if mates[i] != 0 {
             if block && ts[i].text == "{" && ts[i-1].text != "!" {
                 scan_locals(ts, mates, i+1, mates[i], true, depth+1, mut items)?
+            } else if block && ts[i].text == "(" {
+                scan_local_expression_groups(ts, mates, i+1, mates[i], depth+1, mut items)?
             }
             i = mates[i]+1
         } else { i += 1 }
+    }
+}
+
+// Parenthesized operands can contain real blocks. Leave brackets for
+// the array-length evaluator, which resolves its own constant blocks.
+priv fn scan_local_expression_groups(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64, depth: u64,
+                                    mut items: Vec<LocalItem>) fails { Diagnostic } {
+    if depth > 128 { fail error_at(ts[start], "local item nesting limit reached") }
+    let i = start
+    while i < end {
+        let close = mates[i]
+        if close == 0 { i += 1; continue }
+        if ts[i].text == "{" {
+            if ts[i-1].text != "!" && ts[i-1].text != "const" { scan_locals(ts, mates, i+1, close, true, depth+1, mut items)? }
+        } else if ts[i].text == "(" {
+            scan_local_expression_groups(ts, mates, i+1, close, depth+1, mut items)?
+        }
+        i = close+1
     }
 }
 
