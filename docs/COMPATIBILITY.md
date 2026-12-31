@@ -13,7 +13,7 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 719/987 valid standalone programs (+190 since 0.22), rejected 1,311/1,311 invalid ones and matched 469/572 valid run-pass programs (+126). The [reviewed list](../tests/upstream-runtime.csv) includes 416 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 268 valid programs failed translation or validation. The [performance rerun](#performance-at-709-valid-programs) covers the earlier compiler at 709 valid programs.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 719/987 valid standalone programs (+190 since 0.22), rejected 1,311/1,311 invalid ones and matched 469/572 valid run-pass programs (+126). The [reviewed list](../tests/upstream-runtime.csv) includes 416 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 268 valid programs failed translation or validation. The [performance rerun](#performance-at-719-valid-programs) covers the same compiler.
 
 Three more upstream programs match Rust at runtime. These cover jumps out of nested loop expressions, integer inference for an empty vector used in a for loop and writes to a scalar in a loop that may never execute. [Loop tests](../tests/iterator_cases.py) exercise labeled values, jumps from match arms, repeated copies of an option and rejection of potentially uninitialized reads. Labeled blocks and general path-sensitive initialization remain incomplete.
 
@@ -111,42 +111,56 @@ All five standalone `impl-trait/in-ctfe` cases now compile. These are compile ch
 
 [Local tests](../tests/upstream_cases.py) check that discarded closures constrain types without executing, including an empty vector whose element type comes from a closure. They also cover capture conflicts, moves in loops and invariant lifetimes in opaque cell results. Discarding closures that own non-Copy captures still requires destructor support.
 
-## Performance at 709 valid programs
+## Performance at 719 valid programs
 
-All seven [targets](../benchmarks/targets.py) passed on the five checked-release workloads. Fresh compilation took 11.25% less time than 0.6 and 2.29 times as long as rustc. Native runs averaged 0.78 times Rust's elapsed time. The highest runtime ratio was 1.0122× on collatz.
+Compiler `f098844` passed all seven [performance targets](../benchmarks/targets.py) on the five checked-release workloads. Fresh builds took 10.69% less time than 0.6 and 2.27 times as long as rustc. Compared with Rust, Tetanus used 1.99 times the build CPU time and 1.43 times the peak build memory. Native programs took 0.787 times the elapsed time and 0.781 times the CPU time. Collatz was the slowest relative to Rust at 1.0251×.
 
-Each ratio divides the Tetanus median by the indicated baseline on the same Apple Silicon host. The [0.6 comparison](../benchmarks/seed_control.py) interleaved 12 rounds with a verified, re-prepared 0.6 installation store. The [Rust comparison](../benchmarks/measure.py) used rustc 1.94.1. Both checked outputs and excluded project cache hits. RSS measures peak resident memory. Binary sizes are unstripped.
+Ratios divide the Tetanus median by the indicated baseline. Aggregate ratios are geometric means across workloads. The [0.6 control](../benchmarks/f098844-results/seed-control.json) rotated all six build orders twice using the verified, re-prepared 0.6 installation store. The [Rust comparison](../benchmarks/f098844-results/samples.json) alternated execution order against rustc 1.94.1 on the same Apple Silicon host. Both experiments checked outputs and excluded project cache hits. Run `python3 benchmarks/targets.py benchmarks/f098844-results --require-complete` to evaluate the recorded samples.
 
 | Workload | Fresh / 0.6 | Fresh / Rust | Build RSS / 0.6 | Run / Rust | Run CPU / Rust | Run RSS / Rust | Binary / Rust |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| functions | 0.9167× | 2.5695× | 0.9401× | 0.9842× | 0.9926× | 0.9600× | 0.3451× |
-| collatz | 0.9157× | 2.5278× | 0.9387× | 1.0122× | 1.0119× | 0.9400× | 0.3451× |
-| recursion | 0.9078× | 2.7087× | 0.9376× | 0.7954× | 0.7947× | 0.9400× | 0.3452× |
-| sieve | 0.8502× | 2.1421× | 0.9021× | 0.9951× | 0.9948× | 0.9947× | 0.3455× |
-| strings | 0.8500× | 1.6699× | 0.9083× | 0.3759× | 0.3688× | 0.9515× | 0.3817× |
-| Geometric mean | 0.8875× | 2.2897× | 0.9252× | 0.7841× | 0.7822× | 0.9570× | 0.3522× |
+| functions | 0.9131× | 2.6119× | 0.9414× | 0.9925× | 0.9810× | 0.9600× | 0.3451× |
+| collatz | 0.9180× | 2.4659× | 0.9347× | 1.0251× | 1.0220× | 0.9400× | 0.3451× |
+| recursion | 0.9141× | 2.7050× | 0.9360× | 0.7908× | 0.7909× | 0.9400× | 0.3452× |
+| sieve | 0.8519× | 2.1528× | 0.9014× | 0.9931× | 0.9919× | 0.9947× | 0.3455× |
+| strings | 0.8706× | 1.6183× | 0.9055× | 0.3778× | 0.3692× | 0.9515× | 0.3817× |
+| Geometric mean | 0.8931× | 2.2732× | 0.9237× | 0.7870× | 0.7809× | 0.9570× | 0.3522× |
 | Mean limit | 0.9000× | 2.5000× | — | 1.0000× | 1.0000× | — | — |
 | Per-case limit | — | 3.0000× | 1.1000× | 1.1000× | — | 1.1000× | 1.0000× |
 
-Times below are median milliseconds with the 25th–75th percentiles in parentheses. Cold builds used empty XDG caches (4 samples). Fresh builds used warm toolchain caches (8 samples). Native runs include launch time (24 samples). The OS page cache was uncontrolled.
+Times are median milliseconds with inclusive 25th–75th percentiles in parentheses. Cold builds used empty XDG caches (4 samples). Fresh builds used warm toolchain caches (8 samples). Native runs include launch time (24 samples). The OS page cache was uncontrolled. The first cold Rust build of functions took 588.8 ms. All four observations are included.
 
 | Workload | Cold Rust | Cold Tetanus | Fresh Rust | Fresh Tetanus | Run Rust | Run Tetanus |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| functions | 61.07 (60.19–62.69) | 395.29 (386.36–437.40) | 62.29 (59.76–64.05) | 160.04 (158.39–162.93) | 1.24 (1.19–1.33) | 1.22 (1.19–1.29) |
-| collatz | 61.31 (61.12–61.53) | 393.87 (393.24–395.26) | 61.76 (61.38–62.82) | 156.11 (155.45–158.72) | 70.77 (70.69–71.24) | 71.64 (71.51–71.93) |
-| recursion | 58.20 (56.71–61.22) | 400.67 (396.18–405.36) | 58.39 (57.81–59.92) | 158.17 (156.55–162.48) | 86.60 (85.50–88.94) | 68.89 (67.92–69.95) |
-| sieve | 67.54 (67.20–68.82) | 391.97 (391.70–394.17) | 69.14 (68.10–70.51) | 148.11 (145.94–149.76) | 34.04 (33.79–34.59) | 33.87 (33.53–34.34) |
-| strings | 94.45 (93.05–96.30) | 401.17 (399.62–403.19) | 94.52 (93.79–95.39) | 157.84 (156.01–159.65) | 35.91 (35.60–36.22) | 13.50 (13.33–13.72) |
+| functions | 58.64 (56.97–192.28) | 388.43 (383.89–477.94) | 59.26 (58.70–60.15) | 154.77 (153.16–157.60) | 1.22 (1.18–1.26) | 1.21 (1.18–1.26) |
+| collatz | 60.48 (60.01–75.42) | 375.00 (374.74–388.08) | 61.14 (60.08–62.70) | 150.77 (149.73–152.38) | 70.05 (69.83–72.44) | 71.81 (70.59–73.16) |
+| recursion | 59.39 (58.44–61.61) | 386.74 (384.57–387.71) | 57.07 (56.29–58.71) | 154.38 (150.88–157.53) | 86.17 (84.51–88.02) | 68.14 (67.22–69.95) |
+| sieve | 66.84 (65.46–84.14) | 381.78 (374.85–386.90) | 66.88 (65.55–67.65) | 143.98 (141.45–145.98) | 33.91 (33.81–34.08) | 33.67 (33.36–33.89) |
+| strings | 91.00 (90.48–102.82) | 381.51 (374.85–399.98) | 93.79 (92.58–94.57) | 151.77 (150.29–153.26) | 37.22 (36.50–39.07) | 14.06 (13.74–14.19) |
 
-Each cell shows Rust followed by Tetanus. CPU time is in milliseconds, peak RSS in MiB and unstripped size in KiB. Build measurements use fresh projects with warm toolchain caches.
+Each cell shows Rust followed by Tetanus. CPU time is in milliseconds, median peak RSS in MiB and unstripped size in KiB. Build measurements use fresh projects with warm toolchain caches.
 
 | Workload | Build CPU | Build RSS | Run CPU | Run RSS | Binary size |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| functions | 106.00 / 221.55 | 85.88 / 131.57 | 0.88 / 0.88 | 1.56 / 1.50 | 431.1 / 148.8 |
-| collatz | 100.56 / 211.25 | 89.67 / 128.79 | 70.30 / 71.14 | 1.56 / 1.47 | 431.0 / 148.7 |
-| recursion | 95.86 / 212.79 | 85.43 / 128.44 | 86.07 / 68.40 | 1.56 / 1.47 | 430.8 / 148.7 |
-| sieve | 113.04 / 203.57 | 95.26 / 127.48 | 33.39 / 33.22 | 17.58 / 17.48 | 430.8 / 148.8 |
-| strings | 131.85 / 223.84 | 100.24 / 136.84 | 35.49 / 13.09 | 1.61 / 1.53 | 432.1 / 164.9 |
+| functions | 100.57 / 220.06 | 85.86 / 131.75 | 0.90 / 0.88 | 1.56 / 1.50 | 431.1 / 148.8 |
+| collatz | 99.62 / 212.93 | 89.69 / 128.90 | 69.63 / 71.16 | 1.56 / 1.47 | 431.0 / 148.7 |
+| recursion | 99.61 / 213.38 | 85.43 / 128.43 | 85.62 / 67.72 | 1.56 / 1.47 | 430.8 / 148.7 |
+| sieve | 105.01 / 202.61 | 95.21 / 127.40 | 33.32 / 33.05 | 17.58 / 17.48 | 430.8 / 148.8 |
+| strings | 136.85 / 219.06 | 100.22 / 136.98 | 36.65 / 13.53 | 1.61 / 1.53 | 432.1 / 164.9 |
+
+### Blood compilation stages
+
+Using the prepared installation store cut fresh build time by 26.64% versus the same driver with the store disabled. The [stage profile](../benchmarks/f098844-results/blood-stages.json) isolates the effect of the installation stores on stock Blood using identical generated sources. Each cell gives median milliseconds with the 0.6 store followed by the current store across six alternating rounds after two warmups. Stage times can overlap and exclude some work, so they do not sum to wall time.
+
+| Workload | Check | Emit | Link | Close | Blood wall |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| functions | 46.6 / 23.3 | 29.8 / 31.5 | 28.6 / 29.4 | 8.8 / 21.0 | 160.4 / 148.8 |
+| collatz | 43.2 / 20.1 | 28.7 / 26.5 | 29.1 / 27.5 | 8.4 / 21.8 | 155.6 / 139.5 |
+| recursion | 42.1 / 19.6 | 28.6 / 26.3 | 29.6 / 27.8 | 8.4 / 21.6 | 152.7 / 138.6 |
+| sieve | 48.4 / 20.7 | 29.4 / 27.1 | 28.5 / 28.2 | 8.8 / 22.5 | 154.4 / 132.8 |
+| strings | 52.0 / 26.7 | 30.4 / 27.4 | 28.8 / 29.1 | 9.4 / 22.2 | 162.6 / 144.9 |
+
+The check stage saved 22–28 ms per workload. The Close stage, which finds definitions needed for linking, cost 12–14 ms more. Profiling that extra work is the next opportunity to reduce fresh build time. All five workloads produced identical Blood source to the earlier 709-program snapshot. The profiled executables matched the control hashes. Rebuilding under both experiment filenames (`program` and `tetanus`) reproduced each recorded hash. Only the Mach-O UUID and code signature differed between names.
 
 ## Coverage at 0.22
 
