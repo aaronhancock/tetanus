@@ -96,7 +96,17 @@ impl<T: Source> Read for Wrapper<T> where for<'a> T::Item<'a>: std::fmt::Debug {
 }
 """
 
+BORROWED_WRAPPER = "fn wrap(p:&mut impl FnMut()->i32)->impl FnMut()->i32 + '_ { move || p() } "
+
 INVALID = {
+    "wrapper_exclusive": (BORROWED_WRAPPER + "fn bad(){let mut cb=||2;let mut w=wrap(&mut cb);cb();w();}",
+                          "closure holds an exclusive borrow"),
+    "wrapper_temporary": (BORROWED_WRAPPER + "fn bad(){let mut w=wrap(&mut ||2);w();}",
+                          "temporary callback dropped while borrowed"),
+    "wrapper_immutable": (BORROWED_WRAPPER + "fn bad(){let cb=||2;let mut w=wrap(&mut cb);w();}",
+                          "cannot mutably borrow an immutable closure"),
+    "wrapper_capture": (BORROWED_WRAPPER.replace(" + '_", "") + "fn bad(){wrap(&mut ||2);}",
+                        "must capture the input lifetime"),
     "mutable_slot_write": ("fn set<'a>(x:&'a mut &'static i32, val:&i32)->&'a mut &'static i32{*x=val;x}",
                            "borrowed value does not live long enough"),
     "returned_slot_write": ("fn same<'a>(x:&'a mut &'static i32)->&'a mut &'static i32{x} static N:i32=6;"
@@ -604,6 +614,30 @@ def run(driver, work):
             println!("{}", out.len());
         }
     """
+    runtime["borrowed_wrapper"] = """
+fn wrap<'a, F: FnMut(i32) -> i32>(cb: &'a mut F, offset: i32) -> impl FnMut(i32) -> i32 + 'a {
+    move |n| cb(n) + offset
+}
+fn main() {
+    let mut x = 0;
+    let mut cb = |n: i32| { x += n; x };
+    {
+        let mut f = wrap(&mut cb, 1);
+        println!("{}", f(2));
+        println!("{}", f(3));
+    }
+    println!("{}", cb(1));
+}
+"""
+    runtime["temporary_wrapper"] = """
+fn wrap(p: &mut impl FnMut() -> i32) -> impl FnMut() -> i32 + '_ { move || p() + 1 }
+fn main() {
+    let mut n = 2;
+    wrap(&mut || { n += 1; n });
+    println!("{}", n);
+    println!("{}", wrap(&mut move || { n += 1; n })());
+}
+"""
     runtime["mutable_slot"] = """
 fn set<'a>(x: &'a mut &'static i32, val: &'static i32) -> &'a mut &'static i32 {
     *x = val;
