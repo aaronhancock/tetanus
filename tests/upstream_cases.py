@@ -60,6 +60,20 @@ VALID = {
     "field_static": SLOT + "fn set<'r>(mut s:Slot<'r>, x:&'static i32){s.value=x;}",
 }
 INVALID = {
+    "dependent_pattern": (
+        "trait Code {const N:usize;} impl Code for u32 {const N:usize=10;} "
+        "fn hit<T:Code>(n:usize)->bool {match n {<T as Code>::N=>true,_=>false}} "
+        "fn call(){let _=hit::<u32>(10);}", "depends on a generic parameter"),
+    "missing_const_bound": (
+        "trait Code {const N:usize;} impl<T:Copy> Code for T {const N:usize=10;} "
+        "fn check(){match 10usize {<String as Code>::N=>(),_=>()}}", "unknown associated constant"),
+    "reversed_associated_range": (
+        "trait Zero {const ZERO:Self;} impl Zero for i32 {const ZERO:Self=0;} "
+        "fn check(){match 1 {2..=Zero::ZERO=>(),_=>()}}", "empty or reversed"),
+    "tuple_binding_escape": (
+        "fn check(){let a={let pair=(3,);let (x,)=&pair;x};println!(\"{}\",*a);}", "borrow escapes"),
+    "tuple_binding_write": (
+        "fn check(){let mut pair=(3,4);let (a,_)=&pair;pair.0=8;println!(\"{}\",*a);}", "mutable binding"),
     "nested_duplicate": (
         "struct Pair([i32; 2], i32); fn test() { let Pair([a,b],a) = Pair([1,2],3); }",
         "duplicate struct binding"),
@@ -616,6 +630,27 @@ fn main() {
             let n = (w.0)(9);
             let Wrapper(g) = w;
             println!("{} {} {} {}", left(2u32, 6), right(4i32), n, apply(g));
+        }
+    """
+    runtime["associated_patterns"] = """
+        trait Zero { const ZERO: Self; }
+        impl Zero for i32 { const ZERO: Self = 0; }
+        trait Code { const N: usize; }
+        impl<T> Code for T { const N: usize = 10; }
+        fn small(n: i32) -> bool { match n { Zero::ZERO..=2 => true, _ => false } }
+        fn hit<T>(n: usize) -> bool { match n { <T as Code>::N => true, _ => false } }
+        fn main() {
+            println!("{} {} {} {} {}", small(-1), small(0), small(3), hit::<u32>(10), hit::<bool>(12));
+        }
+    """
+    runtime["shared_tuple_binding"] = """
+        fn main() {
+            let mut pair = (3, 4);
+            let (a, b) = &pair;
+            let (nested,) = &(&5,);
+            println!("{} {} {}", *a, *b, **nested);
+            pair.0 = 8;
+            println!("{}", pair.0);
         }
     """
     runtime["constant_pattern"] = """

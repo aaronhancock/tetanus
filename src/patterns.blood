@@ -17,6 +17,50 @@ fn Parser.limit_type(p: Parser, i: u64) -> str {
     ""
 }
 
+priv fn Parser.pattern_constant(mut p: Parser, ty: str, at: lex.Token) -> Option<u64> fails { Diagnostic } {
+    if !p.at("<") && p.tokens[p.pos+1].text != "::" {
+        for i in 0..p.constants.len() {
+            if p.constants[i].name == at.text { p.pos += 1; return .Some(i) }
+        }
+        return .None
+    }
+    let owner = ""
+    let interface = ""
+    let parameter = ""
+    if p.eat("<") {
+        for arg in p.substitutions {
+            if arg.name == p.peek() { parameter = arg.name.clone() }
+        }
+        owner = p.read_type()?
+        p.expect("as")?
+        interface = p.read_type()?
+        p.close_type()?
+    } else { owner = p.ident()? }
+    p.expect("::")?
+    let field = p.ident()?
+    if interface == "" && p.trait_index(owner) is .Some(j) {
+        // Only a Self-typed constant can infer its owner from the subject.
+        let inferred = for c in p.traits[j].constants {
+            if c.name == field && c.ty == "Self" { break true }
+        } else { false }
+        if !inferred { fail error_at(at, "expected a qualified constant owner") }
+        interface = owner.clone()
+        owner = ty.clone()
+    }
+    p.validate_type(owner)?
+    let .Some(index) = p.constant_index(owner, interface, field, at)? else {
+        fail error_at(at, "unknown associated constant '$field'")
+    }
+    // A pattern must be evaluable before specializing the caller.
+    if parameter != "" {
+        let valid = if p.constants[index].const_impl is .Some(id) {
+            p.match_impl(id, parameter, interface, p.substitutions, []).is_some()
+        } else { false }
+        if !valid { fail error_at(at, "constant pattern depends on a generic parameter") }
+    }
+    .Some(index)
+}
+
 // Match literals use the subject's type, including the signed minimum value.
 fn Parser.pattern_literal(mut p: Parser, ty: str) -> str fails { Diagnostic } {
     if p.limit_type(p.pos) != "" {
@@ -25,16 +69,18 @@ fn Parser.pattern_literal(mut p: Parser, ty: str) -> str fails { Diagnostic } {
         p.expect("::")?
         return scalar_limit(ty, p.take()?.text == "MAX")
     }
-    if p.tokens[p.pos].kind == "id" {
-        for b in p.constants {
-            if b.name != p.peek() { continue }
-            let at = p.take()?
+    if p.tokens[p.pos].kind == "id" || p.at("<") {
+        let at = p.tokens[p.pos].clone()
+        let selected = p.pattern_constant(ty, at)?
+        if selected is .Some(index) {
+            let b = p.constants[index]
             if b.immutable_static || b.writable { fail error_at(at, "static variable cannot be used as a pattern") }
             require_type(at, ty, b.ty)?
             let token = p.tokens[b.const_start].clone()
             if p.tokens[b.const_start+1].text == ";" {
                 if token.kind == "char" || token.kind == "byte" { return scalar_literal(token, ty)?.code }
                 if token.kind == "num" { return number(token, ty, false)?.code }
+                if token.text == "true" || token.text == "false" { return token.text.clone() }
             }
             if token.text == "-" && p.tokens[b.const_start+1].kind == "num" && p.tokens[b.const_start+2].text == ";" {
                 return number(p.tokens[b.const_start+1], ty, true)?.code
@@ -351,7 +397,8 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>,
         if p.eat("@") { checks.push(p.bound_condition(local, ty)?) }
         return local
     }
-    if (p.tokens[p.pos].kind == "id" && p.tokens[p.pos+1].text.starts_with("..")) ||
+    if ((integer.valid(ty) || ty == "char" || ty == "bool") && p.tokens[p.pos+1].text == "::") ||
+        (p.tokens[p.pos].kind == "id" && p.tokens[p.pos+1].text.starts_with("..")) ||
         p.tokens[p.pos].kind != "id" || p.at("true") || p.at("false") || p.limit_type(p.pos) != "" {
         let lower = if p.range_start() { "" } else { p.pattern_literal(ty)? }
         if !p.range_start() { return lower }

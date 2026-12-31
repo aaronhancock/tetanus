@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 745/987 standalone programs that passed rustc metadata checks (+216 since 0.22), rejected 1,311/1,311 invalid ones and matched 487/572 valid run-pass programs (+144). The [reviewed list](../tests/upstream-runtime.csv) includes 432 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 242 programs failed translation or validation. The [performance rerun](#performance-at-737-valid-programs) covers the compiler at 737 accepted programs. All five workloads still emit byte-identical Blood. Timings were not rerun for this revision.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 748/987 standalone programs that passed rustc metadata checks (+219 since 0.22), rejected 1,311/1,311 invalid ones and matched 487/572 valid run-pass programs (+144). The [reviewed list](../tests/upstream-runtime.csv) includes 432 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 239 programs failed translation or validation. The [performance rerun](#performance-at-737-valid-programs) covers the compiler at 737 accepted programs. All five workloads still emit byte-identical Blood. Timings were not rerun for this revision.
 
-Four of the 242 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 239 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Three additional upstream pattern checks pass. A scalar range can use a trait constant declared as `Self` when the subject determines its type. A qualified constant from a generic implementation can be used when the scalar literal is independent of the type parameter. Destructuring a shared reference to a Copy tuple now gives each simple binding a shared reference, including when the field is already a reference. These are compile checks. [Local comparisons](../tests/upstream_cases.py) exercise the code at runtime and check invalid bounds, descending ranges and escaping tuple borrows.
 
 The compiler now resolves associated types in supertrait constraints before checking the implementation. The upstream `assoc-type-in-supertrait` program folds a vector iterator through a generic trait whose key must equal the iterator item. [Trait tests](../tests/trait_cases.py) cover partially consumed iterators, borrowed items, ambiguous projections and incompatible keys. Trait objects must explicitly name inherited types when the parent equality depends on a projection through `Self`. More complex blanket implementations with several associated types, including upstream `issue-38033`, still fail.
 
@@ -358,11 +360,11 @@ These results cover the current compiler. The runtime denominator includes valid
 | match | 22/28 | 40/40 | 20/22 | 6 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 26/27 | 2/2 | 26/27 | 1 |
-| pattern | 34/60 | 133/133 | 27/32 | 26 |
+| pattern | 37/60 | 133/133 | 27/32 | 23 |
 | regions | 70/88 | 104/104 | 49/63 | 18 |
 | traits | 175/210 | 189/189 | 126/140 | 35 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 745/987 | 1311/1311 | 487/572 | 242 |
+| Total | 748/987 | 1311/1311 | 487/572 | 239 |
 
 ## Language changes in 0.22
 

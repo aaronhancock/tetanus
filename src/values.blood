@@ -93,7 +93,11 @@ fn Parser.constant_index(p: Parser, owner: str, interface: str, field: str, at: 
     let ambiguous = false
     for i in 0..p.constants.len() {
         let c = p.constants[i]
-        if c.name != key || (interface != "" && c.const_trait != interface) { continue }
+        if interface != "" && c.const_trait != interface { continue }
+        if c.const_impl is .Some(index) {
+            if index >= p.trait_impls.len() || c.name != "${p.trait_impls[index].owner}::$field" ||
+                p.match_impl(index, owner, interface, [], []).is_none() { continue }
+        } else if c.name != key { continue }
         if c.const_trait == "" { c.visible(at)?; return .Some(i) }
         if candidate.is_some() { ambiguous = true }
         candidate = .Some(i)

@@ -627,6 +627,13 @@ fn Parser.tuple_let(mut p: Parser, borrowed: bool = false) -> str fails { Diagno
         }
         value.ty = pointee(value.ty)
     }
+    let implicit = !borrowed && value.ty.starts_with("&(")
+    if implicit {
+        if !p.copy_capture(pointee(value.ty)) || writes.contains(true) || refs.contains("&") || refs.contains("&mut ") {
+            fail error_at(at, "expected simple shared tuple bindings")
+        }
+        value.ty = pointee(value.ty)
+    }
     let types = type_args(value.ty)
     if !value.ty.starts_with("(") || types.len() != names.len() { fail error_at(at, "tuple pattern mismatch") }
     for i in 0..types.len() {
@@ -637,13 +644,18 @@ fn Parser.tuple_let(mut p: Parser, borrowed: bool = false) -> str fails { Diagno
         types[i] = pointee(types[i])
     }
     if split_result(value.ty) { return p.bind_pair(value, names, at)? }
-    if value.field_loans.len() == types.len() && !writes.contains(true) && !refs.contains("&") && !refs.contains("&mut ") {
+    if !implicit && value.field_loans.len() == types.len() && !writes.contains(true) && !refs.contains("&") && !refs.contains("&mut ") {
         return p.bind_box_fields(value.field_loans, names, types)
     }
     let output: Vec<str> = []
     for i in 0..names.len() {
         if names[i] == "_" { output.push("_") }
-        else { output.push(p.bind(names[i], types[i], writes[i])) }
+        else if implicit {
+            output.push(p.bind(names[i], "&${types[i]}", false))
+            let slot = p.locals.len()-1
+            p.locals[slot].roots = borrow_roots(value)
+            p.locals[slot].loan_end = p.last_local_use(names[i])
+        } else { output.push(p.bind(names[i], types[i], writes[i])) }
     }
     let source = if p.copy_capture(value.ty) { "(${value.code}).clone()" } else { stored_value(value) }
     let binding = "let ${compound("", output)} = $source"

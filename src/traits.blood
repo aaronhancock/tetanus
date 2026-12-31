@@ -372,12 +372,23 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
         while !p.eat("}") {
             let _ = p.attributes()?
             if p.eat("const") {
-                if !p.impl_types.is_empty() { fail p.error("associated constants require a concrete implementation") }
                 let at = p.tokens[p.pos].clone()
                 let expected = for c in item.constants { if c.name == at.text { break substitute(c.ty, mapping) } }
                     else { fail error_at(at, "unexpected associated constant") }
                 p.constant("", name)?
-                require_type(at, expected, p.constants[p.constants.len()-1].ty)?
+                let index = p.constants.len()-1
+                require_type(at, expected, p.constants[index].ty)?
+                if !p.impl_types.is_empty() {
+                    // A scalar literal is independent of the impl parameters.
+                    let start = p.constants[index].const_start
+                    let token = p.tokens[start]
+                    if !copy_scalar(expected) || p.pos != start+2 ||
+                        (token.kind != "num" && token.kind != "byte" && token.kind != "char" &&
+                         token.text != "true" && token.text != "false") {
+                        fail error_at(at, "expected a parameter-independent scalar literal")
+                    }
+                    p.constants[index].const_impl = .Some(p.trait_impls.len())
+                }
                 supplied += 1
                 continue
             }
