@@ -728,10 +728,14 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     let fallible = sig.name == "main" && sig.result != "()"
     let name = if fallible { "fn program_main" } else if sig.name == "main" { "pub fn main" } else { "fn ${target_fn(sig, index)}" }
     let out = "$name(${std.text.join(args, ", ")})"
-    if mutable_slice(sig.result) { out.push(" -> TtSpan") }
+    // A promoted slice has no caller-owned backing allocation. Return
+    // owned storage to Blood while retaining the shared Rust type.
+    let promoted = shared_slice(sig.result) && sig.regions.output == "'static"
+    if promoted { out.push(" -> Vec<${blood_type(element(pointee(sig.result)))}>") }
+    else if mutable_slice(sig.result) { out.push(" -> TtSpan") }
     else if sig.result.starts_with("&mut ") { out.push(" -> u64") }
     else if sig.result != "()" { out.push(" -> ${p.storage_type(sig.result)?}") }
-    if shared_slice(sig.result) {
+    if shared_slice(sig.result) && !promoted {
         let origins: Vec<str> = []
         for input in sig.regions.inputs {
             if sig.regions.outlives(input.1, sig.regions.output) { origins.push(input.0.clone()) }

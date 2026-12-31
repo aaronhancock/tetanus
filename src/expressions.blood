@@ -82,7 +82,7 @@ fn binary(lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
     expr(code, ty)
 }
 
-fn Parser.expression(mut p: Parser, min_prec: u64, hint: str) -> Expr fails { Diagnostic } {
+fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = false) -> Expr fails { Diagnostic } {
     if p.nesting >= 96 { fail p.error("expression nesting limit reached") }
     p.nesting += 1
     let left = p.prefix(hint)?
@@ -115,12 +115,18 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str) -> Expr fails { Di
             continue
         }
         if p.eat("[") { left = p.subscript(left, "]")?; continue }
+        // At a statement boundary a complete block can be followed by
+        // a borrow or dereference without an intervening semicolon.
+        if statement && left.block_like && (p.at("&") || p.at("&&") || p.at("*")) { break }
         let prec = precedence(p.peek())
         if prec == 0 || prec < min_prec { break }
         let op = p.take()?
         if prec == 10 {
             let type_start = p.pos
             let ty = p.read_type()?
+            if ty == "_" && (hint.starts_with("Box<dyn ") || shared_slice(hint) || integer.valid(hint) || is_float(hint)) {
+                ty = hint.clone()
+            }
             if shared_slice(ty) && left.ty.starts_with("&[") {
                 let item = element(pointee(left.ty))
                 require_type(op, element(pointee(ty)), item)?
@@ -253,7 +259,8 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
             let inferred = p.integer_receiver(p.tokens[p.pos+1].text)
             if inferred != "" { return number(t, inferred, false)? }
         }
-        return number(t, hint, false)?
+        // The surrounding type constrains the cast target, not its operand.
+        return number(t, if p.at("as") { "" } else { hint.clone() }, false)?
     }
     if t.kind == "str" {
         let s = literal.decode(name) catch {
@@ -263,7 +270,8 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
     }
     if name == "true" || name == "false" { return expr(name, "bool") }
     if name == "-" && p.tokens[p.pos].kind == "num" {
-        return number(p.take()?, hint, true)?
+        let operand = p.take()?
+        return number(operand, if p.at("as") { "" } else { hint.clone() }, true)?
     }
     if name == "!" || name == "-" {
         let v = p.expression(11, hint)?
@@ -311,15 +319,16 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
         let v = p.expression(11, pointee(hint))?
         // Shared arrays of scalar literals can be promoted. A single
         // runtime element keeps the entire borrow local.
-        if array_temp && !exclusive && v.ty.starts_with("[") && copy_scalar(element(v.ty)) &&
+        if array_temp && !exclusive && v.ty.starts_with("[") && (copy_scalar(element(v.ty)) || element(v.ty) == "&str") &&
             p.tokens[p.pos-1].text == "]" {
             let literal = for i in start+1..p.pos-1 {
                 let part = p.tokens[i]
-                if part.kind == "num" || scalar_token(part) || part.text == "true" || part.text == "false" ||
+                if part.kind == "num" || part.kind == "str" || scalar_token(part) || part.text == "true" || part.text == "false" ||
                     part.text == "," || part.text == ";" { continue }
                 break false
             } else { true }
             if literal { v.roots = ["#static"] }
+            else if !v.roots.is_empty() { v.roots.push(v.code.clone()) }
         }
         // A slice of a vector borrows the allocation as well as the
         // elements. Even static string literals can live in a temporary Vec.

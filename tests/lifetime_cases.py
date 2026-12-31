@@ -11,6 +11,30 @@ LONG = "fn choose<'a>(x:&'a str,y:&'a str,b:bool)->&'a str{if b{x}else{y}}"
 DATA = 'let mut x=String::from("x"); let mut y=String::from("yy");'
 VIEW = "fn view<T>(v:&[T])->&[T]{v} "
 CASES = {
+    "static_slice_widths": """
+        fn early(t: bool) -> &'static [i32] {
+            if t { return &[5]; }
+            &[7, 9]
+        }
+        fn choose(t: bool) -> &'static [i32] {
+            if t { &[2] } else { &[3, 4] }
+        }
+        fn narrow() -> u8 { 300 as _ }
+        fn main() {
+            println!("{} {} {} {} {}", early(true)[0], early(false)[1],
+                     choose(true)[0], choose(false)[1], narrow());
+        }
+    """,
+    "shared_slice_return": """
+        fn view(s: &mut [i32]) -> &[i32] { s }
+        fn main() {
+            let mut a = [1, 2];
+            let b = view(&mut a);
+            println!("{}", b[0]);
+            a[0] = 8;
+            println!("{}", a[0]);
+        }
+    """,
     "mapped_reborrow": """
         fn keep<'a>(x: Option<&'a i32>) -> Option<&'a i32> {
             x.map(|&ref n: &'a i32| -> &'a i32 { n })
@@ -243,6 +267,18 @@ BAD_DECL = {
 }
 INVALID = {name: code+" fn main(){}" for name, code in BAD_DECL.items()}
 INVALID.update({
+    "static_element_local_array": "fn bad(s:&'static str)->&'static [&'static str]{&[s]} fn main(){}",
+    "static_slice_runtime_value": "fn bad(v:u8)->&'static [u8]{&[v]} fn main(){}",
+    "inferred_box_escape": "fn bad(x:&u8)->Box<dyn Send>{Box::new(x) as _} fn main(){}",
+    "shared_slice_live": """
+        fn view(s: &mut [i32]) -> &[i32] { s }
+        fn main() {
+            let mut a = [1, 2];
+            let b = view(&mut a);
+            a[0] = 8;
+            println!("{}", b[0]);
+        }
+    """,
     "mapped_mutation": """
         fn main() {
             let mut a = 7;

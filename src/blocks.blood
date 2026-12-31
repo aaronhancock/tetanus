@@ -591,6 +591,7 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             if split_result(value.ty) && value.slice_origin != p.split_origin {
                 fail error_at(at, "cannot return split slices without their backing input")
             }
+            if shared_slice(p.result) && mutable_slice(value.ty) { value = value.shared_view() }
             p.check_move(value, at)?
             require_type(at, p.result, value.ty)?
             if tracked_reference(value.ty) { value.roots = borrow_roots(value) }
@@ -599,6 +600,8 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             out.push("return")
             if p.result.starts_with("&mut ") && value.ty != "!" {
                 out.push(" ${p.return_span(value, at)?}")
+            } else if shared_slice(p.result) && p.regions.output == "'static" && value.ty != "!" {
+                out.push(" tt_vec(${value.code})")
             } else if value.code != "" { out.push(" ${copy_borrow(value)}") }
             ty = "!"
             if !p.at("}") { p.expect(";")? }
@@ -624,7 +627,7 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         } else if at.kind == "lifetime" || p.at("while") || p.at("for") || p.at("loop") {
             out.push(p.labelled_loop()?)
         } else {
-            let value = p.expression(0, hint)?
+            let value = p.expression(0, hint, true)?
             if value.ty == "JoinHandle<()>" && p.at(";") {
                 // Complete main-scope workers before releasing resources they
                 // can still use, such as a receiver dropped on return.
@@ -645,6 +648,7 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                     if p.depth == 1 { p.check_upcast_regions(value, hint, p.regions.output_args, at)? }
                     if value.ty != hint { value = p.borrow_object(value, hint, at)? }
                 }
+                if shared_slice(hint) && mutable_slice(value.ty) { value = value.shared_view() }
                 p.check_move(value, at)?
                 if p.depth == 1 { p.regions.require_record(value, at)? }
                 if ty != "!" { ty = value.ty.clone() }
@@ -674,6 +678,8 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                 if p.depth == 1 && p.result.starts_with("&mut ") && value.ty != "!" {
                     returns_span = false
                     out.push(p.return_span(value, at)?)
+                } else if p.depth == 1 && shared_slice(p.result) && p.regions.output == "'static" && value.ty != "!" {
+                    out.push("tt_vec(${value.code})")
                 } else if returns_span { out.push(value.slice_span) }
                 else { out.push(if value.ty == hint && (p.depth == 1 || hint == "&str") { copy_borrow(value) } else { value.code.clone() }) }
             } else {
@@ -839,6 +845,11 @@ fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {
     "$header ${body.code}"
 }
 
+// Reborrow a mutable slice as shared without transferring the mutable handle.
+priv fn Expr.shared_view(v: Expr) -> Expr {
+    Expr { code: v.code.clone(), ty: "&${pointee(v.ty)}", roots: borrow_roots(v) }
+}
+
 fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let at = p.take()?
     let cond = p.expression(0, "bool")?
@@ -850,6 +861,13 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     if p.eat("else") {
         let expected = if hint == "" && yes.ty != "!" { yes.ty.clone() } else { hint.clone() }
         let other = if p.at("if") { p.expression(0, expected)? } else { p.block(expected)? }
+        if shared_slice(hint) && yes.ty != other.ty && yes.ty != "!" && other.ty != "!" &&
+            yes.roots == ["#static"] && other.roots == ["#static"] {
+            require_type(at, hint, yes.ty)?
+            require_type(at, hint, other.ty)?
+            let branches = "if ${cond.code} { tt_vec((${yes.code})) } else { tt_vec((${other.code})) }"
+            return Expr { code: branches, ty: hint.clone(), block_like: true, roots: ["#static"] }
+        }
         if yes.ty != "!" { require_type(at, yes.ty, other.ty)? }
         ty = if yes.ty == "!" { other.ty.clone() } else { yes.ty.clone() }
         if tracked_reference(ty) { add_roots(mut roots, yes); add_roots(mut roots, other) }

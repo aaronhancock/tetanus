@@ -24,6 +24,33 @@ pub mod future { pub use super::block_on; }
 """
 
 PASS = {
+    "inferred_object_cast": ("""
+async fn make() -> Box<dyn Send> {
+    println!("poll");
+    Box::new(7u32) as _
+}
+async fn drive() {
+    let _ = make().await;
+    println!("done");
+}
+fn main() {
+    let unused = make();
+    drop(unused);
+    pollster::block_on(drive());
+}
+""", "poll\ndone\n"),
+    "literal_slice_result": ("""
+async fn words() -> &'static [&'static str] {
+    println!("poll");
+    &["abc", "de"]
+}
+fn main() {
+    let unused = words();
+    drop(unused);
+    let data = pollster::block_on(words());
+    println!("{} {}", data.len(), data[1]);
+}
+""", "poll\n2 de\n"),
     "nested_await_in_update": ("""
 use std::collections::HashMap;
 struct Config{ n:i32, text:String }

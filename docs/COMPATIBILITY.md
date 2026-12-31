@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 634/987 valid standalone programs (+105 since 0.22), rejected 1,311/1,311 invalid ones and matched 404/572 valid run-pass programs (+61). The [reviewed list](../tests/upstream-runtime.csv) includes 352 nonempty and 52 empty entry points. All earlier compile agreements and runtime matches held. The remaining 353 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 636/987 valid standalone programs (+107 since 0.22), rejected 1,311/1,311 invalid ones and matched 404/572 valid run-pass programs (+61). The [reviewed list](../tests/upstream-runtime.csv) includes 352 nonempty and 52 empty entry points. All earlier compile agreements and runtime matches held. The remaining 351 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+
+Two more upstream async programs pass compilation checks for conversions to boxed trait objects and slices. [Async tests](../tests/async_cases.py) compare polling and dropping futures that return a boxed value or a static slice of strings. [Lifetime tests](../tests/lifetime_cases.py) check early returns, branches with different array lengths, shared views of mutable slices and invalid references to temporary arrays. Static slice results use owned Blood vectors, which can allocate and copy elements on return. This representation does not guarantee Rust pointer identity.
 
 Five more upstream cases compile. Four match at runtime, including a generic vector mapping method, two programs that map over `None` and one with an empty entry point. The fifth checks a record with an optional borrowed field. [Lifetime tests](../tests/lifetime_cases.py) exercise `Some` with scalar references, `|&x|` copies and `|&ref x|` reborrows. They check the loan after mapping and reject invalid returns and escapes through captured variables. General closure lifetime inference and borrowed payloads beyond the supported types remain open.
 
