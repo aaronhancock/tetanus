@@ -24,6 +24,7 @@ struct AssociatedFamily {
 struct Interface {
     families: Vec<AssociatedFamily> = [],
     static_bound: bool = false,
+    outlives: Vec<u64> = [],
     sized_associated: Vec<str> = [],
     unsafe_trait: bool,
     name: str,
@@ -164,13 +165,19 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
     let generic = p.type_parameters(.Defaulted)?
     let lifetimes = p.declared_lifetimes(head)
     let static_bound = false
+    let outlives: Vec<u64> = []
     let sized_associated: Vec<str> = []
     let parents: Vec<str> = []
     let parent_lifetimes: Vec<Vec<str>> = []
     if p.eat(":") {
         while true {
             if p.eat("'static") { static_bound = true }
-            else {
+            else if p.tokens[p.pos].kind == "lifetime" {
+                let label = p.take()?
+                let i = for j in 0..lifetimes.len() { if lifetimes[j] == label.text { break j } }
+                    else { fail error_at(label, "unknown trait outlives lifetime") }
+                outlives.push(i)
+            } else {
                 parent_lifetimes.push(p.type_lifetimes(p.pos))
                 let parent = p.bound_name()?
                 if callable_type(parent) { p.indirect = true }
@@ -185,6 +192,12 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
         p.where_bounds(mut env)?
         for i in 0..generic.len() { generic[i] = env[i].clone() }
         if env[generic.len()].static_bound { static_bound = true }
+        for label in env[generic.len()].type_lifetimes {
+            if label == "'static" { continue }
+            let i = for j in 0..lifetimes.len() { if lifetimes[j] == label { break j } }
+                else { fail p.error("unknown trait outlives lifetime") }
+            if !outlives.contains(i) { outlives.push(i) }
+        }
         for parent in env[generic.len()].code.split("+") {
             if parent == "" { continue }
             if parent.contains("=") { fail p.error("unsupported projection in a supertrait constraint") }
@@ -203,7 +216,7 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
     // equalities as the corresponding types in impls.
     let index = p.traits.len()
     p.traits.push(Interface { name: name.clone(), generic: generic.clone(), parents: parents.clone(),
-        lifetimes: lifetimes.clone(), associated: [], requirements: [], methods: [], unsafe_trait })
+        lifetimes: lifetimes.clone(), outlives: outlives.clone(), associated: [], requirements: [], methods: [], unsafe_trait })
     let methods: Vec<Requirement> = []
     let associated: Vec<str> = []
     let families: Vec<AssociatedFamily> = []
@@ -368,7 +381,7 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
     p.owner = ""
     for (start, arrow, end, receiver) in signatures { p.check_family_uses(families, start, arrow, end, receiver)? }
     p.check_default_receivers(methods)?
-    p.traits[index] = Interface { name, families, generic, static_bound, sized_associated, associated, requirements, constants, lifetimes, parents, parent_lifetimes, methods, unsafe_trait }
+    p.traits[index] = Interface { name, families, generic, static_bound, outlives, sized_associated, associated, requirements, constants, lifetimes, parents, parent_lifetimes, methods, unsafe_trait }
 }
 
 priv fn Parser.impl_associated(mut p: Parser, expected: Vec<str>, free: Vec<str>, families: Vec<AssociatedFamily> = [], outer: Vec<str> = []) fails { Diagnostic } {

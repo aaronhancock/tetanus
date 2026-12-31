@@ -45,11 +45,12 @@ fn Parser.standard_bound_path(mut p: Parser) fails { Diagnostic } {
 fn Parser.object_type(mut p: Parser, binders: Vec<str> = []) -> str fails { Diagnostic } {
     let markers: Vec<str> = []
     let path = ""
-    let lifetime = false
+    let lifetime = ""
+    let required: Vec<str> = []
     loop {
         if p.tokens[p.pos].kind == "lifetime" {
-            if lifetime { fail p.error("more than one trait object lifetime") }
-            lifetime = true
+            if lifetime != "" { fail p.error("more than one trait object lifetime") }
+            lifetime = p.peek().clone()
             p.pos += 1
         } else {
             let grouped = p.eat("(")
@@ -66,6 +67,12 @@ fn Parser.object_type(mut p: Parser, binders: Vec<str> = []) -> str fails { Diag
                 if path != "" { fail error_at(at, "expected auto trait") }
                 p.check_dyn_trait(at)?
                 path = name.clone()
+                if p.trait_index(name) is .Some(id) {
+                    let args = p.type_lifetimes(p.pos-1)
+                    for slot in p.traits[id].outlives {
+                        if slot < args.len() { required.push(args[slot].clone()) }
+                    }
+                }
                 if p.at("<") {
                     p.pos -= 1
                     path = p.object_path(p.associated_bound(binders)?)?
@@ -75,6 +82,13 @@ fn Parser.object_type(mut p: Parser, binders: Vec<str> = []) -> str fails { Diag
             if grouped { p.expect(")")? }
         }
         if !p.eat("+") { break }
+    }
+    if lifetime != "" && lifetime != "'_" {
+        for label in required {
+            if label != "'_" && !p.regions.outlives(lifetime, label) {
+                fail p.error("trait object lifetime does not outlive $label")
+            }
+        }
     }
     let args = type_args(path)
     for marker in ["Send", "Sync", "Unpin"] {

@@ -350,6 +350,11 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool, pass: ImplPass = .Initial) 
         return
     }
     if p.trait_index(type_name(trait_name)) is .Some(n) {
+        for label in p.type_lifetimes(head) {
+            if label != "'static" && label != "'_" && !outer_lifetimes.contains(label) {
+                fail error_at(p.tokens[head], "undeclared trait lifetime $label")
+            }
+        }
         if p.traits[n].unsafe_trait != unchecked { fail p.error("unsafe impl must match an unsafe trait") }
     } else if unchecked { fail p.error("expected a declared unsafe trait") }
     if (type_name(trait_name) == "PartialEq" || type_name(trait_name) == "PartialOrd" || trait_name == "Eq" || trait_name == "Ord") &&

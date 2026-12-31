@@ -420,6 +420,21 @@ fn Parser.path_lifetimes(p: Parser, start: u64) -> Vec<str> {
     args
 }
 
+// The referent of a mutable reference is invariant. Preserve the
+// inner lifetime of a nested reference before erasing field types.
+fn Parser.invariant_field_regions(p: Parser, start: u64, declared: Vec<str>, mut slots: Vec<str>) {
+    if declared.is_empty() { return }
+    for i in start..p.pos {
+        if p.tokens[i].text != "&" { continue }
+        let j = if p.tokens[i+1].kind == "lifetime" { i+2 } else { i+1 }
+        if j+2 >= p.pos || !sequence_at(p.tokens, j, ["mut", "&"]) { continue }
+        let label = p.tokens[j+2]
+        if label.late == 0 && declared.contains(label.text) && !slots.contains(label.text) {
+            slots.push(label.text.clone())
+        }
+    }
+}
+
 // An invariant position fixes the lifetime of every matching argument
 // in the destination. A fresh callback region cannot be lengthened to
 // that lifetime even when the closure is checked without executing it.

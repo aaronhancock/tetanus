@@ -92,6 +92,7 @@ struct Function {
 }
 
 struct Record {
+    invariant_lifetimes: Vec<str> = [],
     callback_regions: Vec<u64> = [],
     // Union members of the same type share one lowered storage location.
     // Retain the complete declaration for visibility and layout checks.
@@ -579,6 +580,7 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
     if p.eat("where") { p.where_bounds(mut generic)? }
     let variant = name.starts_with("__variant_")
     let callback_regions: Vec<u64> = []
+    let invariant_lifetimes: Vec<str> = []
     let mut_fields: Vec<Binding> = []
     let unit = p.eat(";")
     if unit || p.eat("(") {
@@ -590,6 +592,7 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
                 let type_lifetimes = p.type_lifetimes(p.pos)
                 let start = p.pos
                 let ty = p.field_type(lifetimes, variant)?
+                p.invariant_field_regions(start, lifetimes, mut invariant_lifetimes)
                 if boxed_signature(ty).is_some() { p.callback_regions(start, lifetimes, mut callback_regions) }
                 let num = mut_fields.len()
                 mut_fields.push(Binding { name: "$num", code: "f_$num", ty, private_scope, lifetime, type_lifetimes })
@@ -599,10 +602,14 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
             p.expect(";")?
         }
         if mut_fields.is_empty() && !generic.is_empty() { fail p.error("unused type parameter on empty struct") }
-        p.records.push(Record { name: name.clone(), generic, lifetimes, callback_regions, fields: mut_fields, unit, tuple: !unit, derives: derives.clone() })
+        p.records.push(Record { name: name.clone(), generic, lifetimes, invariant_lifetimes, callback_regions, fields: mut_fields, unit, tuple: !unit, derives: derives.clone() })
         return
     }
     p.expect("{")?
+    let previous_regions = p.regions.clone()
+    let field_regions = Regions { declared: lifetimes.clone() }
+    p.outlives_edges(mut field_regions, begin, p.pos-1)
+    p.regions = field_regions
     let fields: Vec<Binding> = []
     while !p.eat("}") {
         if p.at("#") && !p.attributes()?.is_empty() { fail p.error("unsupported field attribute") }
@@ -617,12 +624,14 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
         let start = p.pos
         let ty = p.field_type(lifetimes, variant)?
         if boxed_signature(ty).is_some() { p.callback_regions(start, lifetimes, mut callback_regions) }
+        p.invariant_field_regions(start, lifetimes, mut invariant_lifetimes)
         if ty.starts_with("&mut &") { fail p.error("mutable fields containing references require invariant lifetime checking") }
         fields.push(Binding { name: field.clone(), code: "f_$field", ty, private_scope, lifetime, type_lifetimes })
         if !p.eat(",") { p.expect("}")?; break }
     }
+    p.regions = previous_regions
     if fields.is_empty() && !generic.is_empty() { fail p.error("unused type parameter on empty struct") }
-    p.records.push(Record { name: name.clone(), generic, lifetimes, callback_regions, fields, derives: derives.clone() })
+    p.records.push(Record { name: name.clone(), generic, lifetimes, invariant_lifetimes, callback_regions, fields, derives: derives.clone() })
 }
 
 fn Parser.collect(mut p: Parser) fails { Diagnostic } {

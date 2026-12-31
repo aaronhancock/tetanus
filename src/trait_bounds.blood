@@ -3,10 +3,11 @@ namespace tetanus
 // Keep associated-type equalities inside the trait's argument list distinct
 // from positional parameters and from a where clause's subject.
 fn trait_parts(bound: str) -> (str, Vec<Binding>) {
-    if !bound.contains("#Assoc") { return (bound.clone(), []) }
+    if !bound.contains("#Assoc") && !bound.contains("#RankedOutlives") { return (bound.clone(), []) }
     let plain: Vec<str> = []
     let aliases: Vec<Binding> = []
     for part in type_args(bound) {
+        if part == "#RankedOutlives" { continue }
         if part.starts_with("#Assoc") {
             aliases.push(Binding { name: "Self::${type_name(part)[6..]}", code: "", ty: type_args(part)[0].clone() })
         } else { plain.push(part.clone()) }
@@ -154,6 +155,21 @@ fn Parser.match_impl(p: Parser, impl_index: u64, owner: str, bound: str,
     if bound != "" && type_name(rule.name) != type_name(bound) { return .None }
     if !rule.accepts(owner) { return .None }
     let (plain, aliases) = trait_parts(bound)
+    if !coherence && bound != "" && p.trait_index(type_name(plain)) is .Some(t) && !p.traits[t].outlives.is_empty() {
+        // The erased owner must still satisfy the outlives obligation.
+        let static_parameter = for arg in assumptions {
+            if arg.name == owner && arg.static_bound { break true }
+        } else { false }
+        if !static_parameter && !p.associated_static(owner, Binding { name: "", ty: "", code: "" }, 0) { return .None }
+        if type_args(bound).contains("#RankedOutlives") {
+            let used: Vec<str> = []
+            if rule.regions.owner_args.len() != p.traits[t].lifetimes.len() || !rule.regions.edges.is_empty() { return .None }
+            for label in rule.regions.owner_args {
+                if label != "'_" && (!rule.regions.declared.contains(label) || used.contains(label)) { return .None }
+                used.push(label.clone())
+            }
+        }
+    }
     let types = rule.generic.clone()
     let at = p.tokens[0]
     if (try infer(mut types, rule.owner, owner, at)).is_err() { return .None }
@@ -265,6 +281,7 @@ fn Parser.trait_context(p: Parser, owner: str, bound: str) -> Vec<Binding> {
 // Follow supertraits without inferring an arbitrary implementation from a
 // method name. Repeated nodes in a diamond are visited only once.
 fn Parser.bound_includes(p: Parser, owner: str, given: str, need: str) -> bool {
+    let ranked = type_args(need).contains("#RankedOutlives")
     let work: Vec<str> = given.split("+")
     let seen: Vec<str> = []
     let i = 0u64
@@ -274,7 +291,8 @@ fn Parser.bound_includes(p: Parser, owner: str, given: str, need: str) -> bool {
         if seen.contains(step) || step.len() > 4096 { continue }
         seen.push(step.clone())
         let (plain, _) = trait_parts(step)
-        if step == need || p.trait_path(owner, plain) == p.trait_path(owner, need) { return true }
+        if step == need || (!ranked && p.trait_path(owner, plain) == p.trait_path(owner, need)) { return true }
+        if need == "'static" && type_args(step).contains("#RankedOutlives") { return true }
         if plain.starts_with("Fn<") { work.push(compound("FnMut", type_args(plain))) }
         if plain.starts_with("FnMut<") { work.push(compound("FnOnce", type_args(plain))) }
         if plain.starts_with("IndexMut<") && p.trait_index("IndexMut").is_none() {
@@ -606,22 +624,41 @@ fn Parser.validate_impls(p: Parser) fails { Diagnostic } {
         }
         let .Some(j) = declared else { continue }
         let item = p.traits[j]
-        if item.static_bound {
+        let required: Vec<str> = []
+        if item.static_bound { required.push("'static") }
+        for index in item.outlives {
+            if index >= entry.regions.owner_args.len() { fail p.error("missing trait outlives lifetime") }
+            let label = entry.regions.owner_args[index]
+            required.push(if label == "'_" { "'static" } else { label.clone() })
+        }
+        for limit in required {
+            if p.record(pointee(entry.owner)) is .Some(record) {
+                if p.records[record].lifetimes.len() > entry.owner_lifetimes.len() {
+                    fail p.error("trait outlives check needs explicit implementor lifetimes")
+                }
+            }
             for label in entry.owner_lifetimes {
-                if !entry.regions.outlives(label, "'static") { fail p.error("trait requires a 'static implementor") }
+                if !entry.regions.outlives(label, limit) {
+                    fail p.error("trait requires a $limit implementor")
+                }
             }
             // The canonical type drops regions, including the outer
             // reference and references nested inside tuple elements.
             for k in entry.owner_start..entry.owner_end {
                 if p.tokens[k].text == "fn" { break }
                 if p.tokens[k].text != "&" && p.tokens[k].text != "&&" { continue }
-                if p.tokens[k].text == "&&" || !entry.regions.outlives(p.tokens[k+1].text, "'static") {
-                    fail error_at(p.tokens[k], "trait requires a 'static reference")
+                if p.tokens[k].text == "&&" || !entry.regions.outlives(p.tokens[k+1].text, limit) {
+                    fail error_at(p.tokens[k], "trait requires a $limit reference")
                 }
             }
             for arg in entry.generic {
                 if arg.static_bound || !mentions_parameter(entry.owner, arg.name) { continue }
-                if !p.bound_includes(arg.name, arg.code, "'static") { fail p.error("trait requires a 'static type parameter") }
+                let outlives = for label in arg.type_lifetimes {
+                    if entry.regions.outlives(label, limit) { break true }
+                } else { false }
+                if !outlives && !p.bound_includes(arg.name, arg.code, limit) {
+                    fail p.error("trait requires a $limit type parameter")
+                }
             }
         }
         let map = p.trait_context(entry.owner, entry.name)

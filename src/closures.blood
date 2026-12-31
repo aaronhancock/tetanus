@@ -1000,6 +1000,16 @@ fn Parser.bound_name(mut p: Parser) -> str fails { Diagnostic } {
         }
     }
     p.bind_late(names, start)?
+    if !names.is_empty() && p.trait_index(type_name(ty)) is .Some(i) && !p.traits[i].outlives.is_empty() {
+        let labels = p.type_lifetimes(start)
+        if labels.len() != p.traits[i].lifetimes.len() ||
+            names.len() != labels.len() || !(for label in names { if !labels.contains(label) { break false } } else { true }) {
+            fail error_at(p.tokens[start], "ranked outlives bound requires independent lifetime parameters")
+        }
+        let args = type_args(ty)
+        args.push("#RankedOutlives")
+        return compound(type_name(ty), args)
+    }
     ty
 }
 

@@ -12,6 +12,30 @@ WRITER = REF + "impl<'x> View<'x>{fn touch(&'x mut self){}}"
 # Each row changes the constraint that makes the first program legal.
 TREE = "enum Tree<'a>{Leaf(i32),Pair(&'a Tree<'a>,&'a Tree<'a>)}"
 CASES = {
+    "trait_object_outlives": (
+        "trait A<'a>:'a{} struct Wrap<'a,'b:'a>{x:Box<dyn A<'a>+'b>}",
+        "trait A<'a>:'a{} struct Wrap<'a,'b>{x:Box<dyn A<'a>+'b>}",
+    ),
+    "impl_trait_lifetime_declaration": (
+        "trait A<'a>:'a{} trait B<'a>{} impl<'a,T:A<'a>> B<'a> for T{}",
+        "trait A<'a>:'a{} trait B<'a>{} impl<T:A<'a>> B<'a> for T{}",
+    ),
+    "generic_call_outlives": (
+        "trait Outlives<'a>:'a{} struct Invariant<'a>{x:Option<&'a mut &'a i32>} "
+        "fn require<'a,T:'a>(x:Invariant<'a>,v:T){} "
+        "fn f<'a,T:Outlives<'a>>(x:Invariant<'a>,v:T){require(x,v)}",
+        "trait Outlives<'a>:'a{} struct Invariant<'a>{x:Option<&'a mut &'a i32>} "
+        "fn require<'a,T:'a>(x:Invariant<'a>,v:T){} "
+        "fn f<'a,'b,T:Outlives<'b>>(x:Invariant<'a>,v:T){require(x,v)}",
+    ),
+    "default_call_outlives": (
+        "trait Outlives<'a>:'a{} struct Invariant<'a>{x:Option<&'a mut &'a i32>} "
+        "fn require<'a,T:'a>(x:Invariant<'a>,v:T){} "
+        "trait Parent<'a>:Sized+Outlives<'a>{fn f(self,x:Invariant<'a>){require(x,self)}}",
+        "struct Invariant<'a>{x:Option<&'a mut &'a i32>} "
+        "fn require<'a,T:'a>(x:Invariant<'a>,v:T){} "
+        "trait Parent<'a>:Sized{fn f(self,x:Invariant<'a>){require(x,self)}}",
+    ),
     "raw_lifetime_alias": (
         "fn f<'a>(x:&'r#a i32)->&'a i32{x}",
         "fn f<'a,'r#a>(x:&'a i32)->&'a i32{x}",

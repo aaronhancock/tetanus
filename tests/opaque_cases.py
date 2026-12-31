@@ -10,6 +10,25 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Test each distinction without specializing the unused generic bodies.
 PAIRS = {
+    "ranked_outlives": (
+        "trait Outlives<'a>:'a {} impl<'a,T:'a> Outlives<'a> for T {} "
+        "fn make()->impl for<'a> Outlives<'a>{()}",
+        "trait Outlives<'a>:'a {} impl Outlives<'static> for () {} "
+        "fn make()->impl for<'a> Outlives<'a>{()}",
+        "does not implement",
+    ),
+    "self_outlives": (
+        "trait Outlives<'a> where Self:'a {} impl<'a,T:'a> Outlives<'a> for T {}",
+        "trait Outlives<'a> where Self:'a {} impl<'a,T> Outlives<'a> for T {}",
+        "trait requires a 'a type parameter",
+    ),
+    "ranked_outlives_no_borrow": (
+        "trait Outlives<'a>:'a {} impl<'a,T:'a> Outlives<'a> for T {} "
+        "fn make(_: &i32)->impl for<'a> Outlives<'a>{()}",
+        "trait Outlives<'a>:'a {} impl<'a,T:'a> Outlives<'a> for T {} "
+        "fn make(x:&i32)->impl for<'a> Outlives<'a>{x}",
+        "hidden type captures an unlisted lifetime",
+    ),
     "associated_outlives_elision": (
         "trait Source {type Item;} impl Source for (){type Item=();} "
         "fn f(_: &i32)->impl Source<Item:'_>{()}",
@@ -304,6 +323,13 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "ranked_outlives_dispatch": """
+trait Outlives<'a>: 'a {fn value(&self)->i32;}
+impl<'a, T: 'a> Outlives<'a> for T {fn value(&self)->i32 {42}}
+fn make(_: &i32) -> impl for<'a> Outlives<'a> {()}
+fn require_static<T: 'static>(_:T) {}
+fn main(){let x=make(&11); println!("{}", x.value());require_static(x);}
+    """,
     "associated_outlives_dispatch": """
 trait Source { type Item; fn value(&self)->u32; }
 impl Source for () {type Item=u32; fn value(&self)->u32{42}}

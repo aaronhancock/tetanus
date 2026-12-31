@@ -26,11 +26,96 @@ fn Parser.check_callback_regions(p: Parser, mut prior: Vec<(str, str)>, bound: s
     prior.push((shape, signature))
 }
 
+priv fn Parser.trait_outlives(p: Parser, path: str, labels: Vec<str>, target: str,
+    regions: Regions, depth: u64 = 0) -> bool {
+    if depth == 32 { return false }
+    let .Some(i) = p.trait_index(type_name(path)) else { return false }
+    let item = p.traits[i]
+    if item.static_bound { return true }
+    for slot in item.outlives {
+        if slot < labels.len() && regions.outlives(labels[slot], target) { return true }
+    }
+    for j in 0..item.parent_lifetimes.len() {
+        let mapped: Vec<str> = []
+        for parent in item.parent_lifetimes[j] {
+            let label = for k in 0..item.lifetimes.len() {
+                if k < labels.len() && parent == item.lifetimes[k] { break labels[k].clone() }
+            } else { if parent == "'static" { "'static" } else { "" } }
+            mapped.push(label)
+        }
+        if p.trait_outlives(item.parents[j], mapped, target, regions, depth+1) { return true }
+    }
+    false
+}
+
+// An invariant input fixes the lifetime inferred for a direct call.
+fn Parser.check_lifetime_calls(p: Parser, f: Function, shadowed: Vec<str>, i: u64, interface: str = "") fails { Diagnostic } {
+    if p.tokens[i+1].text != "(" || p.tokens[i-1].text == "." || p.tokens[i-1].text == "::" ||
+        shadowed.contains(p.tokens[i].text) { return }
+    let .Some(id) = p.function(p.tokens[i].text) else { return }
+    let callee = p.functions[id]
+    let actual: Vec<Binding> = []
+    let next = i+2
+    for _ in callee.params {
+        if next >= f.end { return }
+        let name = p.tokens[next].text
+        if shadowed.contains(name) { return }
+        let n = for k in 0..f.params.len() { if f.params[k].name == name { break k } } else { std.u64.MAX }
+        if n == std.u64.MAX { return }
+        actual.push(f.params[n].clone())
+        next += 1
+        if p.tokens[next].text != "," { break }
+        next += 1
+    }
+    if actual.len() != callee.params.len() || p.tokens[next].text != ")" { return }
+    for generic in callee.generic {
+        if generic.type_lifetimes.is_empty() { continue }
+        for j in 0..actual.len() {
+            if callee.params[j].ty != generic.name { continue }
+            let supplied = actual[j].ty
+            let parameter: Option<Binding> = for b in f.generic { if b.name == supplied { break .Some(b.clone()) } } else { .None }
+            let receiver = supplied == "Self" && interface != ""
+            if !receiver && parameter.is_none() { continue }
+            for k in 0..actual.len() {
+                let expected = callee.params[k]
+                let input = actual[k]
+                if expected.ty != input.ty || expected.type_lifetimes.len() != 1 || input.type_lifetimes.len() != 1 ||
+                    !generic.type_lifetimes.contains(expected.type_lifetimes[0]) { continue }
+                let .Some(record) = p.record(input.ty) else { continue }
+                let shape = p.records[record]
+                if shape.lifetimes.len() != 1 || shape.invariant_lifetimes.is_empty() { continue }
+                let target = input.type_lifetimes[0]
+                if target == "'_" { continue }
+                let proven = false
+                if receiver {
+                    let .Some(trait_id) = p.trait_index(interface) else { continue }
+                    proven = p.trait_outlives(interface, p.traits[trait_id].lifetimes, target, f.regions)
+                } else if parameter is .Some(bound) {
+                    proven = bound.static_bound || p.bound_includes(supplied, bound.code, "'static")
+                    for label in bound.type_lifetimes {
+                        if f.regions.outlives(label, target) { proven = true }
+                    }
+                    for (path, label) in bound.trait_lifetimes {
+                        if p.trait_outlives(path, [label.clone()], target, f.regions) { proven = true }
+                    }
+                }
+                if !proven { fail error_at(p.tokens[i], "generic argument $supplied must outlive $target") }
+            }
+        }
+    }
+}
+
 // Resolve method names on an abstract Self before any impl inherits
 // this default. Include blanket implementations and parent traits.
 fn Parser.check_default_calls(p: Parser, item: Interface, f: Function, env: Vec<Binding>) fails { Diagnostic } {
     if f.end <= f.start+4 { return }
+    let shadowed: Vec<str> = []
     for i in f.start+1..f.end-3 {
+        if p.tokens[i].text == "let" {
+            let name = if p.tokens[i+1].text == "mut" { i+2 } else { i+1 }
+            shadowed.push(p.tokens[name].text.clone())
+        }
+        if p.tokens[i].kind == "id" { p.check_lifetime_calls(f, shadowed, i, item.name)? }
         if p.tokens[i].text == "self" && p.tokens[i+1].text == "[" {
             p.check_index_bound(f, env, "Self", i)?
         }
