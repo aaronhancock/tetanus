@@ -1,6 +1,7 @@
 namespace tetanus
 
 fn Parser.collection(mut p: Parser, at: lex.Token, hint: str, dynamic: bool) -> Expr fails { Diagnostic } {
+    let local_array = !dynamic && p.initializer != 0 && p.pos == p.initializer+1
     let item = element(hint)
     if item == "_" { item = "" }
     if item == "" && !dynamic { item = p.choice_hint(false) }
@@ -26,7 +27,22 @@ fn Parser.collection(mut p: Parser, at: lex.Token, hint: str, dynamic: bool) -> 
             if dynamic && value.temporary_storage != "" { roots.push("#temporary") }
         }
         require_type(at, item, value.ty)?
-        if item == "&str" {
+        if local_array && item.starts_with("&mut ") {
+            let owner = value.exclusive_root
+            if owner == "" || !(for b in p.locals { if b.code == owner && b.ty == pointee(item) { break true } } else { false }) {
+                fail error_at(at, "expected a direct mutable borrow of a local")
+            }
+            if roots.contains(owner) { fail error_at(at, "array elements cannot borrow the same local mutably") }
+            if !copy_scalar(pointee(item)) {
+                let .Some(r) = p.record(pointee(item)) else { fail error_at(at, "unsupported mutable array element") }
+                if p.destructors.contains(pointee(item)) { fail error_at(at, "cannot copy an element with Drop") }
+                for field in p.records[r].fields {
+                    if !copy_scalar(field.ty) { fail error_at(at, "expected scalar fields in a borrowed array element") }
+                }
+            }
+            roots.push(owner.clone())
+            values.push("($owner).clone()")
+        } else if item == "&str" {
             // Blood owns the string in the collection. Keep Rust's loan
             // independently so copying storage cannot extend its lifetime.
             values.push(stored_value(value))
@@ -93,7 +109,9 @@ fn Parser.collection(mut p: Parser, at: lex.Token, hint: str, dynamic: bool) -> 
     }
     if item.is_empty() && dynamic { return expr("Vec.new()", "Vec<_>") }
     if item.is_empty() { fail error_at(at, "empty collection needs a type annotation") }
-    if is_ref(item) && !references { fail error_at(at, "collections of references are unsupported") }
+    if is_ref(item) && !references && !(local_array && item.starts_with("&mut ") && !roots.is_empty() && p.at(";")) {
+        fail error_at(at, "collections of references are unsupported")
+    }
     let code = "[${std.text.join(values, ", ")}]"
     if dynamic {
         return Expr { code: "({ let items: Vec<${blood_type(item)}> = $code; items })", ty: "Vec<$item>", roots }

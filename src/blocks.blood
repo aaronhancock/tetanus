@@ -33,7 +33,7 @@ fn Parser.check_move(p: Parser, value: Expr, at: lex.Token) fails { Diagnostic }
     if value.borrowed_place && !p.copy_capture(value.ty) {
         fail error_at(at, "cannot move a non-Copy value out of a static, borrow or field protected by Drop")
     }
-    if value.indexed && !is_ref(value.ty) && !p.copy_capture(value.ty) {
+    if value.indexed && (value.ty.starts_with("&mut ") || (!is_ref(value.ty) && !p.copy_capture(value.ty))) {
         fail error_at(at, "cannot move a non-Copy element out of an indexed collection")
     }
 }
@@ -427,6 +427,21 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     if cell_type(value.ty) { value.code = p.move_handle(value)? }
     if split_result(value.ty) { fail error_at(at, "bind a split result with a tuple pattern") }
     if value.ty.starts_with("&mut [") && value.slice_span != "" { return p.bind_slice(value, name, at)? }
+    if value.ty.starts_with("[&mut ") && !value.roots.is_empty() {
+        // A fixed array of exclusive loans has stable slots. Reserve the
+        // owners until the last use and restore through the normal exit
+        // cleanup, including early returns and loop control.
+        if value.named_place || by_ref { fail error_at(at, "cannot move an array of mutable borrows") }
+        let index = p.locals.len()
+        let slot = p.bind(name, value.ty, writable)
+        let last = p.last_local_use(name)
+        p.locals[index].roots = value.roots.clone()
+        p.locals[index].loan_end = std.u64.MAX
+        let updates: Vec<str> = []
+        for i in 0..value.roots.len() { updates.push("${value.roots[i]} = $slot[${i}u64].clone()") }
+        loans.push(VariantLoan { binding: index, last, start: p.pos, merge: std.text.join(updates, "; "), guard: "live_$slot" })
+        return "let $slot: ${blood_type(value.ty)} = ${value.code}"
+    }
     if value.branch_borrow is .Some(choice) {
         // Save the decision once. Both owners stay reserved until the
         // final use, including a reborrow or a closure capturing the loan.

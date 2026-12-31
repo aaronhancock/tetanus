@@ -80,6 +80,15 @@ DROP_PAIR = ("struct Tag(i32); impl Drop for Tag {fn drop(&mut self){}} struct P
              "fn f(){let pair=Pair(Tag(1),Tag(2));let c=||{let t=pair.1;};c();")
 
 INVALID = {
+    "array_double_mut": ("fn f(){let mut a=1;let refs=[&mut a,&mut a];*refs[0]=3;}",
+                         "cannot borrow the same local mutably"),
+    "array_mut_read": ("fn f(){let mut a=1;let refs=[&mut a];let c=a;*refs[0]=3;}",
+                       "while exclusively borrowed"),
+    "array_mut_move": ("fn take<T>(_:T){} fn f(){let mut a=1;let refs=[&mut a];take(refs[0]);}",
+                       "cannot move a non-Copy element"),
+    "array_mut_overlap": ("fn add(x:&mut i32,y:&mut i32){*x+=*y;}"
+                          "fn f(){let mut a=1;let mut b=2;let refs=[&mut a,&mut b];add(refs[0],refs[1]);}",
+                          "already exclusively borrowed"),
     "reverse_second_field": ("fn seq<'a,'b>(v:Vec<(&'a u32,&'b u32)>) -> "
                              "impl DoubleEndedIterator<Item=(&'a u32,&'a u32)> {v.into_iter()}",
                              "tuple field does not live long enough"),
@@ -548,6 +557,36 @@ def run(driver, work):
             println!("{}", out.len());
         }
     """
+    runtime["mutable_record_array"] = """
+struct Counter { value: i32 }
+impl Counter { fn add(&mut self, n: i32) { self.value += n; } }
+fn identity<T>(x: T) -> T { x }
+fn main() {
+    let mut a = Counter { value: 1 };
+    let mut b = Counter { value: 3 };
+    let refs = [&mut a, &mut b];
+    refs[identity(1)].add(4);
+    refs[0].add(10);
+    println!("{} {}", a.value, b.value);
+}
+"""
+    runtime["mutable_scalar_array"] = """
+fn get(i: &mut usize) -> usize { *i += 1; *i }
+fn add(x: &mut i32) { *x += 1; }
+fn main() {
+    let mut a = 1;
+    let mut b = 2;
+    let mut i = 0usize;
+    loop {
+        let refs = [&mut a, &mut b];
+        *refs[get(&mut i)] += 5;
+        add(refs[0]);
+        add(refs[0]);
+        break;
+    }
+    println!("{} {} {}", a, b, i);
+}
+"""
     runtime["double_ended"] = """
 fn seq(v: Vec<i32>) -> impl DoubleEndedIterator<Item = i32> { v.into_iter() }
 fn back<T: DoubleEndedIterator<Item = i32>>(mut it: T) -> i32 { it.next_back().unwrap() }

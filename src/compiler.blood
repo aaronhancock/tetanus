@@ -300,6 +300,9 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
         i -= 1
         let b = p.locals[i]
         if b.name == name && name != "_" {
+            if b.ty.starts_with("[&mut ") && !b.roots.is_empty() && !p.at("[") && !sequence_at(p.tokens, p.pos, [".", "len"]) {
+                fail error_at(at, "index an array of mutable borrows directly")
+            }
             if !projecting && !b.moved_parts.is_empty() { fail error_at(at, "use of partially moved array '$name'") }
             if b.ty.starts_with("#closure") && b.code == "()" && p.closure_id(name) is .Some(id) {
                 if p.closures[id].taken { fail error_at(at, "closure has already been consumed") }
@@ -340,7 +343,7 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
                 if !p.locals[j].ref_pattern && p.locals[j].loan_end >= p.pos &&
                     (p.locals[j].shared_owner == b.code || p.locals[j].roots.contains(b.code)) &&
                     (p.locals[j].pattern_owner == "" || overlapping_fields(p.locals[j].pattern_owner, "${b.code}${field}")) {
-                    if p.locals[j].ty.starts_with("&mut ") && p.locals[j].roots.contains(b.code) {
+                    if (p.locals[j].ty.starts_with("&mut ") || p.locals[j].ty.starts_with("[&mut ")) && p.locals[j].roots.contains(b.code) {
                         fail error_at(at, "cannot use '$name' while exclusively borrowed")
                     }
                     if p.locals[j].drop_writeback != "" {

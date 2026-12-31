@@ -335,6 +335,14 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             if param.ty == "" && expected.contains(param.name) { unresolved = true }
         }
         let suggestion = if unresolved { "" } else { expected.clone() }
+        // Propagate an expected numeric result back through a matching
+        // generic parameter before unsuffixed literals default to i32.
+        if unresolved && expected == f.result && (integer.valid(hint) || is_float(hint)) {
+            let end = p.outer_token(p.pos, p.tokens.len(), ")")
+            if end+1 < p.tokens.len() && p.tokens[end+1].text != "as" && p.tokens[end+1].text != "." {
+                suggestion = hint.clone()
+            }
+        }
         if unresolved && sequence_at(p.tokens, p.pos, ["Default", "::", "default"]) {
             let probe = types.clone()
             p.infer_bounds(mut probe, at, [], [])?
@@ -490,7 +498,11 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if !slice_borrow || element(pointee(ty)) != element(pointee(value.ty)) {
             require_type(at, ty, value.ty)?
         }
-        p.check_move(value, at)?
+        if value.indexed && value.ty.starts_with("&mut ") && expected.starts_with("&mut ") {
+            // Built-in indexing reborrows the pointee. A second argument
+            // cannot borrow the array again before this call returns.
+            for root in value.roots { p.reservations.push("#exclusive:$root") }
+        } else { p.check_move(value, at)? }
         // An unconstrained by-value parameter consumes an exclusive
         // reference. A known &mut parameter instead creates a reborrow.
         if unresolved && value.named_place && value.ty.starts_with("&mut ") &&
