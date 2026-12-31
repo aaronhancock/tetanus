@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 810/987 standalone programs that passed rustc metadata checks (+281 since 0.22), rejected 1,311/1,311 invalid ones and matched 521/572 valid run-pass programs (+178). The [reviewed list](../tests/upstream-runtime.csv) includes 464 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 177 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 813/987 standalone programs that passed rustc metadata checks (+284 since 0.22), rejected 1,311/1,311 invalid ones and matched 522/572 valid run-pass programs (+179). The [reviewed list](../tests/upstream-runtime.csv) includes 465 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 174 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 177 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 174 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+On the 64-bit target, layout queries track how many invalid payload values remain available to encode `None` in nested `Option` types. Tests cover references, arrays, wrappers, `MaybeUninit`, `String` and `Vec`. Mixed-field record sizes remain unsupported. The crate recursion limit applies to layout queries up to depth 256. Macro expansion and trait solving still have separate limits. Type annotations and identity casts now accept paths such as `Foo::<i32>`.
 
 The upstream `no_migrations` program matches Rust, including destructor output. [Edition tests](../tests/edition_cases.py) check that Rust 2015 and 2018 borrow the whole variable for a closure using one field. In 2021 and 2024, two closures can borrow disjoint fields mutably. Tetanus accepts the inactive `rust_2021_incompatible_closure_captures` migration lint in those newer editions. It still rejects requests to enforce that lint in older editions because the drop-order and auto-trait analysis is incomplete.
 
@@ -698,7 +700,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | borrowck | 55/73 | 261/261 | 35/45 | 18 |
 | closures | 69/91 | 80/80 | 51/57 | 22 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
-| generics | 33/36 | 35/35 | 32/33 | 3 |
+| generics | 35/36 | 35/35 | 33/33 | 1 |
 | impl-trait | 78/116 | 150/150 | 17/19 | 38 |
 | lifetimes | 26/40 | 100/100 | 5/8 | 14 |
 | match | 23/28 | 40/40 | 21/22 | 5 |
@@ -706,9 +708,9 @@ These results cover the current compiler. The runtime denominator includes valid
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 40/60 | 133/133 | 27/32 | 20 |
 | regions | 75/88 | 104/104 | 54/63 | 13 |
-| traits | 186/210 | 189/189 | 132/140 | 24 |
+| traits | 187/210 | 189/189 | 132/140 | 23 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 810/987 | 1311/1311 | 521/572 | 177 |
+| Total | 813/987 | 1311/1311 | 522/572 | 174 |
 
 ## Language changes in 0.22
 

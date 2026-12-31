@@ -441,7 +441,11 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
         if name == "Result" { return "FmtResult" }
         if name != "Formatter" && name != "Display" && name != "Debug" { fail p.error("unsupported fmt type") }
     }
-    if p.eat("::") {
+    // A path fragment can keep its expression disambiguator when
+    // expanded in a type position.
+    if p.at("::") && (p.tokens[p.pos+1].text == "<" || p.tokens[p.pos+1].text == "<<") {
+        p.pos += 1
+    } else if p.eat("::") {
         let at = p.tokens[p.pos].clone()
         let field = p.ident()?
         if p.at("<") { let _ = p.family_args()? }

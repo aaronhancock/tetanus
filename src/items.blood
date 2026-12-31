@@ -3,10 +3,17 @@ namespace tetanus
 fn Parser.attributes(mut p: Parser) -> Vec<str> fails { Diagnostic } {
     let result: Vec<str> = []
     while p.eat("#") {
-        let _ = p.eat("!")
+        let inner = p.eat("!")
         p.expect("[")?
         let name = p.ident()?
-        if name == "crate_name" || name == "crate_type" {
+        if name == "recursion_limit" && inner {
+            p.expect("=")?
+            let t = p.take()?
+            if t.kind != "str" { fail error_at(t, "expected a quoted recursion limit") }
+            let text = literal.decode(t.text) catch { literal.Invalid { message } => fail error_at(t, message) }
+            let limit = std.num.parse_u64(text) ?? fail error_at(t, "invalid recursion limit")
+            p.layout_limit = std.num.min(limit, 256u64)
+        } else if name == "crate_name" || name == "crate_type" {
             p.expect("=")?
             let value = p.take()?
             if value.kind != "str" || (name == "crate_type" && value.text != "\"bin\"") {
@@ -988,9 +995,8 @@ fn Parser.layout_value(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic 
         if args.len() != 1 { fail error_at(at, "Layout::new requires a single type") }
         p.expect("(")?
         p.expect(")")?
-        let size = p.rust_width(args[0], at, 0)?
-        let align = p.rust_alignment(args[0], at, 0)?
-        return expr("(${size}u64, ${align}u64)", "#Layout")
+        let layout = p.rust_layout(args[0], at, 0, false)?
+        return expr("(${layout.size}u64, ${layout.align}u64)", "#Layout")
     }
     p.expect("from_size_align")?
     p.expect("(")?
@@ -1115,90 +1121,107 @@ fn Record.requested_alignment(record: Record) -> u64 {
     minimum
 }
 
-priv fn Parser.rust_alignment(p: Parser, ty: str, at: lex.Token, depth: u64) -> u64 fails { Diagnostic } {
-    if depth > 32 { fail error_at(at, "recursive layout") }
-    if ty.starts_with("[") && !slice_type(ty) { return p.rust_alignment(element(ty), at, depth+1)? }
-    if ty.starts_with("#MaybeUninit<") {
-        return p.rust_alignment(type_args(ty)[0], at, depth+1)?
-    }
-    if stored_fn(ty) { return 8 }
-    if ty.starts_with("#Hidden") { return p.rust_alignment(type_args(ty)[0], at, depth+1)? }
-    if ty == "()" || ty.starts_with("#FnItem") || ty.starts_with("#PhantomData<") { return 1 }
-    if ty == "&str" || ty == "String" || ty.starts_with("#NonNull<") || ty.starts_with("Box<") || ty.starts_with("#Const<") || integer_pointer(ty) || is_ref(ty) { return 8 }
-    if p.record(ty) is .Some(i) {
-        let record = p.records[i]
-        if !record.union_members.is_empty() {
-            let align = 1u64
-            for f in record.union_members { align = std.num.max(align, p.rust_alignment(f.ty, at, depth+1)?) }
-            return align
-        }
-        let alignment = record.requested_alignment()
-        let subst = record.types_for(ty)
-        for field in record.fields {
-            let width = p.rust_alignment(substitute(field.ty, subst), at, depth+1)?
-            if width > alignment { alignment = width }
-        }
-        return alignment
-    }
-    p.rust_width(ty, at, depth)?
+// Rust can encode None in an invalid scalar value of the payload. Keep
+// the remaining niche count so nested Options consume it only once.
+@derive(Copy)
+priv struct RustLayout {
+    size: u64,
+    align: u64,
+    niches: u64 = 0,
 }
 
-// Rust size, not the storage used by the lowered Blood type. Restrict records
-// to equal-width scalar fields, for which field reordering adds no padding.
+priv fn Parser.rust_alignment(p: Parser, ty: str, at: lex.Token, depth: u64) -> u64 fails { Diagnostic } {
+    p.rust_layout(ty, at, depth, true)?.align
+}
+
 fn Parser.rust_width(p: Parser, ty: str, at: lex.Token, depth: u64) -> u64 fails { Diagnostic } {
-    if depth > 32 { fail error_at(at, "recursive layout") }
-    if stored_fn(ty) { return 8 }
-    if ty.starts_with("#Hidden") { return p.rust_width(type_args(ty)[0], at, depth+1)? }
-    if ty.starts_with("#FnItem") || ty.starts_with("#PhantomData<") { return 0 }
-    if ty.starts_with("#MaybeUninit<") {
-        return p.rust_width(type_args(ty)[0], at, depth+1)?
+    p.rust_layout(ty, at, depth, false)?.size
+}
+
+priv fn Parser.rust_layout(p: Parser, ty: str, at: lex.Token, depth: u64, align_only: bool) -> RustLayout fails { Diagnostic } {
+    if depth >= p.layout_limit || ty.len() > 65536 { fail error_at(at, "recursive layout") }
+    if ty.starts_with("#Hidden") { return p.rust_layout(type_args(ty)[0], at, depth+1, align_only)? }
+    if ty == "()" || ty.starts_with("#FnItem") || ty.starts_with("#PhantomData<") {
+        return RustLayout { size: 0, align: 1 }
     }
+    if ty.starts_with("#MaybeUninit<") {
+        let inner = p.rust_layout(type_args(ty)[0], at, depth+1, align_only)?
+        inner.niches = 0
+        return inner
+    }
+    if ty.starts_with("Option<") {
+        let args = type_args(ty)
+        if args.len() != 1 { fail error_at(at, "Option needs one type") }
+        let inner = p.rust_layout(args[0], at, depth+1, align_only)?
+        if inner.niches > 0 { inner.niches -= 1 }
+        else {
+            // A new byte tag uses two values. Round the payload offset
+            // up to its alignment before adding its already padded size.
+            if inner.size > std.u64.MAX / 2 - inner.align { fail error_at(at, "option size overflow") }
+            inner.size += inner.align
+            inner.niches = 254
+        }
+        return inner
+    }
+    if ty == "&str" { return RustLayout { size: 16, align: 8, niches: 1 } }
+    if stored_fn(ty) { return RustLayout { size: 8, align: 8, niches: 1 } }
     if ty.starts_with("#NonNull<") {
         if !sized_type(type_args(ty)[0]) { fail error_at(at, "unsupported wide NonNull pointer") }
-        return 8
+        return RustLayout { size: 8, align: 8, niches: 1 }
     }
     if ty.starts_with("Box<") || ty.starts_with("#Const<") || integer_pointer(ty) || is_ref(ty) {
         let inner = if is_ref(ty) { pointee(ty) } else { type_args(ty)[0].clone() }
-        if inner == "str" { return 16 }
-        if !inner.starts_with("#MaybeUninit<") { p.validate_type(inner)? }
-        if inner.starts_with("dyn ") || slice_type(inner) { return 16 }
-        return 8
+        if inner != "str" && !inner.starts_with("#MaybeUninit<") { p.validate_type(inner)? }
+        let wide = inner == "str" || inner.starts_with("dyn ") || slice_type(inner)
+        return RustLayout { size: if wide { 16 } else { 8 }, align: 8,
+            niches: if is_ref(ty) || ty.starts_with("Box<") { 1 } else { 0 } }
+    }
+    if ty == "String" || ty.starts_with("Vec<") {
+        if ty != "String" { p.validate_type(ty)? }
+        // The high capacity bit is reserved on the 64-bit target.
+        return RustLayout { size: 24, align: 8, niches: 9223372036854775808u64 }
     }
     if ty.starts_with("[") && !slice_type(ty) {
-        let n = std.num.parse_u64(ty[element(ty).len()+3..ty.len()-1]) ?? std.u64.MAX
-        let width = p.rust_width(element(ty), at, depth+1)?
-        if n != 0 && width > (std.u64.MAX / 2) / n { fail error_at(at, "array size overflow") }
-        return width * n
+        let n = std.num.parse_u64(array_extent(ty)) ?? fail error_at(at, "unknown array extent")
+        let inner = p.rust_layout(element(ty), at, depth+1, align_only)?
+        if n != 0 && inner.size > (std.u64.MAX / 2) / n { fail error_at(at, "array size overflow") }
+        inner.size *= n
+        if n == 0 { inner.niches = 0 }
+        return inner
     }
     if p.record(ty) is .Some(i) {
-        let fields = p.records[i].fields
-        if !p.records[i].union_members.is_empty() {
-            let width = 0u64
-            for f in p.records[i].union_members { width = std.num.max(width, p.rust_width(f.ty, at, depth+1)?) }
-            let align = p.rust_alignment(ty, at, depth+1)?
-            if width > std.u64.MAX - (align-1) { fail error_at(at, "union size overflow") }
-            return (width + (align - 1)) / align * align
+        let r = p.records[i]
+        let subst = r.types_for(ty)
+        let layout = RustLayout { size: 0, align: r.requested_alignment() }
+        if !r.union_members.is_empty() {
+            for f in r.union_members {
+                let part = p.rust_layout(substitute(f.ty, subst), at, depth+1, align_only)?
+                layout.align = std.num.max(layout.align, part.align)
+                layout.size = std.num.max(layout.size, part.size)
+            }
+        } else if !r.fields.is_empty() {
+            let first = r.fields[0].ty
+            let part = p.rust_layout(substitute(first, subst), at, depth+1, align_only)?
+            layout.align = std.num.max(layout.align, part.align)
+            for field in r.fields {
+                if field.ty == first { continue }
+                if !align_only { fail error_at(at, "size of mixed record layout is unknown") }
+                let align = p.rust_alignment(substitute(field.ty, subst), at, depth+1)?
+                layout.align = std.num.max(layout.align, align)
+            }
+            if part.size > (std.u64.MAX / 2) / r.fields.len() { fail error_at(at, "record size overflow") }
+            layout.size = part.size * r.fields.len()
+            layout.niches = part.niches
         }
-        if fields.is_empty() { return 0 }
-        let subst = p.records[i].types_for(ty)
-        let first = fields[0].ty
-        for field in fields {
-            if field.ty != first { fail error_at(at, "size of mixed record layout is unknown") }
-        }
-        let width = p.rust_width(substitute(first, subst), at, depth+1)?
-        if width > std.u64.MAX / fields.len() { fail error_at(at, "record size overflow") }
-        let raw = width * fields.len()
-        let alignment = p.records[i].requested_alignment()
-        if raw > std.u64.MAX - (alignment-1) { fail error_at(at, "aligned record size overflow") }
-        return (raw + alignment-1) / alignment * alignment
+        let pad = layout.align - 1
+        if layout.size > std.u64.MAX / 2 - pad { fail error_at(at, "aligned record size overflow") }
+        layout.size = (layout.size + pad) / layout.align * layout.align
+        return layout
     }
-    if scalar_width(ty) is .Some(n) { return n }
-    match ty {
-        "()" => 0u64,
-        "&str" => 16u64,
-        "String" => 24u64,
-        _ => fail error_at(at, "unsupported Rust layout '$ty'"),
+    if scalar_width(ty) is .Some(n) {
+        return RustLayout { size: n, align: n, niches: if ty == "bool" { 254 } else if ty == "char" { 4293853184 } else { 0 } }
     }
+    fail error_at(at, "unsupported Rust layout '$ty'")
 }
 
 fn scalar_width(ty: str) -> Option<u64> {

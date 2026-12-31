@@ -65,6 +65,10 @@ VALID = {
 MOVED = "struct S; impl Drop for S { fn drop(&mut self) {} } fn f(b:bool){ let mut g=S; "
 
 INVALID = {
+    "different_generic_cast": (
+        "struct S<T>(T);fn f(x:S<u32>){let _=x as S::<i32>;}", "only integer casts"),
+    "unknown_layout_payload": (
+        "fn f(){let _=std::mem::size_of::<Option<Missing>>();}", "unsupported Rust layout"),
     "enum_loan_used_later": (
         "enum E{V(u8,u8)} fn f(mut x:E){let E::V(ref mut a,_)=x;"
         "*a=3;let y=x;*a=4;}", "field is already mutably borrowed"),
@@ -354,6 +358,32 @@ def run(driver, work):
         fn main() {
             let result = change(note(1), &mut Some(note(2)), note(3));
             println!("{}", result);
+        }
+    """
+    runtime["option_layout"] = """
+        use std::mem::{size_of, align_of, MaybeUninit};
+        struct Wrap<T>(T);
+        #[repr(align(8))]
+        struct Aligned(bool);
+        fn main() {
+            println!("{} {} {} {}", size_of::<Option<()>>(), size_of::<Option<Option<()>>>(),
+                size_of::<Option<Option<u32>>>(), align_of::<Option<u32>>());
+            println!("{} {} {} {}", size_of::<Option<&u8>>(), size_of::<Option<Option<&u8>>>(),
+                size_of::<Option<Wrap<bool>>>(), size_of::<Option<*const u8>>());
+            println!("{} {} {} {}", size_of::<Option<MaybeUninit<bool>>>(), size_of::<Option<Aligned>>(),
+                size_of::<Option<[bool; 4]>>(), size_of::<Option<[bool; 0]>>());
+            println!("{} {} {} {}", size_of::<Option<String>>(), size_of::<Option<Option<Vec<i32>>>>(),
+                size_of::<Option<&str>>(), size_of::<Option<Option<&str>>>());
+        }
+    """
+    runtime["generic_path"] = """
+        struct Foo<T> { x: T }
+        struct S<T>(T);
+        fn main() {
+            let f = Some(Foo { x: 42 }).map(|a| a as Foo::<i32>);
+            let g: Foo::<i32> = f.unwrap();
+            let s: S::<i32> = S::<i32>(g.x);
+            println!("{}", s.0);
         }
     """
     runtime["enum_last_use"] = """
