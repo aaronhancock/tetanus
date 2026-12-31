@@ -293,6 +293,9 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
         // A Blood field must own its storage. Keep the Rust borrow roots
         // above even when the physical representation is a private copy.
         let text = if shared_slice(pattern) { "tt_vec(${value.code})" } else { copy_borrow(value) }
+        if value.ty.starts_with("&dyn ") && value.named_place && value.shared_owner != "" {
+            text = "(${value.code}).to_owned()"
+        }
         if value.ty.starts_with("Sender<") || value.ty.starts_with("JoinHandle<") ||
             (value.ty.starts_with("Vec<") && p.handle_record(element(value.ty))) {
             p.transfer_local(value.code)

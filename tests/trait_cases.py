@@ -43,6 +43,24 @@ impl Read for u8 { fn read(&self) -> i32 { *self as i32 + 1 } }
 IDENTITY = "fn id<T>(x: T) -> T { x }\n"
 
 VALID = {
+    "recursive_enum_borrows": """
+        enum Tree<'a> { Leaf(i32), Pair(&'a Tree<'a>, &'a Tree<'a>) }
+        fn pair<'a>(a: &'a Tree<'a>, b: &'a Tree<'a>) -> Tree<'a> { Tree::Pair(a,b) }
+        fn total(node: &Tree) -> i32 {
+            match *node {
+                Tree::Leaf(n) => n,
+                Tree::Pair(a,b) => total(a) + total(b),
+            }
+        }
+        fn main() {
+            let a = Tree::Leaf(3);
+            let b = Tree::Leaf(4);
+            let c = pair(&a, &b);
+            let r = &a;
+            let d = Tree::Pair(&c, r);
+            println!("{} {}", total(&c), total(&d));
+        }
+    """,
     "boxed_display": """
 use std::error::Error;
 fn main(){let e:Box<dyn Error>="abc".into();println!("{} {:?}",e,e);}

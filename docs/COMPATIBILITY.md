@@ -13,7 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 723/987 valid standalone programs (+194 since 0.22), rejected 1,311/1,311 invalid ones and matched 472/572 valid run-pass programs (+129). The [reviewed list](../tests/upstream-runtime.csv) includes 419 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 264 valid programs failed translation or validation. The [performance rerun](#performance-at-723-valid-programs) covers this compiler.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 727/987 valid standalone programs (+198 since 0.22), rejected 1,311/1,311 invalid ones and matched 476/572 valid run-pass programs (+133). The [reviewed list](../tests/upstream-runtime.csv) includes 421 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 260 valid programs failed translation or validation. The [performance rerun](#performance-at-723-valid-programs) covers the preceding compiler at 723 valid programs.
+
+Four more region tests match rustc. Two exercise early-bound trait lifetimes at runtime, including dispatch through a borrowed trait object and a local record named `Box`. Two check recursive enum constructors but have empty entry points. The [trait suite](../tests/trait_cases.py) separately builds and traverses a tree. [Region checks](../tests/regions_cases.py) reject escaping nodes and mismatched child lifetimes, including references to temporary variants in unused generic functions.
+
+The recursive enum implementation supports one lifetime, immutable child links and scalar fields. Blood stores boxed copies of children. Shared subtrees can therefore use more memory, and pointer identity is unsupported.
 
 The upstream `for-loop-while/label_break_value.rs` program now matches Rust at runtime. Labeled blocks accept values from explicit breaks and normal fallthrough. A scalar match guard can exit an enclosing block or run the next arm after a failed guard. [Control-flow tests](../tests/iterator_cases.py) cover these paths, invalid jump targets and borrows escaping the block. Returning exclusive references through a labeled break remains unsupported.
 
@@ -296,10 +300,10 @@ These results cover the current compiler. The runtime denominator includes valid
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 26/27 | 2/2 | 26/27 | 1 |
 | pattern | 31/60 | 133/133 | 26/32 | 29 |
-| regions | 64/88 | 104/104 | 43/63 | 24 |
+| regions | 68/88 | 104/104 | 47/63 | 20 |
 | traits | 172/210 | 189/189 | 124/140 | 38 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 723/987 | 1311/1311 | 472/572 | 264 |
+| Total | 727/987 | 1311/1311 | 476/572 | 260 |
 
 ## Language changes in 0.22
 

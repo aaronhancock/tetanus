@@ -611,6 +611,7 @@ fn Parser.type_parameters(mut p: Parser, site: GenericSite) -> Vec<Binding> fail
             let name = p.ident()?
             for prev in result { if prev.name == name { fail p.error("duplicate type parameter '$name'") } }
             let bounds: Vec<str> = []
+            let trait_lifetimes: Vec<(str, str)> = []
             let type_lifetimes: Vec<str> = []
             let static_bound = false
             let relaxed_size = false
@@ -629,6 +630,8 @@ fn Parser.type_parameters(mut p: Parser, site: GenericSite) -> Vec<Binding> fail
                     } else {
                         let start = p.pos
                         let bound = p.bound_name()?
+                        let labels = p.type_lifetimes(start)
+                        if labels.len() == 1 { trait_lifetimes.push((bound.clone(), labels[0].clone())) }
                         p.check_callback_regions(mut callback_bounds, bound, start)?
                         bounds.push(bound)
                     }
@@ -640,7 +643,7 @@ fn Parser.type_parameters(mut p: Parser, site: GenericSite) -> Vec<Binding> fail
             else if !result.is_empty() && result[result.len()-1].ty != "" {
                 fail p.error("type parameters with defaults must be trailing")
             }
-            result.push(Binding { name, code: std.text.join(bounds, "+"), ty, type_lifetimes, static_bound, relaxed_size, callback_bounds })
+            result.push(Binding { name, code: std.text.join(bounds, "+"), ty, type_lifetimes, trait_lifetimes, static_bound, relaxed_size, callback_bounds })
         }
         if !p.eat(",") { p.close_type()?; break }
     }

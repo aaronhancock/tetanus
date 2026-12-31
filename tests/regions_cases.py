@@ -10,7 +10,28 @@ PAIR = "struct Pair<'x,'y>{a:&'x i32,b:&'y i32}"
 WRITER = REF + "impl<'x> View<'x>{fn touch(&'x mut self){}}"
 
 # Each row changes the constraint that makes the first program legal.
+TREE = "enum Tree<'a>{Leaf(i32),Pair(&'a Tree<'a>,&'a Tree<'a>)}"
 CASES = {
+    "variant_promotion": (
+        TREE + "fn f<'a,T>(n:i32,t:T)->&'a Tree<'a>{&Tree::Leaf(3)}",
+        TREE + "fn f<'a,T>(n:i32,t:T)->&'a Tree<'a>{&Tree::Leaf(n)}",
+    ),
+    "child_outlives_tree": (
+        TREE + "fn f<'a,'b:'a>(x:&'a Tree<'a>,y:&'b Tree<'b>)->Tree<'a>{Tree::Pair(x,y)}",
+        TREE + "fn f<'a,'b>(x:&'a Tree<'a>,y:&'b Tree<'b>)->Tree<'a>{Tree::Pair(x,y)}",
+    ),
+    "child_projection": (
+        TREE + "fn f<'a>(x:&Tree<'a>)->&'a Tree<'a>{match x{&Tree::Pair(a,_)=>a,_=>panic!()}}",
+        TREE + "fn f<'a,'b>(x:&Tree<'a>)->&'b Tree<'b>{match x{&Tree::Pair(a,_)=>a,_=>panic!()}}",
+    ),
+    "local_parent": (
+        TREE + "fn f<'a>(x:&'a Tree<'a>)->Tree<'a>{let n=Tree::Pair(x,x);n}",
+        TREE + "fn f<'a>(x:&'a Tree<'a>)->Tree<'a>{let n=Tree::Pair(x,x);Tree::Pair(&n,x)}",
+    ),
+    "borrowed_tuple_copy": (
+        "fn f(x:&(i32,i32))->i32{let &(n,_)=x;n}",
+        "fn f(x:&(String,i32))->String{let &(n,_)=x;n}",
+    ),
     "wrapped_pointer": (
         "struct A<'a>(&'a ()); struct S<T>(T);"
         "fn f<'s>(v:&mut S<fn(A<'s>)>,y:S<for<'b> fn(A<'b>)>){*v=y;}",

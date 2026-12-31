@@ -2,6 +2,7 @@ namespace tetanus
 
 struct Enumeration {
     name: str,
+    recursive_borrow: bool = false,
     generic: Vec<Binding> = [],
     variants: Vec<Binding>,
     derives: Vec<str> = [],
@@ -44,7 +45,14 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
             let fields: Vec<str> = []
             while !p.eat(")") {
                 if p.at("#") && !p.attributes()?.is_empty() { fail p.error("unsupported field attribute") }
+                let start = p.pos
                 let field = p.field_type(lifetimes, false)?
+                if field == "&$name" && params.is_empty() && lifetimes.len() == 1 &&
+                    p.tokens[start+1].text == lifetimes[0] && p.type_lifetimes(start+2) == lifetimes {
+                    // Blood needs indirection to keep the node layout finite.
+                    // Keep the Rust loan independently of this owned storage.
+                    field = "#EnumLink<$name>"
+                }
                 if is_ref(field) && !copy_scalar(pointee(field)) { fail p.error("non-scalar borrowed variant payloads are unsupported") }
                 if type_name(field) == name { fail p.error("recursive enum '$name' needs indirection") }
                 fields.push(field)
@@ -105,7 +113,20 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
         variants.push(Binding { name: member.clone(), code: "V_$member", ty })
         if !p.eat(",") { p.expect("}")?; break }
     }
-    p.enums.push(Enumeration { name, generic: params, variants, multi, tags, derives: derives.clone() })
+    let recursive_borrow = for v in variants { if v.ty.contains("#EnumLink<") { break true } } else { false }
+    if recursive_borrow {
+        // A copied representation must not duplicate mutable state or resources.
+        for v in variants {
+            let fields: Vec<str> = [v.ty.clone()]
+            if multi.contains(v.name) { fields = type_args(v.ty) }
+            for field in fields {
+                if field != "" && !field.starts_with("#EnumLink<") && !copy_scalar(field) {
+                    fail p.error("recursive borrowed enums require scalar or shared child fields")
+                }
+            }
+        }
+    }
+    p.enums.push(Enumeration { name, recursive_borrow, generic: params, variants, multi, tags, derives: derives.clone() })
 }
 
 fn Parser.enum_code(p: Parser) -> str fails { Diagnostic } {
@@ -227,7 +248,21 @@ fn Parser.variant(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagn
     Expr { code: "({ let variant: ${blood_type(ty)} = .${member.code}$payload; variant })", ty, roots }
 }
 
+priv fn Parser.variant_field(mut p: Parser, ty: str, at: lex.Token, mut roots: Vec<str>) -> str fails { Diagnostic } {
+    let link = ty.starts_with("#EnumLink<")
+    let expected = if link { "&${type_args(ty)[0]}" } else { ty.clone() }
+    let value = p.expression(0, expected)?
+    require_type(at, expected, value.ty)?
+    if link {
+        add_roots(mut roots, value)
+        if value.shared_owner != "" && value.named_place { return "Box.new((${value.code}).to_owned())" }
+        return "Box.new(${copy_borrow(value)})"
+    }
+    stored_value(value)
+}
+
 fn Parser.variant_value(mut p: Parser, at: lex.Token, member: Binding) -> Expr fails { Diagnostic } {
+    let roots: Vec<str> = []
     let code = "Rs_${at.text}.${member.code}"
     if p.named_variant(member.ty) {
         let token = lex.Token { kind: "id", text: member.ty.clone(), line: at.line, col: at.col }
@@ -238,24 +273,26 @@ fn Parser.variant_value(mut p: Parser, at: lex.Token, member: Binding) -> Expr f
         let fields: Vec<str> = []
         for ty in type_args(member.ty) {
             if !fields.is_empty() { p.expect(",")? }
-            let value = p.expression(0, ty)?
-            require_type(at, ty, value.ty)?
-            fields.push(stored_value(value))
+            fields.push(p.variant_field(ty, at, mut roots)?)
         }
         let _ = p.eat(",")
         p.expect(")")?
         code.push("(${compound("", fields)})")
     } else if member.ty != "" {
         p.expect("(")?
-        let value = p.expression(0, member.ty)?
-        require_type(at, member.ty, value.ty)?
+        let value = if member.ty.starts_with("#EnumLink<") { p.variant_field(member.ty, at, mut roots)? }
+            else {
+                let v = p.expression(0, member.ty)?
+                require_type(at, member.ty, v.ty)?
+                v.code.clone()
+            }
         let _ = p.eat(",")
         p.expect(")")?
-        code.push("(${value.code})")
+        code.push("($value)")
     } else if p.at("(") {
         fail p.error("unit variant '${member.name}' takes no arguments")
     }
-    Expr { code, ty: at.text.clone() }
+    Expr { code, ty: at.text.clone(), roots }
 }
 
 // 'if let' and 'while let' put the pattern before its subject. Parse the
@@ -562,6 +599,13 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             if is_ref(subject.ty) && cell_type(p.locals[i].ty) {
                 p.locals[i].ty = "&${p.locals[i].ty}"
             }
+            if p.locals[i].enum_link {
+                let place = "#child:${subject.code}"
+                p.locals[i].roots = borrow_roots(subject)
+                for field in p.regions.fields {
+                    if field.place == place { p.locals[i].roots = [place.clone()]; break }
+                }
+            }
             if subject.ty == "&str" && p.locals[i].ty == "&str" {
                 p.locals[i].roots = borrow_roots(subject)
             }
@@ -652,7 +696,12 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             }
         }
         if copies != "" { arm.code = "{ $copies${arm.code} }" }
-        if tracked_reference(arm.ty) { add_roots(mut roots, arm) }
+        if tracked_reference(arm.ty) {
+            add_roots(mut roots, arm)
+            if arm.code.ends_with(".view()") && p.enum_index(pointee(arm.ty)) is .Some(e) && p.enums[e].recursive_borrow {
+                arm.code = copy_borrow(arm)
+            }
+        }
         if ty == "!" { ty = arm.ty.clone() }
         else { require_type(at, ty, arm.ty)? }
         if subject.ty == "Result<File, IoError>" && pattern == ".Ok(_)" {

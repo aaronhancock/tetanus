@@ -87,6 +87,7 @@ fn blood_type(ty: str) -> str {
         let result = args.pop() ?? "()"
         return "fn(${std.text.join(args, ", ")}) -> $result"
     }
+    if ty.starts_with("#EnumLink<") { return "Box<${blood_type(type_args(ty)[0])}>" }
     if ty.starts_with("#Hidden") { return blood_type(type_args(ty)[0]) }
     if ty.starts_with("Box<[") && !ty.contains(";") {
         return "Box<Vec<${blood_type(element(type_args(ty)[0]))}>>"
@@ -438,6 +439,9 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
             }
             return substitute(alias.ty, mapping)
         }
+        if name == "Box" && p.record(name).is_some() {
+            return p.default_type(if args.is_empty() { name.clone() } else { compound(name, args) })
+        }
         if args.is_empty() && name != "Option" && name != "Result" && name != "Vec" && name != "Box" { return p.default_type(name) }
         if name == "Box" && args.len() == 1 && args[0].starts_with("#Error") { return "#Box${args[0][1..]}" }
         let want = if name == "Result" { 2u64 } else { 1u64 }
@@ -463,6 +467,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
         return
     }
     if ty.starts_with("#FnItem") { return }
+    if ty.starts_with("#EnumLink<") { return p.validate_type(type_args(ty)[0])? }
     if ty.starts_with("#Hidden") { return p.validate_type(type_args(ty)[0])? }
     if ty == "#TryFromIntError" || ty == "#Infallible" { return }
     if ty == "#Layout" || ty == "#LayoutError" || ty == "#JsonError" || ty == "#TryRecvError" { return }
@@ -585,7 +590,7 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     Expr { code: compound("", values), ty: compound("", types), tuple_places: values, field_loans: loans }
 }
 
-fn Parser.tuple_let(mut p: Parser) -> str fails { Diagnostic } {
+fn Parser.tuple_let(mut p: Parser, borrowed: bool = false) -> str fails { Diagnostic } {
     let at = p.take()?
     let names: Vec<str> = []
     let writes: Vec<bool> = []
@@ -619,6 +624,12 @@ fn Parser.tuple_let(mut p: Parser) -> str fails { Diagnostic } {
     let value = p.expression(0, hint)?
     require_type(at, hint, value.ty)?
     p.expect(";")?
+    if borrowed {
+        if !value.ty.starts_with("&(") || !p.copy_capture(pointee(value.ty)) {
+            fail error_at(at, "borrowed tuple pattern requires a shared reference to a Copy tuple")
+        }
+        value.ty = pointee(value.ty)
+    }
     let types = type_args(value.ty)
     if !value.ty.starts_with("(") || types.len() != names.len() { fail error_at(at, "tuple pattern mismatch") }
     for i in 0..types.len() {

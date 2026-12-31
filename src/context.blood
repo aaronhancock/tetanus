@@ -52,6 +52,29 @@ priv fn Parser.call_context(mut p: Parser, open: u64, slot: u64, result: bool) -
     substitute(ty, args)
 }
 
+// A direct cast to a trait object can fix the tuple's unsuffixed
+// integers when there is a single matching concrete implementation.
+priv fn Parser.tuple_cast_hint(p: Parser, use_at: u64) -> str {
+    if use_at+4 >= p.tokens.len() || p.tokens[use_at-1].text != "&" ||
+        !sequence_at(p.tokens, use_at+1, ["as", "&", "dyn"]) { return "" }
+    let trait_name = p.tokens[use_at+4].text
+    let candidate = ""
+    for rule in p.trait_impls {
+        if rule.name != trait_name || !rule.owner.starts_with("(") || !rule.generic.is_empty() { continue }
+        let pos = p.pos+1
+        let valid = for part in type_args(rule.owner) {
+            if !integer.valid(part) || pos >= use_at || p.tokens[pos].kind != "num" ||
+                p.tokens[pos].text.contains("i") || p.tokens[pos].text.contains("u") { break false }
+            pos += 1
+            if p.tokens[pos].text == "," { pos += 1 }
+        } else { true }
+        if !valid || p.tokens[pos].text != ")" { continue }
+        if candidate != "" { return "" }
+        candidate = rule.owner.clone()
+    }
+    candidate
+}
+
 // Infer the type of an otherwise unconstrained literal from its first direct
 // use. Stop at the end of the block, a shadow or a more complex use.
 fn Parser.next_context(mut p: Parser, name: str) -> str {
@@ -63,6 +86,10 @@ fn Parser.next_context(mut p: Parser, name: str) -> str {
         if t == "}" { depth -= 1 }
         if t == "{" { depth += 1 }
         if t == name {
+            if p.at("(") && p.tokens[p.pos+1].kind == "num" {
+                let inferred = p.tuple_cast_hint(i)
+                if inferred != "" { return inferred }
+            }
             let prev = p.tokens[i-1].text.clone()
             // A field label in a struct literal is not a use of a local
             // with the same spelling, as in Point { x: &x }.

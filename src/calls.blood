@@ -180,6 +180,18 @@ fn Parser.specialize(mut p: Parser, f: Function, args: Vec<Binding>, at: lex.Tok
             if arg.name == pointee(pattern) { instance.params[i].generic_receiver = arg.name.clone() }
         }
         instance.params[i].ty = p.concrete_type(pattern, args, at)?
+        // An impl such as Trait<'a> for Node<'a> ties the concrete
+        // payload lifetime to the argument of the generic trait bound.
+        for param in f.generic {
+            if param.name != pattern || param.trait_lifetimes.is_empty() { continue }
+            for bound in param.trait_lifetimes {
+                for rule in p.trait_impls {
+                    if rule.owner != instance.params[i].ty || rule.name != bound.0 ||
+                        rule.owner_lifetimes.len() != 1 || rule.regions.owner_args != rule.owner_lifetimes { continue }
+                    instance.params[i].type_lifetimes = [bound.1.clone()]
+                }
+            }
+        }
     }
     let i = p.functions.len()
     p.register(move instance)

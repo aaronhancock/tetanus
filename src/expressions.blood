@@ -402,6 +402,10 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
         let storage = if !exclusive && v.ty.starts_with("Vec<") && v.temporary_vector() { v.ty.clone() }
             else if !exclusive && copy_scalar(v.ty) && p.tokens[start].kind == "id" && p.tokens[p.pos-1].text == ")" && !v.named_place { v.ty.clone() }
             else { "" }
+        if !exclusive && v.named_place && p.enum_index(v.ty) is .Some(e) && p.enums[e].recursive_borrow {
+            // A loan of a node cannot be extended to the lifetime of its children.
+            v.roots = [v.code.clone()]
+        }
         // Borrowing a reference binding borrows the local slot as well
         // as its referent. Only the inner loan survives dereferencing.
         if !exclusive && v.named_place && tracked_reference(v.ty) && (hint == "" || hint == "&${v.ty}") {

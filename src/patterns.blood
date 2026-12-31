@@ -254,6 +254,14 @@ fn Parser.whole_binding(p: Parser) -> bool {
 }
 
 priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>, whole: str) -> str fails { Diagnostic } {
+    if expected.starts_with("#EnumLink<") {
+        if p.eat("_") { return "_" }
+        let name = p.ident()?
+        let code = p.bind(name, "&${type_args(expected)[0]}", false)
+        p.locals[p.locals.len()-1].enum_link = true
+        p.locals[p.locals.len()-1].code = "$code.view()"
+        return code
+    }
     let binding = p.whole_binding()
     if binding {
         let at = p.tokens[if p.at("ref") || p.at("mut") { p.pos+1 } else { p.pos }]
