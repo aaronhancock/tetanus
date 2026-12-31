@@ -306,7 +306,7 @@ fn Parser.type_ident(mut p: Parser, c_layout: bool = false) -> str fails { Diagn
 priv fn item_lint(name: str) -> bool {
     name == "missing_debug_implementations" || name == "single_use_lifetimes" || name == "dead_code" ||
         name == "unused_mut" || name == "unreachable_code" || name == "unreachable_patterns" ||
-        name == "non_camel_case_types"
+        name == "non_camel_case_types" || name == "impl_trait_overcaptures" || name == "opaque_hidden_inferred_bound"
 }
 
 fn has_item_lints(ts: Vec<lex.Token>) -> bool {
@@ -328,9 +328,10 @@ fn item_lints(mut ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
     let denied: Vec<u64> = []
     let declarations: Vec<(u64, u64)> = []
     let cursor = 0u64
+    let method_levels = Map.new<str, bool>()
     for item in items {
-        if item.parent != std.u64.MAX || item.owner != "" { continue }
-        let local = levels.clone()
+        if item.parent != std.u64.MAX { continue }
+        let local = if item.owner == "" { levels.clone() } else { method_levels.clone() }
         let debug = false
         let i = if cursor == 0 { 0 } else { item.start }
         while i < item.end && (ts[i].text == "#" || ts[i].text == ";") {
@@ -345,10 +346,14 @@ fn item_lints(mut ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
                 for j in open+2..end { if ts[j].text == "Debug" { debug = true } }
             }
             if (level == "deny" || level == "allow" || level == "warn") && end >= open+5 &&
-                ts[open+2].text == "(" && mates[open+2] == end-1 && item_lint(ts[open+3].text) {
+                ts[open+2].text == "(" && mates[open+2] == end-1 && item_lint(ts[open+3].text) &&
+                (item.owner == "" || ts[open+3].text == "impl_trait_overcaptures" || ts[open+3].text == "opaque_hidden_inferred_bound") {
                 let j = open+3
                 while j < end-1 {
                     let lint = ts[j].text
+                    if item.owner != "" && lint != "impl_trait_overcaptures" && lint != "opaque_hidden_inferred_bound" {
+                        fail error_at(ts[j], "unsupported method lint '$lint'")
+                    }
                     if !item_lint(lint) { fail error_at(ts[j], "unsupported lint '$lint' in item lint list") }
                     if inner { levels.insert(lint.clone(), level == "deny") }
                     local.insert(lint.clone(), level == "deny")
@@ -375,14 +380,23 @@ fn item_lints(mut ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
         let unreachable = local.get("unreachable_code") ?? false
         let patterns = local.get("unreachable_patterns") ?? false
         let type_names = local.get("non_camel_case_types") ?? false
-        if patterns || type_names || (kind == "fn" && (unused_mut || unreachable)) {
+        let overcaptures = local.get("impl_trait_overcaptures") ?? false
+        let inferred = local.get("opaque_hidden_inferred_bound") ?? false
+        if item.implementation {
+            method_levels.insert("impl_trait_overcaptures", overcaptures)
+            method_levels.insert("opaque_hidden_inferred_bound", inferred)
+        }
+        if overcaptures || inferred || patterns || type_names || (kind == "fn" && (unused_mut || unreachable)) {
             for j in i..item.end {
                 ts[j].deny_unused_mut = unused_mut
                 ts[j].deny_unreachable = unreachable
+                ts[j].deny_overcaptures = overcaptures
+                ts[j].deny_inferred_bound = inferred
                 ts[j].deny_patterns = patterns
                 ts[j].deny_type_names = type_names
             }
         }
+        if item.owner != "" { continue }
         if (kind == "mod" && (single || missing || dead || unused_mut || unreachable)) || (single && (kind == "impl" || kind == "trait")) {
             fail error_at(ts[i], "item lint in nested scope is unsupported")
         }

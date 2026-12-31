@@ -508,6 +508,24 @@ priv fn Parser.hidden_bound(p: Parser, f: Function, ty: str, bound: str) fails {
         if p.prove_bound(ty, "Iterator<#AssocItem<$item>>", f.generic, []) { return }
         fail error_at(p.tokens[f.start], "hidden iterator has the wrong item type")
     }
+    // The concrete associated type may satisfy a requirement that the
+    // public tuple of opaque elements cannot prove on its own.
+    if p.tokens[f.start].deny_inferred_bound && bound.contains("#Opaque<") &&
+        p.trait_index(type_name(bound)) is .Some(index) {
+        let (plain, aliases) = trait_parts(bound)
+        let context = p.trait_context(ty, plain)
+        for alias in aliases {
+            if !alias.ty.starts_with("(") || !alias.ty.contains("#Opaque<") { continue }
+            for member in p.traits[index].requirements {
+                if member.name != alias.name || member.code == "" { continue }
+                for required in member.code.split("+") {
+                    if !p.prove_bound(alias.ty, substitute(required, context), f.generic, []) {
+                        fail error_at(p.tokens[f.start], "opaque_hidden_inferred_bound: unsatisfied associated type bound '$required'")
+                    }
+                }
+            }
+        }
+    }
     if !p.prove_bound(ty, bound, f.generic, []) {
         fail error_at(p.tokens[f.start], "hidden type '$ty' does not implement '$bound'")
     }
@@ -585,6 +603,60 @@ fn hide_payloads(contract: str, actual: str, id: str) -> str {
     compound(type_name(actual), args)
 }
 
+priv fn covariant_input(ty: str) -> bool {
+    !ty.contains("Cell<") && !ty.contains("#AddrMut<") && !ty.contains("#FnPtr") && !ty.contains("&mut &")
+}
+
+// Before 2024 a free function or inherent method captures only the
+// lifetimes in its opaque bounds. A covariant input can be shortened
+// to a captured lifetime when the signature proves the outlives edge.
+priv fn Parser.check_overcaptures(p: Parser, f: Function) fails { Diagnostic } {
+    if f.impl_trait != "" || f.name.starts_with("trait#") { return }
+    let r = f.regions.clone()
+    let arrow = p.outer_token(r.signature_start, f.start, "->")
+    if arrow == f.start || p.tokens[arrow].edition2024 { return }
+    let end = p.outer_token(arrow+1, f.start, "where")
+    let scope = r.declared.clone()
+    let captured: Vec<str> = []
+    let elided = ""
+    for i in 0..f.params.len() {
+        let label = r.inputs[i].1
+        if label == "" { continue }
+        if !scope.contains(label) { scope.push(label.clone()) }
+        if elided == "" || f.params[i].name == "self" { elided = label.clone() }
+    }
+    for name in r.owner_args {
+        if !scope.contains(name) { scope.push(name.clone()) }
+        if !f.params.is_empty() && f.params[0].name == "self" && is_ref(f.params[0].ty) {
+            r.edges.push((name.clone(), r.inputs[0].1.clone()))
+        }
+    }
+    for j in arrow+1..end {
+        let t = p.tokens[j]
+        if t.text == "use" { return }
+        if t.kind == "lifetime" && t.late == 0 && t.text != "'static" {
+            captured.push(if t.text == "'_" { elided.clone() } else { t.text.clone() })
+        }
+    }
+    for name in scope {
+        if name == "'static" || captured.contains(name) { continue }
+        let flexible = true
+        for arg in f.params {
+            let used = if arg.name == "self" { r.owner_args.contains(name) } else { arg.type_lifetimes.contains(name) }
+            if !used { continue }
+            if arg.ty.starts_with("&mut ") || !covariant_input(arg.ty) { flexible = false }
+            if p.record(pointee(arg.ty)) is .Some(index) {
+                for field in p.records[index].fields {
+                    if field.ty.contains("&") && !covariant_input(field.ty) { flexible = false }
+                }
+            }
+        }
+        if flexible && (for target in captured { if r.outlives(name, target) { break true } } else { false }) { continue }
+        let label = if name.starts_with("#input") { "an elided lifetime" } else { name.clone() }
+        fail error_at(p.tokens[arrow+1], "impl_trait_overcaptures: opaque result would capture $label in Rust 2024")
+    }
+}
+
 fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
     for i in 0..p.functions.len() {
         let f = p.functions[i]
@@ -623,6 +695,7 @@ fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
             }
             continue
         }
+        if p.tokens[f.start].deny_overcaptures { p.check_overcaptures(f)? }
         let constrained = p.opaque_constraints(f)?
         if callable_type(f.result) || f.result.starts_with("#Sequence<") || is_ref(f.result) { continue }
         // A function pointer returned as an opaque value must survive

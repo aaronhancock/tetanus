@@ -9,6 +9,22 @@ import tempfile
 # These are local differential tests. Each negative has a nearby valid
 # program to catch overly broad checks on declaration or body syntax.
 CASES = {
+    "capture_method": (
+        "#![deny(impl_trait_overcaptures)] struct X<'a>(&'a u8);"
+        "impl<'a> X<'a>{fn read(&self)->impl SizedBOUND {}}",
+        "BOUND", " + '_", "", "will capture more lifetimes", "impl_trait_overcaptures"),
+    "capture_receiver": (
+        "struct X<'a>(&'a u8); impl<'a> X<'a>{"
+        "#[deny(impl_trait_overcaptures)] fn read(&MUT self)->impl Sized + '_ {}}",
+        "MUT", "", "mut", "will capture more lifetimes", "impl_trait_overcaptures"),
+    "capture_outlives": (
+        "#[deny(impl_trait_overcaptures)] fn read<'a,'bBOUND>(_:&'a u8,_:&'b u8)->impl Sized+'a {}",
+        "BOUND", ":'a", "", "will capture more lifetimes", "impl_trait_overcaptures"),
+    "inferred_tuple_bound": (
+        "#![deny(opaque_hidden_inferred_bound)] trait Mark {} impl Mark for i32 {}"
+        "impl<T:Mark> Mark for (T,) {} trait Has {type A:Mark;}"
+        "impl Has for i32 {type A=(i32,);} fn make()->impl Has<A=(impl BOUND,)> {42i32}",
+        "BOUND", "Mark", "Sized", "does not satisfy its associated type bounds", "opaque_hidden_inferred_bound"),
     "blanket_receiver": (
         "trait Edit { fn edit(&mut self); } impl<T> Edit for T {fn edit(&mut self){}}"
         "trait CallBOUND { fn change(&mut self) { self.edit(); }}",
@@ -121,11 +137,14 @@ def main():
             for ok, variant in [(True, good), (False, bad)]:
                 compare(name, template.replace(marker, variant), 2021, ok, code, diagnostic)
 
+        source = "#![deny(impl_trait_overcaptures)] fn read(_: &u8) -> impl Sized {}"
+        for edition in (2021, 2024):
+            compare("capture_edition", source, edition, edition == 2024, "will capture more lifetimes", "impl_trait_overcaptures")
         source = "fn len(){let _ = {String::new().as_str()}.len();}"
         for edition in [2021, 2024]:
             compare("tail", source, edition, edition == 2021, "temporary value dropped", "temporary value dropped")
         compare("named", "fn len(){let s=String::new(); let _ = {s.as_str()}.len();}", 2024, True, "", "")
-    print(f"loans: {len(CASES)} valid/invalid pairs and three edition checks match Rust")
+    print(f"loans: {len(CASES)} valid/invalid pairs and five edition checks match Rust")
 
 
 if __name__ == "__main__":

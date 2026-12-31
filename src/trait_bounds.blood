@@ -95,6 +95,25 @@ fn Parser.infer_bounds(p: Parser, mut params: Vec<Binding>, at: lex.Token,
     }
 }
 
+priv fn Parser.matches_associated(p: Parser, expected: str, actual: str, assumptions: Vec<Binding>, path: Vec<str>) -> bool {
+    if expected == actual { return true }
+    if expected.starts_with("#Opaque<") {
+        if actual.contains("&") { return false }
+        for required in type_args(expected) {
+            if !p.prove_bound(actual, required, assumptions, path) { return false }
+        }
+        return true
+    }
+    if !expected.starts_with("(") || !actual.starts_with("(") || !expected.contains("#Opaque<") { return false }
+    let slots = type_args(expected)
+    let parts = type_args(actual)
+    if slots.is_empty() || slots.len() != parts.len() { return false }
+    for i in 0..slots.len() {
+        if !p.matches_associated(slots[i], parts[i], assumptions, path) { return false }
+    }
+    true
+}
+
 // Infer a substitution for an impl head and require exact reconstruction.
 // Inference is permissive when constructors differ, so the second check
 // is essential (e.g. Wrap<Vec<T>> cannot implement a trait for Wrap<i32>).
@@ -127,13 +146,8 @@ fn Parser.match_impl(p: Parser, impl_index: u64, owner: str, bound: str,
         for b in rule.associated {
             if alias.name != b.name { continue }
             let value = substitute(b.ty, types)
-            if alias.ty.starts_with("#Opaque<") {
-                if value.contains("&") || !b.type_lifetimes.is_empty() { continue }
-                found = true
-                for required in type_args(alias.ty) {
-                    if !p.prove_bound(value, required, assumptions, path) { found = false; break }
-                }
-            } else if value == alias.ty { found = true }
+            if alias.ty.contains("#Opaque<") && !b.type_lifetimes.is_empty() { continue }
+            if p.matches_associated(alias.ty, value, assumptions, path) { found = true }
         }
         // An inherited equality belongs to the parent implementation.
         // Prove it there, without replacing a mismatching local definition.
@@ -272,6 +286,11 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
                     if known[..i] == ty && p.bound_includes(ty, known[i+1..], bound) { return true }
                 } else if t.name == ty && p.bound_includes(ty, known, bound) { return true }
             }
+        }
+    }
+    if ty.starts_with("#Opaque<") {
+        for promised in type_args(ty) {
+            if p.bound_includes(ty, promised, bound) { return true }
         }
     }
     // A projection inherits the obligations from its declaring trait.
@@ -703,7 +722,13 @@ fn Parser.associated_bound(mut p: Parser, binders: Vec<str> = []) -> str fails {
             }
             let nested = p.at("impl")
             let start = p.pos
+            // Keep each opaque tuple element distinct from a nominal type.
+            let output = p.trait_output
+            let tuple = p.at("(")
+            if tuple { p.trait_output = true }
             let ty = p.read_type()?
+            p.trait_output = output
+            if tuple && ty.contains("#Return<") { ty = ty.replace("#Return<", "#Opaque<") }
             // Retain the trait lifetime slot through higher-ranked substitution.
             if type_name(ty) == "#FnPtrFixed" && p.callback_output_region(start, regions) is .Some(slot) {
                 if binders.contains(regions[slot]) { ty = compound("#FnPtrBound$slot", type_args(ty)) }
