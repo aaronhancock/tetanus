@@ -13,7 +13,7 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 748/987 standalone programs that passed rustc metadata checks (+219 since 0.22), rejected 1,311/1,311 invalid ones and matched 487/572 valid run-pass programs (+144). The [reviewed list](../tests/upstream-runtime.csv) includes 432 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 239 programs failed translation or validation. The [performance rerun](#performance-at-737-valid-programs) covers the compiler at 737 accepted programs. All five workloads still emit byte-identical Blood. Timings were not rerun for this revision.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 748/987 standalone programs that passed rustc metadata checks (+219 since 0.22), rejected 1,311/1,311 invalid ones and matched 487/572 valid run-pass programs (+144). The [reviewed list](../tests/upstream-runtime.csv) includes 432 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 239 programs failed translation or validation. The [performance rerun](#performance-at-748-valid-programs) covers this revision.
 
 Four of the 239 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
 
@@ -147,9 +147,9 @@ All five standalone `impl-trait/in-ctfe` cases now compile. These are compile ch
 
 [Local tests](../tests/upstream_cases.py) check that discarded closures constrain types without executing, including an empty vector whose element type comes from a closure. They also cover capture conflicts, moves in loops and invariant lifetimes in opaque cell results. Discarding closures that own non-Copy captures still requires destructor support.
 
-## Performance at 737 valid programs
+## Performance at 748 valid programs
 
-Across five checked-release workloads on the same Apple Silicon host, fresh builds took 0.8975× as long as Tetanus 0.6 and 2.2332× as long as rustc. Build CPU time was 1.956× Rust and peak build RSS was 1.433× Rust. The generated Blood matched the earlier 730-program compiler byte for byte. The [samples](../benchmarks/737-results/samples.json) include source and compiler hashes. Recheck with `python3 benchmarks/targets.py benchmarks/737-results --require-complete`.
+Compiler `fd2e457` produced the same Blood source as the 737-program compiler for all five checked-release workloads. Fresh builds used 1.913× the CPU time and 1.432× the peak memory of rustc by geometric mean. Preparing Blood’s empty-project store at installation reduced fresh build time by 27.2% compared with disabling it on the same compiler. All three build modes in the control produced identical binaries for each workload. Recheck with `python3 benchmarks/targets.py benchmarks/748-results --require-complete`.
 
 All performance thresholds passed.
 
@@ -157,16 +157,16 @@ Ratios use Tetanus as the numerator. Smaller values are better. A dash means the
 
 | Workload | Fresh / 0.6 | Fresh / Rust | Build RSS / 0.6 | Run / Rust | Run CPU / Rust | Run RSS / Rust | Binary / Rust |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| functions | 0.9278× | 2.5726× | 0.9407× | 0.9767× | 0.9718× | 0.9600× | 0.3451× |
-| collatz | 0.9143× | 2.3808× | 0.9372× | 1.0130× | 1.0136× | 0.9400× | 0.3451× |
-| recursion | 0.9165× | 2.6572× | 0.9350× | 0.7843× | 0.7841× | 0.9400× | 0.3452× |
-| sieve | 0.8784× | 2.1090× | 0.9028× | 0.9929× | 0.9932× | 0.9947× | 0.3455× |
-| strings | 0.8527× | 1.6182× | 0.9077× | 0.3798× | 0.3737× | 0.9515× | 0.3817× |
-| Geometric mean | 0.8975× | 2.2332× | 0.9245× | 0.7821× | 0.7789× | 0.9570× | 0.3522× |
+| functions | 0.9223× | 2.7092× | 0.9381× | 0.9943× | 0.9710× | 0.9600× | 0.3451× |
+| collatz | 0.9081× | 2.5259× | 0.9363× | 1.0112× | 1.0121× | 0.9400× | 0.3451× |
+| recursion | 0.8859× | 2.6240× | 0.9377× | 0.7892× | 0.7885× | 0.9400× | 0.3452× |
+| sieve | 0.8631× | 2.1776× | 0.9051× | 0.9932× | 0.9919× | 0.9947× | 0.3455× |
+| strings | 0.8697× | 1.6507× | 0.9062× | 0.3826× | 0.3748× | 0.9515× | 0.3817× |
+| Geometric mean | 0.8895× | 2.3013× | 0.9246× | 0.7868× | 0.7797× | 0.9570× | 0.3522× |
 | Mean limit | 0.9000× | 2.5000× | — | 1.0000× | 1.0000× | — | — |
 | Per-case limit | — | 3.0000× | 1.1000× | 1.1000× | — | 1.1000× | 1.0000× |
 
-The original 0.6 driver re-prepared its installation store. All query records matched the archived store. The installation identity, preparation process ID and scratch paths differ. The 0.6 comparisons use twelve rounds of the [interleaved control](../benchmarks/737-results/seed-control.json), with each release using its own verified installation store. The Rust comparisons use the [main experiment](../benchmarks/737-results/samples.json). Each fresh project starts without any project data. Both experiments run and check each binary. Peak RSS is the median of the observed per-invocation peaks.
+The original 0.6 driver re-prepared its installation store. All query records matched the archived store. The installation identity, preparation process ID and scratch paths differ. The 0.6 comparisons use twelve rounds of the [interleaved control](../benchmarks/748-results/seed-control.json), with each release using its own verified installation store. The Rust comparisons use the [main experiment](../benchmarks/748-results/samples.json). Each fresh project starts without any project data. Both experiments run and check each binary. Peak RSS is the median of the observed per-invocation peaks.
 
 ### Variation
 
@@ -174,13 +174,25 @@ Times are median milliseconds with inclusive 25th–75th percentiles in parenthe
 
 | Workload | Cold Rust | Cold Tetanus | Fresh Rust | Fresh Tetanus | Run Rust | Run Tetanus |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| functions | 253.41 (64.07–447.74) | 462.40 (382.51–574.56) | 63.48 (61.38–66.00) | 163.32 (162.09–187.97) | 1.17 (1.14–1.24) | 1.15 (1.10–1.22) |
-| collatz | 61.84 (61.02–62.26) | 388.02 (381.64–391.89) | 63.47 (62.19–64.18) | 151.11 (150.15–152.30) | 71.91 (71.12–72.47) | 72.84 (71.95–73.25) |
-| recursion | 59.50 (59.11–60.52) | 388.01 (386.33–394.22) | 58.02 (57.25–60.61) | 154.16 (152.15–157.21) | 86.43 (84.86–87.47) | 67.78 (67.03–68.93) |
-| sieve | 69.59 (68.80–71.92) | 386.87 (383.91–397.19) | 67.41 (66.59–68.51) | 142.16 (141.42–147.00) | 33.76 (33.57–34.02) | 33.52 (33.35–33.77) |
-| strings | 94.14 (93.70–95.22) | 383.94 (382.45–386.88) | 94.05 (93.30–97.77) | 152.20 (150.80–153.55) | 35.78 (35.57–36.15) | 13.59 (13.38–13.66) |
+| functions | 60.15 (59.77–64.76) | 402.29 (398.97–404.95) | 62.37 (60.15–64.60) | 168.97 (161.05–188.84) | 1.22 (1.21–1.26) | 1.22 (1.18–1.27) |
+| collatz | 64.70 (63.14–80.22) | 424.15 (414.66–433.20) | 63.41 (62.14–64.60) | 160.16 (159.17–161.31) | 72.35 (72.14–73.07) | 73.16 (72.83–73.96) |
+| recursion | 62.18 (59.14–65.25) | 394.10 (390.97–398.33) | 58.84 (58.00–59.38) | 154.39 (153.74–155.30) | 86.09 (84.93–89.02) | 67.94 (67.39–68.17) |
+| sieve | 67.22 (66.94–84.38) | 373.83 (371.61–388.51) | 67.60 (66.43–68.92) | 147.20 (145.90–148.56) | 33.99 (33.73–34.48) | 33.75 (33.45–34.11) |
+| strings | 94.92 (92.65–104.84) | 384.59 (379.14–396.21) | 94.52 (93.83–96.22) | 156.03 (155.10–161.29) | 36.53 (36.23–36.73) | 13.98 (13.74–14.18) |
 
-Earlier measurements for the 730-program compiler remain available in the [original samples](../benchmarks/730-results/samples.json) and [0.6 comparison](../benchmarks/730-results/seed-control.json).
+### CPU, memory and size
+
+Each pair shows Rust first and Tetanus second. CPU time is median user plus system time. Memory is median peak RSS. Sizes are unstripped.
+
+| Workload | Build CPU (ms) | Build RSS (MiB) | Run CPU (ms) | Run RSS (MiB) | Binary (KiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| functions | 103.64 / 221.17 | 85.91 / 131.66 | 0.91 / 0.89 | 1.56 / 1.50 | 431.1 / 148.8 |
+| collatz | 107.21 / 215.06 | 89.66 / 128.75 | 71.84 / 72.71 | 1.56 / 1.47 | 431.0 / 148.7 |
+| recursion | 103.25 / 212.84 | 85.42 / 128.26 | 85.29 / 67.25 | 1.56 / 1.47 | 430.8 / 148.7 |
+| sieve | 113.81 / 205.88 | 95.26 / 127.42 | 33.35 / 33.08 | 17.58 / 17.48 | 430.8 / 148.8 |
+| strings | 140.01 / 224.80 | 100.23 / 136.76 | 35.98 / 13.49 | 1.61 / 1.53 | 432.1 / 164.9 |
+
+The previous [737-program samples](../benchmarks/737-results/samples.json) and [0.6 control](../benchmarks/737-results/seed-control.json) remain available. Earlier measurements for the 730-program compiler remain available in the [original samples](../benchmarks/730-results/samples.json) and [0.6 comparison](../benchmarks/730-results/seed-control.json).
 
 ## Performance at 723 valid programs
 
