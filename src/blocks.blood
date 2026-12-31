@@ -82,7 +82,7 @@ priv fn Parser.first_write(mut p: Parser, name: str, hint: str, depth: u64) -> E
     value
 }
 
-fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
+fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>) -> str fails { Diagnostic } {
     if p.at("") { fail p.error("incomplete let statement") }
     let kind = p.tokens[p.pos].kind
     if kind == "num" || kind == "char" || kind == "byte" || p.at("-") || p.at("..=") || p.limit_type(p.pos) != "" {
@@ -101,7 +101,7 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         if !p.records[r].union_members.is_empty() { fail p.error("borrowed union patterns are unsupported") }
         return p.borrowed_pattern(r)?
     }
-    if p.tuple_variant(p.pos) is .Some(variant) && p.has_ref_pattern() { return p.variant_fields(variant)? }
+    if p.tuple_variant(p.pos) is .Some(variant) && p.has_ref_pattern() { return p.variant_fields(variant, mut loans)? }
     if (p.at("(") || p.record(p.peek()).is_some()) && p.has_ref_pattern() {
         if p.record(p.peek()) is .Some(n) && !p.records[n].union_members.is_empty() {
             fail p.error("borrowing union pattern fields is unsupported")
@@ -719,10 +719,18 @@ fn Parser.block(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
 // Defer a release at the declaration, except when the handle has already
 // been transferred or explicitly dropped. Retaining a parent-side clone
 // would keep receivers waiting for an extra producer that never sends.
-priv fn Parser.finish_declarations(p: Parser, code: str, declarations: Vec<(u64, u64)>) -> str {
+priv fn Parser.finish_declarations(p: Parser, code: str, declarations: Vec<(u64, u64)>, loans: Vec<VariantLoan>) -> str {
     let out = ""
     let prev = 0u64
+    let next_loan = 0u64
     for (index, pos) in declarations {
+        if next_loan < loans.len() && loans[next_loan].binding == index {
+            out.push(code[prev..pos])
+            out.push(loans[next_loan].cleanup())
+            prev = pos
+            next_loan += 1
+            continue
+        }
         let local = p.locals[index].clone()
         if local.ty == "#dropped" {
             if !local.dropped_ty.starts_with("Option<Arc<") { continue }
@@ -770,12 +778,17 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false) -> Expr fa
     let returns_span = false
     let moved_place = ""
     let roots: Vec<str> = []
+    let loans: Vec<VariantLoan> = []
     let declarations: Vec<(u64, u64)> = []
     p.depth += 1
     let pad = p.indent()
     let out = "{\n"
     let ty = "()"
     while !p.at("}") {
+        for n in 0..loans.len() {
+            if loans[n].finished || p.variant_live(loans[n]) { continue }
+            out.push("$pad${p.finish_variant(mut loans[n])};\n")
+        }
         if p.eat(";") { continue }
         if p.at("#") { let _ = p.attributes()?; continue }
         if p.eat("use") { p.import_item()?; continue }
@@ -814,7 +827,9 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false) -> Expr fa
                 break
             }
             let before = p.locals.len()
-            out.push(p.let_statement()?)
+            let prior = loans.len()
+            out.push(p.let_statement(mut loans)?)
+            for n in prior..loans.len() { declarations.push((loans[n].binding, out.len())) }
             for j in before..p.locals.len() {
                 if p.locals[j].ty == "Vec<_>" && out.ends_with(" = Vec.new()") {
                     declarations.push((j, out.len()-2))
@@ -995,7 +1010,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false) -> Expr fa
         }
         if p.locals[i].ty == "Vec<_>" || p.locals[i].ty == "#Heap<_>" || unknown_hash(p.locals[i].ty) { fail p.error("could not infer collection type") }
     }
-    if !declarations.is_empty() { out = p.finish_declarations(out, declarations) }
+    if !declarations.is_empty() { out = p.finish_declarations(out, declarations, loans) }
     p.locals.truncate(base)
     p.imported.truncate(imports)
     p.aliases.truncate(aliases)

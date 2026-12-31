@@ -65,6 +65,12 @@ VALID = {
 MOVED = "struct S; impl Drop for S { fn drop(&mut self) {} } fn f(b:bool){ let mut g=S; "
 
 INVALID = {
+    "enum_loan_used_later": (
+        "enum E{V(u8,u8)} fn f(mut x:E){let E::V(ref mut a,_)=x;"
+        "*a=3;let y=x;*a=4;}", "field is already mutably borrowed"),
+    "enum_loan_captured": (
+        "enum E{V(u8,u8)} fn f(mut x:E){let E::V(ref mut a,_)=x;"
+        "let mut inc=||{*a+=1;};let y=x;inc();}", "field is already mutably borrowed"),
     "overlapping_enum_captures": (
         "enum E{V(u8,u8)} fn f(mut x:E){"
         "let mut a=||{let E::V(ref mut n,_)=x;*n=1;};"
@@ -348,6 +354,37 @@ def run(driver, work):
         fn main() {
             let result = change(note(1), &mut Some(note(2)), note(3));
             println!("{}", result);
+        }
+    """
+    runtime["enum_last_use"] = """
+        #[derive(Debug)]
+        enum Pair { Both(u16, u16) }
+        fn update(mut c: Pair) -> Pair {
+            let Pair::Both(ref mut x, ref mut y) = c;
+            *x += 3;
+            let Pair::Both(ref mut a, _) = c;
+            let r = &mut *a;
+            *r += 7;
+            *y = 19;
+            println!("{:?}", c);
+            let Pair::Both(ref mut n, _) = c;
+            let mut inc = || { *n += 3; };
+            inc();
+            inc();
+            c
+        }
+        fn main() {
+            let mut c = update(Pair::Both(1, 2));
+            let Pair::Both(ref mut x, _) = c;
+            let x = { *x += 4; *x };
+            println!("{} {:?}", x, c);
+            for i in 0..4 {
+                let Pair::Both(ref mut a, _) = c;
+                if i == 2 { *a += 5; continue; }
+                *a += 1;
+                println!("{:?}", c);
+            }
+            println!("{:?}", c);
         }
     """
     runtime["enum_field_captures"] = """

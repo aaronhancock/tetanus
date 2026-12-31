@@ -7,6 +7,18 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
+DISJOINT = """
+    struct Point { x: i32, y: i32 }
+    fn main() {
+        let mut p = Point { x: 0, y: 0 };
+        let mut x = || { p.x += 1; };
+        let mut y = || { p.y += 2; };
+        x();
+        y();
+        println!("{} {}", p.x, p.y);
+    }
+"""
+
 PROGRAMS = [
     ("2015", 'fn main(){let async=1;let await=2;let dyn=3;let try=4;println!("{}",r#async+await+dyn+try);}'),
     ("2018", 'fn main(){let r#async=4;println!("{}",r#async);}'),
@@ -28,9 +40,18 @@ PROGRAMS = [
             println!("{} {} {} {}",size_of_val(view),align_of_val(view),size_of_val("é"),align_of_val("ok"));}"""),
     ("2021", 'use core::cmp::{min as smaller,max}; fn main(){println!("{} {}",smaller(4,5),max(3,1));}'),
     ("2021", 'use core::val; mod core {pub fn val()->i32{8}}fn main(){println!("{}",val());}'),
+    ("2021", DISJOINT),
+    ("2024", DISJOINT),
 ]
 
 INVALID = [
+    ("2015", DISJOINT),
+    ("2018", DISJOINT),
+    ("2018", """#![deny(rust_2021_incompatible_closure_captures)]
+        struct Foo(i32);
+        impl Drop for Foo { fn drop(&mut self) { println!("{}", self.0); } }
+        fn main() { let t = (Foo(1), Foo(2)); let c = move || drop(t.0); c(); }
+    """),
     ("2018", "fn main(){let async=3;}"),
     ("2024", "fn main(){let gen=1;}"),
     ("2024", "fn gen(){} fn main(){}"),

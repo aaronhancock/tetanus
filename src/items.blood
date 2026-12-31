@@ -62,6 +62,14 @@ fn Parser.attributes(mut p: Parser) -> Vec<str> fails { Diagnostic } {
                 result.push(trait_name)
                 if !p.eat(",") { p.expect(")")?; break }
             }
+        } else if (name == "deny" || name == "forbid") && !p.tokens[p.pos-1].pre2021 &&
+            sequence_at(p.tokens, p.pos, ["(", "rust_2021_incompatible_closure_captures"]) {
+            // This migration lint only applies before precise capture became
+            // the edition default. Older editions still require an analysis
+            // of changes to drop order and auto traits.
+            p.pos += 2
+            let _ = p.eat(",")
+            p.expect(")")?
         } else if name == "deny" && p.at("(") && p.tokens[p.pos+1].text == "elided_lifetimes_in_paths" {
             p.pos += 2
             let _ = p.eat(",")

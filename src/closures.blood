@@ -202,6 +202,7 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
         while p.at("(") || p.at("{") { groups.push(closer(p.take()?.text)) }
     }
     let delimiter = if groups.is_empty() { stop.clone() } else { groups[groups.len()-1].clone() }
+    let whole_capture = p.tokens[p.pos].pre2021
     let owned = p.eat("move")
     let params: Vec<Binding> = []
     if !p.eat("||") {
@@ -315,11 +316,13 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
                             if part.name == "_" { continue }
                             let exclusive = part.ty == "&" && part.writable
                             if exclusive { copyable = false }
-                            loans.push(CaptureLoan { owner: b.code.clone(), field: ".f_${part.code}", exclusive })
+                            let field = if whole_capture { "" } else { ".f_${part.code}" }
+                            loans.push(CaptureLoan { owner: b.code.clone(), field, exclusive })
                         }
                         continue
                     }
                     let loan = p.capture_loan(b.code, start, j+1)
+                    if whole_capture { loan.field = "" }
                     if j+3 < end && p.tokens[j+1].text == "." && p.tokens[j+3].text == "(" &&
                         (b.ty.starts_with("Vec<") || b.ty == "String") {
                         let method = p.tokens[j+2].text
@@ -1616,10 +1619,14 @@ fn Parser.factory_environment(mut p: Parser, f: Function, at: lex.Token) -> (u64
     p.expect("{")?
     p.depth += 1
     let mark = p.split_tokens.len()
+    let loans: Vec<VariantLoan> = []
     while p.at("let") {
         if p.tokens[p.pos+2].text == "=" && p.tokens[p.pos+3].text == "move" { break }
         p.pos += 1
-        out.push("${p.let_statement()?}; ")
+        out.push(p.let_statement(mut loans)?)
+        for loan in loans { out.push(loan.cleanup()) }
+        loans.clear()
+        out.push("; ")
     }
     let named = p.eat("let")
     let binding = if named { p.ident()? } else { "_" }

@@ -341,7 +341,59 @@ fn Parser.tuple_variant(p: Parser, start: u64) -> Option<Binding> {
     .Some(item.variants[0].clone())
 }
 
-fn Parser.variant_fields(mut p: Parser, variant: Binding) -> str fails { Diagnostic } {
+// A deferred merge covers jumps out of the block. On fallthrough, commit
+// each field independently before the next statement can reuse its owner.
+struct VariantLoan {
+    binding: u64,
+    last: u64,
+    start: u64,
+    merge: str,
+    guard: str,
+    finished: bool = false,
+}
+
+// An alias or a stored callback can use the field after the last mention
+// of the original pattern binding.
+fn Parser.variant_live(p: Parser, loan: VariantLoan) -> bool {
+    if loan.last >= p.pos { return true }
+    let place = p.locals[loan.binding].code
+    for i in loan.binding+1..p.locals.len() {
+        let b = p.locals[i]
+        if b.loan_end < p.pos { continue }
+        if b.code == place || b.shared_owner == place || b.roots.contains(place) { return true }
+        if b.ty.starts_with("#closure") {
+            let id = std.num.parse_u64(b.ty[8..]) ?? std.u64.MAX
+            if id >= p.closures.len() { continue }
+            for capture in p.closures[id].captures {
+                if capture.code == place { return true }
+            }
+        }
+    }
+    false
+}
+
+fn Parser.finish_variant(mut p: Parser, mut loan: VariantLoan) -> str {
+    p.locals[loan.binding].loan_end = 0
+    loan.finished = true
+    // A deferred write would keep the owner live in Blood, preventing
+    // subsequent moves. Only arm it when control can bypass the merge.
+    for i in loan.start..p.pos {
+        let t = p.tokens[i].text
+        if t == "return" || t == "?" || t == "break" || t == "continue" {
+            return "{ ${loan.merge}; ${loan.guard} = false }"
+        }
+    }
+    loan.guard = ""
+    "{ ${loan.merge} }"
+}
+
+fn VariantLoan.cleanup(loan: VariantLoan) -> str {
+    if !loan.finished { return "; defer { ${loan.merge} }" }
+    if loan.guard == "" { return "" }
+    "; let ${loan.guard} = true; defer { if ${loan.guard} { ${loan.merge} } }"
+}
+
+fn Parser.variant_fields(mut p: Parser, variant: Binding, mut loans: Vec<VariantLoan>) -> str fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
     let slot = "payload_${p.pos}"
     p.pos += 3
@@ -368,23 +420,22 @@ fn Parser.variant_fields(mut p: Parser, variant: Binding) -> str fails { Diagnos
     let ty = substitute(variant.ty, p.enums[index].arguments(actual))
     let fields = type_args(ty)
     if parts.len() != fields.len() { fail error_at(at, "wrong variant field count") }
-    let updates = ""
     let setup = "let $slot: ${blood_type(ty)} = match $owner { .${variant.code}(v) => v }"
     for i in 0..parts.len() {
         let b = parts[i]
         if !copy_scalar(fields[i]) { fail error_at(at, "expected a scalar variant field") }
         if b.name == "_" { continue }
+        let last = p.last_local_use(b.name)
         if b.writable {
-            updates.push("current.$i = $slot.$i; ")
+            let live = "live_${slot}_$i"
+            let merge = "let current: ${blood_type(ty)} = match $owner { .${variant.code}(v) => v }; current.$i = $slot.$i; $owner = .${variant.code}(current)"
+            loans.push(VariantLoan { binding: p.locals.len(), last, start: p.pos, merge, guard: live })
         }
         let mode = if b.writable { "&mut " } else { "&" }
         p.locals.push(Binding { name: b.name.clone(), code: "$slot.$i", ty: "$mode${fields[i]}",
-            pattern_owner: "${owner}.f_$i", loan_end: if b.writable { std.u64.MAX } else { p.last_local_use(b.name) } })
+            pattern_owner: "${owner}.f_$i", loan_end: if b.writable { std.u64.MAX } else { last } })
     }
-    if updates == "" { return setup }
-    // Merge just the modified fields on all exits. A nested callback
-    // may have changed a disjoint field since the initial projection.
-    "$setup; defer { let current: ${blood_type(ty)} = match $owner { .${variant.code}(v) => v }; $updates$owner = .${variant.code}(current) }"
+    setup
 }
 
 fn Parser.field_bindings(mut p: Parser, subject: Option<Expr> = .None) -> str fails { Diagnostic } {
