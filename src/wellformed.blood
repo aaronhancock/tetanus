@@ -59,6 +59,17 @@ fn Parser.declared_type(p: Parser, ty: str, env: Vec<Binding>, interface: str,
                              depth: u64) fails { Diagnostic } {
     if ty == "" || ty == "()" || ty == "&str" { return }
     if depth > 128 { fail p.error("type nesting limit exceeded") }
+    if ty.starts_with("#Callable") {
+        let n = std.num.parse_u64(ty[9..(ty.find("_") ?? ty.len())]) ?? std.u64.MAX
+        if n >= p.boxes.len() { fail p.error("unregistered boxed signature") }
+        let placeholders = env.clone()
+        for i in 0..placeholders.len() { placeholders[i].ty = "()" }
+        for arg in p.boxes[n].args {
+            p.declared_type(arg, env, interface, depth+1)?
+            p.validate_field(arg, env, placeholders)?
+        }
+        return
+    }
     if ty.starts_with("#Projection") {
         let parts = type_args(ty)
         // Qualified paths may project from a projection. Both the
@@ -389,6 +400,17 @@ priv fn Parser.check_generic_arguments(p: Parser, f: Function) fails { Diagnosti
     let shadowed: Vec<str> = []
     for i in f.start+1..f.end-4 {
         let t = p.tokens[i]
+        // Tuple aliases keep positional fields even in a generic body
+        // that never reaches monomorphization. Methods still use names.
+        if t.kind == "id" && p.tokens[i-1].text != "." && p.tokens[i+1].text == "." &&
+            p.tokens[i+2].kind == "id" && p.tokens[i+3].text != "(" && p.tokens[i+3].text != "::" &&
+            !shadowed.contains(t.text) {
+            for param in f.params {
+                if param.name == t.text && pointee(param.ty).starts_with("(") {
+                    fail error_at(p.tokens[i+2], "tuple has no named field '${p.tokens[i+2].text}'")
+                }
+            }
+        }
         if t.text == "&" && p.tokens[i+1].text == "'static" { p.static_family_borrow(f, i)? }
         if t.text == "let" {
             if !p.traits.is_empty() { p.projected_moves(f, i)? }

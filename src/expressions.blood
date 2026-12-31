@@ -943,6 +943,10 @@ fn Parser.assertion(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
             x = number(token, y.ty, false)?
         }
         let comparison = collection_comparison(x, op, y)
+        if pointee(x.ty).starts_with("(") && pointee(x.ty) != "()" {
+            if !p.supports_bound(x.ty, "Debug") { fail error_at(at, "assertion requires Debug") }
+            comparison = p.tuple_equality(x, y, at, op == "!=")?
+        }
         if comparison == "" && p.record(pointee(x.ty)).is_some() {
             // Rust's assert_ne! tests == even if the impl overrides ne.
             comparison = p.comparison_call(x, y, "==", at)?

@@ -8,6 +8,7 @@ struct BoxSignature {
     args: Vec<str>,
     send: bool,
     sync: bool,
+    called: bool = false,
     cases: Vec<CallableCase> = [],
 }
 
@@ -171,6 +172,7 @@ fn Parser.coerce_callable(mut p: Parser, value: Expr, hint: str, at: lex.Token) 
     let args: Vec<str> = ["${mode}env0"]
     for i in 0..from_sig.args.len()-1 { args.push("${mode_for(from_sig.args[i])}arg$i") }
     let suffix = if p.box_io { "?" } else { "" }
+    p.boxes[src].called = true
     let body = "tt_call_$src(${std.text.join(args, ", ")})$suffix"
     let tag = p.boxes[dst].cases.len()
     p.boxes[dst].cases.push(CallableCase { fields: [blood_type(value.ty)], body })
@@ -206,6 +208,7 @@ fn Parser.call_boxed(mut p: Parser, value: Expr, index: u64) -> Expr fails { Dia
     if n > 0 { let _ = p.eat(",") }
     p.expect(")")?
     let suffix = if p.box_io { "?" } else { "" }
+    p.boxes[index].called = true
     let call = "tt_call_$index(${std.text.join(actual, ", ")})$suffix"
     if temporary { return expr("({ let $receiver = move ${value.code}; $call })", s.args[n]) }
     if mutable && value.projected_slot != "" { return expr("({ ${value.box_setup}$call })", s.args[n]) }
@@ -242,6 +245,9 @@ fn Parser.boxed_code(p: Parser) -> str {
             // a value of this type. Blood has no empty enum syntax.
             out.push("\n// No constructors of this callback type in this program.\nstruct $name {}\n")
         } else { out.push("\nenum $name { ${std.text.join(variants, ", ")} }\n") }
+        // A generic callback signature need not have a concrete dispatch
+        // function unless its body is instantiated and called.
+        if !sig.called && variants.is_empty() { continue }
         let once = sig.kind == "FnOnce"
         let mode = if once { "move " } else if sig.kind == "FnMut" { "mut " } else { "" }
         let args: Vec<str> = ["${mode}handler: Box<$name>"]

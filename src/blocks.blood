@@ -496,7 +496,11 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>) -> str fails
             let clean = p.drop_slot(value.ty, code, at)?
             return "let $code: Option<${p.storage_type(value.ty)?}> = .Some(move ${value.code}); defer { $clean }"
         }
-        let call = p.drop_call(value.ty, code, at)?
+        let paths: Vec<str> = []
+        let call = p.field_cleanup(value.ty, code, at, mut paths)?
+        let flags = ""
+        for path in paths { flags.push("let live_${path.replace(".", "_")} = true; ") }
+        p.locals[p.locals.len()-1].drop_fields = paths
         p.locals[p.locals.len()-1].deferred_drop = true
         let taken = p.take_deferred(value)
         if taken != value.code { p.move_deferred(value); value.code = taken }
@@ -507,7 +511,23 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>) -> str fails
             p.locals[i].drop_writeback = writeback.clone()
             call.push(writeback)
         }
-        return "let $code = move ${value.code}; let live_$code = true; defer { if live_$code { $call } }"
+        // A linear shared handle inside a record must be released after
+        // the Rust destructor has finished using the record.
+        let release = ""
+        if p.record(value.ty) is .Some(r) {
+            let fields: Vec<str> = []
+            for field in p.records[r].fields {
+                if !arc_owner(field.ty) { fields.push("${field.code}: _"); continue }
+                let handle = field.clone()
+                handle.code = "${code}_${field.code}"
+                fields.push("${field.code}: ${handle.code}")
+                release.push("; ${p.release_handle(handle)}")
+            }
+            if release != "" {
+                release = "; let ${blood_type(value.ty)} { ${std.text.join(fields, ", ")} } = move $code$release"
+            }
+        }
+        return "let $code = move ${value.code}; let live_$code = true; ${flags}defer { if live_$code { $call }$release }"
     }
     if value.ty == "Result<File, IoError>" && !p.later_use(name) {
         return "let $code = move ${value.code}; defer { if move $code is .Ok(file) { std.sys.Fs.close_quiet(move file) } }"

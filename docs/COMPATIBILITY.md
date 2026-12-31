@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 818/987 standalone programs that passed rustc metadata checks (+289 since 0.22), rejected 1,311/1,311 invalid ones and matched 523/572 valid run-pass programs (+180). The [reviewed list](../tests/upstream-runtime.csv) includes 466 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 169 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 823/987 standalone programs that passed rustc metadata checks (+294 since 0.22), rejected 1,311/1,311 invalid ones and matched 524/572 valid run-pass programs (+181). The [reviewed list](../tests/upstream-runtime.csv) includes 467 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 164 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 169 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 164 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Rust 2021 move closures can copy individual scalar fields of a non-Copy record. For supported tuple and record fields with destructors, Tetanus tracks which fields still need cleanup after a move. The upstream `precise_no_migrations` run matches Rust's destructor order. General partial moves, nested captures and borrowed closure results remain incomplete. Tuple equality evaluates each operand once and compares fields in order. Unused generic boxed callback signatures are checked without emitting an uninstantiated dispatch function.
 
 Methods can take ordinary function pointers as runtime arguments, including function items, noncapturing closures and pointers selected by a match. A unique `Index` implementation supplies the expected function signature or integer key type for bracket expressions. Lifetime-qualified method pointer parameters and signatures requiring destructor transfers remain limited.
 
@@ -702,7 +704,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | array-slice-vec | 43/46 | 17/17 | 40/43 | 3 |
 | async-await | 77/94 | 132/132 | 9/12 | 17 |
 | borrowck | 55/73 | 261/261 | 35/45 | 18 |
-| closures | 69/91 | 80/80 | 51/57 | 22 |
+| closures | 73/91 | 80/80 | 52/57 | 18 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 35/36 | 35/35 | 33/33 | 1 |
 | impl-trait | 79/116 | 150/150 | 17/19 | 37 |
@@ -711,10 +713,10 @@ These results cover the current compiler. The runtime denominator includes valid
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 43/60 | 133/133 | 27/32 | 17 |
-| regions | 75/88 | 104/104 | 54/63 | 13 |
+| regions | 76/88 | 104/104 | 54/63 | 12 |
 | traits | 188/210 | 189/189 | 133/140 | 22 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 818/987 | 1311/1311 | 523/572 | 169 |
+| Total | 823/987 | 1311/1311 | 524/572 | 164 |
 
 ## Language changes in 0.22
 

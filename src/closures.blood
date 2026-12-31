@@ -59,6 +59,7 @@ fn Parser.grouped_closure(p: Parser, stop: str) -> bool {
 fn Parser.capture_cleanup(p: Parser, c: Closure) -> str {
     let cleanup = ""
     for capture in c.captures {
+        if capture.capture_drop != "" { cleanup.push(capture.capture_drop) }
         if capture.owned_arc { cleanup.push("defer ${p.release_handle(capture)}; ") }
     }
     cleanup
@@ -196,6 +197,30 @@ priv fn Parser.pattern_captures(mut p: Parser, b: Binding, start: u64, j: u64, e
     .None
 }
 
+// A 2021 move closure can own copies of individual fields even when
+// their parent is non-Copy or has a destructor. A use of the entire
+// receiver still requires the normal whole-value capture.
+priv fn Parser.copy_fields(p: Parser, b: Binding, start: u64, end: u64) -> Vec<(str, str)> fails { Diagnostic } {
+    if is_ref(b.ty) || !b.captured_fields.is_empty() { return [] }
+    let .Some(index) = p.record(b.ty) else { return [] }
+    let record = p.records[index]
+    if !record.union_members.is_empty() { return [] }
+    let parts: Vec<(str, str)> = []
+    for j in start..end {
+        let token = p.tokens[j]
+        if token.kind == "str" && token.text.contains("{${b.name}") { return [] }
+        if token.text != b.name || (j > start && p.tokens[j-1].text == ".") { continue }
+        if j+2 >= end || p.tokens[j+1].text != "." || p.tokens[j+3].text == "(" { return [] }
+        let at = p.tokens[j+2]
+        let field = for f in record.fields { if f.name == at.text { break f.clone() } } else { return [] }
+        field.visible(at)?
+        let ty = p.concrete_type(field.ty, record.types_for(b.ty), at)?
+        if !copy_scalar(ty) { return [] }
+        if !parts.contains((field.name.clone(), ty.clone())) { parts.push((field.name, ty)) }
+    }
+    parts
+}
+
 fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -> str fails { Diagnostic } {
     let groups: Vec<str> = []
     if p.grouped_closure(stop) {
@@ -291,6 +316,24 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
             if sequence_at(p.tokens, j, ["drop", "(", b.name.clone(), ")"]) { break true }
         } else { false })
         if drop_arc { once = true }
+        if owned && !whole_capture && name != "#boxed" {
+            let parts = p.copy_fields(b, start, end)?
+            if !parts.is_empty() {
+                let values: Vec<str> = []
+                for part in parts {
+                    let path = ".f_${part.0}"
+                    let _ = p.local_access(b.name, p.tokens[start], true, [], path)?
+                    values.push("${b.code}$path")
+                }
+                bound.code = "captured_${p.closures.len()}_${captures.len()}"
+                let value = if parts.len() == 1 { values[0].clone() } else { "(${std.text.join(values, ", ")})" }
+                declarations.push("let ${bound.code} = $value")
+                bound.captured_fields = parts
+                bound.deferred_drop = false
+                captures.push(move bound)
+                continue
+            }
+        }
         let by_value = owned || drop_arc
         if by_value && !p.copy_capture(b.ty) {
             copyable = false
@@ -356,6 +399,18 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
         }
         if by_value && name != "#boxed" {
             if b.ty.starts_with("#closure") { fail error_at(p.tokens[start], "moving a closure into another closure is unsupported") }
+            if b.deferred_drop && p.needs_drop(b.ty)? && b.drop_writeback == "" && !p.owns_files(b.ty) {
+                // The original defer still refers to this storage. Transfer
+                // access to the closure and retire its live flag on cleanup.
+                let at = p.tokens[start].clone()
+                p.check_move(p.local(b.name, at)?, at)?
+                let call = p.drop_call(b.ty, b.code, at)?
+                bound.capture_drop = "defer { if live_${b.code} { live_${b.code} = false; $call } }; "
+                declarations.push("let _ = ()")
+                p.locals[i].ty = "#dropped"
+                captures.push(move bound)
+                continue
+            }
             let code = "captured_${p.closures.len()}_${captures.len()}"
             // A move closure copies a shared reference, without taking
             // ownership of the object it points to.
@@ -419,6 +474,9 @@ fn Parser.immediate_closure(mut p: Parser, at: lex.Token, hint: str) -> Expr fai
     let body = p.nullary_body(p.closures[index])
     p.closures[index].start = body
     let value = p.call_closure(index, at, hint)?
+    for b in p.closures[index].captures {
+        if b.capture_drop != "" { setup.push("; ${b.capture_drop}") }
+    }
     for _ in first..body {
         p.expect("(")?
         p.expect(")")?
@@ -705,6 +763,15 @@ fn Parser.inline_closure(mut p: Parser, index: u64, move locals: Vec<Binding>, m
     } else { false })
     if consumed { p.closures[index].taken = true }
     for i in 0..f.captures.len() {
+        if code != "" && p.locals[i].deferred_drop && (p.locals[i].ty == "#dropped" ||
+            p.locals[i].moved_fields != f.captures[i].moved_fields) {
+            p.closures[index].taken = true
+            for j in 0..saved.len() {
+                if saved[j].code != f.captures[i].code { continue }
+                saved[j].moved_fields = p.locals[i].moved_fields.clone()
+                if p.locals[i].ty == "#dropped" { saved[j].ty = "#dropped" }
+            }
+        }
         if f.captures[i].owned_arc && (f.once || consumed) && arc_owner(p.locals[i].ty) {
             code.push("defer ${p.release_handle(p.locals[i])}; ")
         }

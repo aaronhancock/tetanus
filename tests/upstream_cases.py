@@ -71,7 +71,17 @@ MOVED = "struct S; impl Drop for S { fn drop(&mut self) {} } fn f(b:bool){ let m
 
 CALLBACK = "struct S; impl S { fn call(&self, f:fn(i32)->i32)->i32 { f(5) } } "
 
+DROP_PAIR = ("struct Tag(i32); impl Drop for Tag {fn drop(&mut self){}} struct Pair(Tag,Tag); "
+             "fn f(){let pair=Pair(Tag(1),Tag(2));let c=||{let t=pair.1;};c();")
+
 INVALID = {
+    "captured_move_twice": (DROP_PAIR + "c();}", "already been consumed"),
+    "captured_field_after_move": (DROP_PAIR + "let x=pair.1.0;}", "use of moved field"),
+    "generic_callable_missing": ("fn f<T>(t:T)->Box<dyn Fn(T)->Missing>{loop{}}", "unsupported type"),
+    "generic_tuple_field": ("type Pair<T>=(T,T); fn f<T>(p:Pair<T>){let x=p.first;}", "no named field"),
+    "exclusive_copy_capture": (
+        "struct A{value:i32} fn f(){let mut a=A{value:2};let r=&mut a.value;let c=move||a.value;*r=3;c();}",
+        "exclusively borrowed"),
     "method_capture": (CALLBACK + "fn f(){ let n=3; S.call(|x|x+n); }", "noncapturing closure"),
     "method_unsafe": (CALLBACK + "unsafe fn g(x:i32)->i32{x} fn f(){ S.call(g); }", "unsafe pointer"),
     "method_signature": (CALLBACK + "fn g(x:u32)->u32{x} fn f(){ S.call(g); }", "expected #FnPtr"),
@@ -392,6 +402,47 @@ def run(driver, work):
         fn main() {
             let result = change(note(1), &mut Some(note(2)), note(3));
             println!("{}", result);
+        }
+    """
+    runtime["copy_capture"] = """
+        struct User { x:i32, y:i32, label:String }
+        impl Drop for User {fn drop(&mut self){println!("drop {}",self.label);}}
+        fn main(){
+         let mut u=User{x:2,y:3,label:"hi".to_string()};
+         let mut f=move||{u.x+=1;u.x+u.y};
+         u.x=12;
+         println!("{} {} {} {}", f(),f(),u.x,u.label);
+        }
+    """
+    runtime["capture_release"] = """
+        use std::rc::Rc;
+        struct Owner(Rc<i32>);
+        impl Drop for Owner {fn drop(&mut self){println!("dropped");}}
+        fn main(){
+         let f=Owner(Rc::new(8));
+         { let c=move||println!("{:?}",f.0); c(); c(); }
+         println!("after");
+        }
+    """
+    runtime["tuple_eq"] = """
+        fn make(i:i32)->(i32,i32,i32,i32,i32){println!("make {}",i);(1,2,3,4,i)}
+        fn main(){
+         assert_ne!(make(5),make(6));
+         let a=("alpha","b","c","d","e");
+         let b=("alpha","b","c","d","e");
+         assert!(a==b);println!("{} {}",a.0,b.4);
+         assert_eq!(((1,2),3),((1,2),3));
+        }
+    """
+    runtime["field_drop"] = """
+        struct Tag(i32);
+        impl Drop for Tag{fn drop(&mut self){println!("drop {}",self.0);}}
+        struct Pair(Tag,Tag);
+        fn main(){
+         let p=Pair(Tag(1),Tag(2));
+         let f=||{let t=p.1;println!("{}",t.0);};
+         f();
+         println!("{}",p.0.0);
         }
     """
     runtime["pointer_method"] = """

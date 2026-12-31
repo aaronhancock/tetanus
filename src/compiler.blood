@@ -7,6 +7,10 @@ pub struct Diagnostic {
 }
 
 struct Binding {
+    captured_fields: Vec<(str, str)> = [],
+    capture_drop: str = "",
+    drop_fields: Vec<str> = [],
+    moved_fields: Vec<str> = [],
     family_lifetimes: Vec<str> = [],
     pending_type: str = "",
     flat_parameter: bool = false,
@@ -308,6 +312,9 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
             let writable = b.writable && !borrowed
             let access = b.ty.clone()
             let field = if projection != "" { projection.clone() } else { p.capture_field(p.pos) }
+            for path in b.moved_fields {
+                if overlapping_fields(path, field) { fail error_at(at, "use of moved field of '$name'") }
+            }
             for j in 0..i {
                 if p.locals[j].loan_end >= p.pos && reference_collection(p.locals[j].ty) && p.locals[j].roots.contains(b.code) {
                     writable = false

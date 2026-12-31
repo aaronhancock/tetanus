@@ -327,6 +327,19 @@ priv fn Expr.box_field(v: Expr, field: str) -> str {
 fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
     let ty = pointee(recv.ty)
+    if recv.named_place {
+        for b in p.locals {
+            if b.captured_fields.is_empty() || b.code != recv.code { continue }
+            for i in 0..b.captured_fields.len() {
+                let field = b.captured_fields[i]
+                if field.0 != at.text { continue }
+                p.pos += 1
+                let code = if b.captured_fields.len() == 1 { recv.code.clone() } else { "${recv.code}.$i" }
+                return Expr { code, ty: field.1.clone(), writable: recv.writable, named_place: true }
+            }
+            fail error_at(at, "field is not captured")
+        }
+    }
     if ty.starts_with("#Hidden") && (at.text == "borrow" || at.text == "as_ref") && p.tokens[p.pos+1].text == "(" {
         let parts = type_args(ty)
         let target = ""

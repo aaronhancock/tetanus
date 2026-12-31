@@ -81,17 +81,52 @@ fn Parser.needs_drop(p: Parser, ty: str) -> bool fails { Diagnostic } {
     p.has_destructor(ty, mut seen)?
 }
 
+// A structural copy transfers the drop flag without duplicating an
+// allocation or a resource. Keep the old slot available to its defer.
+priv fn Parser.scalar_storage(p: Parser, ty: str, depth: u64 = 0) -> bool {
+    if copy_scalar(ty) { return true }
+    if depth >= 32 || ty.len() > 4096 { return false }
+    let .Some(i) = p.record(ty) else { return false }
+    let r = p.records[i]
+    let args = r.types_for(ty)
+    for f in r.fields {
+        if !p.scalar_storage(substitute(f.ty, args), depth+1) { return false }
+    }
+    true
+}
+
+// A record without its own destructor can be dismantled field by field.
+// Keep independent drop flags for movable leaves, in declaration order.
+fn Parser.field_cleanup(mut p: Parser, ty: str, code: str, at: lex.Token, mut paths: Vec<str>, depth: u64 = 0) -> str fails { Diagnostic } {
+    if depth >= 32 { fail error_at(at, "destructor nesting limit exceeded") }
+    if p.destructors.contains(type_name(ty)) || (!ty.starts_with("(") && p.record(ty).is_none()) {
+        let call = p.drop_call(ty, code, at)?
+        if depth == 0 || p.record(ty).is_none() { return call }
+        let .Some(i) = p.record(ty) else { return call }
+        for field in p.records[i].fields { if !copy_scalar(field.ty) { return call } }
+        paths.push(code.clone())
+        return "if live_${code.replace(".", "_")} { $call }"
+    }
+    let calls: Vec<str> = []
+    for part in p.drop_parts(ty)? {
+        if !p.needs_drop(part.ty)? { continue }
+        calls.push(p.field_cleanup(part.ty, "$code.${part.code}", at, mut paths, depth+1)?)
+    }
+    std.text.join(calls, "; ")
+}
+
 // Blood keeps the original slot accessible to defer. Transfer the Rust
 // cleanup obligation only along the branch that moves a plain record.
 fn Parser.take_deferred(p: Parser, value: Expr) -> str {
     if !value.named_place || p.destructors.is_empty() { return value.code.clone() }
     for b in p.locals {
-        if !b.deferred_drop || b.code != value.code { continue }
-        let ty = if value.ty.starts_with("[") { element(value.ty) } else { value.ty.clone() }
-        let .Some(i) = p.record(ty) else { break }
-        for field in p.records[i].fields {
-            if !copy_scalar(field.ty) { return value.code.clone() }
+        if !b.deferred_drop { continue }
+        if b.drop_fields.contains(value.code) {
+            return "({ live_${value.code.replace(".", "_")} = false; ${value.code}.clone() })"
         }
+        if b.code != value.code { continue }
+        let ty = if value.ty.starts_with("[") { element(value.ty) } else { value.ty.clone() }
+        if !p.scalar_storage(ty) { return value.code.clone() }
         return "({ live_${b.code} = false; ${b.code}.clone() })"
     }
     value.code.clone()
@@ -100,6 +135,15 @@ fn Parser.take_deferred(p: Parser, value: Expr) -> str {
 // A moved local retains its storage and the defer installed at declaration.
 fn Parser.move_deferred(mut p: Parser, value: Expr) {
     for i in 0..p.locals.len() {
+        if p.locals[i].drop_fields.contains(value.code) {
+            let path = ""
+            for part in value.code.split(".")[1..] {
+                if std.text.is_ascii_digit(part.byte(0)) { path.push(".f_$part") }
+                else { path.push(".$part") }
+            }
+            p.locals[i].moved_fields.push(path)
+            return
+        }
         if p.locals[i].code != value.code { continue }
         if p.locals[i].roots.is_empty() {
             p.locals[i].dropped_ty = value.ty.clone()
