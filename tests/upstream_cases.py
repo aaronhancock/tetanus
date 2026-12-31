@@ -97,6 +97,19 @@ impl<T: Source> Read for Wrapper<T> where for<'a> T::Item<'a>: std::fmt::Debug {
 """
 
 INVALID = {
+    "mutable_slot_write": ("fn set<'a>(x:&'a mut &'static i32, val:&i32)->&'a mut &'static i32{*x=val;x}",
+                           "borrowed value does not live long enough"),
+    "returned_slot_write": ("fn same<'a>(x:&'a mut &'static i32)->&'a mut &'static i32{x} static N:i32=6;"
+                            "fn bad(){let mut v:&'static i32=&N;let a=4;*same(&mut v)=&a;}",
+                            "borrowed value does not live long enough"),
+    "mutable_inner_lifetime": ("fn bad<'a,'b>(x:&'a mut &'static i32)->&'a mut &'b i32{x}",
+                               "mutable return requires invariant inner lifetimes"),
+    "static_inner_forward": ("fn needs(x:&mut &'static i32){} fn bad<'a>(x:&mut &'a i32){needs(x);}",
+                             "cannot establish static lifetime of inner reference"),
+    "static_inner_local": ("fn needs(x:&mut &'static i32){} fn bad(){let n=4;let mut a=&n;needs(&mut a);}",
+                           "borrowed value does not live long enough"),
+    "mutable_return_live": ("fn same<T>(x:&mut T)->&mut T{x} fn bad(){let mut n=4;let v=same(&mut n);"
+                            "let w=same(v);n=0;*w+=7;}", "exclusively borrowed"),
     "missing_projected_debug": (PROJECTED_DEBUG.replace("= u32;", "= Input;") +
                                 "fn test(){Wrapper(Input).read();}", "unsupported method 'read'"),
     "empty_unknown_subject": ("fn f() where Missing: {}", "unsupported type 'Missing'"),
@@ -591,6 +604,34 @@ def run(driver, work):
             println!("{}", out.len());
         }
     """
+    runtime["mutable_slot"] = """
+fn set<'a>(x: &'a mut &'static i32, val: &'static i32) -> &'a mut &'static i32 {
+    *x = val;
+    x
+}
+fn get(x: &mut &'static i32) -> &'static i32 { *x }
+static N: i32 = 5;
+static M: i32 = 12;
+fn main() {
+    let mut v = &N;
+    println!("{}", *get(&mut v));
+    set(&mut v, &M);
+    println!("{}", *get(&mut v));
+}
+"""
+    runtime["mutable_input"] = """
+fn update(n: i32, x: &mut i32) -> &mut i32 { *x += n; x }
+fn same<T>(x: &mut T) -> &mut T { x }
+fn main() {
+    let mut n = 4;
+    let first = update(2, &mut n);
+    let second = same(first);
+    *second += 5;
+    println!("{}", n);
+    *update(3, &mut n) = 10;
+    println!("{}", n);
+}
+"""
     runtime["projected_debug"] = PROJECTED_DEBUG + 'fn main(){ println!("{}", Wrapper(Input).read()); }'
     runtime["tuple_debug"] = """
 enum Event { Reading(i32, bool), Idle }

@@ -478,8 +478,8 @@ fn Parser.signature(mut p: Parser) fails { Diagnostic } {
         let item = pointee(result)
         let generic_item = item.starts_with("#Projection") && !generic.is_empty()
         for t in generic { if t.name == item { generic_item = true } }
-        if !generic_item && (params.is_empty() || params[0].name != "self" || params[0].ty != result) {
-            fail p.error("expected a mutable slice, element or self return")
+        if !generic_item && !(for b in params { if b.ty == result { break true } } else { false }) {
+            fail p.error("expected a mutable slice, element or input return")
         }
     }
     if name == "main" && ((result != "()" && !result.starts_with("Result<(), ")) || !params.is_empty() || !generic.is_empty()) {
@@ -834,7 +834,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     let promoted = shared_slice(sig.result) && sig.regions.output == "'static"
     if promoted { out.push(" -> Vec<${blood_type(element(pointee(sig.result)))}>") }
     else if mutable_slice(sig.result) { out.push(" -> TtSpan") }
-    else if sig.result.starts_with("&mut ") { if !sig.returns_self() { out.push(" -> u64") } }
+    else if sig.result.starts_with("&mut ") { if !sig.returns_input() { out.push(" -> u64") } }
     else if sig.result != "()" { out.push(" -> ${p.storage_type(sig.result)?}") }
     if shared_slice(sig.result) && !promoted {
         let origins: Vec<str> = []

@@ -467,6 +467,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         return "// raw borrow of a scalar place"
     }
     let code = p.bind(name, value.ty, writable)
+    if writable && tracked_reference(value.ty) { p.locals[p.locals.len()-1].lifetime = lifetime.clone() }
     p.locals[p.locals.len()-1].field_borrows = value.field_borrows.clone()
     if reference_collection(hint) && p.tokens[type_start-1].text == ":" {
         let labels = p.type_lifetimes(type_start)
@@ -611,7 +612,9 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         let base = value.ty.clone()
         while base.starts_with("&&") { base = pointee(base) }
         if base.starts_with("&[") { return "let $code = ${value.code}" }
-        if value.owned_reference || (value.block_like && copy_scalar(pointee(value.ty))) {
+        // A mutable reference variable needs an addressable slot when
+        // borrowed as &mut &T. The original Rust loan remains tracked above.
+        if value.owned_reference || ((writable || value.block_like) && copy_scalar(pointee(value.ty))) {
             return "let $code: ${p.storage_type(value.ty)?} = ${value.code}"
         }
         return "let $code: view ${p.storage_type(value.ty)?} = ${value.code}"
@@ -724,15 +727,20 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
         if rhs.roots.contains("#statement") || rhs.temporary_storage.starts_with("Vec<") {
             fail error_at(op, "temporary vector dropped while borrowed")
         }
+        let slot = if lhs.entry_slot == "" { lhs.code } else { lhs.entry_slot }
         for field in p.regions.fields {
-            if field.place != lhs.code { continue }
+            if field.place != slot && field.place != "#inner:$slot" { continue }
             rhs.roots = borrow_roots(rhs)
             p.regions.require(rhs, field.source, op)?
             break
         }
         // Both sides of a conditional reassignment can reach the next use.
         for i in 0..p.locals.len() {
-            if p.locals[i].code != lhs.code { continue }
+            if p.locals[i].code != slot { continue }
+            if tracked_reference(p.locals[i].ty) && p.locals[i].lifetime != "" {
+                rhs.roots = borrow_roots(rhs)
+                p.regions.require(rhs, p.locals[i].lifetime, op)?
+            }
             add_roots(mut p.locals[i].roots, rhs)
             break
         }

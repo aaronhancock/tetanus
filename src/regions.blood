@@ -435,8 +435,8 @@ fn Parser.callback_regions(p: Parser, begin: u64, declared: Vec<str>, mut slots:
 fn Parser.record_regions(mut p: Parser) {
     for index in 0..p.locals.len() {
         let b = p.locals[index]
-        // Dereferencing a shared reference can expose a longer inner loan.
-        if b.ty.starts_with("&&") && !b.type_lifetimes.is_empty() && index < p.regions.inputs.len() {
+        // Dereferencing a nested reference can expose a longer inner loan.
+        if (b.ty.starts_with("&&") || b.ty.starts_with("&mut &")) && !b.type_lifetimes.is_empty() && index < p.regions.inputs.len() {
             let inner = b.type_lifetimes[0]
             p.regions.edges.push((inner.clone(), p.regions.inputs[index].1.clone()))
             p.regions.fields.push(FieldRegion { owner: b.code.clone(), place: "#inner:${b.code}",
@@ -667,6 +667,25 @@ fn Parser.borrow_argument(p: Parser, f: Function, index: u64, v: Expr, at: lex.T
         }
     }
     if label == "" { return }
+    if v.ty.starts_with("&mut &") && !f.params[index].type_lifetimes.is_empty() &&
+        f.regions.outlives(f.params[index].type_lifetimes[0], "'static") {
+        // Check the reference stored in the borrowed slot, independently
+        // of the outer reborrow. It may itself be a function parameter.
+        let slot = if v.entry_slot == "" { v.code } else { v.entry_slot }
+        let proven = false
+        for b in p.locals {
+            if b.code != slot { continue }
+            if tracked_reference(b.ty) {
+                let inner = expr(b.code, b.ty)
+                inner.roots = b.roots.clone()
+                if inner.roots.is_empty() { inner.roots.push(b.code.clone()) }
+                p.regions.require(inner, "'static", at)?
+                proven = true
+            } else if b.ty.starts_with("&mut &") && !b.type_lifetimes.is_empty() &&
+                p.regions.outlives(b.type_lifetimes[0], "'static") { proven = true }
+        }
+        if !proven { fail error_at(at, "cannot establish static lifetime of inner reference") }
+    }
     // An invariant mutable receiver cannot shorten its own inner
     // lifetime to make an &'a mut Record<'a> method callable.
     if index == 0 && f.params[0].name == "self" && f.params[0].ty.starts_with("&mut ") {
