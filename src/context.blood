@@ -2,6 +2,56 @@ namespace tetanus
 
 fn numeric_type(ty: str) -> bool { integer.valid(ty) || is_float(ty) }
 
+// Look up the parameter or result at a direct call. Explicit generic
+// arguments use the ordinary type parser, restoring any split >> tokens.
+priv fn Parser.call_context(mut p: Parser, open: u64, slot: u64, result: bool) -> str {
+    let j = open-1
+    if p.tokens[j].text == ">" || p.tokens[j].text == ">>" {
+        let depth = 0u64
+        while j > p.pos {
+            let token = p.tokens[j].text
+            if token == ">" { depth += 1 }
+            if token == ">>" { depth += 2 }
+            if token == "<" {
+                depth -= 1
+                if depth == 0 { break }
+            }
+            if token == ";" { return "" }
+            j -= 1
+        }
+        if depth != 0 || j < 2 || p.tokens[j-1].text != "::" { return "" }
+        j -= 2
+    }
+    if j+1 == open && p.closure_id(p.tokens[j].text) is .Some(id) {
+        let f = p.closures[id]
+        if result { return f.result.clone() }
+        if slot < f.params.len() { return f.params[slot].ty.clone() }
+        return ""
+    }
+    let .Some(id) = p.function(p.tokens[j].text) else { return "" }
+    let f = p.functions[id].clone()
+    if !result && slot >= f.params.len() { return "" }
+    let ty = if result { f.result.clone() } else { f.params[slot].ty.clone() }
+    if j+1 == open {
+        for param in f.generic {
+            if mentions_parameter(ty, param.name) { return "" }
+        }
+        return ty
+    }
+    let args = f.generic.clone()
+    let resume = p.pos
+    let mark = p.split_tokens.len()
+    p.pos = j+2
+    let explicit = try p.type_arguments(args)
+    let end = p.pos
+    p.restore_tokens(mark)
+    p.pos = resume
+    let .Ok(types) = explicit else { return "" }
+    if end != open || types.len() != args.len() { return "" }
+    for k in 0..types.len() { args[k].ty = types[k].clone() }
+    substitute(ty, args)
+}
+
 // Infer the type of an otherwise unconstrained literal from its first direct
 // use. Stop at the end of the block, a shadow or a more complex use.
 fn Parser.next_context(mut p: Parser, name: str) -> str {
@@ -13,60 +63,62 @@ fn Parser.next_context(mut p: Parser, name: str) -> str {
         if t == "}" { depth -= 1 }
         if t == "{" { depth += 1 }
         if t == name {
-            let prev = p.tokens[i-1].text
+            let prev = p.tokens[i-1].text.clone()
             // A field label in a struct literal is not a use of a local
             // with the same spelling, as in Point { x: &x }.
             if depth > 0 && (prev == "{" || prev == ",") && p.tokens[i+1].text == ":" {
                 i += 1
                 continue
             }
+            if p.at("Box") {
+                // A closure with an explicit scalar result dereferences
+                // the capture, or a record stores a clone of the box.
+                if i >= 4 && prev == "*" && p.tokens[i-2].text == "{" && p.tokens[i-4].text == "->" &&
+                    p.tokens[i+1].text == "}" && numeric_type(p.tokens[i-3].text) {
+                    return "Box<${p.tokens[i-3].text}>"
+                }
+                if prev == ":" && i >= 4 && p.tokens[i-3].text == "{" && sequence_at(p.tokens, i+1, [".","clone","(",")"]) &&
+                    p.record(p.tokens[i-4].text) is .Some(r) {
+                    for field in p.records[r].fields {
+                        if field.name == p.tokens[i-2].text && field.ty.starts_with("Box<") { return field.ty.clone() }
+                    }
+                }
+            }
+            let operand = if prev == "-" { i-1 } else { i }
+            if operand >= 3 && p.tokens[operand-1].text == "=" && p.tokens[operand-3].text == ":" &&
+                numeric_type(p.tokens[operand-2].text) && p.tokens[i+1].text == ";" {
+                return p.tokens[operand-2].text.clone()
+            }
             // A slice parameter constrains the elements of an array literal
             // without changing the local array's fixed length.
             if p.at("[") && prev == "&" && i >= 3 && p.tokens[i-2].text == "(" &&
                 (p.tokens[i+1].text == ")" || p.tokens[i+1].text == ",") {
-                let j = i-3
-                if p.tokens[j].text == ">" {
-                    while j > p.pos && p.tokens[j].text != "<" && p.tokens[j].text != ";" { j -= 1 }
-                    if j < 2 || p.tokens[j-1].text != "::" { return "" }
-                    j -= 2
-                }
-                let .Some(id) = p.function(p.tokens[j].text) else { return "" }
-                let f = p.functions[id].clone()
-                if f.params.is_empty() { return "" }
-                let args = f.generic.clone()
-                if j != i-3 {
-                    let resume = p.pos
-                    let mark = p.split_tokens.len()
-                    p.pos = j+2
-                    let explicit = try p.type_arguments(args)
-                    let end = p.pos
-                    p.restore_tokens(mark)
-                    p.pos = resume
-                    let .Ok(types) = explicit else { return "" }
-                    if end != i-2 || types.len() != args.len() { return "" }
-                    for k in 0..types.len() { args[k].ty = types[k].clone() }
-                }
-                let expected = substitute(f.params[0].ty, args)
+                let expected = p.call_context(i-2, 0, false)
                 if shared_slice(expected) && integer.valid(element(pointee(expected))) { return pointee(expected) }
                 return ""
             }
-            if p.tokens[p.pos].kind == "num" {
+            if p.tokens[p.pos].kind == "num" || (p.at("-") && p.tokens[p.pos+1].kind == "num") {
                 let op = p.tokens[i+1].text
                 // Compound assignment constrains the left operand by the
                 // direct call's result, except for independently typed shifts.
                 if assignment(op) && op != "<<=" && op != ">>=" && i+3 < p.tokens.len() {
                     let rhs = if p.tokens[i+2].text == "{" { i+3 } else { i+2 }
-                    if rhs+1 < p.tokens.len() && p.tokens[rhs+1].text == "(" &&
-                        p.function(p.tokens[rhs].text) is .Some(f) && integer.valid(p.functions[f].result) {
-                        let j = rhs+2
+                    let open = rhs+1
+                    if sequence_at(p.tokens, open, ["::", "<"]) {
+                        while open < p.tokens.len() && p.tokens[open].text != ">" && p.tokens[open].text != ";" { open += 1 }
+                        open += 1
+                    }
+                    if open < p.tokens.len() && p.tokens[open].text == "(" {
+                        let result = p.call_context(open, 0, true)
+                        let j = open+1
                         let level = 1u64
                         while j < p.tokens.len() && level > 0 {
                             if p.tokens[j].text == "(" { level += 1 }
                             if p.tokens[j].text == ")" { level -= 1 }
                             j += 1
                         }
-                        if j < p.tokens.len() && (p.tokens[j].text == "}" ||
-                            (rhs == i+2 && p.tokens[j].text == ";")) { return p.functions[f].result.clone() }
+                        if integer.valid(result) && j < p.tokens.len() && (p.tokens[j].text == "}" ||
+                            (rhs == i+2 && p.tokens[j].text == ";")) { return result }
                     }
                 }
             }
@@ -121,13 +173,10 @@ fn Parser.next_context(mut p: Parser, name: str) -> str {
                     }
                     if level == 0 && text == "," { slot += 1 }
                 }
-                if j > 0 && p.tokens[j].text == "(" && p.function(p.tokens[j-1].text) is .Some(f) {
-                    let sig = p.functions[f]
-                    if slot < sig.params.len() && sig.generic.is_empty() {
-                        let param = sig.params[slot].ty
-                        if !borrowed { return param.clone() }
-                        if is_ref(param) && numeric_type(pointee(param)) { return pointee(param) }
-                    }
+                if j > 0 && p.tokens[j].text == "(" {
+                    let param = p.call_context(j, slot, false)
+                    if !borrowed && param != "" { return param }
+                    if borrowed && is_ref(param) && numeric_type(pointee(param)) { return pointee(param) }
                 }
             }
             if prev == "[" && p.tokens[i+1].text == "]" { return "usize" }

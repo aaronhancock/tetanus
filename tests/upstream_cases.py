@@ -60,6 +60,8 @@ VALID = {
     "field_static": SLOT + "fn set<'r>(mut s:Slot<'r>, x:&'static i32){s.value=x;}",
 }
 INVALID = {
+    "integer_suffix_conflict": ("fn f(){let n= -128i16;let _m:i8 = n;}", "expected i8, found i16"),
+    "negative_overflow": ("fn f(){let n= -129;let _m:i8 = n;}", "out of range for 'i8'"),
     "opaque_hidden_bound": (WIDTH + "const fn make()->impl Copy{0u8} const N:usize=width(make());",
                             "opaque argument does not expose"),
     "opaque_integer": ("const fn make()->impl Sized{2usize} const N:usize=make();", "concrete integer"),
@@ -364,6 +366,22 @@ fn main() {
     println!("{} {:?} {:?}", x, x, Wrap(true));
 }
 """
+    runtime["integer_context"] = """
+fn echo<T>(n:T)->T { n }
+fn width<T>(_:T)->usize { 7 }
+fn main() {
+    let lo = -9223372036854775808;
+    let mut n = 0;
+    n = echo::<i64>(lo);
+    let x = 5000000000;
+    let y: i64 = -x;
+    let mut z = 0;
+    z += width(false);
+    let v: Vec<_> = vec![5000000000];
+    let w = echo::<Vec<u64>>(v);
+    println!("{} {} {} {}", n, y, z, w[0]);
+}
+    """
     runtime["constant_pattern"] = """
         fn classify(i:i32)->i32 { match i { key => 2, _ => 1 } }
         const key:i32=4;

@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 573/987 valid standalone programs (+44 since 0.22), rejected 1,311/1,311 invalid ones and matched 363/572 valid run-pass programs (+20). The [reviewed list](../tests/upstream-runtime.csv) includes 313 nonempty and 50 empty entry points. All earlier compile agreements and runtime matches held. The remaining 414 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 579/987 valid standalone programs (+50 since 0.22), rejected 1,311/1,311 invalid ones and matched 369/572 valid run-pass programs (+26). The [reviewed list](../tests/upstream-runtime.csv) includes 319 nonempty and 50 empty entry points. All earlier compile agreements and runtime matches held. The remaining 408 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+
+Six more upstream programs match at runtime. Integer literals can take their type from a later generic call, a callback signature or a typed assignment involving negation. [Regression tests](../tests/upstream_cases.py) cover signed limits, conflicting suffixes and nested type arguments. A [boxed `FnMut`](../tests/boxed_cases.py) returned by a function can be called immediately. The factory runs once, before its callback arguments.
 
 [`Iterator::for_each`](../tests/iterator_cases.py) now works with ranges, common adapter chains, stored iterators and selected functions returning `impl Iterator`. The callback can update borrowed variables or keep its own moved state between calls. Two additional upstream closure programs pass compilation checks. Local execution tests compare the remaining items after `next()` and check that empty ranges skip the callback.
 

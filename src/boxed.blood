@@ -130,11 +130,15 @@ fn Parser.call_boxed(mut p: Parser, value: Expr, index: u64) -> Expr fails { Dia
     let once = s.kind == "FnOnce"
     if once && is_ref(value.ty) { fail error_at(at, "cannot consume a borrowed FnOnce") }
     let mutable = s.kind == "FnMut"
-    if mutable && !value.writable && !value.ty.starts_with("&mut ") {
+    // A returned box has no binding to borrow. Evaluate the factory
+    // once before its arguments and give the temporary a mutable place.
+    let temporary = mutable && value.temporary_callable
+    if mutable && !temporary && !value.writable && !value.ty.starts_with("&mut ") {
         fail error_at(at, "FnMut needs a mutable binding or an exclusive reference")
     }
     let mode = if once { "move " } else if mutable { "mut " } else { "" }
-    let actual: Vec<str> = ["$mode${value.code}"]
+    let receiver = if temporary { "callback_${p.pos}" } else { value.code.clone() }
+    let actual: Vec<str> = ["$mode$receiver"]
     let n = s.args.len()-1
     for j in 0..n {
         if j > 0 { p.expect(",")? }
@@ -146,7 +150,9 @@ fn Parser.call_boxed(mut p: Parser, value: Expr, index: u64) -> Expr fails { Dia
     if n > 0 { let _ = p.eat(",") }
     p.expect(")")?
     let suffix = if p.box_io { "?" } else { "" }
-    expr("tt_call_$index(${std.text.join(actual, ", ")})$suffix", s.args[n])
+    let call = "tt_call_$index(${std.text.join(actual, ", ")})$suffix"
+    if temporary { return expr("({ let $receiver = move ${value.code}; $call })", s.args[n]) }
+    expr(call, s.args[n])
 }
 
 fn Parser.boxed_code(p: Parser) -> str {

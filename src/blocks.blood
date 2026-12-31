@@ -141,7 +141,8 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         if pointee(inferred).starts_with("#Cell<") && p.at("&") == is_ref(inferred) { hint = inferred }
     }
     if hint == "" && p.cell_mode { hint = p.cell_context(name) }
-    if hint == "" && (p.at("Box") || p.at("vec")) {
+    if ((hint == "" || hint == "Box<_>") && p.at("Box")) ||
+        ((hint == "" || hint == "Vec<_>") && p.at("vec")) {
         let inferred = p.next_context(name)
         if (p.at("Box") && inferred.starts_with("Box<")) || (p.at("vec") && inferred.starts_with("Vec<")) {
             hint = inferred
@@ -151,6 +152,11 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         (p.tokens[p.pos+1].kind == "num" || p.tokens[p.pos+1].kind == "float") {
         let expected = p.next_context(name)
         if is_ref(expected) && numeric_type(pointee(expected)) { hint = expected }
+    }
+    if hint == "" && p.at("-") && p.pos+2 < p.tokens.len() &&
+        p.tokens[p.pos+1].kind == "num" && p.tokens[p.pos+2].text == ";" {
+        let inferred = p.next_context(name)
+        if integer.valid(inferred) { hint = inferred }
     }
     if hint == "" && (p.at("None") || at.kind == "num" || at.kind == "float") && p.tokens[p.pos+1].text == ";" {
         hint = p.next_context(name)

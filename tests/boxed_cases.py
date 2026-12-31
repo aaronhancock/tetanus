@@ -7,6 +7,17 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 CASES = {
+    "temporary_mutable_callable": """
+fn factory(mut state:i32)->Box<dyn FnMut(i32)->i32> {
+    println!("factory {}", state);
+    Box::new(move |x| { state += x; state })
+}
+fn arg()->i32 { println!("arg"); 3 }
+fn main() {
+    let result = (factory(2))(arg());
+    println!("{}", result);
+}
+""",
     "closure_transfer": """
 fn main() {
     let mut n = 1;
