@@ -363,7 +363,16 @@ fn Parser.box_object(mut p: Parser, value: Expr, inner: str, at: lex.Token) -> E
     Expr { code: "Box.new($object)", ty: "Box<$inner>", roots }
 }
 
-priv fn Parser.dynamic_signature(p: Parser, name: str, at: lex.Token) -> (str, Requirement) fails { Diagnostic } {
+priv fn Parser.dynamic_signature(mut p: Parser, name: str, at: lex.Token) -> (str, Requirement) fails { Diagnostic } {
+    if at.text == "#call" {
+        let signature = p.shared_signature(name, at)?
+        let types = type_args(signature)
+        let params: Vec<Binding> = [Binding { name: "self", code: "", ty: "&Self" }]
+        for i in 0..types.len()-1 {
+            params.push(Binding { name: "_", code: "", ty: types[i].clone() })
+        }
+        return (signature, Requirement { name: "#call", generic: [], params, result: types[types.len()-1].clone() })
+    }
     let work: Vec<str> = [name.clone()]
     let visited: Vec<str> = []
     let found: Option<(str, Requirement)> = .None
@@ -504,7 +513,8 @@ fn Parser.dynamic_invoke(mut p: Parser, recv: Expr, at: lex.Token, ufcs: bool) -
         index += 1
     }
     if index == p.dispatches.len() {
-        let io = for f in p.functions { if f.source_name == at.text && f.io { break true } } else { false }
+        let io = if at.text == "#call" { p.box_io }
+            else { for f in p.functions { if f.source_name == at.text && f.io { break true } } else { false } }
         p.dispatches.push(Dispatch { name, interface, signature: signature.clone(), at: at.clone(), io })
     }
     let suffix = if p.dispatches[index].io { "?" } else { "" }
@@ -547,6 +557,20 @@ fn Parser.resolve_dispatches(mut p: Parser) fails { Diagnostic } {
                 let result = blood_type(call.signature.result)
                 if exclusive { result = "(Dyn_${type_name(call.name)}, $result)" }
                 p.dispatches[i].arms.push(".Case$j(_) => tt_uninhabited<$result>()")
+                continue
+            }
+            if call.signature.name == "#call" {
+                if !owner.starts_with("#FnItem") { fail error_at(call.at, "expected a callable trait object") }
+                let n = std.num.parse_u64(owner[7..]) ?? std.u64.MAX
+                if n >= p.functions.len() { fail error_at(call.at, "unknown callback implementation") }
+                let actual: Vec<str> = []
+                if p.cell_mode { actual.push("heap") }
+                for k in 1..call.signature.params.len() {
+                    actual.push("${mode_for(call.signature.params[k].ty)}arg$k")
+                }
+                let target = target_fn(p.functions[n], n)
+                let suffix = if p.functions[n].io { "?" } else { "" }
+                p.dispatches[i].arms.push(".Case$j(_) => $target(${std.text.join(actual, ", ")})$suffix")
                 continue
             }
             if call.signature.name == "#eq" {

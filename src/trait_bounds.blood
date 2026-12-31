@@ -166,7 +166,13 @@ fn Parser.match_impl(p: Parser, impl_index: u64, owner: str, bound: str,
             // disjoint. Associated fields can lead back to this same impl.
             if coherence && (required == "UnwindSafe" || required == "RefUnwindSafe") &&
                 p.trait_index(required).is_none() { continue }
-            if !p.prove_bound(subject, required, assumptions, path) { return .None }
+            if p.prove_bound(subject, required, assumptions, path) { continue }
+            // Resolve associated inputs only for a concrete callable. During
+            // generic checking the projection itself is the promised input.
+            if !callable_type(rule_bound) || !rule_bound.contains("#Projection") ||
+                p.item_signature(subject, required) == "" { return .None }
+            let normalized = p.concrete_type(rule_bound, types, at) catch { Diagnostic { .. } => return .None }
+            if !p.prove_bound(subject, normalized, assumptions, path) { return .None }
         }
     }
     .Some(types)
@@ -624,8 +630,12 @@ fn Parser.validate_impls(p: Parser) fails { Diagnostic } {
         let pos = 0u64
         while pos < pending.len() {
             // Each ancestor already carries its own substituted parameters.
-            let parent = p.concrete_type(pending[pos], [], p.tokens[0])?
+            // A generic callback may already promise this exact projection.
+            // Its associated input only becomes concrete at instantiation.
+            let raw = pending[pos].clone()
             pos += 1
+            if callable_type(raw) && p.prove_bound(entry.owner, raw, entry.generic, []) { continue }
+            let parent = p.concrete_type(raw, [], p.tokens[0])?
             if seen.contains(parent) { continue }
             if seen.len() >= 256 || parent.len() > 4096 { fail p.error("supertrait expansion limit exceeded") }
             seen.push(parent.clone())
@@ -817,9 +827,10 @@ priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, ar
     }
     for i in 0..p.trait_impls.len() {
         let entry = p.trait_impls[i]
-        let .Some(map) = p.match_impl(i, ty, wanted, [], []) else { continue }
         for field in entry.associated {
             if field.name != "Self::$key" { continue }
+            // Unrelated blanket impls may depend on this projection.
+            let .Some(map) = p.match_impl(i, ty, wanted, [], []) else { continue }
             let visible = wanted != ""
             if !visible {
                 let path = substitute(entry.name, map)

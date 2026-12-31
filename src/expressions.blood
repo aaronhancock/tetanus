@@ -113,6 +113,12 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
             left = p.call_boxed(left, id)?
             continue
         }
+        if p.at("(") && pointee(left.ty).starts_with("Box<dyn ") {
+            let call = p.tokens[p.pos].clone()
+            call.text = "#call"
+            left = p.dynamic_invoke(left, call, false)?
+            continue
+        }
         if p.at("(") && boxed_signature(pointee(left.ty)) is .Some(index) {
             left = p.call_boxed(left, index)?
             continue
@@ -706,6 +712,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
                 if index >= p.functions.len() { fail error_at(t, "unknown function item") }
                 return p.invoke(index, t, .None, hint)?
             }
+            if pointee(p.locals[i].ty).starts_with("Box<dyn ") { return p.local(name, t)? }
             if pointee(p.locals[i].ty).starts_with("#FieldFn") { return p.local(name, t)? }
             if indirect_callable(pointee(p.locals[i].ty)) { return p.local(name, t)? }
             break

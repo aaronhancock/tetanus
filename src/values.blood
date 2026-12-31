@@ -155,7 +155,17 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
     }
     let owner = at.text.clone()
     if p.at("<") && (p.record(owner).is_some() || p.trait_index(owner).is_some()) {
-        owner = compound(owner, p.type_list()?)
+        if p.record(owner) is .Some(r) {
+            let start = p.pos
+            let args = p.type_arguments(p.records[r].generic)?
+            owner = compound(owner, args)
+            if p.at("{") || (p.at("(") && p.records[r].tuple) {
+                owner = p.default_type(owner)
+                if type_args(owner).len() != p.records[r].generic.len() { fail error_at(at, "wrong type argument count") }
+                let lifetimes = p.constructor_lifetimes(start, p.records[r].lifetimes)?
+                return p.construct(at, owner, lifetimes)?
+            }
+        } else { owner = compound(owner, p.type_list()?) }
         p.expect("::")?
     }
     let name = p.ident()?
@@ -164,6 +174,18 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         p.expect("(")?
         if boxed_signature(ty_hint) is .Some(index) { return p.box_callable(index, at)? }
         let inner = if ty_hint.starts_with("Box<") { type_args(ty_hint)[0].clone() } else { "" }
+        if inner.starts_with("dyn ") && (p.at("|") || p.at("||") || p.at("move")) {
+            let (path, _) = object_bounds(inner[4..].clone())
+            let signature = p.shared_signature(path, at)?
+            let id = p.closures.len()
+            let _ = p.field_closure(")")?
+            p.constrain_callback(id, signature, at)?
+            let item = p.materialize_callback(id, at)?
+            let target = p.closures[id].target
+            p.functions[target].io = p.box_io
+            p.finish_args()?
+            return p.box_object(item, inner, at)?
+        }
         if inner.starts_with("[") && !inner.contains(";") && p.eat("[") {
             // An array literal coerced to Box<[T]> needs owned backing storage.
             let values = p.collection(at, inner, true)?

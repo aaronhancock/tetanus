@@ -10,7 +10,17 @@ FIRST = "fn first<'a,'b>(x:&'a str,y:&'b str)->&'a str{x}"
 LONG = "fn choose<'a>(x:&'a str,y:&'a str,b:bool)->&'a str{if b{x}else{y}}"
 DATA = 'let mut x=String::from("x"); let mut y=String::from("yy");'
 VIEW = "fn view<T>(v:&[T])->&[T]{v} "
+CONSTRUCTORS = "struct Pair<'a,'b>(&'a u8,&'b u8); enum Pick<'a,'b>{First(&'a u8),Last(&'b u8)} "
 CASES = {
+    "constructor_arguments": CONSTRUCTORS + """
+        fn main() {
+            let n=4u8;
+            let pair=Pair::<'_,'static>(&n,&3);
+            let _=Pick::<'static,'_>::Last(&n);
+            let _=Pick::First::<'static,'static>(&3);
+            println!("{} {}", *pair.0, *pair.1);
+        }
+    """,
     "collection_return": """
         fn repeat(x: &i32) -> Vec<&i32> { vec![x; 2] }
         fn pair<'a>(x: &'a i32, y: &'a i32) -> [&'a i32; 2] { [x, y] }
@@ -305,6 +315,11 @@ BAD_DECL = {
 }
 INVALID = {name: code+" fn main(){}" for name, code in BAD_DECL.items()}
 INVALID.update({
+    "short_struct_arguments": CONSTRUCTORS + "fn main(){Pair::<'static>(&0,&0);}",
+    "short_variant_arguments": CONSTRUCTORS + "fn main(){Pick::First::<'static>(&0);}",
+    "long_variant_arguments": CONSTRUCTORS + "fn main(){Pick::<'_,'_,'_>::Last(&0);}",
+    "struct_argument_escape": CONSTRUCTORS + "fn main(){let n=1;Pair::<'static,'_>(&n,&0);}",
+    "variant_argument_escape": CONSTRUCTORS + "fn main(){let n=1;Pick::Last::<'_,'static>(&n);}",
     "collection_local_escape": "fn bad()->Vec<&'static i32>{let x=1;vec![&x]}fn main(){}",
     "array_local_escape": "fn bad()->[&'static i32;1]{let x=1;[&x]}fn main(){}",
     "collection_static_element": "fn main(){let x=1;let v:Vec<&'static i32>=vec![&x];}",

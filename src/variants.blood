@@ -1,6 +1,7 @@
 namespace tetanus
 
 struct Enumeration {
+    lifetimes: Vec<str> = [],
     name: str,
     recursive_borrow: bool = false,
     generic: Vec<Binding> = [],
@@ -40,6 +41,7 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
         for previous in variants {
             if previous.name == member { fail p.error("duplicate variant '$name::$member'") }
         }
+        let loans: Vec<str> = []
         let ty = ""
         if p.eat("(") {
             let fields: Vec<str> = []
@@ -47,6 +49,9 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
                 if p.at("#") && !p.attributes()?.is_empty() { fail p.error("unsupported field attribute") }
                 let start = p.pos
                 let field = p.field_type(lifetimes, false)?
+                loans.push(if p.tokens[start].text == "&" && p.tokens[start+1].kind == "lifetime" {
+                    p.tokens[start+1].text.clone()
+                } else { "" })
                 if field == "&$name" && params.is_empty() && lifetimes.len() == 1 &&
                     p.tokens[start+1].text == lifetimes[0] && p.type_lifetimes(start+2) == lifetimes {
                     // Blood needs indirection to keep the node layout finite.
@@ -110,7 +115,7 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
         }
         if tags.contains(tag) { fail p.error("duplicate enum discriminant") }
         tags.push(tag)
-        variants.push(Binding { name: member.clone(), code: "V_$member", ty })
+        variants.push(Binding { name: member.clone(), code: "V_$member", ty, type_lifetimes: loans })
         if !p.eat(",") { p.expect("}")?; break }
     }
     let recursive_borrow = for v in variants { if v.ty.contains("#EnumLink<") { break true } } else { false }
@@ -126,7 +131,7 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
             }
         }
     }
-    p.enums.push(Enumeration { name, recursive_borrow, generic: params, variants, multi, tags, derives: derives.clone() })
+    p.enums.push(Enumeration { name, lifetimes, recursive_borrow, generic: params, variants, multi, tags, derives: derives.clone() })
 }
 
 fn Parser.enum_code(p: Parser) -> str fails { Diagnostic } {
@@ -189,12 +194,19 @@ fn Enumeration.arguments(e: Enumeration, ty: str) -> Vec<Binding> {
 }
 
 fn Parser.variant_type(mut p: Parser, e: Enumeration, at: lex.Token) -> str fails { Diagnostic } {
+    let (ty, _) = p.variant_args(e, at)?
+    ty
+}
+
+priv fn Parser.variant_args(mut p: Parser, e: Enumeration, at: lex.Token) -> (str, Vec<str>) fails { Diagnostic } {
     p.expect("::")?
+    let start = p.pos
     let parts = p.type_list()?
-    if parts.is_empty() && e.generic.is_empty() { return e.name.clone() }
+    let loans = p.constructor_lifetimes(start, e.lifetimes)?
+    if parts.is_empty() && e.generic.is_empty() { return (e.name.clone(), loans) }
     let ty = default_arguments(compound(e.name, parts), e.generic, "")
     if type_args(ty).len() != e.generic.len() { fail error_at(at, "wrong number of enum type arguments") }
-    ty
+    (ty, loans)
 }
 
 // Rust enum constructors can infer parameters from both the destination
@@ -203,11 +215,20 @@ fn Parser.variant(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagn
     let .Some(index) = p.enum_index(at.text) else { fail error_at(at, "unknown enum") }
     let e = p.enums[index].clone()
     let explicit = p.at("::") && p.tokens[p.pos+1].text == "<"
-    let actual = if explicit { p.variant_type(e, at)? } else { hint.clone() }
+    let omitted: Vec<str> = []
+    let selected = if explicit { p.variant_args(e, at)? } else { (hint.clone(), omitted) }
     let member = p.enum_member(at)?
     if p.at("::") && p.tokens[p.pos+1].text == "<" {
         if explicit { fail error_at(at, "duplicate enum type arguments") }
-        actual = p.variant_type(e, at)?
+        selected = p.variant_args(e, at)?
+    }
+    let (actual, args) = move selected
+    for i in 0..member.type_lifetimes.len() {
+        let label = member.type_lifetimes[i].clone()
+        if label == "'static" { continue }
+        member.type_lifetimes[i] = for j in 0..args.len() {
+            if label == e.lifetimes[j] { break args[j].clone() }
+        } else { "" }
     }
     if e.generic.is_empty() { return p.variant_value(at, member)? }
     let params = e.arguments(actual)
@@ -233,6 +254,7 @@ fn Parser.variant(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagn
             let value = p.expression(0, expected)?
             infer(mut params, field, value.ty, at)?
             require_type(at, substitute(field, params), value.ty)?
+            p.variant_loan(member, values.len(), value, at)?
             if scalar_reference(value.ty) { add_roots(mut roots, value) }
             values.push(stored_value(value))
         }
@@ -249,11 +271,19 @@ fn Parser.variant(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagn
     Expr { code: "({ let variant: ${blood_type(ty)} = .${member.code}$payload; variant })", ty, roots }
 }
 
-priv fn Parser.variant_field(mut p: Parser, ty: str, at: lex.Token, mut roots: Vec<str>) -> str fails { Diagnostic } {
+priv fn Parser.variant_loan(p: Parser, member: Binding, i: u64, value: Expr, at: lex.Token) fails { Diagnostic } {
+    if i >= member.type_lifetimes.len() || member.type_lifetimes[i] == "" { return }
+    let loan = value.clone()
+    loan.roots = borrow_roots(value)
+    p.regions.require(loan, member.type_lifetimes[i], at)?
+}
+
+priv fn Parser.variant_field(mut p: Parser, ty: str, at: lex.Token, mut roots: Vec<str>, member: Binding, index: u64) -> str fails { Diagnostic } {
     let link = ty.starts_with("#EnumLink<")
     let expected = if link { "&${type_args(ty)[0]}" } else { ty.clone() }
     let value = p.expression(0, expected)?
     require_type(at, expected, value.ty)?
+    p.variant_loan(member, index, value, at)?
     if scalar_reference(value.ty) { add_roots(mut roots, value) }
     if link {
         add_roots(mut roots, value)
@@ -275,17 +305,18 @@ fn Parser.variant_value(mut p: Parser, at: lex.Token, member: Binding) -> Expr f
         let fields: Vec<str> = []
         for ty in type_args(member.ty) {
             if !fields.is_empty() { p.expect(",")? }
-            fields.push(p.variant_field(ty, at, mut roots)?)
+            fields.push(p.variant_field(ty, at, mut roots, member, fields.len())?)
         }
         let _ = p.eat(",")
         p.expect(")")?
         code.push("(${compound("", fields)})")
     } else if member.ty != "" {
         p.expect("(")?
-        let value = if member.ty.starts_with("#EnumLink<") { p.variant_field(member.ty, at, mut roots)? }
+        let value = if member.ty.starts_with("#EnumLink<") { p.variant_field(member.ty, at, mut roots, member, 0)? }
             else {
                 let v = p.expression(0, member.ty)?
                 require_type(at, member.ty, v.ty)?
+                p.variant_loan(member, 0, v, at)?
                 if scalar_reference(v.ty) { add_roots(mut roots, v) }
                 v.code.clone()
             }

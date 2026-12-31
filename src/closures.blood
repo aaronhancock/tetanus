@@ -70,7 +70,7 @@ fn Parser.closure_binding(mut p: Parser, name: str, writable: bool) -> str fails
 
 // A shared trait object can supply a closure signature through a chain
 // of supertraits. Substitute each edge before comparing candidate signatures.
-priv fn Parser.shared_signature(mut p: Parser, path: str, at: lex.Token) -> str fails { Diagnostic } {
+fn Parser.shared_signature(mut p: Parser, path: str, at: lex.Token) -> str fails { Diagnostic } {
     let pending: Vec<str> = [path.clone()]
     let seen: Vec<str> = []
     let signature = ""
@@ -89,7 +89,12 @@ priv fn Parser.shared_signature(mut p: Parser, path: str, at: lex.Token) -> str 
         }
         let .Some(j) = p.trait_index(type_name(edge)) else { continue }
         let context = p.trait_context("Self", edge)
-        for parent in p.traits[j].parents { pending.push(substitute(parent, context)) }
+        for parent in p.traits[j].parents {
+            if callable_type(parent) {
+                // Keep the declaring trait's bounds in scope for T::Item.
+                pending.push(p.concrete_type(parent, context, at)?)
+            } else { pending.push(substitute(parent, context)) }
+        }
     }
     if signature == "" { fail error_at(at, "expected a shared Fn supertrait") }
     signature
@@ -1016,7 +1021,7 @@ fn Parser.closure_item(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic 
     p.materialize_callback(id, at)?
 }
 
-priv fn Parser.materialize_callback(mut p: Parser, id: u64, at: lex.Token) -> Expr fails { Diagnostic } {
+fn Parser.materialize_callback(mut p: Parser, id: u64, at: lex.Token) -> Expr fails { Diagnostic } {
     let c = p.closures[id].clone()
     if c.taken { fail error_at(at, "closure has already been consumed") }
     if c.factory is .Some(source) {

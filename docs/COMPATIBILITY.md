@@ -13,9 +13,13 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 796/987 standalone programs that passed rustc metadata checks (+267 since 0.22), rejected 1,311/1,311 invalid ones and matched 514/572 valid run-pass programs (+171). The [reviewed list](../tests/upstream-runtime.csv) includes 457 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 191 programs failed translation or validation. The [performance rerun](#performance-with-integer-formatting-prepared) covers commit `9fb3187`. All five workloads still emit identical Blood source. Timings have not been repeated for this change.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 797/987 standalone programs that passed rustc metadata checks (+268 since 0.22), rejected 1,311/1,311 invalid ones and matched 514/572 valid run-pass programs (+171). The [reviewed list](../tests/upstream-runtime.csv) includes 457 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 190 programs failed translation or validation. The [performance rerun](#performance-with-integer-formatting-prepared) covers commit `9fb3187`. All five workloads still emit identical Blood source. Timings have not been repeated for this change.
 
-Four of the 191 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 190 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The upstream `callback-trait-implementation-73229` program passes checking. Generic structs constructed with explicit type arguments can store noncapturing closures behind a boxed custom trait with an `Fn` supertrait. The compiler resolves associated input types when the caller supplies the concrete type. The upstream program has a deliberately nonterminating helper, so [callback tests](../tests/boxed_cases.py) exercise dispatch with two distinct closures and check output against rustc. Captured environments behind these custom traits remain unsupported.
+
+[Constructor tests](../tests/lifetime_cases.py) check explicit lifetime counts for struct and enum constructors. Borrowed tuple fields must satisfy the lifetime in the corresponding argument position, including when the other argument is inferred.
 
 Shared `&dyn Fn` bindings can dispatch through function parameters. A callback accepting an arbitrary borrow can be used where the caller promises a static reference. [Callback tests](../tests/boxed_cases.py) check the reverse conversion is rejected, along with short-lived arguments and missing trait implementations. The upstream `trait-object-lifetime-conversion` program now runs. The check-only `deduce-from-object-supertrait` program also passes. Local noncapturing closures can infer their arguments from a custom trait’s `Fn` supertrait. This support does not cover general boxed supertrait dispatch or all borrowed captures.
 
@@ -590,9 +594,9 @@ These results cover the current compiler. The runtime denominator includes valid
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 39/60 | 133/133 | 27/32 | 21 |
 | regions | 73/88 | 104/104 | 52/63 | 15 |
-| traits | 185/210 | 189/189 | 132/140 | 25 |
+| traits | 186/210 | 189/189 | 132/140 | 24 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 796/987 | 1311/1311 | 514/572 | 191 |
+| Total | 797/987 | 1311/1311 | 514/572 | 190 |
 
 ## Language changes in 0.22
 

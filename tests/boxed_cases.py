@@ -6,7 +6,35 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
+PROJECTED_CALLBACK = """
+trait Source { type Value; }
+trait Callback<T: Source>: Fn(&T, &T::Value) -> i32 {}
+impl<T: Source, F: Fn(&T, &T::Value) -> i32> Callback<T> for F {}
+struct Handler<T: Source> { callback: Box<dyn Callback<T>> }
+impl<T: Source> Handler<T> {
+    fn event(&self, x: &T, y: &T::Value) -> i32 { (self.callback)(x, y) }
+}
+struct Counter { n: i32 }
+impl Source for Counter { type Value = i32; }
+"""
+
 CASES = {
+    "boxed_projected_input": PROJECTED_CALLBACK + """
+fn main() {
+    let c = Counter { n: 2 };
+    let add = Handler::<Counter> { callback: Box::new(|x, y| x.n + *y) };
+    let mul = Handler::<Counter> { callback: Box::new(|x, y| x.n * *y) };
+    println!("{} {}", add.event(&c, &5), mul.event(&c, &5));
+}
+""",
+    "boxed_supertrait_io": """
+trait Op: Fn(i32) -> i32 {}
+impl<F: Fn(i32) -> i32> Op for F {}
+fn main() {
+    let f: Box<dyn Op> = Box::new(|x| { println!("{}", x); x + 3 });
+    println!("{}", f(2));
+}
+""",
     "shared_callback": """
 fn apply(f:&dyn Fn(i32)->i32, x:i32)->i32 { f(x) }
 fn main() {
@@ -265,6 +293,19 @@ fn main(){
 }
 
 INVALID = {
+    "boxed_wrong_projection": PROJECTED_CALLBACK + """
+fn main() {
+    let h = Handler::<Counter> { callback: Box::new(|x: &Counter, _: &bool| x.n) };
+}
+""",
+    "boxed_missing_supertrait_impl": """
+trait Op: Fn(i32) -> i32 {}
+fn main() { let f: Box<dyn Op> = Box::new(|x| x + 3); }
+""",
+    "record_type_argument_count": """
+struct Wrap<T> { n: T }
+fn main() { let w = Wrap::<i32, u8> { n: 12 }; }
+""",
     "missing_shared_impl": "trait Op:Fn(i32) {} fn main(){let f:&dyn Op=&|_|{};}",
     "shared_result": "fn main(){let f:&dyn Fn(i32)->bool=&|x|x+1;}",
     "shared_static_escape": "fn main(){let f:&dyn Fn(&'static i32)=&|_|{};let x=4;f(&x);}",
