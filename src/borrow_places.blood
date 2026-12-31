@@ -67,13 +67,52 @@ fn Parser.reads_receiver(p: Parser, code: str, start: u64) -> bool {
 }
 
 // Keep the pre-loop locals distinct from storage created per iteration.
+@derive(Copy)
+struct LoopDrop {
+    target: u64,
+    slot: u64,
+    moved_on_exit: bool = false,
+}
+
 // A reference retained by an outer vector can overlap the next iteration's
 // exclusive borrow. A straight-line exit after the insertion has no back edge.
 fn Parser.loop_body(mut p: Parser) -> Expr fails { Diagnostic } {
     p.loop_bases.push(p.locals.len())
+    let saved = p.loop_drops.len()
+    if !p.destructors.is_empty() {
+        for i in 0..p.locals.len() {
+            if p.locals[i].deferred_drop && p.locals[i].ty != "#dropped" && p.locals[i].roots.is_empty() {
+                p.loop_drops.push(LoopDrop { target: p.breaks.len()-1, slot: i })
+            }
+        }
+    }
     let body = p.block("()")?
+    if body.ty != "!" { p.check_loop_drops(p.breaks.len()-1, p.tokens[p.pos-1])? }
+    // Only breaks reach the code after an unconditional loop. A divergent
+    // last path can leave a slot vacant without affecting those exits.
+    for j in saved..p.loop_drops.len() {
+        let state = p.loop_drops[j]
+        let i = state.slot
+        if state.moved_on_exit {
+            p.locals[i].ty = "#dropped"
+        } else if p.locals[i].ty == "#dropped" && p.locals[i].dropped_ty != "" {
+            p.locals[i].ty = p.locals[i].dropped_ty.clone()
+            p.locals[i].dropped_ty = ""
+        }
+    }
+    p.loop_drops.truncate(saved)
     p.loop_bases.truncate(p.loop_bases.len()-1)
     body
+}
+
+fn Parser.check_loop_drops(mut p: Parser, target: u64, at: lex.Token, exiting: bool = false) fails { Diagnostic } {
+    for j in 0..p.loop_drops.len() {
+        let state = p.loop_drops[j]
+        if state.target == target && state.slot < p.locals.len() && p.locals[state.slot].ty == "#dropped" {
+            if exiting { p.loop_drops[j].moved_on_exit = true; continue }
+            fail error_at(at, "value moved on a previous loop iteration")
+        }
+    }
 }
 
 fn Parser.check_retained(p: Parser, container: str, value: Expr, at: lex.Token) fails { Diagnostic } {

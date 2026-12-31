@@ -461,7 +461,7 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         let call = p.drop_call(value.ty, code, at)?
         p.locals[p.locals.len()-1].deferred_drop = true
         let taken = p.take_deferred(value)
-        if taken != value.code { p.transfer_local(value.code); value.code = taken }
+        if taken != value.code { p.move_deferred(value); value.code = taken }
         if !value.roots.is_empty() {
             let i = p.locals.len()-1
             let writeback = p.drop_borrow(value, code, at)?
@@ -790,12 +790,18 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false) -> Expr fa
             if after == ";" {
                 let value = p.loop_value("")?
                 out.push("let _ = ${value.code}")
+                if value.ty == "!" { ty = "!" }
                 p.expect(";")?
             } else if hint != "()" && after == "}" {
                 let value = p.loop_value(hint)?
                 out.push(value.code)
                 ty = value.ty.clone()
-            } else { out.push(p.labelled_loop()?) }
+            } else {
+                let value = p.loop_value("")?
+                require_type(at, "()", value.ty)?
+                if value.ty == "!" { ty = "!" }
+                out.push(value.code)
+            }
         } else if at.kind == "lifetime" && sequence_at(p.tokens, p.pos+1, [":", "{"]) {
             let end = p.outer_token(p.pos+3, p.tokens.len(), "}")
             let tail = end+1 < p.tokens.len() && p.tokens[end+1].text == "}"
@@ -822,6 +828,13 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false) -> Expr fa
             } else if !value.entry_setup.is_empty() && p.eat(";") {
                 out.push(value.entry_setup)
             } else if assignment(p.peek()) {
+                // Unreachable writes have no incoming initialization state.
+                // Still check the place, RHS type and all borrow constraints.
+                if ty == "!" && p.at("=") && at.kind == "id" && p.tokens[p.pos-1].text == at.text {
+                    for b in p.locals {
+                        if b.code == value.code && !b.writable { value.writable = true; break }
+                    }
+                }
                 out.push(p.assign(value)?)
                 if !p.at("}") { p.expect(";")? }
             } else if p.at("}") {
@@ -1043,7 +1056,7 @@ fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {
         }
     }
     p.loops += 1
-    p.breaks.push(if start.text == "loop" { "()" } else { "#statement" })
+    p.breaks.push("#statement")
     let body = p.loop_body()?
     p.breaks.truncate(p.breaks.len()-1)
     p.loops -= 1
@@ -1062,13 +1075,39 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let at = p.take()?
     let cond = p.expression(0, "bool")?
     require_type(at, "bool", cond.ty)?
+    // A write in one arm cannot initialize a moved slot on the other path.
+    let vacant: Vec<u64> = []
+    if !p.destructors.is_empty() {
+        for i in 0..p.locals.len() {
+            let b = p.locals[i]
+            if b.deferred_drop && b.ty == "#dropped" && b.dropped_ty != "" && b.roots.is_empty() { vacant.push(i) }
+        }
+    }
     let yes = p.block(hint)?
+    let initialized: Vec<u64> = []
+    for i in vacant {
+        if p.locals[i].ty == "#dropped" { continue }
+        initialized.push(i)
+        p.locals[i].dropped_ty = p.locals[i].ty.clone()
+        p.locals[i].ty = "#dropped"
+    }
     let code = "if ${cond.code} ${yes.code}"
     let ty = "()"
     let roots: Vec<str> = []
     if p.eat("else") {
         let expected = if hint == "" && yes.ty != "!" { yes.ty.clone() } else { hint.clone() }
         let other = if p.at("if") { p.expression(0, expected)? } else { p.block(expected)? }
+        if yes.ty != "!" {
+            for i in vacant {
+                if !initialized.contains(i) && p.locals[i].ty != "#dropped" {
+                    p.locals[i].dropped_ty = p.locals[i].ty.clone()
+                    p.locals[i].ty = "#dropped"
+                } else if other.ty == "!" && initialized.contains(i) && p.locals[i].ty == "#dropped" {
+                    p.locals[i].ty = p.locals[i].dropped_ty.clone()
+                    p.locals[i].dropped_ty = ""
+                }
+            }
+        }
         if shared_slice(hint) && yes.ty != other.ty && yes.ty != "!" && other.ty != "!" &&
             yes.roots == ["#static"] && other.roots == ["#static"] {
             require_type(at, hint, yes.ty)?

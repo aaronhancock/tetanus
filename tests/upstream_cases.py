@@ -59,7 +59,17 @@ VALID = {
     "return_bound": SLOT + "fn trim<'a:'b,'b>(s:Slot<'a>)->Slot<'b>{s}",
     "field_static": SLOT + "fn set<'r>(mut s:Slot<'r>, x:&'static i32){s.value=x;}",
 }
+MOVED = "struct S; impl Drop for S { fn drop(&mut self) {} } fn f(b:bool){ let mut g=S; "
+
 INVALID = {
+    "move_break": (MOVED + "loop { let h=g; break; } drop(g); }", "use after drop"),
+    "move_partial_reinit": (MOVED + "let h=g; if b { g=S; } drop(g); }", "use after drop"),
+    "move_missing_reinit": (MOVED + "loop { let h=g; if b { g=S; continue; } } }",
+                            "value moved on a previous loop iteration"),
+    "move_continue": (MOVED + "loop { let h=g; if b { continue; } g=S; } }",
+                      "value moved on a previous loop iteration"),
+    "reachable_write": ("fn f(){let v=1; 'a:loop{loop{break 'a;}} v=2;}", "mutable binding"),
+    "dead_wrong_type": ("fn f(){let v=1; loop{} v=true;}", "expected i32, found bool"),
     "dependent_pattern": (
         "trait Code {const N:usize;} impl Code for u32 {const N:usize=10;} "
         "fn hit<T:Code>(n:usize)->bool {match n {<T as Code>::N=>true,_=>false}} "
@@ -267,6 +277,31 @@ fn main() {
 
 def run(driver, work):
     runtime = {"drop_order": DROP, "inference": INFERENCE, "boxed": BOXED}
+    runtime["loop_move_reinit"] = """
+        struct S { n:i32 }
+        impl Drop for S { fn drop(&mut self) { println!("{}", self.n); } }
+        fn main() {
+            let mut g = S { n:1 };
+            let mut i = 0;
+            loop {
+                if i == 3 { break; }
+                let h = g;
+                i += 1;
+                if i > 0 { g = S { n:i+1 }; continue; }
+                loop {}
+            }
+            let last = g;
+            g = last;
+        }
+    """
+    runtime["divergent_write"] = """
+        fn test(b:bool) {
+            let v = 1;
+            if b { loop { continue; } v = 2; }
+            println!("{}", v);
+        }
+        fn main() { test(false); }
+    """
     runtime["opaque_const"] = WIDTH + """
         trait Other { const N:usize; }
         impl Other for u8 { const N:usize=11; }

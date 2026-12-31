@@ -97,6 +97,19 @@ fn Parser.take_deferred(p: Parser, value: Expr) -> str {
     value.code.clone()
 }
 
+// A moved local retains its storage and the defer installed at declaration.
+fn Parser.move_deferred(mut p: Parser, value: Expr) {
+    for i in 0..p.locals.len() {
+        if p.locals[i].code != value.code { continue }
+        if p.locals[i].roots.is_empty() {
+            p.locals[i].dropped_ty = value.ty.clone()
+            p.locals[i].drop_depth = p.depth
+        }
+        p.locals[i].ty = "#dropped"
+        return
+    }
+}
+
 fn Parser.drop_call(mut p: Parser, ty: str, code: str, at: lex.Token) -> str fails { Diagnostic } {
     p.drop_tree(ty, code, at, 0)?
 }
@@ -199,6 +212,8 @@ fn Parser.revive_drop(mut p: Parser, at: lex.Token) -> str fails { Diagnostic } 
             let earlier = for j in 0..i { if p.locals[j].code == root { break true } } else { false }
             if !earlier { fail error_at(at, "borrowed value does not outlive the destructor") }
         }
+        let taken = p.take_deferred(rhs)
+        if taken != rhs.code { p.move_deferred(rhs); rhs.code = taken }
         p.locals[i].ty = slot.dropped_ty.clone()
         p.locals[i].dropped_ty = ""
         p.locals[i].roots = rhs.roots.clone()

@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 752/987 standalone programs that passed rustc metadata checks (+223 since 0.22), rejected 1,311/1,311 invalid ones and matched 490/572 valid run-pass programs (+147). The [reviewed list](../tests/upstream-runtime.csv) includes 435 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 235 programs failed translation or validation. The [performance rerun](#performance-at-748-valid-programs) covers the 748-program compiler. This revision emits identical Blood for all five workloads. Timings were not rerun.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 754/987 standalone programs that passed rustc metadata checks (+225 since 0.22), rejected 1,311/1,311 invalid ones and matched 492/572 valid run-pass programs (+149). The [reviewed list](../tests/upstream-runtime.csv) includes 436 nonempty and 56 empty entry points. All earlier compile agreements and runtime matches held. The remaining 233 programs failed translation or validation. The [performance rerun](#performance-at-748-valid-programs) covers the 748-program compiler. This revision emits identical Blood for all five workloads. Timings were not rerun.
 
-Four of the 235 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 233 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Two additional loop programs pass. One moves a value with a destructor and reinitializes it before continuing. The other has an empty entry point and checks an unreachable assignment after a loop without a break. [Local regressions](../tests/upstream_cases.py) compare drop order with Rust and cover reachable immutable writes, missing reinitialization and type errors in unreachable code. This covers direct moves of local values with deferred destructors and no borrowed roots. General path-sensitive move analysis remains incomplete.
 
 Two more upstream programs match Rust at runtime. A loop body can infer unit for `unsafe { std::mem::zeroed() }`, and a named scalar reference can be cast through `*const _` to `*const ()`. This conversion supports passing the unit view without exposing an address. It does not support recovering the original pointer. Zero initialization covers primitive scalars, selected tuples and arrays, and inhabited empty storage. [Memory tests](../tests/memory_cases.py) also compare the length and emptiness of repeated unit arrays, including at `usize::MAX`. The initializer runs once without materializing the array. The upstream large-array program is a build check and stays outside the run-pass count.
 
@@ -369,7 +371,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | async-await | 70/94 | 132/132 | 8/12 | 24 |
 | borrowck | 46/73 | 261/261 | 30/45 | 27 |
 | closures | 61/91 | 80/80 | 47/57 | 30 |
-| for-loop-while | 47/51 | 14/14 | 46/50 | 4 |
+| for-loop-while | 49/51 | 14/14 | 48/50 | 2 |
 | generics | 33/36 | 35/35 | 32/33 | 3 |
 | impl-trait | 72/116 | 150/150 | 14/19 | 44 |
 | lifetimes | 24/40 | 100/100 | 5/8 | 16 |
@@ -380,7 +382,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 70/88 | 104/104 | 49/63 | 18 |
 | traits | 175/210 | 189/189 | 126/140 | 35 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 752/987 | 1311/1311 | 490/572 | 235 |
+| Total | 754/987 | 1311/1311 | 492/572 | 233 |
 
 ## Language changes in 0.22
 

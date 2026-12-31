@@ -74,6 +74,7 @@ fn Parser.loop_jump(mut p: Parser) -> str fails { Diagnostic } {
     }
     let (jump, index) = if p.tokens[p.pos].kind == "lifetime" { p.label_jump(kind)? }
         else { (kind.text.clone(), p.breaks.len()-1) }
+    if kind.text == "continue" { p.check_loop_drops(index, kind)? }
     if kind.text == "break" {
         let expected = p.break_hint_at(index)
         let bare = p.at(";") || p.at("}") || p.at(",")
@@ -81,6 +82,7 @@ fn Parser.loop_jump(mut p: Parser) -> str fails { Diagnostic } {
         let v = if bare { expr("", "()") }
             else { p.expression(0, expected)? }
         require_type(kind, expected, v.ty)?
+        p.check_loop_drops(index, kind, true)?
         if p.block_target(index) is .Some(i) {
             p.check_move(v, kind)?
             if v.ty.starts_with("&mut ") { fail error_at(kind, "exclusive block exits require a backing place") }
