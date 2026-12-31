@@ -370,6 +370,20 @@ fn Parser.hidden_candidate(p: Parser, f: Function) -> str fails { Diagnostic } {
         }
         if fields.len() > 1 { return compound("", fields) }
     }
+    // Resolve explicit constructor regions before the body pass erases
+    // them. A nominal record may carry invariant lifetime arguments.
+    if f.opaque_result && begin+4 < end && sequence_at(p.tokens, begin+1, ["::", "<"]) &&
+        p.record(p.tokens[begin].text) is .Some(index) {
+        let record = p.records[index]
+        let open = p.outer_token(begin+3, end, "(")
+        if record.tuple && record.generic.is_empty() && !record.lifetimes.is_empty() &&
+            open < end && p.outer_token(open+1, end, ")") == end-1 {
+            let labels = p.path_lifetimes(begin+3)
+            if labels.len() != record.lifetimes.len() || labels.contains("'_") { return "" }
+            p.check_invariant_captures(f, labels, p.tokens[begin])?
+            return record.name.clone()
+        }
+    }
     if begin+3 < end && p.tokens[begin+1].text == "(" && p.tokens[end-1].text == ")" &&
         p.record(p.tokens[begin].text) is .Some(index) {
         let record = p.records[index]

@@ -103,6 +103,19 @@ SLICE_FIELD = ("struct Window<'a>{data:&'a mut [i32]} "
                "fn bad(){let mut a=[1,2];let w=Window{data:&mut a};")
 
 INVALID = {
+    "item_late": ("fn get<'a>(v:&'a i32)->i32{*v} fn bad(){let f=get::<'static>;}",
+                  "cannot specify late-bound lifetimes"),
+    "item_static": ("fn get<'a:'a>(v:&'a i32)->i32{*v} "
+                    "fn bad(){let f=get::<'static>;let g=f;let x=4;g(&x);}",
+                    "borrowed value does not live long enough"),
+    "item_outlives": ("fn tag<'a:'b,'b>(){} fn bad<'x>(){let _=tag::<'x,'static>;}",
+                      "function item lifetime bound"),
+    "item_count": ("fn tag<'a:'a,'b:'b>(){} fn bad(){let f=tag::<'static>;}",
+                   "wrong number of function lifetime arguments"),
+    "opaque_constructor_capture": (
+        "struct Inv<'a>(*mut &'a i32);"
+        "fn make<'a>()->impl Sized+use<>{Inv::<'a>(std::ptr::null_mut())}",
+        "hidden invariant type captures an unlisted lifetime"),
     "record_array_loan": (
         "struct U;fn bad(){let arr=[U,U];let [ref a,..]=arr;let [b,..]=arr;drop(a);}",
         "overlapping array pattern borrows"),
@@ -655,6 +668,21 @@ def run(driver, work):
             println!("{}", out.len());
         }
     """
+    runtime["item_lifetimes"] = """
+fn read<'a:'a, T:Copy>(x:&'a T) -> T { *x }
+fn call<'a>(x:&'a i32) -> i32 {
+    let get = read::<'a, i32>;
+    let copy = get;
+    copy(x)
+}
+fn add<'a:'a>(v:i32) -> i32 { v+1 }
+fn twice<F:Fn(i32)->i32>(f:F, x:i32) -> i32 { f(f(x)) }
+fn main() {
+    let x=4;
+    let get=read::<'static, i32>;
+    println!("{} {} {}", call(&x), get(&3), twice(add::<'static>, 5));
+}
+"""
     runtime["record_array_pattern"] = """
 struct Point { x: i32, y: i32 }
 fn ends(xs: &[Point]) -> i32 {

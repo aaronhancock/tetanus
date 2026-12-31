@@ -3,7 +3,8 @@ namespace tetanus
 // Specialize each generic function once per tuple of concrete Rust types.
 // Calls enqueue bodies for the same lowering loop as ordinary functions, so
 // recursive calls see the registered instance before entering the body.
-fn target_fn(f: Function, i: u64) -> str {
+fn target_fn(f: Function, index: u64) -> str {
+    let i = if f.item_target == std.u64.MAX { index } else { f.item_target }
     if f.name == "main" { return "main" }
     if f.closure_body != "" { return "tt_lambda_$i" }
     if !f.supplied.is_empty() { return "generic_${i}_${f.source_name}" }
@@ -255,15 +256,9 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         infer(mut types, f.owner, owner, at)?
         require_type(at, substitute(f.owner, types), owner)?
     }
-    let lifetimes: Vec<str> = []
+    let lifetimes = f.item_args.clone()
     if p.eat("::") {
-        let j = p.pos+1
-        while j < p.tokens.len() && p.tokens[j].kind == "lifetime" {
-            lifetimes.push(p.tokens[j].text.clone())
-            j += 1
-            if j >= p.tokens.len() || p.tokens[j].text != "," { break }
-            j += 1
-        }
+        lifetimes = p.path_lifetimes(p.pos+1)
         // Generic arguments on the method are independent of those on
         // the receiver type, including for associated functions without self.
         let offset = f.owner_params
@@ -278,14 +273,49 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     }
     // A path can select a function without calling it. Keep its concrete
     // identity so later calls use the same specialization and receiver type.
-    if receiver.is_none() && !p.at("(") && lifetimes.is_empty() &&
-        (!f.generic.is_empty() || f.owner != "") {
-        if f.owner == "" && p.at(";") && p.initializer < p.pos && p.tokens[p.initializer].text == at.text &&
+    if receiver.is_none() && !p.at("(") && (!lifetimes.is_empty() || !f.generic.is_empty() || f.owner != "") {
+        if !lifetimes.is_empty() {
+            if f.regions.item_arity == 0 && !f.regions.declared.is_empty() {
+                fail error_at(at, "cannot specify late-bound lifetimes on a function item")
+            }
+            if lifetimes.len() != f.regions.item_arity { fail error_at(at, "wrong number of function lifetime arguments") }
+            for i in 0..lifetimes.len() {
+                let lifetime = lifetimes[i]
+                if lifetime == "'_" { continue }
+                if lifetime != "'static" && !p.regions.declared.contains(lifetime) {
+                    fail error_at(at, "undeclared lifetime $lifetime")
+                }
+                let source = f.regions.declared[i]
+                if f.regions.outlives(source, "'static") && !p.regions.outlives(lifetime, "'static") {
+                    fail error_at(at, "function item requires a static lifetime")
+                }
+                for j in 0..lifetimes.len() {
+                    if lifetimes[j] != "'_" && f.regions.outlives(source, f.regions.declared[j]) &&
+                        !p.regions.outlives(lifetime, lifetimes[j]) {
+                        fail error_at(at, "function item lifetime bound is not satisfied")
+                    }
+                }
+            }
+        }
+        if !types.is_empty() && f.owner == "" && p.at(";") && p.initializer < p.pos && p.tokens[p.initializer].text == at.text &&
             (for param in types { if param.ty != "" { break false } } else { true }) {
             return expr("()", "#PendingFn$index:${p.locals.len()}")
         }
         if !types.is_empty() { p.resolve_bounds(mut types, at)? }
         let target = if types.is_empty() { index } else { p.specialize(f, types, at)? }
+        if !lifetimes.is_empty() {
+            // Preserve the call contract on copies of the zero-sized item.
+            // All region instantiations share one emitted Blood body.
+            let key = "#item$target<${std.text.join(lifetimes, ",")}>"
+            if p.function(key) is .Some(id) { return expr("()", "#FnItem$id") }
+            let alias = p.functions[target].clone()
+            alias.item_target = target
+            alias.item_args = lifetimes.clone()
+            let id = p.functions.len()
+            p.lookup.insert(key, id)
+            p.functions.push(move alias)
+            return expr("()", "#FnItem$id")
+        }
         return expr("()", "#FnItem$target")
     }
     let args: Vec<str> = []
@@ -473,6 +503,9 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             // an explicit 'b, even when 'a is inferred at this call.
             for j in 0..lifetimes.len() {
                 if j >= f.regions.declared.len() || lifetimes[j] == "'_" { continue }
+                if i < f.regions.inputs.len() && f.regions.outlives(f.regions.inputs[i].1, f.regions.declared[j]) {
+                    p.regions.require(arg, lifetimes[j], at)?
+                }
                 for label in f.params[i].type_lifetimes {
                     if f.regions.outlives(label, f.regions.declared[j]) {
                         p.regions.require(arg, lifetimes[j], at)?
@@ -573,7 +606,8 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     for param in types { if param.ty == "" { needs_hint = true } }
     if needs_hint && hint != "" && hint != "()" { infer(mut types, f.result, hint, at)? }
     if !types.is_empty() { p.resolve_bounds(mut types, at)? }
-    let target = if types.is_empty() { index } else { p.specialize(f, types, at)? }
+    let target = if f.item_target != std.u64.MAX { f.item_target }
+        else if types.is_empty() { index } else { p.specialize(f, types, at)? }
     if item != std.u64.MAX { p.fix_function_item(item, target, at)? }
     let suffix = if f.io { "?" } else { "" }
     if p.functions[target].result.starts_with("&mut ") {

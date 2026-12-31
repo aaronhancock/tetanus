@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 861/987 standalone programs that passed rustc metadata checks (+332 since 0.22), rejected 1,311/1,311 invalid ones and matched 538/572 valid run-pass programs (+195). The [reviewed list](../tests/upstream-runtime.csv) includes 478 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 126 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 863/987 standalone programs that passed rustc metadata checks (+334 since 0.22), rejected 1,311/1,311 invalid ones and matched 538/572 valid run-pass programs (+195). The [reviewed list](../tests/upstream-runtime.csv) includes 478 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 124 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 126 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 124 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+A function item can carry explicit early-bound lifetimes through a local copy or a callback. The generated Blood calls share the same function body. The [regression tests](../tests/upstream_cases.py) verify a copied generic function, a callback, invalid lifetime arguments and a borrowed input that cannot satisfy a static requirement. Opaque return types can infer a tuple struct from a constructor with explicit lifetime arguments and check those arguments against a precise capture list. Both new upstream cases are compile checks. General higher-ranked inference and variance remain incomplete.
 
 Array and slice patterns can read named struct fields, including from a borrowed tail. Flat tuple bindings track moves and borrows separately for each selected field. The upstream `vec-tail-matching` program runs its assertions. The `borrowck-move-ref-pattern-pass` case only checks compilation, so [local runtime tests](../tests/upstream_cases.py) also exercise disjoint moves and mutations. Moving non-Copy fields out of nested record patterns and general destructor handling remain incomplete.
 
@@ -755,8 +757,8 @@ These results cover the current compiler. The runtime denominator includes valid
 | closures | 78/91 | 80/80 | 54/57 | 13 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 35/36 | 35/35 | 33/33 | 1 |
-| impl-trait | 85/116 | 150/150 | 17/19 | 31 |
-| lifetimes | 28/40 | 100/100 | 5/8 | 12 |
+| impl-trait | 86/116 | 150/150 | 17/19 | 30 |
+| lifetimes | 29/40 | 100/100 | 5/8 | 11 |
 | match | 24/28 | 40/40 | 21/22 | 4 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
@@ -764,7 +766,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 79/88 | 104/104 | 57/63 | 9 |
 | traits | 192/210 | 189/189 | 134/140 | 18 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 861/987 | 1311/1311 | 538/572 | 126 |
+| Total | 863/987 | 1311/1311 | 538/572 | 124 |
 
 ## Language changes in 0.22
 

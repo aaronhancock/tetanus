@@ -14,6 +14,7 @@ struct FieldRegion {
 
 struct Regions {
     signature_start: u64 = 0,
+    item_arity: u64 = 0,
     fields: Vec<FieldRegion> = [],
     owner_args: Vec<str> = [],
     returns_self: bool = false,
@@ -187,6 +188,27 @@ fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, param
     // Impl parameters can come from an outer declaration. The enclosing
     // impl already resolves its own type arguments.
     r.declared = p.declared_lifetimes(generic)
+    // Explicit lifetime arguments on a function item require early binding.
+    // Bounds and output-only lifetimes constrain the item itself. A region
+    // used just by the inputs remains universally quantified at each call.
+    if !r.declared.is_empty() {
+        let where_start = p.outer_token(arrow, p.pos, "where")
+        r.item_arity = r.declared.len()
+        for name in r.declared {
+            let seen = false
+            let early = false
+            for j in generic+1..args {
+                if p.tokens[j].text != name { continue }
+                if seen || p.tokens[j+1].text == ":" { early = true }
+                seen = true
+            }
+            let input = for j in args..arrow { if p.tokens[j].text == name { break true } } else { false }
+            for j in arrow..p.pos {
+                if p.tokens[j].text == name && (!input || j >= where_start) { early = true }
+            }
+            if !early { r.item_arity = 0; break }
+        }
+    }
     for i in generic..p.pos {
         let t = p.tokens[i]
         if t.kind != "lifetime" { continue }
@@ -384,8 +406,13 @@ fn Parser.type_lifetimes(p: Parser, start: u64) -> Vec<str> {
     }
     if p.tokens[i].text == "dyn" { i += 1 }
     if p.tokens[i].kind != "id" || p.tokens[i+1].text != "<" { return args }
-    i += 2
-    while p.tokens[i].kind == "lifetime" {
+    p.path_lifetimes(i+2)
+}
+
+fn Parser.path_lifetimes(p: Parser, start: u64) -> Vec<str> {
+    let args: Vec<str> = []
+    let i = start
+    while i < p.tokens.len() && p.tokens[i].kind == "lifetime" {
         args.push(p.tokens[i].text.clone())
         if p.tokens[i+1].text != "," { break }
         i += 2
