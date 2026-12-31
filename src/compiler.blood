@@ -117,6 +117,7 @@ struct Parser {
     split_tokens: Vec<(u64, lex.Token)> = [],
     reservations: Vec<str> = [],
     trait_output: bool = false,
+    associated_elision: bool = false,
     checking_ranked_cast: bool = false,
     nested_argument: str = "",
     nested_bound: str = "",
@@ -470,7 +471,9 @@ fn Parser.signature(mut p: Parser, inherited: Vec<(str, str)> = []) fails { Diag
         p.trait_output = p.at("Result") || p.at("Option") ||
             sequence_at(p.tokens, p.pos, ["[", "impl"]) ||
             sequence_at(p.tokens, p.pos+1, ["<", "[", "impl"])
+        p.associated_elision = associated_return_elision(params)
         result = p.read_type()?
+        p.associated_elision = false
         p.trait_output = false
     }
     for arg in p.substitutions {

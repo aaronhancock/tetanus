@@ -1007,7 +1007,9 @@ priv fn Parser.plain_bound(mut p: Parser) -> str fails { Diagnostic } {
     if !p.at("Fn") && !p.at("FnMut") && !p.at("FnOnce") {
         if p.tokens[p.pos].kind == "id" && p.tokens[p.pos+1].text == "<" {
             for i in p.pos+2..p.tokens.len() {
-                if p.tokens[i].text == "=" { return p.associated_bound()? }
+                if p.tokens[i].text == "=" || (p.tokens[i].text == ":" && p.tokens[i+1].kind == "lifetime") {
+                    return p.associated_bound()?
+                }
                 if p.tokens[i].text == "{" || p.tokens[i].text == ";" || p.tokens[i].text.starts_with(">") { break }
             }
         }

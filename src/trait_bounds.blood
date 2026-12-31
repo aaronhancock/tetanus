@@ -95,6 +95,37 @@ fn Parser.infer_bounds(p: Parser, mut params: Vec<Binding>, at: lex.Token,
     }
 }
 
+priv fn Parser.associated_static(p: Parser, ty: str, field: Binding, depth: u64) -> bool {
+    if depth >= 32 { return false }
+    for label in field.type_lifetimes { if label != "'static" { return false } }
+    if is_ref(ty) {
+        if field.lifetime != "'static" { return false }
+        return p.associated_static(pointee(ty), Binding { name: "", ty: "", code: "" }, depth+1)
+    }
+    if ty.starts_with("#PhantomData<") {
+        return p.associated_static(type_args(ty)[0], field, depth+1)
+    }
+    if copy_scalar(ty) { return !ty.contains("&") && !stored_fn(ty) }
+    if ty == "String" || ty == "str" { return true }
+    if ty.starts_with("[") { return p.associated_static(element(ty), field, depth+1) }
+    if p.record(ty) is .Some(i) {
+        let record = p.records[i]
+        if !record.lifetimes.is_empty() { return false }
+        let args = record.types_for(ty)
+        for item in record.fields {
+            if !p.associated_static(substitute(item.ty, args), item, depth+1) { return false }
+        }
+        return true
+    }
+    if ty.starts_with("Vec<") || ty.starts_with("Box<") || ty.starts_with("(") || option_type(ty) {
+        for item in type_args(ty) {
+            if !p.associated_static(item, Binding { name: "", ty: "", code: "" }, depth+1) { return false }
+        }
+        return true
+    }
+    false
+}
+
 priv fn Parser.matches_associated(p: Parser, expected: str, actual: str, assumptions: Vec<Binding>, path: Vec<str>) -> bool {
     if expected == actual { return true }
     if expected.starts_with("#Opaque<") {
@@ -146,8 +177,14 @@ fn Parser.match_impl(p: Parser, impl_index: u64, owner: str, bound: str,
         for b in rule.associated {
             if alias.name != b.name { continue }
             let value = substitute(b.ty, types)
-            if alias.ty.contains("#Opaque<") && !b.type_lifetimes.is_empty() { continue }
-            if p.matches_associated(alias.ty, value, assumptions, path) { found = true }
+            if alias.ty.starts_with("#Outlives<") {
+                // A static value also outlives an elided receiver or
+                // input lifetime. Preserve the marker in the contract.
+                if p.associated_static(value, b, 0) { found = true }
+            } else {
+                if alias.ty.contains("#Opaque<") && !b.type_lifetimes.is_empty() { continue }
+                if p.matches_associated(alias.ty, value, assumptions, path) { found = true }
+            }
         }
         // An inherited equality belongs to the parent implementation.
         // Prove it there, without replacing a mismatching local definition.
@@ -698,6 +735,16 @@ fn Parser.callback_output_region(p: Parser, start: u64, regions: Vec<str>) -> Op
     .None
 }
 
+fn associated_return_elision(params: Vec<Binding>) -> bool {
+    let count = 0u64
+    for param in params {
+        if !is_ref(param.ty) { continue }
+        if param.name == "self" { return true }
+        count += 1
+    }
+    count == 1
+}
+
 // Parse the equality only in a bound. A type argument list in an ordinary
 // type (e.g. Vec<Item = i32>) must not accept an associated-type binding.
 fn Parser.associated_bound(mut p: Parser, binders: Vec<str> = []) -> str fails { Diagnostic } {
@@ -707,7 +754,17 @@ fn Parser.associated_bound(mut p: Parser, binders: Vec<str> = []) -> str fails {
     let aliases: Vec<str> = []
     let regions: Vec<str> = []
     while !p.peek().starts_with(">") {
-        if p.tokens[p.pos].kind == "id" && p.tokens[p.pos+1].text == "=" {
+        if p.tokens[p.pos].kind == "id" && p.tokens[p.pos+1].text == ":" && p.tokens[p.pos+2].kind == "lifetime" {
+            let key = p.ident()?
+            if aliases.contains(key) { fail p.error("duplicate associated-type binding") }
+            aliases.push(key.clone())
+            p.expect(":")?
+            let label = p.take()?
+            if label.text != "'static" && !(label.text == "'_" && p.associated_elision) {
+                fail error_at(label, "associated outlives bound requires a supported lifetime")
+            }
+            args.push("#Assoc$key<#Outlives<${label.text}>>")
+        } else if p.tokens[p.pos].kind == "id" && p.tokens[p.pos+1].text == "=" {
             let key = p.ident()?
             if aliases.contains(key) { fail p.error("duplicate associated-type binding") }
             aliases.push(key.clone())

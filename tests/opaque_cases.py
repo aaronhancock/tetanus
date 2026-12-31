@@ -10,6 +10,21 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Test each distinction without specializing the unused generic bodies.
 PAIRS = {
+    "associated_outlives_elision": (
+        "trait Source {type Item;} impl Source for (){type Item=();} "
+        "fn f(_: &i32)->impl Source<Item:'_>{()}",
+        "trait Source {type Item;} impl Source for (){type Item=();} "
+        "fn f(_: &i32, _: &i32)->impl Source<Item:'_>{()}",
+        "associated outlives bound requires a supported lifetime",
+    ),
+    "associated_outlives_static": (
+        "trait Source{type Item;} impl Source for (){type Item=&'static u32;} "
+        "fn require<T:Source<Item:'static>>(_:T){} fn run(){require(());}",
+        "trait Source{type Item;} struct Wrap<'a>(&'a i32); "
+        "impl<'a> Source for Wrap<'a>{type Item=&'a i32;} "
+        "fn require<T:Source<Item:'static>>(_:T){} fn run(){let n=1;require(Wrap(&n));}",
+        "unsupported or unsatisfied bound",
+    ),
     "block_initialization_lifetime": (
         "fn f(n:&mut i32)->impl Sized + 'static {*n} "
         "fn run(){let x;{let mut n=4;x=f(&mut n);}drop(x);}",
@@ -289,6 +304,14 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "associated_outlives_dispatch": """
+trait Source { type Item; fn value(&self)->u32; }
+impl Source for () {type Item=u32; fn value(&self)->u32{42}}
+trait Factory {fn build(&self)->impl Source<Item:'_>;}
+impl Factory for () {fn build(&self)->impl Source<Item:'_>{()}}
+fn read<T:Source<Item:'static>>(x:T)->u32 {x.value()}
+fn main(){let f=().build(); println!("{} {}",f.value(),read(()));}
+    """,
     "opaque_block_initialization": """
         struct Log;
         impl Drop for Log { fn drop(&mut self) { println!("drop"); } }
