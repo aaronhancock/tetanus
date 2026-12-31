@@ -99,6 +99,22 @@ impl Read for N {
 """
 
 VALID = {
+    "shared_box_receiver": """
+trait Read { fn read(self) -> u64; }
+impl Read for &u64 { fn read(self) -> u64 { *self + 1 } }
+fn main() {
+    let x = Box::new(13);
+    println!("{} {}", x.read(), x.read());
+    let y = &10;
+    println!("{}", y.read());
+}
+""",
+    "box_before_deref": """
+trait Read { fn read(self) -> i32; }
+impl Read for &u64 { fn read(self) -> i32 { 1 } }
+impl Read for &Box<i32> { fn read(self) -> i32 { 2 } }
+fn main() { let x = Box::new(0); println!("{}", x.read()); }
+""",
     "lending_receiver": LENDING + """
 fn lookup<T: Read>(n: &T) -> <T as Read>::Item<'_> { n.read() }
 fn main() {

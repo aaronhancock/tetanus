@@ -602,17 +602,23 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
 
 // Delay the default to i32 when exactly one concrete integer impl
 // supplies a method. Explicit literal suffixes still take precedence.
-fn Parser.integer_receiver(p: Parser, name: str) -> str {
+fn Parser.integer_receiver(p: Parser, name: str, boxed: bool = false) -> str {
     let candidate = ""
     for rule in p.trait_impls {
-        if !integer.valid(rule.owner) { continue }
+        let owner = pointee(rule.owner)
+        if boxed != owner.starts_with("Box<") { continue }
+        let target = if boxed { type_args(owner)[0].clone() } else { owner.clone() }
+        if !integer.valid(target) || rule.owner.starts_with("&mut ") { continue }
         for i in rule.methods {
             let method = p.functions[i]
             if method.source_name != name || method.params.is_empty() || method.params[0].name != "self" { continue }
-            if candidate != "" && candidate != rule.owner { return "" }
-            candidate = rule.owner.clone()
+            if is_ref(rule.owner) && method.params[0].ty != rule.owner { continue }
+            if candidate != "" && candidate != target { return "" }
+            candidate = target.clone()
         }
     }
+    // Exhaust methods on the owning box before dereferencing it.
+    if boxed && candidate == "" { return p.integer_receiver(name) }
     candidate
 }
 
