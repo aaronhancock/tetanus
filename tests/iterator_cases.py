@@ -11,6 +11,39 @@ from textwrap import dedent
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAMS = {
+    "cast_dyn_argument": """
+        use std::hint::black_box as opaque;
+        trait A { fn value(&self) -> i32; }
+        impl A for i32 { fn value(&self) -> i32 { *self } }
+        fn read(x: &dyn A) -> i32 { x.value() }
+        fn main() {
+            let f = opaque(read as fn(&dyn A) -> i32);
+            let mut n = 2;
+            let x = core::hint::black_box({ n += 1; n });
+            println!("{} {}", f(&x), n);
+        }
+    """,
+    "cast_into_callback": """
+        fn next() -> impl Into<fn(i32) -> i32> { (move |x| x + 1) as fn(i32) -> i32 }
+        fn main() {
+            let f: fn(i32) -> i32 = next().into();
+            println!("{} {}", f(4), next().into()(7));
+        }
+    """,
+    "discard_hint": """
+        use std::hint;
+        struct Item(i32);
+        impl Drop for Item { fn drop(&mut self) { println!("{}", self.0); } }
+        fn main() {
+            let a = Item(1);
+            let b = Item(2);
+            let _ = a;
+            hint::black_box(b);
+            let _ = hint::black_box(Item(3));
+            drop(hint::black_box(Item(4)));
+            println!("end");
+        }
+    """,
     "inspect_lazy": """
         fn source() -> Option<i32> { println!("source"); Some(7) }
         fn main() {
@@ -696,6 +729,13 @@ fn main() {
 }
 
 REJECTED = {
+    "capture_cast": "fn main(){let a=1;let f=(|x|x+a) as fn(i32)->i32;}",
+    "cast_static": "fn f(x:&'static i32)->i32{*x} fn main(){let p=f as fn(&i32)->i32;}",
+    "wrong_opaque_pointer": "fn f()->impl Into<fn(i32)->bool>{(|x|x+1) as fn(i32)->i32} fn main(){}",
+    "opaque_pointer_move": ("fn f()->impl Into<fn(i32)->i32>{(|x|x+1) as fn(i32)->i32} "
+                            "fn main(){let p=f();p.into()(1);p.into()(2);}"),
+    "hint_move": 'fn main(){let s=String::new();let x=std::hint::black_box(s);println!("{}",s);}',
+    "hint_wrong_type": "fn main(){std::hint::black_box::<bool>(1);}",
     "inspect_result": "fn main(){ (1..4).inspect(|x| *x).count(); }",
     "inspect_parameter": "fn main(){ (1..4).inspect(|x: i32| {}).count(); }",
     "inspect_alias": "fn main(){ let mut v=vec![1,2]; v.iter().inspect(|_|v.push(2)).count(); }",

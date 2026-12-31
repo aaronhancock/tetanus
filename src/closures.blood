@@ -1067,9 +1067,20 @@ priv fn Parser.check_pointer_regions(mut p: Parser, call: u64, signature: str, a
 
 fn Parser.pointer_binding(mut p: Parser, name: str, signature: str, writable: bool) -> str fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
+    // Conversion expressions need the annotated pointer as their target.
+    if signature.starts_with("#FnPtr<") && at.kind == "id" && (p.tokens[p.pos+1].text == "(" || p.tokens[p.pos+1].text == ".") {
+        let end = p.outer_token(p.pos, p.tokens.len(), ";")
+        if end >= p.pos+4 && sequence_at(p.tokens, end-4, [".", "into", "(", ")"]) {
+            let value = p.expression(0, signature)?
+            require_type(at, signature, value.ty)?
+            p.expect(";")?
+            let local = p.bind(name, signature, writable)
+            return "let $local = ${value.code}"
+        }
+    }
     // A pointer with a trait implementation needs a first-class value
     // and its declared fn type when passed through generic receivers.
-    if signature.starts_with("#FnPtr<") && (for rule in p.trait_impls {
+    if signature.starts_with("#FnPtr<") && (p.pointer_cast() || for rule in p.trait_impls {
         if rule.owner.starts_with("#FnPtr<") && rule.accepts(signature) { break true }
     } else { false }) && p.storable_signature(signature)? {
         if p.choice_value(signature, ";")? is .Some(value) {
@@ -1456,12 +1467,20 @@ fn Parser.storable_signature(p: Parser, signature: str) -> bool fails { Diagnost
     for i in 0..parts.len() {
         if copy_scalar(parts[i]) { continue }
         if i+1 == parts.len() { return false }
-        if scalar_reference(parts[i]) { continue }
+        if scalar_reference(parts[i]) || parts[i].starts_with("&dyn ") { continue }
         // Record arguments are passed to the native callable by value.
         // A destructor would require a transfer at the call boundary.
         if p.record(parts[i]).is_none() || p.needs_drop(parts[i])? { return false }
     }
     true
+}
+
+fn Parser.pointer_cast(p: Parser) -> bool {
+    let i = p.pos+1
+    if p.at("(") && i < p.tokens.len() && (p.tokens[i].text == "|" || p.tokens[i].text == "||" || p.tokens[i].text == "move") {
+        i = p.outer_token(i, p.tokens.len(), ")")+1
+    }
+    i+1 < p.tokens.len() && p.tokens[i].text == "as" && (p.tokens[i+1].text == "fn" || p.tokens[i+1].text == "for")
 }
 
 fn Parser.choice_hint(p: Parser, arms: bool) -> str {
@@ -1500,7 +1519,7 @@ fn Parser.choice_value(mut p: Parser, hint: str, stop: str) -> Option<Expr> fail
     if at.kind == "eof" { return .None }
     let id = std.u64.MAX
     let target = std.u64.MAX
-    let grouped = p.at("(") && (p.tokens[p.pos+1].text == "|" || p.tokens[p.pos+1].text == "||")
+    let grouped = p.at("(") && (p.tokens[p.pos+1].text == "|" || p.tokens[p.pos+1].text == "||" || p.tokens[p.pos+1].text == "move")
     if grouped {
         let end = p.outer_token(p.pos+1, p.tokens.len(), ")")
         if end+1 >= p.tokens.len() || p.tokens[end+1].text == "(" { return .None }
@@ -1591,7 +1610,15 @@ fn Parser.call_stored(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
     p.expect("(")?
     for i in 0..signature.len()-1 {
         if i > 0 { p.expect(",")? }
-        args.push(p.arg_code(signature[i])?)
+        if signature[i].starts_with("&dyn ") {
+            let at = p.tokens[p.pos].clone()
+            let arg = p.expression(0, signature[i])?
+            if arg.ty != signature[i] {
+                if !is_ref(arg.ty) { fail error_at(at, "expected a borrowed trait object") }
+                arg = p.borrow_object(arg, signature[i], at)?
+            }
+            args.push(arg.code.clone())
+        } else { args.push(p.arg_code(signature[i])?) }
     }
     if !args.is_empty() { let _ = p.eat(",") }
     p.expect(")")?

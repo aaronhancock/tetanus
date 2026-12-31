@@ -90,7 +90,9 @@ fn binary(lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
 fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = false) -> Expr fails { Diagnostic } {
     if p.nesting >= 96 { fail p.error("expression nesting limit reached") }
     p.nesting += 1
-    let left = p.prefix(hint, statement)?
+    // A cast gives its own signature even without a typed binding.
+    let left = if min_prec <= 10 && p.pointer_cast() && p.choice_value("", ";")? is .Some(value) { value.clone() }
+        else { p.prefix(hint, statement)? }
     let compared = false
     while true {
         if p.at("(") && left.ty.starts_with("#FnItem") {
@@ -144,6 +146,9 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
         if prec == 10 {
             let type_start = p.pos
             let ty = p.read_type()?
+            if ty.starts_with("#FnPtr<") && (left.ty == ty || (left.ty.starts_with("#StoredFn<") && type_args(left.ty) == type_args(ty))) {
+                continue
+            }
             if ty == "_" && (hint.starts_with("Box<dyn ") || shared_slice(hint) || integer.valid(hint) || is_float(hint)) {
                 ty = hint.clone()
             }
@@ -246,6 +251,39 @@ fn number(t: lex.Token, hint: str, negative: bool) -> Expr fails { Diagnostic } 
     }
     Expr { code: n.code.clone(), ty: n.ty.clone(), negative_literal: negative && (n.high != 0 || n.magnitude != 0),
            literal_num: if negative { "" } else { t.text.clone() } }
+}
+
+priv fn Parser.black_box_hint(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let expected = hint.clone()
+    let explicit = p.eat("::")
+    if explicit {
+        let args = p.type_list()?
+        if args.len() != 1 { fail error_at(at, "black_box requires one type argument") }
+        expected = args[0].clone()
+    }
+    p.expect("(")?
+    let value = p.expression(0, expected)?
+    p.finish_args()?
+    if explicit { require_type(at, expected, value.ty)? }
+    p.check_move(value, at)?
+    // Blood provides an optimizer barrier for native numbers and bool.
+    // For other representations the hint is best effort, with one evaluation.
+    if (integer.valid(value.ty) && !integer.wide(value.ty)) || is_float(value.ty) || value.ty == "bool" {
+        value.code = "(${value.code}).black_box()"
+    } else {
+        if value.named_place && !p.copy_capture(value.ty) {
+            let taken = p.take_deferred(value)
+            if taken != value.code { p.move_deferred(value); value.code = taken }
+            else {
+                if p.needs_drop(value.ty)? { fail error_at(at, "unsupported destructor transfer through black_box") }
+                p.transfer_local(value.code)
+            }
+        }
+        value.code = "(${value.code})"
+    }
+    value.named_place = false
+    value.writable = false
+    value
 }
 
 fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr fails { Diagnostic } {
@@ -649,6 +687,10 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         if b.name == name {
             if b.ty == "#BorrowTrait" || b.ty == "#HashTrait" || b.ty == "#MarkerTrait" { continue }
             if b.ty == "#StandardModule" {
+                if name == "hint" && sequence_at(p.tokens, p.pos, ["::", "black_box"]) {
+                    p.pos += 2
+                    return p.black_box_hint(t, hint)?
+                }
                 if name == "ptr" && p.at("::") { return p.ptr_free_call(hint)? }
                 if name == "cmp" && p.at("::") { return p.cmp_call(t)? }
                 continue
@@ -658,6 +700,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
                 if b.code == "min" || b.code == "max" { return p.ordering_call(t, b.code.clone())? }
                 if b.code == "once" { return p.once_item(t, hint)? }
                 if b.code == "repeat" { return p.repeat_items(t, hint)? }
+                if b.code == "black_box" { return p.black_box_hint(t, hint)? }
                 if b.code == "unreachable_unchecked" { return p.unreachable_hint(t, hint)? }
                 return p.memory_function(t, b.code.clone(), hint, statement)?
             }
@@ -718,6 +761,10 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         if (name == "std" || name == "core") && sequence_at(p.tokens, p.pos, ["::", "iter", "::", "repeat"]) {
             p.pos += 4
             return p.repeat_items(t, hint)?
+        }
+        if (name == "std" || name == "core") && sequence_at(p.tokens, p.pos, ["::", "hint", "::", "black_box"]) {
+            p.pos += 4
+            return p.black_box_hint(t, hint)?
         }
         if name == "hint" && sequence_at(p.tokens, p.pos, ["::", "unreachable_unchecked"]) {
             p.pos += 2

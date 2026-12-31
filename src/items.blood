@@ -665,12 +665,12 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
     if origin == "std" && os_module(p.peek()) { return p.os_import()? }
     if p.enum_index(origin) is .Some(i) { return p.import_variants(i)? }
     let part = p.ident()?
-    if standard && (part == "ptr" || part == "cmp" || part == "marker") && p.eat(";") {
+    if standard && (part == "ptr" || part == "cmp" || part == "marker" || part == "hint") && p.eat(";") {
         p.imported.push(Binding { name: part, code: "", ty: "#StandardModule" })
         return
     }
     if origin == "std" && part == "vec" && p.eat(";") { return }
-    if standard && (part == "hint" || part == "error" || part == "char" || part == "slice" || part == "str" || part == "mem" || part == "fmt" || part == "ops" || part == "iter") && p.eat(";") { return }
+    if standard && (part == "error" || part == "char" || part == "slice" || part == "str" || part == "mem" || part == "fmt" || part == "ops" || part == "iter") && p.eat(";") { return }
     if standard && p.eat("::") {
         if origin == "std" && part == "collections" { return p.hash_import()? }
         if (part == "fmt" || part == "convert" || part == "task") && p.eat("{") {
@@ -689,7 +689,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             return
         }
         let name = p.ident()?
-        if (part == "iter" && (name == "repeat" || name == "once")) || (part == "hint" && name == "unreachable_unchecked") ||
+        if (part == "iter" && (name == "repeat" || name == "once")) || (part == "hint" && (name == "unreachable_unchecked" || name == "black_box")) ||
             (part == "cmp" && (name == "min" || name == "max")) ||
             (part == "mem" && (name == "swap" || name == "drop" || name == "zeroed" || name == "size_of" ||
                 name == "size_of_val" || name == "align_of" || name == "align_of_val")) {
@@ -950,7 +950,12 @@ fn Parser.drop_value(mut p: Parser) -> Expr fails { Diagnostic } {
         }
     }
     let _ = p.consume_sequence(v)
-    if p.needs_drop(v.ty)? { return p.drop_owned(v, p.tokens[p.pos-1])? }
+    if p.needs_drop(v.ty)? {
+        if !v.named_place && !v.borrowed_place && !v.indexed && !p.owns_files(v.ty) {
+            return expr(p.discard_temporary(v, p.tokens[p.pos-1])?, "()")
+        }
+        return p.drop_owned(v, p.tokens[p.pos-1])?
+    }
     if v.cell_guard != "" && is_ref(v.ty) { return p.drop_guard(v)? }
     if p.cell_mode && p.cell_release(v.ty, "value", 0)? != "" { return p.cell_drop(v)? }
     // Closing is observable immediately. The deferred release also covers

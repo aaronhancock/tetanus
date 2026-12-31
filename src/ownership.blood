@@ -225,6 +225,14 @@ fn Parser.revive_drop(mut p: Parser, at: lex.Token) -> str fails { Diagnostic } 
     ""
 }
 
+// A temporary consumed by drop, a wildcard or a standalone statement
+// must be destroyed before evaluation of the following statement.
+fn Parser.discard_temporary(mut p: Parser, value: Expr, at: lex.Token) -> str fails { Diagnostic } {
+    let cleanup = p.drop_call(value.ty, "discarded", at)?
+    if !value.roots.is_empty() { cleanup.push(p.drop_borrow(value, "discarded", at)?) }
+    "({ let discarded = move ${value.code}; $cleanup })"
+}
+
 fn Parser.drop_owned(mut p: Parser, value: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
     let i = for n in 0..p.locals.len() { if p.locals[n].code == value.code { break n } }
         else { fail error_at(at, "drop requires an owned local") }

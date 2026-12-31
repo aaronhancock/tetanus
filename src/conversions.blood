@@ -132,6 +132,13 @@ priv fn lossless_scalar(src: str, dest: str) -> bool {
     a < b
 }
 
+// Stored callbacks and declared pointers have the same Rust type when
+// the full safe signature agrees. Never erase unsafe or region contracts.
+priv fn same_pointer(a: str, b: str) -> bool {
+    ((a.starts_with("#StoredFn<") && b.starts_with("#FnPtr<")) ||
+     (b.starts_with("#StoredFn<") && a.starts_with("#FnPtr<"))) && type_args(a) == type_args(b)
+}
+
 // Keep generic obligations in sync with the lossless conversions the
 // lowering phase can actually perform. From<S> for T also implies Into<T>
 // for S, but a manual Into implementation does not imply From.
@@ -141,7 +148,7 @@ fn Parser.conversion_bound(p: Parser, ty: str, bound: str) -> bool {
     let into = bound.starts_with("Into<")
     let src = if into { ty.clone() } else { args[0].clone() }
     let dest = if into { args[0].clone() } else { ty.clone() }
-    if src == dest || (dest == "Box<$src>" && sized_type(src)) || lossless_scalar(src, dest) { return true }
+    if src == dest || same_pointer(src, dest) || (dest == "Box<$src>" && sized_type(src)) || lossless_scalar(src, dest) { return true }
     if dest == "Vec<u8>" && (src == "&str" || src == "String") { return true }
     if dest == "String" && (src == "&str" || src == "&String") { return true }
     for c in p.conversions {
@@ -217,6 +224,7 @@ fn Parser.convert_value(mut p: Parser, value: Expr, target: str, method: str, at
     }
     if !fallible {
         if value.ty == target { return value.clone() }
+        if same_pointer(value.ty, target) { return expr(value.code, target) }
         if target == "Vec<u8>" && (value.ty == "&str" || value.ty == "String") {
             p.check_move(value, at)?
             let bytes = if value.ty == "String" { "({ let text = move ${value.code}; tt_vec(std.bytes.of_str(text)) })" }
@@ -264,6 +272,26 @@ fn Parser.convert_into(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> E
     p.expect("(")?
     p.expect(")")?
     let target = conversion_target(hint, at.text == "try_into")
+    if at.text == "into" && recv.ty.starts_with("#Hidden") {
+        let parts = type_args(recv.ty)
+        let callable = p.at("(")
+        let selected = ""
+        for bound in parts[1].split("+") {
+            if !bound.starts_with("Into<") || type_args(bound).len() != 1 { continue }
+            let dest = type_args(bound)[0]
+            if callable && !indirect_callable(dest) { continue }
+            if !callable && target != dest { continue }
+            if selected != "" { fail error_at(at, "ambiguous opaque conversion") }
+            selected = dest.clone()
+        }
+        if selected != "" {
+            p.check_move(recv, at)?
+            if recv.named_place && !p.copy_capture(recv.ty) { p.transfer_local(recv.code) }
+            let inner = recv.clone()
+            inner.ty = parts[0].clone()
+            return p.convert_value(inner, selected, "into", at)?
+        }
+    }
     if at.text == "try_into" && mutable_slice(recv.ty) && target.starts_with("&mut [") &&
         !slice_type(pointee(target)) && target == hint && p.at(".") {
         let array = pointee(target)

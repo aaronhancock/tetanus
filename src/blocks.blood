@@ -367,12 +367,10 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         return value.entry_setup.clone()
     }
     if name == "_" && value.cell_owned { return p.discard_cell(value)? }
-    // Discarding an array temporary destroys its elements at the end
-    // of this statement. A wildcard on an existing place leaves it live.
-    if name == "_" && value.ty.starts_with("[") && !value.named_place && !value.indexed &&
-        !value.borrowed_place && at.text == "[" && p.needs_drop(value.ty)? {
-        let cleanup = p.drop_call(value.ty, "discarded", at)?
-        return "({ let discarded = ${value.code}; $cleanup })"
+    // A wildcard on an existing place leaves it live.
+    if name == "_" && !value.named_place && !value.indexed && !value.borrowed_place &&
+        !p.destructors.is_empty() && p.needs_drop(value.ty)? && !p.owns_files(value.ty) {
+        return p.discard_temporary(value, at)?
     }
     if value.ty.starts_with("#PendingFn") {
         if name == "_" || by_ref { fail error_at(at, "cannot infer function item type") }
@@ -888,7 +886,10 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false) -> Expr fa
                     fail error_at(at, "expected a unit-valued statement")
                 }
                 if value.ty == "!" { ty = "!" }
-                else if value.ty != "()" { out.push("let _ = ") }
+                else if value.ty != "()" && !p.destructors.is_empty() && !value.named_place && !value.borrowed_place &&
+                    !value.indexed && p.needs_drop(value.ty)? && !p.owns_files(value.ty) {
+                    value.code = p.discard_temporary(value, at)?
+                } else if value.ty != "()" { out.push("let _ = ") }
                 out.push(value.code)
             }
         }

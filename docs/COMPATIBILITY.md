@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 756/987 standalone programs that passed rustc metadata checks (+227 since 0.22), rejected 1,311/1,311 invalid ones and matched 492/572 valid run-pass programs (+149). The [reviewed list](../tests/upstream-runtime.csv) includes 436 nonempty and 56 empty entry points. All earlier compile agreements and runtime matches held. The remaining 231 programs failed translation or validation. The [performance rerun](#performance-at-748-valid-programs) covers the 748-program compiler. This revision emits identical Blood for all five workloads. Timings were not rerun.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 758/987 standalone programs that passed rustc metadata checks (+229 since 0.22), rejected 1,311/1,311 invalid ones and matched 494/572 valid run-pass programs (+151). The [reviewed list](../tests/upstream-runtime.csv) includes 438 nonempty and 56 empty entry points. All earlier compile agreements and runtime matches held. The remaining 229 programs failed translation or validation. The [performance rerun](#performance-at-748-valid-programs) covers the 748-program compiler. This revision emits identical Blood for all five workloads. Timings were not rerun.
 
-Four of the 231 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 229 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Two additional upstream programs match Rust at runtime. One passes tuples through a trait object and casts functions taking a shared trait object to pointers. The other converts an opaque result to a higher-ranked function pointer and invokes it. [Callback tests](../tests/iterator_cases.py) also cover capture rejection, moved values and destructor order. Tetanus lowers `std::hint::black_box` to Blood’s optimizer barrier for native integers, floats and booleans. Other supported values are evaluated once and passed through without an optimizer barrier.
 
 Two more upstream trait programs compile. A return type can promise `Borrow` of a concrete associated type. A call taking `&dyn Trait<T>` can infer `T` from a unique implementation and dispatch an inherited `AsRef` method with a projected target. Both programs also matched Rust when executed separately. Their upstream directive is `check-pass`, so they do not increase the runtime count. [Trait tests](../tests/trait_cases.py) cover opaque string and slice views, mismatched projections, temporary lifetimes and ambiguous implementations. Inference still requires a unique candidate at the coercion site.
 
@@ -375,16 +377,16 @@ These results cover the current compiler. The runtime denominator includes valid
 | closures | 61/91 | 80/80 | 47/57 | 30 |
 | for-loop-while | 49/51 | 14/14 | 48/50 | 2 |
 | generics | 33/36 | 35/35 | 32/33 | 3 |
-| impl-trait | 72/116 | 150/150 | 14/19 | 44 |
+| impl-trait | 73/116 | 150/150 | 15/19 | 43 |
 | lifetimes | 24/40 | 100/100 | 5/8 | 16 |
 | match | 22/28 | 40/40 | 20/22 | 6 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 37/60 | 133/133 | 27/32 | 23 |
 | regions | 70/88 | 104/104 | 49/63 | 18 |
-| traits | 177/210 | 189/189 | 126/140 | 33 |
+| traits | 178/210 | 189/189 | 127/140 | 32 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 756/987 | 1311/1311 | 492/572 | 231 |
+| Total | 758/987 | 1311/1311 | 494/572 | 229 |
 
 ## Language changes in 0.22
 
