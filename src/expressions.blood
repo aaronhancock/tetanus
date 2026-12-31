@@ -76,6 +76,11 @@ fn binary(lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
         ty = "bool"
     } else if !integer.valid(ty) || !integer.valid(other) {
         fail error_at(op, "operator '${op.text}' requires integers")
+    } else if prec == 7 && lhs.ty.starts_with("&mut ") {
+        fail error_at(op, "cannot shift a mutable reference")
+    } else if prec == 7 && !integer.wide(ty) {
+        let count = shift_count(ty, rhs, op)?
+        return expr("(${lhs.code} ${op.text} $count)", ty)
     } else if integer.wide(ty) || integer.wide(other) {
         return wide_binary(lhs, op, rhs)?
     }
@@ -192,7 +197,7 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
         }
         if prec == 3 && compared { fail error_at(op, "comparison operators cannot be chained") }
         if prec == 3 { compared = true }
-        let arg_hint = if prec == 7 && integer.wide(pointee(left.ty)) { "" } else { pointee(left.ty) }
+        let arg_hint = if prec == 7 { "" } else { pointee(left.ty) }
         let right = p.expression(prec + 1, arg_hint)?
         if left.ty.starts_with("dyn ") && (op.text == "==" || op.text == "!=") {
             left = expr(p.dynamic_equality(left, right, op.text, op)?, "bool")
@@ -219,7 +224,8 @@ fn number(t: lex.Token, hint: str, negative: bool) -> Expr fails { Diagnostic } 
     let n = integer.parse(t.text, hint, negative) catch {
         integer.Invalid { message } => fail error_at(t, message),
     }
-    Expr { code: n.code.clone(), ty: n.ty.clone(), literal_num: if negative { "" } else { t.text.clone() } }
+    Expr { code: n.code.clone(), ty: n.ty.clone(), negative_literal: negative && (n.high != 0 || n.magnitude != 0),
+           literal_num: if negative { "" } else { t.text.clone() } }
 }
 
 fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {

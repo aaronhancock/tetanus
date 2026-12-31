@@ -82,9 +82,20 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
             if ty != "" { fail p.error("explicit tags require fieldless variants") }
             let negative = p.eat("-")
             let token = p.take()?
-            let lit = number(token, "i64", negative)?
-            require_type(token, "i64", lit.ty)?
+            let lit = number(token, "isize", negative)?
+            require_type(token, "isize", lit.ty)?
             tag = std.num.parse_i64(lit.code.replace("i64", "")) catch { _ => fail error_at(token, "invalid discriminant") }
+            while p.at("<<") || p.at(">>") {
+                let op = p.take()?
+                let count = p.take()?
+                if count.kind != "num" { fail error_at(count, "expected a literal shift count") }
+                let n = integer.parse(count.text, "i32", false) catch {
+                    integer.Invalid { message } => fail error_at(count, message),
+                }
+                if n.high != 0 || n.magnitude >= 64 { fail error_at(op, "shift overflow in discriminant") }
+                let bits = n.magnitude.to_i64()
+                tag = if op.text == "<<" { tag << bits } else { tag >> bits }
+            }
         } else if !tags.is_empty() {
             if tags[tags.len()-1] == std.i64.MAX { fail p.error("overflowing enum discriminant") }
             tag = tags[tags.len()-1]+1

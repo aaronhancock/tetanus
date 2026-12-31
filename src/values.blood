@@ -430,6 +430,23 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     if p.at("(") && p.function("${type_name(ty)}::$name") is .Some(i) {
         return p.invoke(i, at, .Some(recv.clone()), hint)?
     }
+    if integer.valid(ty) && p.at("(") {
+        let symbol = match name {
+            "add" => "+", "sub" => "-", "mul" => "*", "div" => "/", "rem" => "%",
+            "bitand" => "&", "bitor" => "|", "bitxor" => "^", "shl" => "<<", "shr" => ">>",
+            _ => "",
+        }
+        if symbol != "" && (for b in p.imported {
+            if b.ty == "#OperatorTrait" && b.name == arithmetic_trait(symbol) { break true }
+        } else { false }) {
+            p.pos += 1
+            let arg = p.expression(0, if precedence(symbol) == 7 { "" } else { ty.clone() })?
+            p.finish_args()?
+            let op = at.clone()
+            op.text = symbol.clone()
+            return binary(expr(recv.code, ty), op, arg)?
+        }
+    }
     if (name == "cmp" || name == "partial_cmp") && (integer.valid(ty) || is_float(ty)) {
         if name == "cmp" && is_float(ty) { fail error_at(at, "floating point types do not implement Ord") }
         p.expect("(")?

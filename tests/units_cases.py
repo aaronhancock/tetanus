@@ -8,6 +8,52 @@ ROOT = Path(__file__).resolve().parents[1]
 
 WIDEN = "fn widen<T:Into<u64>>(n:T)->u64 { n.into() }"
 CASES = {
+    "float_to_wide": """
+        fn cast(x: f64) { println!("{} {}", x as u128, x as i128); }
+        fn main() {
+            const MIN: i128 = f32::NEG_INFINITY as i128;
+            const MAX: u128 = f64::INFINITY as u128;
+            println!("{} {} {}", MIN, MAX, f32::NAN as i128);
+            cast(0.99);
+            cast(-2.75);
+            cast(18446744073709555712.0);
+            cast(-18446744073709555712.0);
+            cast(170141183460469231731687303715884105728.0);
+            cast(1e40);
+            cast(-1e40);
+            cast(f64::NAN);
+            println!("{}", f32::MAX as u128);
+        }
+    """,
+    "mixed_shifts": """
+        fn count() -> u64 { println!("count"); 3 }
+        fn main() {
+            let n = 2i128;
+            let mut x = -64i8;
+            x >>= count();
+            x <<= 1u16;
+            let mut big = 1u128;
+            big <<= 96u8;
+            let k = 1usize;
+            println!("{} {} {} {}", x, x >> n, big >> 64i64, 8u16 << &k);
+        }
+    """,
+    "integer_operators": """
+        use std::ops::{Add, Sub, Mul, Div, Rem, Shl, Shr, BitXor, BitAnd, BitOr};
+        fn main() {
+            let n = 13u16;
+            println!("{} {} {}", n.add(1).sub(5).mul(2), n.div(3), n.rem(5));
+            println!("{} {}", n.shl(2i8).shr(1u64), n.bitxor(3).bitand(7).bitor(1));
+        }
+    """,
+    "block_integers": """
+        enum Tag { A = -5 >> 1usize, B = 3 << 3u8 }
+        fn main() {
+            { static N: i8 = 10 << 4u32; println!("{}", N); }
+            { const N: i32 = -32 >> 2u8; println!("{}", N); }
+            println!("{} {}", Tag::A as isize, Tag::B as isize);
+        }
+    """,
     "generic_from": """
         struct Wrapper<T>(T);
         impl<T: Copy> From<T> for Wrapper<T> {
@@ -137,6 +183,15 @@ CASES = {
     """,
 }
 INVALID = {
+    "negative_shift": "fn main(){let _=1u8>> -1i32;}",
+    "mutable_shift": "fn main(){let x=2u8; let r=&mut 1u8; let _=x<<r;}",
+    "shift_noninteger": "fn main(){let mut x=3u8; x<<=true;}",
+    "shift_overflow": "fn main(){let _=1u8<<256u32;}",
+    "tag_overflow": "enum Tag{A=1<<64u8} fn main(){}",
+    "op_scope": "fn main(){1u32.add(2);}",
+    "op_type": "use std::ops::Add; fn main(){1u32.add(2i32);}",
+    "static_capture": "fn main(){let x=1; static N:i32=x;}",
+    "static_scope": "fn main(){{static N:i32=1;} let _=N;}",
     "wide_literal": "const X:u128=340282366920938463463374607431768211456; fn main(){}",
     "signed_literal": "const X:i128=170141183460469231731687303715884105728; fn main(){}",
     "wide_add": "const X:i128=i128::MAX+1; fn main(){}",

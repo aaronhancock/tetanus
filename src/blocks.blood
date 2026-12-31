@@ -458,7 +458,13 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     if op.text != "=" && !integer.valid(lhs.ty) && !is_float(lhs.ty) {
         fail error_at(op, "unsupported compound assignment on ${lhs.ty}")
     }
-    let rhs = p.expression(0, lhs.ty)?
+    let shift = op.text == "<<=" || op.text == ">>="
+    let rhs = p.expression(0, if shift { "" } else { lhs.ty.clone() })?
+    if shift {
+        if !integer.valid(lhs.ty) { fail error_at(op, "shift requires an integer") }
+        let count = shift_count(lhs.ty, rhs, op)?
+        rhs = expr(count, if integer.wide(lhs.ty) { "u64" } else { lhs.ty.clone() })
+    }
     p.check_move(rhs, op)?
     if lhs.ty.contains("&") && !is_ref(lhs.ty) { p.nested_assignment(lhs, rhs, op)? }
     // The right side can be the last use of a ref binding. The write

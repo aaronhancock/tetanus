@@ -711,6 +711,11 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             p.aliases.push(Binding { name: local, code: "T", ty: "#PhantomData<T>" })
             return
         }
+        if part == "ops" && operator_trait(name) {
+            p.expect(";")?
+            p.imported.push(Binding { name, code: "", ty: "#OperatorTrait" })
+            return
+        }
         if part == "hash" && (name == "Hash" || name == "Hasher") {
             p.expect(";")?
             p.imported.push(Binding { name, code: "", ty: "#HashTrait" })
@@ -735,7 +740,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             (part == "ops" && (name == "RangeBounds" || name == "Range")) ||
             (part == "slice" && name == "SliceIndex") ||
             (part == "arch" && name == "asm") || (part == "error" && name == "Error") ||
-            (part == "ops" && operator_trait(name)) || (origin == "std" && part == "vec" && name == "IntoIter") ||
+            (origin == "std" && part == "vec" && name == "IntoIter") ||
             (part == "convert" && (name == "From" || name == "Into" || name == "TryFrom" || name == "TryInto")) ||
             (part == "str" && name == "FromStr") ||
             (part == "num" && (name == "ParseIntError" || name == "ParseFloatError")) ||

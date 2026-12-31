@@ -167,6 +167,30 @@ fn scalar_show(code: str, ty: str, debug: bool) -> str {
 // thresholds. Rust Display expands exponents and drops trailing .0 instead.
 fn scalar_support(code: str) -> str {
     let out = format_support(code)
+    if code.contains("tt_u128_from_float(") || code.contains("tt_i128_from_float(") {
+        out.push(r#"
+// Scaling by 2^64 preserves the significand. After truncating the
+// high word, the exact remainder fits the native unsigned conversion.
+fn tt_u128_from_float(x: f64) -> TtU128 {
+    let base = 18446744073709551616.0f64
+    if !(x > 0.0) { return TtU128 { hi: 0, lo: 0 } }
+    if x >= base * base { return TtU128 { hi: std.u64.MAX, lo: std.u64.MAX } }
+    let hi = (x / base).to_u64()
+    TtU128 { hi, lo: (x - hi.to_f64() * base).to_u64() }
+}
+"#)
+    }
+    if code.contains("tt_i128_from_float(") {
+        out.push(r#"
+fn tt_i128_from_float(x: f64) -> TtI128 {
+    let limit = 18446744073709551616.0f64 * 9223372036854775808.0f64
+    if x >= limit { return TtI128 { hi: std.i64.MAX, lo: std.u64.MAX } }
+    if x <= -limit { return TtI128 { hi: std.i64.MIN, lo: 0 } }
+    if x < 0.0 { return tt_i128_signed(tt_u128_from_float(-x), true) }
+    tt_i128_signed(tt_u128_from_float(x), false)
+}
+"#)
+    }
     for ty in ["f32", "f64"] {
         if code.contains("tt_powi_$ty(") {
             let power = r#"

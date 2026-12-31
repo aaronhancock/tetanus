@@ -15,6 +15,10 @@ fn wide_cast(v: Expr, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
     }
     if integer.wide(ty) {
         let target = integer.target(ty)
+        if is_float(v.ty) {
+            let x = if v.ty == "f32" { "(${v.code}).to_f64()" } else { v.code.clone() }
+            return expr("tt_${ty}_from_float($x)", ty)
+        }
         if v.ty == "bool" {
             return expr("$target { hi: 0, lo: if ${v.code} { 1u64 } else { 0u64 } }", ty)
         }
@@ -30,14 +34,33 @@ fn wide_cast(v: Expr, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
     fail error_at(at, "unsupported cast from ${v.ty} to $ty")
 }
 
+// Rust infers the count independently. Check it before narrowing to
+// Blood's operand type so a large or negative count cannot wrap to zero.
+fn shift_count(ty: str, rhs: Expr, at: lex.Token) -> str fails { Diagnostic } {
+    let other = pointee(rhs.ty)
+    if !integer.valid(other) || rhs.ty.starts_with("&mut ") { fail error_at(at, "shift count must be an integer") }
+    if rhs.negative_literal { fail error_at(at, "shift overflow") }
+    let target = if integer.wide(ty) { "u64" } else { integer.target(ty) }
+    let width = if integer.wide(ty) { 128u64 } else { std.num.parse_u64(target[1..]) ?? 0 }
+    if rhs.literal_num != "" {
+        let n = integer.parse(rhs.literal_num, other, false) catch {
+            integer.Invalid { message } => fail error_at(at, message),
+        }
+        if n.high != 0 || n.magnitude >= width { fail error_at(at, "shift overflow") }
+        return "${n.magnitude}$target"
+    }
+    let count = if integer.wide(other) { "tt_${other}_count(${rhs.code})" } else { wide_word(rhs.code, other) }
+    if integer.wide(ty) { return count }
+    let converted = if target == "u64" { "amount" } else { "amount.to_${target}()" }
+    "({ let amount = $count; assert amount < ${width}u64; $converted })"
+}
+
 fn wide_binary(lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
     let ty = pointee(lhs.ty)
-    let other = pointee(rhs.ty)
     let a = lhs.code
     let b = rhs.code
     if op.text == "<<" || op.text == ">>" {
-        let shift = if integer.wide(other) { "tt_${other}_count($b)" } else { wide_word(b, other) }
-        if !integer.wide(ty) { return expr("($a ${op.text} $shift)", ty) }
+        let shift = shift_count(ty, rhs, op)?
         let dir = if op.text == "<<" { "shl" } else { "shr" }
         return expr("tt_${ty}_$dir($a, $shift)", ty)
     }

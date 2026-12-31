@@ -44,7 +44,7 @@ priv fn scan_locals(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64, b
         if (kind == "fn" && ts[k+1].kind == "id") || kind == "struct" ||
             kind == "enum" || kind == "trait" || kind == "impl" ||
             (block && k+2 < end && ts[k+1].kind == "id" &&
-             ((kind == "const" && ts[k+2].text == ":") || (kind == "type" && ts[k+2].text == "="))) {
+             (((kind == "const" || kind == "static") && ts[k+2].text == ":") || (kind == "type" && ts[k+2].text == "="))) {
             let j = k + 1
             while j < end && ts[j].text != "{" && ts[j].text != ";" {
                 if mates[j] != 0 { j = mates[j] + 1 } else { j += 1 }
@@ -135,6 +135,23 @@ priv fn local_names(ts: Vec<lex.Token>, items: Vec<LocalItem>, mut output: Vec<l
                 if after != "(" && after != "::" {
                     fail error_at(ts[j], "unsupported non-call use of local function '$name'")
                 }
+                output[j].text = target.clone()
+            }
+        } else if item.kind == "static" || item.kind == "const" {
+            // Keep a unique spelling for implicit format captures. When
+            // scopes overlap, qualify value uses but leave fields alone.
+            let conflict = for j in 0..ts.len() {
+                if j >= item.scope && j < item.limit { continue }
+                if ts[j].text == name || (ts[j].kind == "str" && ts[j].text.contains("{$name")) { break true }
+            } else { false }
+            if !conflict { continue }
+            let target = "$prefix${item.keyword}_$name"
+            output[item.keyword+1].text = target.clone()
+            for j in item.scope..item.limit {
+                if ts[j].text != name || j == item.keyword+1 { continue }
+                let before = ts[j-1].text
+                let after = ts[j+1].text
+                if before == "." || before == "::" || after == "::" || after == ":" || after == "!" { continue }
                 output[j].text = target.clone()
             }
         } else if item.kind == "enum" && (name == "Option" || name == "Result") {
