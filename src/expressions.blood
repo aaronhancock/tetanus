@@ -70,7 +70,7 @@ fn binary(lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
     if prec <= 2 {
         require_type(op, "bool", ty)?
     } else if prec == 3 {
-        if !integer.valid(pointee(ty)) && ty != "bool" && ty != "&str" && ty != "String" && !is_ref(ty) {
+        if !integer_pointer(ty) && !integer.valid(pointee(ty)) && ty != "bool" && ty != "&str" && ty != "String" && !is_ref(ty) {
             fail error_at(op, "cannot compare values of type '$ty'")
         }
         ty = "bool"
@@ -428,7 +428,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
                               roots: if value.literal_num != "" { ["#static"] } else { borrow_roots(value) } }
             }
             require_type(t, item, value.ty)?
-            return expr(value.code, hint)
+            return Expr { code: value.code.clone(), ty: hint.clone(), roots: borrow_roots(value) }
         }
         let array_temp = p.at("[")
         let start = p.pos
@@ -519,6 +519,10 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         }
         let ty = "&${v.ty}"
         if tracked_reference(ty) {
+            if v.ty.starts_with("#Const<") { v.roots = [v.code.clone()] }
+            if scalar_reference(ty) && v.shared_owner != "" {
+                return Expr { code: v.code.clone(), ty, roots: borrow_roots(v), shared_owner: v.shared_owner.clone() }
+            }
             return Expr { code: v.code.clone(), ty, temporary_storage: storage, field_loans: v.field_loans.clone(), roots: if v.literal_num != "" { ["#static"] } else { borrow_roots(v) } }
         }
         return expr(v.code, ty)
@@ -548,7 +552,10 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         }
         if v.ty.starts_with("#Const<") {
             if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
-            return expr(v.code, type_args(v.ty)[0])
+            // A reference obtained through the pointer borrows the
+            // pointee, even if the pointer slot is reassigned later.
+            return Expr { code: v.code.clone(), ty: type_args(v.ty)[0].clone(), roots: v.roots.clone(),
+                          shared_owner: if v.roots.is_empty() { "" } else { v.roots[0].clone() } }
         }
         if v.ty == "String" {
             return Expr { code: v.code.clone(), ty: "str", roots: borrow_roots(v), borrowed_place: true }

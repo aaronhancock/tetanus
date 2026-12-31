@@ -7,6 +7,33 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 VALID = {
+    "reassign_target": """
+let a = 1;
+let b = 2;
+let mut p = &a as *const i32;
+let old = p;
+let next = &b;
+unsafe {
+    let first = &*p;
+    p = next;
+    println!("{} {} {}", *old, *first, *p);
+    p = &a as *const i32;
+    println!("{}", *p);
+}
+""",
+    "address_pattern": """
+const TAG: *const i32 = 30 as *const i32;
+fn tagged(p: *const i32) -> bool {
+    let read = || match p { TAG => true, _ => false };
+    read()
+}
+fn main() {
+    let classify = |p: *const i32| match p { TAG => 1, _ => 2 };
+    let other = 31 as *const i32;
+    println!("{} {} {} {}", tagged(TAG), tagged(other), classify(TAG), classify(other));
+    println!("{} {}", TAG.addr(), TAG != other);
+}
+""",
     "promoted_reborrow": """
 let a = &42i32 as *const i32;
 let b = &raw const *a;
@@ -263,6 +290,10 @@ fn main() {
 """,
 }
 INVALID = {
+    "borrowed_pointer_slot": "let a=1;let b=2;let mut p:*const i32=&a;let r=&p;p=&b;let _x=unsafe{**r};",
+    "wrong_pointer_target": "let a=1;let mut p:*const i32=&a;p=&2u32;",
+    "pointer_static": "static P:*const u8=1 as *const u8;",
+    "address_pattern_type": "const P:*const u8=1 as *const u8;let p=1 as *const i32;match p{P=>(),_=>()}",
     "literal_mut_cast": "let a = &42 as *mut i32;",
     "literal_safe_deref": "let a = &42 as *const i32; let b = *a;",
     "non_null_const": "let _=std::ptr::NonNull::new(0usize as *const i32);",

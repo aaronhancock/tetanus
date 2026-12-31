@@ -94,6 +94,13 @@ fn Parser.constant(mut p: Parser, scope: str, interface: str) fails { Diagnostic
     }
     p.expect(":")?
     let ty = p.read_type()?
+    if ty.starts_with("#Const<") && sized_type(type_args(ty)[0]) {
+        ty = "#AddrConst<${type_args(ty)[0]}>"
+    }
+    if integer_pointer(ty) {
+        if immutable_static { fail p.error("raw pointers do not implement Sync") }
+        p.validate_type(ty)?
+    }
     let fixed_array = ty.starts_with("[") && !slice_type(ty) && copy_scalar(element(ty))
     let plain = if p.record(ty) is .Some(i) {
         for field in p.records[i].fields {
@@ -103,7 +110,7 @@ fn Parser.constant(mut p: Parser, scope: str, interface: str) fails { Diagnostic
     } else { false }
     let borrowed = ty.starts_with("&[") && copy_scalar(element(pointee(ty))) ||
         (is_ref(ty) && !ty.starts_with("&mut ") && copy_scalar(pointee(ty)))
-    if !borrowed && !copy_scalar(ty) && !fixed_array && !plain && ty != "&str" { fail p.error("unsupported constant type '$ty'") }
+    if !borrowed && !integer_pointer(ty) && !copy_scalar(ty) && !fixed_array && !plain && ty != "&str" { fail p.error("unsupported constant type '$ty'") }
     p.expect("=")?
     let at = p.tokens[p.pos].clone()
     let const_start = p.pos

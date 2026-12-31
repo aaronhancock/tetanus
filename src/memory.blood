@@ -25,6 +25,12 @@ fn pointer_cast(v: Expr, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
         let result = "$tag<${type_args(ty)[0]}>"
         if integer_pointer(v.ty) { return expr(v.code, result) }
         if !integer.valid(v.ty) { fail error_at(at, "expected an integer address") }
+        if v.literal_num != "" && !integer.wide(v.ty) {
+            let n = integer.parse(v.literal_num, v.ty, false) catch {
+                integer.Invalid { message } => fail error_at(at, message),
+            }
+            return expr("${n.magnitude}u64", result)
+        }
         let code = if integer.target(v.ty) == "u64" { v.code.clone() } else { "(${v.code}).to_u64()" }
         return expr(code, result)
     }

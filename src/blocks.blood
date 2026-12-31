@@ -336,6 +336,9 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     }
     if value.ty.contains("#closure") { fail error_at(at, "unsupported closure escape from an expression") }
     if p.at("..") { value = p.stored_range(value, at)? }
+    if hint.starts_with("#Const<") && is_ref(value.ty) && copy_scalar(pointee(value.ty)) {
+        scalar_pointer(mut value, hint, at)?
+    }
     if (hint.starts_with("#Const<") || hint.starts_with("#AddrMut<")) &&
         (backed_ptr(value.ty) || place_ptr(value.ty)) {
         value.ty = pointer_hint(hint, value, at)?
@@ -411,6 +414,7 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     if split_result(value.ty) { fail error_at(at, "bind a split result with a tuple pattern") }
     if value.ty.starts_with("&mut [") && value.slice_span != "" { return p.bind_slice(value, name, at)? }
     if value.ty.starts_with("&mut ") { return p.exclusive_binding(name, value, at, writable)? }
+    if writable && value.ty.starts_with("#RawConst<") { scalar_pointer(mut value, "", at)? }
     if value.ty.starts_with("#RawMut<") || value.ty.starts_with("#RawConst<") {
         if writable { fail error_at(at, "reassigning raw pointers is unsupported") }
         if value.temporary_storage != "" {
@@ -478,7 +482,10 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         p.locals[i].loan_end = last
         return "let $code = ${value.code}"
     }
-    if value.ty.starts_with("#Const<") { return "let $code: view ${p.storage_type(value.ty)?} = ${value.code}" }
+    if value.ty.starts_with("#Const<") {
+        p.locals[p.locals.len()-1].roots = value.roots.clone()
+        return "let $code: view ${p.storage_type(value.ty)?} = ${value.code}"
+    }
     if p.needs_drop(value.ty)? {
         if p.owns_files(value.ty) {
             let clean = p.drop_slot(value.ty, code, at)?
@@ -592,6 +599,13 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     let shift = op.text == "<<=" || op.text == ">>="
     let rhs = p.expression(0, if shift { "" } else { lhs.ty.clone() })?
     p.check_move(rhs, op)?
+    if lhs.ty.starts_with("#Const<") && op.text == "=" && copy_scalar(type_args(lhs.ty)[0]) {
+        scalar_pointer(mut rhs, lhs.ty, op)?
+        for i in 0..p.locals.len() {
+            if p.locals[i].code == lhs.code { add_roots(mut p.locals[i].roots, rhs); break }
+        }
+        return "${lhs.code} = ${rhs.code}"
+    }
     if lhs.ty.contains("<#FnPtr<") && lhs.ty == rhs.ty {
         p.check_callback_assignment(lhs, rhs, op)?
     }
