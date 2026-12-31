@@ -111,7 +111,7 @@ fn Record.types_for(record: Record, actual: str) -> Vec<Binding> {
 
 // Associate a compound predicate with a parameter occurring anywhere
 // in its subject or bound. Both halves are substituted at specialization.
-priv fn mentions_parameter(ty: str, name: str) -> bool {
+fn mentions_parameter(ty: str, name: str) -> bool {
     if ty == name { return true }
     if is_ref(ty) { return mentions_parameter(pointee(ty), name) }
     if ty.starts_with("[") { return mentions_parameter(element(ty), name) }
@@ -120,6 +120,7 @@ priv fn mentions_parameter(ty: str, name: str) -> bool {
 }
 
 fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>) fails { Diagnostic } {
+    let reference_bounds: Vec<(str, str)> = []
     while !p.at("{") && !p.at(";") {
         if p.tokens[p.pos].kind == "lifetime" {
             p.where_lifetimes()?
@@ -177,6 +178,18 @@ fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>) fails { Diagnost
                         }
                     }
                 }
+                // Distinct reference predicates in one environment can
+                // become indistinguishable once their regions are erased.
+                if is_ref(name) && names.is_empty() && p.tokens[subject+1].kind == "lifetime" {
+                    let key = "$name=$bound"
+                    let label = p.tokens[subject+1].text
+                    for prior in reference_bounds {
+                        if prior.0 == key && prior.1 != label {
+                            fail error_at(p.tokens[subject], "ambiguous reference lifetime predicates")
+                        }
+                    }
+                    reference_bounds.push((key, label.clone()))
+                }
                 p.concrete_bounds.push((name.clone(), bound.clone()))
             } else {
                 if target != i && p.owner != "" && p.owner != "Self" {
@@ -233,18 +246,18 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
         let label = if record.tuple { "${fields.len()}" } else { p.ident()? }
         let name = record.union_field(label, key)?
         if seen.contains(name) { fail error_at(key, "duplicate field '$name'") }
-        let pattern = ""
-        let lifetime = ""
-        for field in record.fields {
-            if field.name == name { pattern = field.ty.clone(); lifetime = field.lifetime.clone() }
-        }
-        if pattern == "" { fail error_at(key, "unknown field '$name'") }
+        let field = for candidate in record.fields {
+            if candidate.name == name { break candidate.clone() }
+        } else { fail error_at(key, "unknown field '$name'") }
+        let pattern = field.ty
+        let lifetime = field.lifetime
         let ty = substitute(pattern, params)
         let unresolved = for b in params { if b.ty == "" && mentions_parameter(ty, b.name) { break true } } else { false }
         let field_hint = if unresolved { "" } else { p.concrete_type(pattern, params, key)? }
         let value = if record.tuple || p.eat(":") { p.expression(0, field_hint)? } else { p.local(label, key)? }
         infer(mut params, pattern, value.ty, key)?
         require_type(key, p.concrete_type(pattern, params, key)?, value.ty)?
+        if !record.lifetimes.is_empty() { p.check_field_regions(field, value, key)? }
         if !is_ref(value.ty) { p.check_move(value, key)? }
         if lifetime != "" {
             if lifetime == "'static" {

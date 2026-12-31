@@ -122,6 +122,7 @@ fn Parser.repeat_items(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { 
 fn Parser.iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
     let method = p.take()?
     let base = pointee(recv.ty)
+    if method.text == "iter" { while is_ref(base) { base = pointee(base) } }
     if base.starts_with("HashMap<") && method.text == "iter" {
         p.expect("(")?
         p.expect(")")?
@@ -214,6 +215,27 @@ priv fn Parser.iter_closure(mut p: Parser, parameter: str, code: str, expected: 
         let body = p.option_method(expr(code, parameter), method)?
         require_type(method, expected, body.ty)?
         return body
+    }
+    if p.closure_id(p.peek()) is .Some(id) {
+        let at = p.tokens[p.pos].clone()
+        let c = p.closures[id].clone()
+        if c.taken || c.once { fail error_at(at, "iterator needs a reusable callback") }
+        if c.target != std.u64.MAX {
+            let f = p.functions[c.target]
+            if f.params.len() != 1 { fail error_at(at, "expected a unary callback") }
+            require_type(at, f.params[0].ty, parameter)?
+            require_type(at, expected, f.result)?
+            let suffix = if f.io { "?" } else { "" }
+            let value = expr("${target_fn(f, c.target)}(${mode_for(parameter)}$code)$suffix", f.result)
+            p.pos += 1
+            p.finish_args()?
+            return value
+        }
+        p.reusable_captures(c)?
+        let mapper = p.callback(parameter, expected, true)?
+        p.finish_args()?
+        if !c.copyable { p.closures[id].taken = true }
+        return expr("({ let ${mapper.arg} = $code; ${mapper.body.code} })", mapper.body.ty)
     }
     if !p.at("|") { return p.iterator_callback(parameter, code, expected)? }
     p.expect("|")?

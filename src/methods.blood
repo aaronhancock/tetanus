@@ -314,6 +314,11 @@ fn Parser.standard_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -
         if name == "push" { p.check_retained(code, value, at)? }
         p.check_move(value, at)?
         if name == "push" { p.check_push_regions(code, item, value, at)? }
+        if name == "extend" && ty == "Vec<_>" &&
+            (value.ty.starts_with("Vec<") || value.ty.starts_with("[") || value.ty.starts_with("#Repeated<")) {
+            item = if value.ty.starts_with("#Repeated<") { type_args(value.ty)[0].clone() } else { element(value.ty) }
+            p.infer_vec(code, item, at)?
+        }
         if name == "extend" && value.ty.starts_with("#Repeated<") {
             require_type(at, item, type_args(value.ty)[0])?
             p.finish_args()?

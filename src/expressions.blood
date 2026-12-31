@@ -40,7 +40,7 @@ priv fn collection_comparison(x: Expr, op: str, y: Expr) -> str {
         return "${negate}std.slice.eq(${x.code}, ${y.code})"
     }
     if !x.ty.starts_with("Vec<") || !y.ty.starts_with("[") ||
-        element(x.ty) != element(y.ty) || !copy_scalar(element(x.ty)) { return "" }
+        element(x.ty) != element(y.ty) || (!copy_scalar(element(x.ty)) && element(x.ty) != "String") { return "" }
     "${negate}std.slice.eq((${x.code}).view_of(), ${y.code})"
 }
 
@@ -354,6 +354,10 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         if v.ty.starts_with("#Const<") {
             if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
             return expr(v.code, type_args(v.ty)[0])
+        }
+        if v.ty.starts_with("Vec<") {
+            return Expr { code: "(${v.code}).view_of()", ty: "[${element(v.ty)}]",
+                          roots: borrow_roots(v), borrowed_place: true }
         }
         if v.ty.starts_with("#Rc<") { return p.cell_deref(v, t)? }
         if v.ty.starts_with("Box<") {

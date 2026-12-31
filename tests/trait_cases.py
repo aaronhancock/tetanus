@@ -7,6 +7,32 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 VALID = {
+    "callback_method": """
+struct Wrap<T>(T);
+trait Apply<T> {
+    fn apply<B, F: FnOnce(&T) -> Option<B>>(&self, f: F) -> Option<B>;
+}
+impl<T> Apply<T> for Wrap<T> {
+    fn apply<B, F: FnOnce(&T) -> Option<B>>(&self, f: F) -> Option<B> { f(&self.0) }
+}
+fn main() {
+    let w = Wrap(5);
+    println!("{} {}", w.apply(|x| Some(*x + 1)).unwrap(), w.0);
+}
+""",
+    "callback_forward": """
+trait Check<T> { fn check<F: FnMut(&T) -> bool>(&self, f: F) -> bool; }
+impl<T> Check<T> for Vec<T> {
+    fn check<F: FnMut(&T) -> bool>(&self, f: F) -> bool { self.iter().all(f) }
+}
+fn positive(n: &i32) -> bool { *n > 0 }
+fn main() {
+    let v = vec![2, -1, 3];
+    let mut seen = 0;
+    let ok = v.check(|n| { seen += 1; *n > 0 });
+    println!("{} {} {}", ok, seen, v.check(positive));
+}
+""",
     "projected_storage": """
 trait Source { type Data; }
 struct Tiny;
@@ -505,6 +531,24 @@ fn main() {
 }
 
 INVALID = {
+    "callback_receiver_overlap": """
+struct Wrap(i32);
+impl Wrap { fn apply<F: FnOnce(i32) -> i32>(&self, f: F) -> i32 { f(self.0) } }
+fn main() {
+    let mut w = Wrap(5);
+    println!("{}", w.apply(|x| { w.0 += 1; x }));
+}
+""",
+    "callback_immutable_direct": """
+struct Wrap(i32);
+impl Wrap { fn apply<F: FnMut(i32) -> i32>(&self, f: F) -> i32 { f(self.0) } }
+fn main() { println!("{}", Wrap(2).apply(|x| x + 1)); }
+""",
+    "callback_bad_input": """
+struct Wrap<T>(T);
+impl<T> Wrap<T> { fn apply<F: FnOnce(&T) -> bool>(&self, f: F) -> bool { f(&self.0) } }
+fn main() { println!("{}", Wrap(2i32).apply(|x: &u8| *x == 1)); }
+""",
     "projection_no_bound": "trait Family {type V;} struct Slot<T>(<T as Family>::V); fn main(){}",
     "projection_missing": "trait Family {} struct Slot<T:Family>(Option<T::V>); fn main(){}",
     "projection_ambiguous": (

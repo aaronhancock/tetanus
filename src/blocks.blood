@@ -159,7 +159,11 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     }
     let previous = p.initializer
     p.initializer = p.pos
-    let value = if delayed { p.first_write(name, hint, 0)? } else { p.expression(0, hint)? }
+    let context = if hint == "" && p.at("[") && p.tokens[p.pos+1].kind == "num" {
+        let inferred = p.next_context(name)
+        if inferred.starts_with("[") { inferred } else { "" }
+    } else { hint.clone() }
+    let value = if delayed { p.first_write(name, hint, 0)? } else { p.expression(0, context)? }
     if delayed { p.locals.truncate(p.locals.len()-1) }
     p.initializer = previous
     if hint.starts_with("Box<dyn ") && value.ty.starts_with("Box<") && !inferred_type(hint, value.ty) {

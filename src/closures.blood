@@ -3,6 +3,7 @@ namespace tetanus
 // A local closure is specialized at its direct calls. Its body sees names
 // from the definition site. Actuals evaluate once, in caller order.
 struct Closure {
+    immutable_fn_mut: bool = false,
     captures: Vec<Binding>,
     loans: Vec<CaptureLoan> = [],
     params: Vec<Binding>,
@@ -246,6 +247,7 @@ fn Parser.transfer_closure(mut p: Parser, index: u64, name: str, writable: bool,
 
 fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
     let f = p.closures[index].clone()
+    if f.immutable_fn_mut { fail error_at(at, "FnMut needs a mutable parameter for direct calls") }
     if f.taken { fail error_at(at, "closure has already been consumed") }
     if f.once { p.closures[index].taken = true }
     if f.target != std.u64.MAX {
@@ -351,7 +353,7 @@ fn Parser.check_unused_closure(mut p: Parser, index: u64, mutable: bool) fails {
 
 // Moving a non-Copy capture into an argument, binding or result consumes
 // the environment. A reusable callback must preserve it for the next call.
-priv fn Parser.reusable_captures(p: Parser, c: Closure) fails { Diagnostic } {
+fn Parser.reusable_captures(p: Parser, c: Closure) fails { Diagnostic } {
     for b in c.captures {
         if p.copy_capture(b.ty) { continue }
         let shadow = false
@@ -585,14 +587,16 @@ fn Parser.pointer_binding(mut p: Parser, name: str, signature: str, writable: bo
 
 // Specialize a callback wrapper at the call site. No runtime code pointer is
 // needed: calls through the parameter resolve to a known function or closure.
-fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token) -> Expr fails { Diagnostic } {
+fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: Option<Expr>) -> Expr fails { Diagnostic } {
     let pointer = pointer_wrapper(f)
     if pointer && !f.generic.is_empty() {
         let i = p.pointer_instance(f, at)?
         let concrete = p.functions[i].clone()
-        return p.invoke_callback(concrete, at)?
+        return p.invoke_callback(concrete, at, receiver)?
     }
-    if f.owner != "" { fail error_at(at, "unsupported callback method") }
+    if f.owner != "" && (receiver.is_none() || pointer || tracked_reference(f.result)) {
+        fail error_at(at, "unsupported callback method signature")
+    }
     let types = f.generic.clone()
     let slot = std.u64.MAX
     for i in 0..types.len() {
@@ -605,12 +609,12 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token) -> Expr fai
     if !pointer && p.eat("::") {
         let explicit = p.type_list()?
         let named = 0u64
-        for t in types { if !t.name.starts_with("#Arg") { named += 1 } }
+        for i in f.owner_params..types.len() { if !types[i].name.starts_with("#Arg") { named += 1 } }
         if named != explicit.len() { fail error_at(at, "wrong number of type parameters") }
         for i in 0..named {
             if explicit[i] == "_" { continue }
-            if i == slot { fail error_at(at, "use _ to infer the closure type") }
-            types[i].ty = explicit[i].clone()
+            if i+f.owner_params == slot { fail error_at(at, "use _ to infer the closure type") }
+            types[i+f.owner_params].ty = explicit[i].clone()
         }
     }
     for i in f.start..f.end {
@@ -624,11 +628,35 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token) -> Expr fai
     } else { types[slot].clone() }
     let params = f.params.clone()
     let code = "({ "
+    let immutable_fn_mut = false
     let call = std.u64.MAX
     let borrowed: Vec<str> = []
+    // Evaluate self once before the callback arguments. A shared receiver
+    // stays borrowed while the closure runs, including through aliases.
+    let first = 0u64
+    if receiver is .Some(v) {
+        if params.is_empty() || params[0].name != "self" || params[0].ty.starts_with("&mut ") {
+            fail error_at(at, "expected shared or owned callback receiver")
+        }
+        let pattern = params[0].ty.clone()
+        infer(mut types, pointee(pattern), pointee(v.ty), at)?
+        let ty = substitute(pattern, types)
+        require_type(at, pointee(ty), pointee(v.ty))?
+        if is_ref(ty) { add_roots(mut borrowed, v) }
+        else {
+            if is_ref(v.ty) { fail error_at(at, "cannot move self from a borrow") }
+            p.check_move(v, at)?
+        }
+        let target = "callback_self_${p.pos}"
+        let value = if is_ref(ty) { v.code.clone() } else { stored_value(v) }
+        code.push("let $target = $value; ")
+        params[0].code = target.clone()
+        params[0].ty = ty.clone()
+        first = 1
+    }
     p.expect("(")?
-    for i in 0..params.len() {
-        if i > 0 { p.expect(",")? }
+    for i in first..params.len() {
+        if i > first { p.expect(",")? }
         // Pointer signatures are concrete after pointer_instance. Constrain
         // each extra argument independently, even for repeated signatures.
         if pointer && call != std.u64.MAX && params[i].ty.starts_with("#FnPtr<") {
@@ -665,8 +693,11 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token) -> Expr fai
                 }
             }
         }
+        if p.closures[call].params.len() == 1 && !params[i].type_lifetimes.is_empty() {
+            p.closures[call].params[0].type_lifetimes = params[i].type_lifetimes.clone()
+        }
         params[i].ty = "#closure$call"
-        if type_name(bound.code) == "FnMut" && !params[i].writable { fail error_at(token, "FnMut needs a mutable parameter") }
+        immutable_fn_mut = type_name(bound.code) == "FnMut" && !params[i].writable
     }
     let _ = p.eat(",")
     p.expect(")")?
@@ -676,6 +707,8 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token) -> Expr fai
             fail error_at(at, "callback needs exclusive access to a borrowed argument")
         }
     }
+    let prior_mut = p.closures[call].immutable_fn_mut
+    p.closures[call].immutable_fn_mut = immutable_fn_mut
     let writable = p.closures[call].writable
     let once = p.closures[call].once
     if once && type_name(bound.code) != "FnOnce" { fail error_at(at, "expected a reusable closure") }
@@ -701,7 +734,7 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token) -> Expr fai
         p.closures[call].params[i].ty = input
     }
     let output = p.concrete_type(signature[arity], types, at)?
-    let infer_output = for arg in types { if arg.name == output && arg.ty == "" { break true } } else { false }
+    let infer_output = for arg in types { if arg.ty == "" && mentions_parameter(output, arg.name) { break true } } else { false }
     if infer_output {
         p.check_unused_closure(call, p.closures[call].writable)?
         if tracked_reference(p.closures[call].result) {
@@ -734,6 +767,7 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token) -> Expr fai
     p.pos = resume
     p.locals = move locals
     p.substitutions = move substitutions
+    p.closures[call].immutable_fn_mut = prior_mut
     p.closures[call].writable = writable
     p.closures[call].once = once
     p.closures[call].taken = once || !p.closures[call].copyable

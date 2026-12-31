@@ -481,6 +481,21 @@ fn Parser.params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
                     }
                 }
             }
+            if anonymous && callable_type(ty) && type_args(ty).len() == 2 {
+                // Preserve nominal lifetime arguments of a unary callback.
+                for j in head+1..p.pos {
+                    if p.tokens[j].text != "(" { continue }
+                    if j+2 >= p.pos || p.tokens[j+1].kind != "id" || p.tokens[j+2].text != "<" { break }
+                    let k = j+3
+                    while k < p.pos && p.tokens[k].kind == "lifetime" {
+                        let token = p.tokens[k]
+                        type_lifetimes.push(if token.late == 0 { token.text.clone() } else { "#late${token.late}" })
+                        if p.tokens[k+1].text != "," { break }
+                        k += 2
+                    }
+                    break
+                }
+            }
             if anonymous {
                 for i in head+1..p.pos {
                     if p.tokens[i].text == "impl" { fail error_at(p.tokens[i], "nested anonymous arguments are unsupported") }

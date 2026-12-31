@@ -184,7 +184,7 @@ fn Parser.invoke_owner(mut p: Parser, index: u64, at: lex.Token, receiver: Optio
     if f.private_scope != "" && f.private_scope != "crate" && at.scope != f.private_scope && !at.scope.starts_with("${f.private_scope}::") {
         fail error_at(at, "private method '${f.source_name}'")
     }
-    if callback_function(f) { return p.invoke_callback(f, at)? }
+    if callback_function(f) { return p.invoke_callback(f, at, receiver)? }
     let types = f.generic.clone()
     if owner != "" {
         infer(mut types, f.owner, owner, at)?
@@ -291,6 +291,12 @@ fn Parser.invoke_owner(mut p: Parser, index: u64, at: lex.Token, receiver: Optio
                     }
                 }
             }
+        }
+        // Coerce an array borrow to an already fixed slice parameter before
+        // generic inference can replace the specified type with the array.
+        if shared_slice(expected) && value.ty.starts_with("&[") &&
+            element(pointee(expected)) == element(pointee(value.ty)) {
+            value.ty = expected.clone()
         }
         infer(mut types, pattern, value.ty, at)?
         let ty = p.concrete_type(pattern, types, at)?

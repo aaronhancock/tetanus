@@ -454,6 +454,9 @@ fn TraitImpl.accepts(entry: TraitImpl, owner: str) -> bool {
     if entry.owner.starts_with("[") && owner.starts_with("[") {
         return slice_type(entry.owner) == slice_type(owner)
     }
+    // Generic references such as &[A] have no common nominal type name.
+    // match_impl checks their full shape after inferring the pointee.
+    if is_ref(entry.owner) && is_ref(owner) { return true }
     if type_name(entry.owner) == type_name(owner) { return true }
     for b in entry.generic { if b.name == entry.owner { return true } }
     false

@@ -105,8 +105,10 @@ fn Parser.integer_context(p: Parser, name: str) -> str {
     }
     // A bare return of the same binding constrains the literal even when
     // intervening loop bodies use it through compound assignments.
-    if end > start+1 && p.tokens[end-1].text == name && p.tokens[end-1].kind == "id" &&
-        (p.tokens[end-2].text == ";" || p.tokens[end-2].text == "}") && integer.valid(p.result) {
+    let tail = end > start+1 && p.tokens[end-1].text == name && p.tokens[end-1].kind == "id" &&
+        (p.tokens[end-2].text == ";" || p.tokens[end-2].text == "}")
+    let returned = end >= start+3 && sequence_at(p.tokens, end-3, ["return", name.clone(), ";"])
+    if (tail || returned) && integer.valid(p.result) {
         for f in p.functions {
             if f.start <= start && f.end == end+1 { return p.result.clone() }
         }

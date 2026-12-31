@@ -271,6 +271,9 @@ fn Parser.check_upcast_regions(p: Parser, value: Expr, target: str, requested: V
 fn Parser.type_lifetimes(p: Parser, start: u64) -> Vec<str> {
     let args: Vec<str> = []
     let i = start
+    if sequence_at(p.tokens, start, ["*", "mut", "&"]) && explicit_lifetime(p.tokens[start+3]) {
+        return [p.tokens[start+3].text.clone()]
+    }
     if p.tokens[i].text == "&" {
         i += 1
         if p.tokens[i].kind == "lifetime" { i += 1 }
@@ -312,6 +315,31 @@ fn Parser.type_lifetimes(p: Parser, start: u64) -> Vec<str> {
         i += 2
     }
     args
+}
+
+// An invariant position fixes the lifetime of every matching argument
+// in the destination. A fresh callback region cannot be lengthened to
+// that lifetime even when the closure is checked without executing it.
+fn Parser.check_field_regions(p: Parser, field: Binding, value: Expr, at: lex.Token) fails { Diagnostic } {
+    let required = field.type_lifetimes
+    if required.len() < 2 { return }
+    let .Some(n) = p.record(value.ty) else { return }
+    let inner = p.records[n]
+    let source = for b in p.locals { if b.code == value.code { break b.type_lifetimes.clone() } } else { [] }
+    if source.len() != required.len() || inner.lifetimes.len() != required.len() { return }
+    for member in inner.fields {
+        if !member.ty.starts_with("#AddrMut<&") || member.type_lifetimes.is_empty() { continue }
+        for i in 0..required.len() {
+            if member.type_lifetimes[0] != inner.lifetimes[i] || required[i] == "'_" { continue }
+            for j in 0..required.len() {
+                if required[j] == required[i] && source[j] != source[i] &&
+                    (source[j].starts_with("#late") || source[i].starts_with("#late")) &&
+                    !p.regions.outlives(source[j], source[i]) {
+                    fail error_at(at, "callback argument does not outlive the invariant field lifetime")
+                }
+            }
+        }
+    }
 }
 
 // Resolve borrowed fields after collecting the entire crate, including
