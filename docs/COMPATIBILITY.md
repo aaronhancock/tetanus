@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 739/987 standalone programs that passed rustc metadata checks (+210 since 0.22), rejected 1,311/1,311 invalid ones and matched 484/572 valid run-pass programs (+141). The [reviewed list](../tests/upstream-runtime.csv) includes 429 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 248 programs failed translation or validation. The [performance rerun](#performance-at-737-valid-programs) covers the previous compiler. All five workloads still emit byte-identical Blood. Timings were not rerun for this revision.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 742/987 standalone programs that passed rustc metadata checks (+213 since 0.22), rejected 1,311/1,311 invalid ones and matched 485/572 valid run-pass programs (+142). The [reviewed list](../tests/upstream-runtime.csv) includes 430 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 245 programs failed translation or validation. The [performance rerun](#performance-at-737-valid-programs) covers the compiler at 737 accepted programs. All five workloads still emit byte-identical Blood. Timings were not rerun for this revision.
 
-Four of the 248 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 245 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Three additional async trait cases pass. The upstream `async-default-fn-overridden` program dispatches from a default method to the override and matches Rust at runtime. The two `async-example-desugared` checks cover methods returning concrete futures and opaque futures with a `Clone` bound. Their empty entry points do not exercise polling. [Polling tests](../tests/polling_cases.py) drive both forms through two suspensions and verify the resulting output. Support is limited to direct record construction and local drivers. Manual polling requires a no-op waker, an empty `Pending` arm and a `Ready` arm that breaks the loop. A valid program with observable work in the pending arm is still rejected.
 
 The upstream `issue-51446` check and `check-trait-object-bounds-2-ok` execution now pass. Generic wrappers can return records containing a noncapturing closure or function item behind a call trait. Tetanus checks the declared callback signature before specialization and tracks which higher-ranked trait lifetime supplies a function pointer result. [Trait tests](../tests/trait_cases.py) exercise returned callbacks, associated type projections on trait objects and invalid bounds. Captured environments in generic fields and arbitrary higher-ranked projections remain unsupported.
 
@@ -312,7 +314,7 @@ The reference is stable Rust with rustc 1.94.1 and Cargo on Apple Silicon macOS.
 | [Reference counting and interior mutability](../tests/cell_cases.py) | Partial | Selected `Cell`, `Rc`, `Weak` and `RefCell` operations with shared storage and dynamic `RefCell` borrow checks. The shared object store is single-threaded. |
 | Destruction and unwinding | Partial | Selected local destructors and explicit drops work. General drop analysis and panic unwinding remain unsupported. Custom async cleanup blocks Tokio source translation. |
 | [Async functions](../tests/async_cases.py) | Partial | Blocks, closures, selected methods, boxed futures, lazy factories and conservative `Send` checks. |
-| [Futures and executors](../tests/polling_cases.py) | Partial | Ready futures, self-waking polling and selected `block_on` calls. External wakeups and a general Tokio executor are unsupported. |
+| [Futures and executors](../tests/polling_cases.py) | Partial | Ready futures, self-waking polling, selected `block_on` calls and simple `pin!` loops with a no-op waker. External wakeups and a general Tokio executor are unsupported. |
 | Threads and synchronization | Partial | Selected threads, channels and local scalar mutex guards. Broad atomic and synchronization semantics are unverified. |
 | [Foreign functions](../tests/native_calls.py) | Partial | Explicit Unix math symbols and C integer `abs` with checked signatures. Independent builds need Blood permissions and native libraries. |
 | Assembly and CPU intrinsics | Unavailable | No general inline assembly or AArch64 NEON translation. Target-gated x86 assembly is excluded from runtime results. |
@@ -342,7 +344,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | Rust UI topic | Valid accepted | Invalid rejected | Runtime matched | Valid blocked |
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 40/46 | 17/17 | 38/43 | 6 |
-| async-await | 66/94 | 132/132 | 7/12 | 28 |
+| async-await | 69/94 | 132/132 | 8/12 | 25 |
 | borrowck | 45/73 | 261/261 | 29/45 | 28 |
 | closures | 60/91 | 80/80 | 46/57 | 31 |
 | for-loop-while | 46/51 | 14/14 | 45/50 | 5 |
@@ -356,7 +358,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 70/88 | 104/104 | 49/63 | 18 |
 | traits | 174/210 | 189/189 | 125/140 | 36 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 739/987 | 1311/1311 | 484/572 | 248 |
+| Total | 742/987 | 1311/1311 | 485/572 | 245 |
 
 ## Language changes in 0.22
 

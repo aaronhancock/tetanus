@@ -67,7 +67,63 @@ use std::future::poll_fn;
 use std::task::Poll;
 """
 
+DISPATCH = """
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Poll,Context,Waker};
+trait Read {
+    async fn answer(n:i32)->i32 { Self::get(n).await + 1 }
+    async fn get(n:i32)->i32 { n * 2 }
+}
+struct One;
+struct Two;
+impl Read for One { async fn get(n:i32)->i32 { n + 10 } }
+impl Read for Two {}
+async fn run()->i32 { One::answer(3).await + Two::answer(4).await }
+fn main(){
+    let mut f = pin!(run());
+    let mut cx = Context::from_waker(Waker::noop());
+    let v = loop { match f.as_mut().poll(&mut cx) {
+        Poll::Ready(n) => break n + 5,
+        Poll::Pending => {}
+    } };
+    println!("{}",v);
+}
+"""
+
+REFINED = """
+use std::future::Future;
+use std::pin::{Pin,pin};
+use std::task::{Poll,Context,Waker};
+trait Fetch { async fn fetch(&self)->i32; }
+#[derive(Clone)]
+struct Task(i32);
+impl Future for Task {
+    type Output=i32;
+    fn poll(mut self: Pin<&mut Self>, cx:&mut Context<'_>)->Poll<<Self as Future>::Output> {
+        if self.0>0 { print!("{} ", self.0); self.0 -= 1; cx.waker().wake_by_ref(); Poll::Pending }
+        else { Poll::Ready(9) }
+    }
+}
+impl Fetch for i32 {
+    fn fetch(&self)->impl Future<Output=i32>+Clone { Task(*self) }
+}
+fn main(){
+    let n=2i32;
+    let mut f=pin!(n.fetch());
+    let mut cx=Context::from_waker(Waker::noop());
+    let a=loop { match f.as_mut().poll(&mut cx) {
+        Poll::Pending=>{},
+        Poll::Ready(n)=>break n
+    }};
+    println!("{}",a);
+}
+"""
+
 PASS = {
+    "trait_override": (DISPATCH, "28\n"),
+    "refined_clone": (REFINED, "2 1 9\n"),
+    "refined_concrete": (REFINED.replace("impl Future<Output=i32>+Clone", "Task"), "2 1 9\n"),
     "records": (RECORD, "init before [2][1][0] 42\n"),
     "projection": (RECORD.replace("mut self:", "self:")
                    .replace("let n = self.left;", "let this = self.get_mut(); let n = this.left;")
@@ -156,6 +212,15 @@ fn main() {
 # Some of these are valid Rust that requires an external wake or ownership
 # rules outside the supported subset. They must never become a busy loop.
 REJECT = {
+    "wrong_default_argument": (DISPATCH.replace("get(n).await", "get(true).await"), "expected i32"),
+    "overridden_wrong_result": (DISPATCH.replace("n * 2", "false").replace("impl Read for Two {}",
+        "impl Read for Two { async fn get(n:i32)->i32 { n } }"), "expected i32"),
+    "missing_clone": (REFINED.replace("#[derive(Clone)]", ""), "does not implement Clone"),
+    "wrong_output": (REFINED.replace("Output=i32>", "Output=i64>"), "expected i64"),
+    "bad_projection": (REFINED.replace("as Future", "as Send"), "expected Future projection"),
+    "immutable_pin": (REFINED.replace("let mut f", "let f"), "mutable pinned future"),
+    "missing_future_import": (DISPATCH.replace("use std::future::Future;", ""), "Future in scope"),
+    "pending_effect": (DISPATCH.replace("Pending => {}", "Pending => { panic!() }"), "empty Pending"),
     "unwoken": (RECORD.replace("cx.waker().wake_by_ref();", ""), "local wake"),
     "bad_receiver": (RECORD.replace("Pin<&mut Self>", "Pin<&Self>"), "mut"),
     "wrong_output": (RECORD.replace("Poll<Self::Output>", "Poll<bool>"), "expected i32"),
