@@ -65,6 +65,10 @@ VALID = {
 MOVED = "struct S; impl Drop for S { fn drop(&mut self) {} } fn f(b:bool){ let mut g=S; "
 
 INVALID = {
+    "alternative_names": ("fn f(x:(i32,i32)){let ((0,a)|(b,_))=x;}", "inconsistent or-pattern"),
+    "alternative_types": ("fn f(x:(u8,i32)){let ((0,a)|(a,_))=x;}", "inconsistent or-pattern"),
+    "alternative_mut": ("fn f(x:(i32,i32)){let ((0,a)|(mut a,_))=x;}", "inconsistent or-pattern"),
+    "inner_unused_mut": ("#![deny(unused_mut)] fn f(){let a @ mut b=1; let _=b;}", "unused mut"),
     "early_read": ("fn f(){let n; let x=4; n=n+x;}", "use of uninitialized"),
     "deferred_twice": ("fn f(){let n; let x=4; n=x; n=2;}", "mutable binding"),
     "missing_arm_write": ("fn f(b:bool){let n; match b {true=>n=1,false=>{}} let x=n;}",
@@ -712,6 +716,30 @@ fn main() {
             println!("{} {} {}", *a, *b, **nested);
             pair.0 = 8;
             println!("{}", pair.0);
+        }
+    """
+    runtime["alternative_bindings"] = """
+        enum E { A(u8, i32), B(i32, u8) }
+        fn unpack(x: E) -> i32 {
+            let (E::A(a,b) | E::B(b,a)) = x;
+            a as i32 + b
+        }
+        fn pick(x: (i32,i32)) -> i32 {
+            let f = || { let ((0..5,a) | (a,_)) = x; a };
+            f()
+        }
+        fn select(x: (&[u32],u32,u32)) -> u32 {
+            let (([],a,_) | ([_,..],_,a)) = x;
+            a
+        }
+        fn main() {
+            println!("{} {}", unpack(E::A(2,3)), unpack(E::B(8,9)));
+            println!("{} {}", pick((3,5)), pick((7,3)));
+            println!("{} {}", select((&[],3,4)), select((&[1],3,4)));
+            let x @ mut y = 42;
+            y += 1;
+            println!("{} {}", x, y);
+            if let Some([b'@', tail @ ..]) = Some(b"@abc123") { println!("{}", tail.len()); }
         }
     """
     runtime["delayed_writes"] = """

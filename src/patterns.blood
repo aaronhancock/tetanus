@@ -370,7 +370,7 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>,
         return pattern
     }
     let ty = pointee(expected)
-    if p.at("[") && expected.starts_with("[") {
+    if p.at("[") && ty.starts_with("[") {
         let tmp = "array_${p.pos}"
         let pat = p.array_pattern(expr(tmp, expected), tmp, .Nested)?
         if pat.condition != "" { checks.push("(${pat.condition})") }
@@ -543,11 +543,124 @@ fn Parser.pattern_binding(p: Parser) -> Option<u64> {
         if t == "(" || t == "{" { depth += 1 }
         if (t == ")" || t == "}") && depth > 0 { depth -= 1 }
         if t == "=" { if complex { return .Some(i) }; break }
-        if t == "@" { complex = true }
+        if t == "@" || t == "|" { complex = true }
         if t == ".." && (p.at("(") || p.tokens[p.pos+1].text == "(") { complex = true }
         if i > p.pos && (option_variant(t) || (i > p.pos+1 && (t == "{" || t == "("))) { complex = true }
     }
     .None
+}
+
+// Blood treats a slice length test as a guard. It can be omitted on
+// the final alternative only if earlier arms cover every shorter length
+// at the same tuple position. Other fields must be plain bindings.
+priv fn Parser.slice_coverage(p: Parser, start: u64, end: u64, base: u64, mut lengths: Vec<(u64, u64)>, mut projections: Vec<(u64, u64)>) -> bool {
+    if p.tokens[start].text != "(" { return false }
+    let slot = 0u64
+    let array = 0u64
+    let field = std.u64.MAX
+    let width = 0u64
+    let rest = false
+    let inside = false
+    for i in start+1..end-1 {
+        let t = p.tokens[i].text
+        if t == "[" && field == std.u64.MAX { field = slot; array = i; inside = true }
+        else if t == "]" && inside { inside = false }
+        else if t == "," { if !inside { slot += 1 } }
+        else if inside && t == ".." { rest = true }
+        else if inside && t == "_" { width += 1 }
+        else if inside || (t != "_" && !(for j in base..p.locals.len() { if p.locals[j].name == t { break true } } else { false })) {
+            return false
+        }
+    }
+    if field == std.u64.MAX { return false }
+    projections.push((array, field))
+    if !rest { lengths.push((field, width)); return false }
+    for n in 0..width { if !lengths.contains((field, n)) { return false } }
+    true
+}
+
+// Each alternative can extract a name from a different field. Return
+// the selected values in the first alternative's order, evaluating the
+// initializer exactly once and keeping guards local to their pattern.
+priv fn Parser.or_let(mut p: Parser, value: Expr, eq: u64, fallback: str) -> str fails { Diagnostic } {
+    let base = p.locals.len()
+    let bindings: Vec<Binding> = []
+    let arms: Vec<str> = []
+    let lengths: Vec<(u64, u64)> = []
+    let slot = std.u64.MAX
+    let slices = 0u64
+    let complete = false
+    p.expect("(")?
+    let _ = p.eat("|")
+    while true {
+        let checks: Vec<str> = []
+        let start = p.pos
+        let pattern = p.pattern_inner(value.ty, mut checks, "")?
+        let projections: Vec<(u64, u64)> = []
+        if checks.len() == 1 && p.slice_coverage(start, p.pos, base, mut lengths, mut projections) { checks.clear() }
+        for (array, field) in projections {
+            if slot != std.u64.MAX && field != slot { fail p.error("inconsistent slice positions") }
+            slot = field
+            slices += 1
+            if checks.is_empty() { pattern = pattern.replace("array_$array", "_") }
+            else { checks[0] = checks[0].replace("array_$array.len()", "array_$array") }
+        }
+        let fields: Vec<str> = []
+        for i in base..p.locals.len() {
+            let b = p.locals[i]
+            for j in base..i { if p.locals[j].name == b.name { fail p.error("duplicate pattern binding") } }
+            if !copy_scalar(b.ty) || b.ref_pattern { fail p.error("or-pattern requires scalar bindings") }
+            if arms.is_empty() { bindings.push(b.clone()) }
+        }
+        if p.locals.len()-base != bindings.len() { fail p.error("inconsistent or-pattern bindings") }
+        for b in bindings {
+            let field = for i in base..p.locals.len() {
+                let next = p.locals[i]
+                if next.name != b.name { continue }
+                if next.writable != b.writable || next.ty != b.ty { fail p.error("inconsistent or-pattern binding mode or type") }
+                break next.code.clone()
+            } else { fail p.error("inconsistent or-pattern bindings") }
+            fields.push(field)
+        }
+        let result = if fields.len() == 1 { fields[0].clone() } else { compound("", fields) }
+        let guard = if checks.is_empty() { "" } else { " if ${std.text.join(checks, " && ")}" }
+        let arm = "$pattern$guard => $result"
+        if !complete && !arms.contains(arm) { arms.push(arm) }
+        if checks.is_empty() && (pattern == "_" || fields.contains(pattern)) { complete = true }
+        p.locals.truncate(base)
+        if !p.eat("|") { break }
+    }
+    p.expect(")")?
+    if p.pos != eq { fail p.error("expected '=' after or-pattern") }
+    if slices != 0 && slices != arms.len() { fail p.error("expected a slice in each alternative") }
+    if fallback != "" && !complete { arms.push("_ => $fallback") }
+    let names: Vec<str> = []
+    for b in bindings {
+        if is_ref(value.ty) && !b.writable {
+            let last = p.last_local_use(b.name)
+            if value.ty.starts_with("&mut ") && last != 0 { fail p.error("mutable field projection requires a unique place") }
+            let code = p.bind(b.name, "&${b.ty}", false)
+            p.locals[p.locals.len()-1].roots = borrow_roots(value)
+            p.locals[p.locals.len()-1].loan_end = last
+            names.push(code)
+        } else {
+            if is_ref(value.ty) && p.edition2024 { fail p.error("binding modifier requires an explicit reference pattern") }
+            names.push(p.bind(b.name, b.ty, b.writable))
+        }
+    }
+    let dest = if names.is_empty() { "_" } else if names.len() == 1 { names[0].clone() } else { compound("", names) }
+    if slices == 0 { return "let $dest = match (${value.code}) { ${std.text.join(arms, ", ")} }" }
+    // Match the length instead of moving a borrowed slice out of the tuple.
+    let input = "subject_$eq"
+    let setup = "let $input = ${value.code}; "
+    for local in p.locals {
+        if local.code == value.code { input = local.code.clone(); setup = ""; break }
+    }
+    let parts: Vec<str> = []
+    for i in 0..type_args(pointee(value.ty)).len() {
+        parts.push(if i == slot { "$input.${i}.len()" } else { "$input.${i}" })
+    }
+    "${setup}let $dest = match ${compound("", parts)} { ${std.text.join(arms, ", ")} }"
 }
 
 fn Parser.let_pattern(mut p: Parser, eq: u64) -> str fails { Diagnostic } {
@@ -558,11 +671,35 @@ fn Parser.let_pattern(mut p: Parser, eq: u64) -> str fails { Diagnostic } {
     if p.eat("else") {
         let b = p.block("()")?
         if b.ty != "!" { fail p.error("let-else must diverge") }
-        fallback = " else { ${b.code}; assert false }"
+        fallback = "{ ${b.code}; assert false }"
     }
     p.expect(";")?
     let resume = p.pos
     p.pos = start
+    if copy_scalar(value.ty) && p.whole_binding() && !p.at("ref") {
+        let writable = p.eat("mut") && p.pos != p.immutable_let
+        let outer = p.ident()?
+        p.expect("@")?
+        let inner_mut = p.eat("mut") && p.pos != p.immutable_let
+        if p.pos+1 == eq && p.tokens[p.pos].kind == "id" && !p.at("_") && !p.at("true") && !p.at("false") {
+            let inner = p.ident()?
+            if outer == "_" || inner == outer { fail p.error("invalid or duplicate pattern binding") }
+            for b in p.constants {
+                if b.name == outer || b.name == inner { fail p.error("binding cannot shadow a constant") }
+            }
+            let first = p.bind(outer, value.ty, writable)
+            let second = p.bind(inner, value.ty, inner_mut)
+            p.pos = resume
+            return "let $first = ${value.code}; let $second = $first"
+        }
+        p.pos = start
+    }
+    if p.at("(") && p.outer_token(start+1, eq, "|") < eq &&
+        p.outer_token(start+1, eq, ",") == eq && p.outer_token(start+1, eq, "@") == eq {
+        let code = p.or_let(value, eq, fallback)?
+        p.pos = resume
+        return code
+    }
     let checks: Vec<str> = []
     let base = p.locals.len()
     let whole = "whole_$start"
@@ -597,6 +734,7 @@ fn Parser.let_pattern(mut p: Parser, eq: u64) -> str fails { Diagnostic } {
     }
     if !checks.is_empty() || p.pos != eq { fail p.error("unsupported let pattern") }
     p.pos = resume
+    if fallback != "" { fallback = " else $fallback" }
     "${setup}let $pattern = $input$fallback"
 }
 

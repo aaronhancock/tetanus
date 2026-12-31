@@ -541,11 +541,20 @@ fn copy_scalar(ty: str) -> bool {
     ty.starts_with("#FieldFn") || stored_fn(ty) || ty == "bool" || ty == "()" || integer.valid(ty) || scalar_type(ty) || ty.starts_with("#PhantomData<")
 }
 
+priv fn Parser.tuple_slice(p: Parser, mut value: Expr, expected: str, start: u64) {
+    if !shared_slice(expected) || !value.ty.starts_with("&[") || element(pointee(expected)) != element(pointee(value.ty)) { return }
+    // The tuple supplies the element type. A block-local empty array
+    // would leave the tuple borrowing storage past its scope.
+    if p.pos == start+3 && sequence_at(p.tokens, start, ["&", "[", "]"]) { value.code = "[]" }
+    value.ty = expected.clone()
+}
+
 fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     if p.eat(")") { return expr("()", "()") }
     let first = p.tokens[p.pos].clone()
     let expected = type_args(hint)
     let inner = if hint.starts_with("(") && !expected.is_empty() { expected[0].clone() } else { hint.clone() }
+    let start = p.pos
     let v = p.expression(0, inner)?
     if p.at("..") || p.at("..=") { return p.iterator_range(v, first, hint)? }
     if p.eat(")") {
@@ -566,6 +575,7 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     if mutable_slice(v.ty) && split_result(hint) {
         fail error_at(first, "use split_at_mut to establish disjoint mutable borrows")
     }
+    p.tuple_slice(mut v, inner, start)
     if inner == "&str" && (v.ty == "&String" || v.ty == "&str") {
         v.ty = "&str"
         v.code = "(${v.code}).clone()"
@@ -577,8 +587,10 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     p.expect(",")?
     while !p.eat(")") {
         let arg = if values.len() < expected.len() { expected[values.len()].clone() } else { "" }
+        let field_start = p.pos
         let next = p.expression(0, arg)?
         p.check_move(next, first)?
+        p.tuple_slice(mut next, arg, field_start)
         if arg == "&str" && (next.ty == "&String" || next.ty == "&str") {
             next.ty = "&str"
             next.code = "(${next.code}).clone()"

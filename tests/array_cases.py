@@ -326,7 +326,7 @@ def main():
             exercise(driver, work, "default_" + name,
                      f"struct NoDefault; fn main(){{let a:{ty}=Default::default();}}", "unsupported associated item")
         exercise(driver, work, "unequal", "fn main(){let a:[u8;1+2]=[1;4];}", "expected [u8; 3]")
-        exercise(driver, work, "uninit", "fn main(){let a:[u8;3];let b=a;}", "expected '='")
+        exercise(driver, work, "uninit", "fn main(){let a:[u8;3];let b=a;}", "use of uninitialized binding 'a'")
         exercise(driver, work, "const_index",
                  "const A:[u8;2]=[1,2];const B:u8=A[2];fn main(){}", "constant array index out of bounds")
         exercise(driver, work, "const_slice_bounds",

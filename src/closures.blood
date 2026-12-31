@@ -722,6 +722,13 @@ fn Parser.reusable_captures(p: Parser, c: Closure) fails { Diagnostic } {
             let next = p.tokens[after].text
             let argument = (before == "(" || before == ",") && (next == ")" || next == ",") &&
                 !(j >= 2 && before == "(" && p.tokens[j-2].text == "!")
+            // A destructuring or-pattern reads the discriminant and
+            // selected scalar fields. or_let rejects moving payloads.
+            if before == "=" && next == ";" && j >= 4 && p.tokens[j-2].text == ")" {
+                let k = j-2
+                while k > c.start && p.tokens[k].text != ";" && p.tokens[k].text != "let" { k -= 1 }
+                if sequence_at(p.tokens, k, ["let", "("]) && p.outer_token(k+2, j-1, "|") < j-1 { continue }
+            }
             let binding = before == "=" && next == ";"
             let output = (j == c.start || before == "{" || before == ";") && (after == c.end || next == "}" || next == ";")
             if argument || binding || output { fail error_at(p.tokens[j], "reusable callback cannot move a captured value") }

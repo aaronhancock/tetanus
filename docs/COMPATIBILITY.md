@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 782/987 standalone programs that passed rustc metadata checks (+253 since 0.22), rejected 1,311/1,311 invalid ones and matched 510/572 valid run-pass programs (+167). The [reviewed list](../tests/upstream-runtime.csv) includes 454 nonempty and 56 empty entry points. All earlier compile agreements and runtime matches held. The remaining 205 programs failed translation or validation. The [performance rerun](#performance-at-777-valid-programs) covers the preceding compiler. The five workloads still generate byte-identical Blood source. Timing measurements have not been repeated for this revision.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 786/987 standalone programs that passed rustc metadata checks (+257 since 0.22), rejected 1,311/1,311 invalid ones and matched 510/572 valid run-pass programs (+167). The [reviewed list](../tests/upstream-runtime.csv) includes 454 nonempty and 56 empty entry points. All earlier compile agreements and runtime matches held. The remaining 201 programs failed translation or validation. The [performance rerun](#performance-at-777-valid-programs) covers the 777-program compiler. The five workloads still generate byte-identical Blood source. Timing measurements have not been repeated for this revision.
 
-Four of the 205 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 201 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Four additional upstream programs pass checking. Closures can read scalar bindings from different fields in parenthesized or-patterns. Nested byte-array patterns can bind a borrowed tail, and scalar bindings on either side of `@` can be independently mutable. [Local comparisons](../tests/upstream_cases.py) check field order, slice lengths, mutation and inconsistent bindings. These four upstream cases are check-only. Moving non-copy payloads, projecting mutable references and proving coverage across multiple range patterns remain limited.
 
 Five more upstream programs match Rust at runtime. Tetanus supports a first scalar assignment after intervening statements in the declaring block and a first assignment in every arm of selected matches. Shared scalar references extracted from enums retain the original borrow. A copied scalar can outlive the temporary borrow used to read it. Type inference now uses selected later assignments, comparisons and swaps. [Local comparisons](../tests/upstream_cases.py) check early reads, repeated assignments, missing writes, shadowing and mutation during a loan. General control-flow analysis for delayed initialization remains incomplete.
 
@@ -480,7 +482,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | array-slice-vec | 41/46 | 17/17 | 38/43 | 5 |
 | async-await | 74/94 | 132/132 | 9/12 | 20 |
 | borrowck | 51/73 | 261/261 | 33/45 | 22 |
-| closures | 63/91 | 80/80 | 48/57 | 28 |
+| closures | 65/91 | 80/80 | 48/57 | 26 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 33/36 | 35/35 | 32/33 | 3 |
 | impl-trait | 75/116 | 150/150 | 17/19 | 41 |
@@ -488,11 +490,11 @@ These results cover the current compiler. The runtime denominator includes valid
 | match | 22/28 | 40/40 | 20/22 | 6 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
-| pattern | 37/60 | 133/133 | 27/32 | 23 |
+| pattern | 39/60 | 133/133 | 27/32 | 21 |
 | regions | 73/88 | 104/104 | 52/63 | 15 |
 | traits | 184/210 | 189/189 | 131/140 | 26 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 782/987 | 1311/1311 | 510/572 | 205 |
+| Total | 786/987 | 1311/1311 | 510/572 | 201 |
 
 ## Language changes in 0.22
 

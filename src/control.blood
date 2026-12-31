@@ -151,7 +151,10 @@ priv fn Parser.array_bind(mut p: Parser, base: u64, subject: Expr,
     }
     if nested {
         // Guards and arms share the array bound by the enclosing pattern.
-        if field.writable || !copy_scalar(ty) { fail p.error("nested array binding requires a scalar copy") }
+        let subarray = is_ref(ty) && pointee(ty).starts_with("[") && copy_scalar(element(pointee(ty)))
+        if field.writable || (!subarray && !scalar_reference(ty) && !copy_scalar(ty)) {
+            fail p.error("nested array binding requires scalar elements")
+        }
         p.locals.push(Binding { name: field.name.clone(), ty: ty.clone(), code: value.clone() })
         return ""
     }
@@ -255,7 +258,7 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
     let parts: Vec<str> = [item.clone()]
     if tuple { parts = type_args(item) }
     if nested {
-        if dynamic || is_ref(subject.ty) { fail p.error("expected a fixed array in nested pattern") }
+        if dynamic && !is_ref(subject.ty) { fail p.error("expected a borrowed slice in nested pattern") }
         for part in parts { if !copy_scalar(part) { fail p.error("expected scalar array components") } }
     }
     let cleanup = parameter && p.needs_drop(item)?

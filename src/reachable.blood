@@ -409,7 +409,9 @@ fn Parser.unused_mut(p: Parser, sig: Function) fails { Diagnostic } {
         }
     }
     for i in sig.start+1..sig.end-2 {
-        if !p.tokens[i].deny_unused_mut || !sequence_at(p.tokens, i, ["let", "mut"]) { continue }
+        if !p.tokens[i].deny_unused_mut || p.tokens[i+1].text != "mut" { continue }
+        if p.tokens[i].text != "let" && (p.tokens[i].text != "@" || i < 3 ||
+            (p.tokens[i-2].text != "let" && !sequence_at(p.tokens, i-3, ["let", "mut"]))) { continue }
         let name = p.tokens[i+2]
         if name.kind != "id" || name.text.starts_with("_") { continue }
         let probe = p.clone()
