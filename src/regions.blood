@@ -253,6 +253,16 @@ fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, param
     if arrow+1 < p.pos && p.tokens[arrow].text == "->" {
         r.output_args = p.type_lifetimes(arrow+1)
         r.returns_self = p.tokens[arrow+1].text == "Self"
+        if optional_split_item(result) != "" {
+            let default = for item in r.inputs { if item.1 != "" { break item.1.clone() } } else { "" }
+            for i in arrow+1..p.pos {
+                if p.tokens[i].text == "where" { break }
+                if p.tokens[i].text != "&" { continue }
+                let t = p.tokens[i+1]
+                r.output_args.push(if explicit_lifetime(t) { t.text.clone() } else { default.clone() })
+            }
+            if r.output_args.len() != 2 { fail p.error("expected two lifetimes in the optional split result") }
+        }
         if reference_collection(result) || (result.starts_with("Option<&") && is_ref(type_args(result)[0]) && tracked_reference(type_args(result)[0])) {
             if reference_collection(result) && !r.output_args.is_empty() {
                 r.output = r.output_args[0].clone()

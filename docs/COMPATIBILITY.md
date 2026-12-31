@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 895/987 standalone programs that passed rustc metadata checks (+366 since 0.22), rejected 1,311/1,311 invalid ones and matched 546/572 valid run-pass programs (+203). The [reviewed list](../tests/upstream-runtime.csv) includes 486 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 92 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 896/987 standalone programs that passed rustc metadata checks (+367 since 0.22), rejected 1,311/1,311 invalid ones and matched 547/572 valid run-pass programs (+204). The [reviewed list](../tests/upstream-runtime.csv) includes 487 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 91 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 92 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 91 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The upstream `borrowck/borrowck-slice-pattern-element-loan-rpass` case matches Rust at runtime. Tetanus can return an optional mutable element and slice from one backing slice. It checks that the array pattern lends disjoint ranges and that the input outlives both results. The caller can bind the option locally and recover the two mutable places through a match. The [array tests](../tests/array_cases.py) compare writes to both ranges and reject an invalid lifetime or mutation of the backing array during the loan. Optional splits carried through other aggregates and computed backing places remain unsupported.
 
 The related `array-slice-vec/subslice-patterns-const-eval-match` case also matches Rust at runtime. Tetanus can store an optional shared slice in a constant and construct it through `if let` or `match`. Blood stores an owned payload for supported element types while Tetanus retains the Rust loan across branches and calls. The [array tests](../tests/array_cases.py) compare copying the option, using either arm and rejecting an escaping slice or a mutation during a live borrow.
 
@@ -809,7 +811,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 46/46 | 17/17 | 43/43 | 0 |
 | async-await | 83/94 | 132/132 | 9/12 | 11 |
-| borrowck | 64/73 | 261/261 | 41/45 | 9 |
+| borrowck | 65/73 | 261/261 | 42/45 | 8 |
 | closures | 83/91 | 80/80 | 55/57 | 8 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 35/36 | 35/35 | 33/33 | 1 |
@@ -822,7 +824,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 81/88 | 104/104 | 59/63 | 7 |
 | traits | 195/210 | 189/189 | 134/140 | 15 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 895/987 | 1311/1311 | 546/572 | 92 |
+| Total | 896/987 | 1311/1311 | 547/572 | 91 |
 
 ## Language changes in 0.22
 

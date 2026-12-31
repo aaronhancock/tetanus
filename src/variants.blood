@@ -301,6 +301,7 @@ fn Parser.variant(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagn
 }
 
 priv fn Parser.variant_loan(p: Parser, member: Binding, i: u64, value: Expr, at: lex.Token) fails { Diagnostic } {
+    if optional_split_item(value.ty) != "" { fail error_at(at, "store optional split results in a local") }
     if i >= member.type_lifetimes.len() || member.type_lifetimes[i] == "" { return }
     let loan = value.clone()
     loan.roots = borrow_roots(value)
@@ -398,6 +399,7 @@ priv fn Parser.let_guard(mut p: Parser) -> (str, str, str) fails { Diagnostic } 
         p.match_context(p.tokens[begin+2].text, true)?
     } else { "" }
     let subject = if p.tokens[begin].text == "[" { p.array_subject("", false)? } else { p.expression(0, hint)? }
+    if optional_split_item(subject.ty) != "" { fail p.error("use match to bind an optional split") }
     // The scrutinee lives through the successful arm even for Some(_).
     if subject.ty.starts_with("Option<") && subject.exclusive_root != "" {
         p.reserve_slice(subject.exclusive_root, std.u64.MAX)
@@ -541,6 +543,9 @@ fn Parser.match_arm(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         let value = p.expression(0, p.result.clone())?
         require_type(at, p.result, value.ty)?
         if tracked_reference(value.ty) { value.roots = borrow_roots(value) }
+        if optional_split_item(value.ty) != "" && value.slice_origin != p.split_origin {
+            fail error_at(at, "cannot return an optional split without its backing input")
+        }
         p.regions.require(value, p.regions.output, at)?
         return expr("return ${p.take_deferred(value)}", "!")
     }
@@ -734,6 +739,11 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
     let start = p.pos
     let subject = p.array_subject(expected, true)?
     p.expect("{")?
+    let split_item = optional_split_item(subject.ty)
+    if split_item != "" {
+        p.check_backing(subject.slice_origin, p.tokens[start])?
+        if subject.borrowed_place { fail error_at(p.tokens[start], "match an owned optional split result") }
+    }
     if initializing != "" && (p.starts_array_pattern() || p.at("ref") || subject.ty == "!") {
         fail p.error("unsupported delayed match pattern")
     }
@@ -874,6 +884,29 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
             p.expect("]")?
             for i in base..p.locals.len() {
                 if !copy_scalar(p.locals[i].ty) || p.locals[i].ref_pattern { fail p.error("expected a scalar enum payload") }
+            }
+        }
+        if split_item != "" && pattern != ".None" && pattern != "_" && pattern != ".Some(_)" {
+            if p.locals.len() != base+2 || !checks.is_empty() || !p.at("=>") {
+                fail error_at(p.tokens[start], "expected a pair of bindings for the optional split")
+            }
+            let head = p.locals[base].code.clone()
+            let tail = p.locals[base+1].code.clone()
+            if pattern != ".Some(($head, $tail))" || p.locals[base].ref_pattern || p.locals[base+1].ref_pattern ||
+                p.locals[base].writable || p.locals[base+1].writable {
+                fail error_at(p.tokens[start], "expected simple optional split bindings")
+            }
+            if subject.named_place { p.transfer_local(subject.code) }
+            let root = subject.slice_origin
+            p.locals[base].ty = "&mut $split_item"
+            p.locals[base].code = "$root[tt_index($head, 0u64)]"
+            p.locals[base+1].ty = "&mut [$split_item]"
+            p.locals[base+1].code = "tt_view($root, $tail)"
+            p.locals[base+1].slice_span = tail.clone()
+            p.locals[base+1].slice_origin = root.clone()
+            for slot in base..base+2 {
+                p.locals[slot].roots = [root.clone()]
+                p.locals[slot].loan_end = p.last_local_use(p.locals[slot].name)
             }
         }
         if p.tokens[start].deny_patterns {

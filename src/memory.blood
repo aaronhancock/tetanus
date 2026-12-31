@@ -47,6 +47,17 @@ fn split_result(ty: str) -> bool {
     parts.len() == 2 && parts[0] == parts[1] && !parts[0].contains(";")
 }
 
+// Optional element/slice results carry two offsets into an input
+// allocation. The Rust references are reconstructed only in a match arm.
+fn optional_split_item(ty: str) -> str {
+    if !ty.starts_with("Option<(&mut ") { return "" }
+    let parts = type_args(type_args(ty)[0])
+    if parts.len() != 2 || !mutable_slice(parts[1]) { return "" }
+    let item = element(pointee(parts[1]))
+    if parts[0] != "&mut $item" { return "" }
+    item
+}
+
 fn mutable_slice(ty: str) -> bool { ty.starts_with("&mut [") && !ty.contains(";") }
 
 // Returning an entire exclusive input uses the caller's place directly.
@@ -96,12 +107,20 @@ fn Parser.split_parameter(p: Parser, f: Function, at: lex.Token) -> str fails { 
         if origin == "" { fail error_at(at, "mutable slice result requires a matching input lifetime") }
         return origin
     }
-    if !split_result(f.result) { return "" }
+    let item = optional_split_item(f.result)
+    if !split_result(f.result) && item == "" { return "" }
     let input = ""
-    for b in f.params {
+    let expected = if item == "" { type_args(f.result)[0].clone() } else { "&mut [$item]" }
+    for i in 0..f.params.len() {
+        let b = f.params[i]
         if mutable_slice(b.ty) {
             if input != "" { fail error_at(at, "split results require a single mutable slice input") }
-            require_type(at, type_args(f.result)[0], b.ty)?
+            require_type(at, expected, b.ty)?
+            for label in f.regions.output_args {
+                if item != "" && !f.regions.outlives(f.regions.inputs[i].1, label) {
+                    fail error_at(at, "optional split must borrow its input slice")
+                }
+            }
             input = b.code.clone()
         }
     }
@@ -228,6 +247,25 @@ fn Parser.raw_pair(mut p: Parser, left: Expr, at: lex.Token) -> Expr fails { Dia
     }
     Expr { code: "tt_pair(${left.slice_span}, ${right.slice_span})", ty: "(${left.ty}, ${left.ty})",
            slice_origin: left.slice_origin.clone() }
+}
+
+fn Parser.optional_split_pair(mut p: Parser, head: Expr, item: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    require_type(at, "&mut $item", head.ty)?
+    p.expect(",")?
+    let tail = p.expression(0, "&mut [$item]")?
+    require_type(at, "&mut [$item]", tail.ty)?
+    p.finish_args()?
+    let .Some(first) = head.array_loan else { fail error_at(at, "optional split needs an array pattern loan") }
+    let .Some(rest) = tail.array_loan else { fail error_at(at, "optional split needs an array pattern loan") }
+    if p.split_origin == "" || first.owner != p.split_origin || rest.owner != p.split_origin ||
+        !first.exclusive || !rest.exclusive || (!first.before(rest) && !rest.before(first)) ||
+        first.spread || tail.slice_span == "" {
+        fail error_at(at, "optional split needs disjoint loans into its input")
+    }
+    let slot = first.index("", at)?
+    let span = "TtSpan { start: $slot, end: ($slot) + 1u64 }"
+    Expr { code: "tt_pair($span, ${tail.slice_span})", ty: "(&mut $item, &mut [$item])",
+           slice_origin: p.split_origin.clone(), roots: [p.split_origin.clone()] }
 }
 
 // Rust permits disjoint mutable views of the same allocation. Carry each as

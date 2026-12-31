@@ -421,6 +421,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         } else if stored_fn(expected) && p.choice_value(expected, ")")? is .Some(callback) {
             callback.clone()
         } else { p.expression(0, suggestion)? }
+        if optional_split_item(value.ty) != "" { fail error_at(at, "match the optional split before passing its parts") }
         if p.at("..") { value = p.stored_range(value, first)? }
         // With an unresolved element type there was no expression hint.
         // Infer T from the slice view, not from the Vec container.
@@ -563,7 +564,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             if taken != value.code { p.transfer_local(value.code); value.code = taken }
         }
         if ty == "TcpStream" || arc_owner(ty) { p.transfer_local(value.code) }
-        if (split_result(f.result) && mutable_slice(ty)) || (mutable_slice(f.result) &&
+        if ((split_result(f.result) || optional_split_item(f.result) != "") && mutable_slice(ty)) || (mutable_slice(f.result) &&
             ty.starts_with("&mut [") && f.regions.outlives(f.regions.inputs[i].1, f.regions.output)) {
             if value.slice_span != "" {
                 let full = for b in p.locals {

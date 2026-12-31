@@ -10,6 +10,7 @@ fn Parser.collection(mut p: Parser, at: lex.Token, hint: str, dynamic: bool) -> 
     let roots: Vec<str> = []
     while !p.eat("]") {
         let value = if !dynamic && p.choice_value(item, "]")? is .Some(v) { v.clone() } else { p.expression(0, item)? }
+        if optional_split_item(value.ty) != "" { fail error_at(at, "store optional split results in a local") }
         if references && value.ty.starts_with("&mut ") && pointee(value.ty) == pointee(item) { value.ty = item.clone() }
         p.check_move(value, at)?
         if item == "" {

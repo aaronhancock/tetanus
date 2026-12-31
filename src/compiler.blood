@@ -354,7 +354,8 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
                 if !p.locals[j].ref_pattern && p.locals[j].loan_end >= p.pos &&
                     (p.locals[j].shared_owner == b.code || p.locals[j].roots.contains(b.code)) &&
                     (p.locals[j].pattern_owner == "" || overlapping_fields(p.locals[j].pattern_owner, "${b.code}${field}")) {
-                    if (p.locals[j].ty.starts_with("&mut ") || p.locals[j].ty.starts_with("[&mut ") || p.exclusive_record(p.locals[j].ty)) && p.locals[j].roots.contains(b.code) {
+                    if (p.locals[j].ty.starts_with("&mut ") || p.locals[j].ty.starts_with("[&mut ") ||
+                        optional_split_item(p.locals[j].ty) != "" || p.exclusive_record(p.locals[j].ty)) && p.locals[j].roots.contains(b.code) {
                         fail error_at(at, "cannot use '$name' while exclusively borrowed")
                     }
                     if p.locals[j].drop_writeback != "" {
@@ -908,7 +909,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
         p.check_unused_closure(n, true)?
         n += 1
     }
-    if split_result(body.ty) && body.slice_origin != p.split_origin {
+    if (split_result(body.ty) || optional_split_item(body.ty) != "") && body.slice_origin != p.split_origin {
         fail error_at(p.tokens[sig.start], "cannot return split slices without their backing input")
     }
     require_type(p.tokens[sig.end - 1], sig.result, body.ty)?

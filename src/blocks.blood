@@ -451,6 +451,17 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     p.check_move(value, at)?
     if cell_type(value.ty) { value.code = p.move_handle(value)? }
     if split_result(value.ty) { fail error_at(at, "bind a split result with a tuple pattern") }
+    if optional_split_item(value.ty) != "" {
+        if by_ref { fail error_at(at, "expected an owned optional split result") }
+        p.check_backing(value.slice_origin, at)?
+        if value.named_place { p.transfer_local(value.code) }
+        let code = p.bind(name, value.ty, writable)
+        let i = p.locals.len()-1
+        p.locals[i].slice_origin = value.slice_origin.clone()
+        p.locals[i].roots = [value.slice_origin.clone()]
+        p.locals[i].loan_end = p.last_local_use(name)
+        return "let $code = ${stored_value(value)}"
+    }
     if value.ty.starts_with("&mut [") && value.slice_span != "" { return p.bind_slice(value, name, at)? }
     if value.ty.starts_with("[&mut ") && !value.roots.is_empty() {
         // A fixed array of exclusive loans has stable slots. Reserve the
@@ -676,6 +687,7 @@ fn assignment(op: str) -> bool {
 fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     let op = p.take()?
     if !lhs.writable { fail error_at(op, "assignment requires a mutable binding or field") }
+    if optional_split_item(lhs.ty) != "" { fail error_at(op, "rebind the optional split result in a new local") }
     if lhs.ty.starts_with("&mut ") && !mutable_slice(lhs.ty) {
         fail error_at(op, "reassigning an exclusive reference requires a new backing place")
     }
@@ -989,7 +1001,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                 p.check_upcast_regions(value, p.result, p.regions.output_args, at)?
                 if value.ty != p.result { value = p.borrow_object(value, p.result.clone(), at)? }
             }
-            if split_result(value.ty) && value.slice_origin != p.split_origin {
+            if (split_result(value.ty) || optional_split_item(value.ty) != "") && value.slice_origin != p.split_origin {
                 fail error_at(at, "cannot return split slices without their backing input")
             }
             if shared_slice(p.result) && mutable_slice(value.ty) { value = value.shared_view() }

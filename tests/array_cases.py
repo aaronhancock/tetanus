@@ -61,6 +61,32 @@ PATTERN_ERRORS = {
 }
 
 RUNTIME = {
+    "optional_mutable_split": """
+fn split<'a,T>(items: &'a mut [T]) -> Option<(&'a mut T, &'a mut [T])> {
+    match *items {
+        [ref mut head, ref mut rest @ ..] => Some((head,rest)),
+        [] => None,
+    }
+}
+fn update(items:&mut [i32]) {
+    let pending = split(items);
+    match pending {
+        Some((head,rest)) => {
+            *head += 10;
+            rest.reverse();
+        }
+        None => (),
+    }
+}
+fn main() {
+    update(&mut []);
+    let mut one = [1];
+    update(&mut one);
+    let mut many = [1,2,3,4];
+    update(&mut many);
+    println!("{:?} {:?}",one,many);
+}
+""",
     "optional_slice_const_and_match": """
 #[derive(Clone, PartialEq)]
 struct N(u8);
@@ -479,9 +505,27 @@ fn bad<'a>(b:bool) -> Option<&'a [i32]> {
 }
 fn main(){}
 """, "does not live long enough")
+        exercise(driver, work, "split_option_live_loan", """
+fn split(items:&mut [i32])->Option<(&mut i32,&mut [i32])>{
+    match *items { [ref mut x,ref mut xs @ ..]=>Some((x,xs)), []=>None }
+}
+fn main(){
+    let mut data=[5,9];
+    match split(&mut data) {
+        Some((head,rest))=>{data[0]=42;*head+=1;rest.reverse();}
+        None=>(),
+    }
+}
+""", "while exclusively borrowed")
+        exercise(driver, work, "split_option_static", """
+fn split(items:&mut [i32])->Option<(&'static mut i32,&'static mut [i32])>{
+    match *items { [ref mut x,ref mut xs @ ..]=>Some((x,xs)), []=>None }
+}
+fn main(){}
+""", "must borrow its input slice")
         for name, source in RUNTIME.items():
             exercise(driver, work, name, source, execute=True)
-    print(f"Arrays and patterns matched Rust on {len(VALID)} valid, {2 * len(INVALID) + 26 + len(PATTERN_ERRORS)} invalid "
+    print(f"Arrays and patterns matched Rust on {len(VALID)} valid, {2 * len(INVALID) + 28 + len(PATTERN_ERRORS)} invalid "
           f"and {len(RUNTIME)} executions")
 
 

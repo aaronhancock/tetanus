@@ -81,11 +81,13 @@ fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fa
     for i in 0..args.len() { if args[i] == "_" { args[i] = "" } }
     let code = ""
     let roots: Vec<str> = []
+    let split_origin = ""
     if name != "None" {
         let index = if name == "Err" { 1u64 } else { 0u64 }
         p.expect("(")?
         if args[index].starts_with("#Return<") { args[index] = "" }
         let value = p.expression(0, args[index])?
+        if optional_split_item(value.ty) != "" { fail error_at(at, "match the optional split before wrapping its parts") }
         if args[index] == "#Error" && is_ref(value.ty) { value = p.box_error(value, at)? }
         require_type(at, args[index], value.ty)?
         let shared = name == "Some" && tracked_reference(value.ty) && !value.ty.starts_with("&RefCell<")
@@ -104,6 +106,13 @@ fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fa
         let item = if name == "Some" { option_slice_element("Option<$payload_type>") } else { "" }
         if item != "" && item != "String" && !p.constant_data(item, false) {
             fail error_at(at, "optional slice needs elements with supported value storage")
+        }
+        if family == "Option" && optional_split_item("Option<$payload_type>") != "" {
+            if value.slice_origin == "" || value.slice_origin != p.split_origin {
+                fail error_at(at, "optional split needs its input backing slice")
+            }
+            split_origin = value.slice_origin.clone()
+            roots = value.roots.clone()
         }
         args[index] = payload_type
         let _ = p.eat(",")
@@ -130,15 +139,19 @@ fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fa
     if args.contains("") { fail error_at(at, "$name needs a $family type annotation") }
     let ty = "$family<${std.text.join(args, ", ")}>"
     let types: Vec<str> = []
-    if option_slice(ty) { types.push("Vec<${blood_type(option_slice_element(ty))}>") }
+    if optional_split_item(ty) != "" {
+        types.push("(TtSpan, TtSpan)")
+        if name == "None" { split_origin = p.split_origin.clone() }
+    } else if option_slice(ty) { types.push("Vec<${blood_type(option_slice_element(ty))}>") }
     else { for t in args { types.push(blood_type(t)) } }
-    Expr { code: "$family.$name<${std.text.join(types, ", ")}>$code", ty, roots }
+    Expr { code: "$family.$name<${std.text.join(types, ", ")}>$code", ty, roots, slice_origin: split_origin }
 }
 
 fn Parser.propagate(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
     let at = p.take()?
     let ty = value.ty
     if !option_type(ty) { fail error_at(at, "'?' requires Option or Result") }
+    if optional_split_item(ty) != "" { fail error_at(at, "use match to bind an optional split") }
     let types = type_args(ty)
     if types.len() == 1 {
         if !p.result.starts_with("Option<") {
@@ -466,6 +479,7 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token, expected: str 
         }
         return expr("($code).$name()", "bool")
     }
+    if optional_split_item(ty) != "" { fail error_at(at, "use match to bind an optional split") }
     if (name == "copied" || name == "cloned") && is_ref(types[0]) && tracked_reference(types[0]) {
         p.expect(")")?
         let item = pointee(types[0])

@@ -123,6 +123,7 @@ fn blood_type(ty: str) -> str {
     if ty.starts_with("dyn ") { return "Dyn_${type_name(ty[4..])}" }
     if ty == "Utf8Error" { return "(u64, u64)" }
     if integer_pointer(ty) || ty.starts_with("#NonNull<") { return "u64" }
+    if optional_split_item(ty) != "" { return "Option<(TtSpan, TtSpan)>" }
     if split_result(ty) { return "(TtSpan, TtSpan)" }
     if ty.starts_with("#Const<") { return blood_type(type_args(ty)[0]) }
     if ty == "#Error" || boxed_error(ty) { return "str" }
@@ -630,7 +631,10 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                       cell_guard: v.cell_guard.clone(), cell_owned: v.cell_owned,
                       static_slot: v.static_slot.clone(), slice_origin: v.slice_origin.clone(), slice_span: v.slice_span.clone() }
     }
+    if optional_split_item(v.ty) != "" { fail error_at(first, "store optional split results in a local") }
     p.check_move(v, first)?
+    let item = optional_split_item("Option<$hint>")
+    if item != "" { return p.optional_split_pair(v, item, first)? }
     if v.raw_slice && mutable_slice(v.ty) { return p.raw_pair(v, first)? }
     if mutable_slice(v.ty) && split_result(hint) {
         fail error_at(first, "use split_at_mut to establish disjoint mutable borrows")
@@ -650,6 +654,7 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         let arg = if values.len() < expected.len() { expected[values.len()].clone() } else { "" }
         let field_start = p.pos
         let next = p.expression(0, arg)?
+        if optional_split_item(next.ty) != "" { fail error_at(first, "store optional split results in a local") }
         p.check_move(next, first)?
         p.tuple_slice(mut next, arg, field_start)
         if arg == "&str" && (next.ty == "&String" || next.ty == "&str") {
