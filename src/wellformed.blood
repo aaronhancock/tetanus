@@ -38,6 +38,10 @@ fn Parser.application_bounds(p: Parser, base: str, args: Vec<str>, generic: Vec<
             let (owner, bound) = constraint_parts(param, raw, map)
             // Projections need the associated-type solver at specialization.
             if owner.contains("#Projection") || owner.contains("Self::") { continue }
+            if owner.starts_with("#Return<") {
+                if bound == "Sized" || p.bound_includes(owner, std.text.join(type_args(owner), "+"), bound) { continue }
+                fail p.error("unsatisfied bound '$owner: $bound' in '$base'")
+            }
             if p.trait_index(type_name(owner)).is_some() || owner == "Send" || owner == "Sync" {
                 if p.bound_includes(owner, owner, bound) { continue }
             }
@@ -115,6 +119,13 @@ priv fn Parser.declared_bounds(p: Parser, env: Vec<Binding>) fails { Diagnostic 
             if i < raw.len() {
                 let subject = raw[..i].clone()
                 p.declared_type(subject, env, "", 0)?
+                if subject.starts_with("#Projection") {
+                    let parts = type_args(subject)
+                    if parts.len() == 2 && p.trait_index(type_name(parts[1])).is_some() &&
+                        !p.prove_bound(parts[0], parts[1], env, []) {
+                        fail p.error("projection requires '${parts[0]}: ${parts[1]}'")
+                    }
+                }
                 if subject.contains("#Projection") {
                     let standard: Vec<str> = ["Clone","Copy","Debug","Eq","Ord","PartialEq","PartialOrd",
                         "Hash","Sized","Send","Sync","Display","ToString","Default","From","Into","Iterator","Deref","AsRef"]

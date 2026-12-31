@@ -365,6 +365,10 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                           box_place: v.code.clone(), roots: borrow_roots(v) }
         }
         if !is_ref(v.ty) && p.project_deref(v, t)? is .Some(inner) { return inner }
+        if v.ty == "&&str" && p.owner == "&str" && p.regions.owner_args.contains("'static") &&
+            !p.regions.inputs.is_empty() && v.code == p.regions.inputs[0].0 {
+            return Expr { code: v.code.clone(), ty: "&str", roots: ["#static"] }
+        }
         if !is_ref(v.ty) { fail error_at(t, "cannot dereference '${v.ty}'") }
         return Expr { code: v.code.clone(), ty: pointee(v.ty), writable: v.ty.starts_with("&mut "),
                       borrowed_place: true, entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone(),

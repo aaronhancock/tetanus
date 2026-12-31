@@ -167,7 +167,8 @@ priv fn Parser.boxed_opaque(p: Parser, f: Function) fails { Diagnostic } {
         for t in f.generic {
             if t.name != param || t.static_bound { continue }
             for m in p.traits[n].methods {
-                if m.name == p.tokens[i+10].text && m.opaque_result && !m.opaque_static && callable_type(m.result) {
+                if m.name == p.tokens[i+10].text && m.opaque_result && !m.opaque_static &&
+                    m.result.starts_with("#Return<") && callable_type(type_args(m.result)[0]) {
                     fail error_at(p.tokens[i+10], "opaque callback may not live long enough for a 'static object")
                 }
             }
@@ -498,4 +499,37 @@ fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
         p.functions[i].regions.output = out_region
         p.functions[i].result = ty
     }
+}
+
+// A trait may hide individual parts of its result. Check only those slots
+// against their bounds, retaining every concrete constructor and sibling.
+// Run this after collecting impls so proofs are independent of source order.
+fn Parser.check_return_contract(p: Parser, f: Function, expected: str, actual: str) fails { Diagnostic } {
+    let at = p.tokens[f.start]
+    if expected.starts_with("#Return<") {
+        if f.opaque_result && f.hidden == "" {
+            if std.text.join(type_args(expected), "+") != actual { fail error_at(at, "incompatible opaque return bounds") }
+            return
+        }
+        if !sized_type(actual) { fail error_at(at, "expected a sized return type") }
+        for bound in type_args(expected) { p.hidden_bound(f, actual, bound)? }
+        return
+    }
+    if expected == actual { return }
+    if expected.contains("#Return<") {
+        if is_ref(expected) && is_ref(actual) && expected.starts_with("&mut ") == actual.starts_with("&mut ") {
+            return p.check_return_contract(f, pointee(expected), pointee(actual))?
+        }
+        if expected.starts_with("[") && actual.starts_with("[") && slice_type(expected) == slice_type(actual) &&
+            (slice_type(expected) || array_extent(expected) == array_extent(actual)) {
+            return p.check_return_contract(f, element(expected), element(actual))?
+        }
+        let left = type_args(expected)
+        let right = type_args(actual)
+        if !left.is_empty() && left.len() == right.len() && type_name(expected) == type_name(actual) {
+            for i in 0..left.len() { p.check_return_contract(f, left[i], right[i])? }
+            return
+        }
+    }
+    fail error_at(at, "wrong signature for '${f.source_name}'")
 }

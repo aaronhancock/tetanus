@@ -255,7 +255,11 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
     }
     if p.eat("!") { return "!" }
     if p.eat("impl") {
-        let bound = p.opaque_type()?
+        let output = p.trait_output
+        p.trait_output = false
+        let bound = p.opaque_type(output)?
+        p.trait_output = output
+        if output { return compound("#Return", bound.split("+")) }
         if p.nested_argument == "" || bound.starts_with("#Sequence<") { return bound }
         if p.nested_bound != "" { fail p.error("multiple anonymous types in one parameter are unsupported") }
         p.nested_bound = bound
@@ -308,7 +312,7 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
     if sequence_at(p.tokens, p.pos, ["dyn", "Iterator", "<", "Item", "="]) && p.pos >= 2 &&
         p.tokens[p.pos-2].text == "Box" && p.tokens[p.pos-1].text == "<" {
         p.pos += 1
-        let sequence = p.opaque_type()?
+        let sequence = p.opaque_type(false)?
         let item = type_args(sequence)[0]
         // Box<dyn Iterator> defaults to a static object lifetime. Only
         // materialize owned items whose type and storage we can verify.

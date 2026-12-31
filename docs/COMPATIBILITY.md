@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 554/987 valid standalone programs (+25 since 0.22), rejected 1,311/1,311 invalid ones and matched 354/572 valid run-pass programs (+11). The [reviewed list](../tests/upstream-runtime.csv) includes 304 nonempty and 50 empty entry points. All earlier compile agreements and runtime matches held. The remaining 433 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 560/987 valid standalone programs (+31 since 0.22), rejected 1,311/1,311 invalid ones and matched 355/572 valid run-pass programs (+12). The [reviewed list](../tests/upstream-runtime.csv) includes 305 nonempty and 50 empty entry points. All earlier compile agreements and runtime matches held. The remaining 427 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+
+Trait implementations can specify concrete return types for selected declarations such as `impl Display` and `Box<impl Sized>`. The [opaque type tests](../tests/opaque_cases.py) check bounds, wrapper types, generic callers and implementation order. Five additional upstream `impl Trait` cases validate. An additional closure case with `#[expect(dead_code)]` matches Rust at runtime. Tetanus parses simple lint expectations without checking whether each lint fired. General nested opaque type inference and lifetime capture remain incomplete.
 
 Methods with shared or owned receivers can take a callback and infer a result inside `Option` or `Vec`. Three more upstream programs now exercise generic mapping, chained callbacks and iteration over vectors and slices. A fourth constructs and drops a future without polling it. The [method tests](../tests/trait_cases.py) also check short-circuiting, mutation of captured state and conflicting borrows. Mutable receivers, multiple independent callbacks and general higher-ranked lifetime inference remain open.
 

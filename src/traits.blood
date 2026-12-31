@@ -157,11 +157,13 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
         let params = p.params()?
         p.anonymous_bounds(mut params, mut local)
         let arrow = p.pos
+        p.trait_output = true
         let result = if p.eat("->") { p.read_type()? } else { "()" }
+        p.trait_output = false
         let result_lifetime = if arrow+2 < p.pos && p.tokens[arrow+1].text == "&" && explicit_lifetime(p.tokens[arrow+2]) {
             p.tokens[arrow+2].text.clone()
         } else { "" }
-        let opaque_result = p.opaque_result(arrow, p.pos)
+        let opaque_result = result.contains("#Return<")
         let opaque_static = opaque_result && p.opaque_static(arrow, p.pos)
         if opaque_result {
             let context = local.clone()
@@ -413,8 +415,23 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
                     if !allowed { fail p.error("implementation adds a method bound '$need'") }
                 }
             }
-            if actual.params.len() != method.params.len() || actual.result != p.concrete_type(method.result, names, p.tokens[actual.start])? {
+            let expected = p.concrete_type(method.result, names, p.tokens[actual.start])?
+            if actual.params.len() != method.params.len() || (!method.opaque_result && actual.result != expected) {
                 fail p.error("wrong signature for '${method.name}'")
+            }
+            if method.opaque_result {
+                // An opaque result acts as an associated type. Its lifetime
+                // must be determined by the impl or by the method itself.
+                for k in actual.regions.signature_start..actual.start {
+                    if p.tokens[k].text != "->" { continue }
+                    for j in k+1..actual.start {
+                        if p.tokens[j].text == "where" { break }
+                        if free.contains(p.tokens[j].text) { fail error_at(p.tokens[j], "unconstrained impl lifetime in return type") }
+                    }
+                    break
+                }
+                if method.opaque_static && !actual.opaque_static && actual.result.contains("&") &&
+                    actual.regions.output != "'static" { fail p.error("trait requires a static result") }
             }
             for j in 0..actual.params.len() {
                 // Canonical type spelling erases lifetimes. An explicit path
@@ -434,6 +451,7 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
                 let alias = "${type_name(owner)}::${method.name}"
                 if p.function(alias).is_none() { p.lookup.insert(alias, n) }
             }
+            if method.opaque_result { p.functions[n].return_contract = expected }
         }
         if methods.len() != item.methods.len() { fail p.error("unexpected method in '$name'") }
     }

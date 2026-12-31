@@ -166,7 +166,13 @@ fn Parser.specialize(mut p: Parser, f: Function, args: Vec<Binding>, at: lex.Tok
     instance.supplied = args.clone()
     instance.result = p.concrete_type(f.result, args, at)?
     instance.owner = substitute(f.owner, args)
-    for i in 0..instance.params.len() { instance.params[i].ty = p.concrete_type(f.params[i].ty, args, at)? }
+    for i in 0..instance.params.len() {
+        let pattern = f.params[i].ty
+        for arg in args {
+            if arg.name == pointee(pattern) { instance.params[i].generic_receiver = true }
+        }
+        instance.params[i].ty = p.concrete_type(pattern, args, at)?
+    }
     let i = p.functions.len()
     p.register(move instance)
     p.instances += 1
@@ -345,7 +351,17 @@ fn Parser.invoke_owner(mut p: Parser, index: u64, at: lex.Token, receiver: Optio
     if p.cell_mode { args.insert(0, "heap") catch { std.NotFound {} => assert false } }
     let code = target_fn(p.functions[target], target)
     let result = p.functions[target].result.clone()
-    let hidden = p.functions[target].hidden
+    let hidden = p.functions[target].hidden.clone()
+    // Specialization knows the concrete impl, but a caller parameterized
+    // over the trait sees only the bounds promised by its declaration.
+    if f.return_contract.starts_with("#Return<") && receiver is .Some(v) {
+        for local in p.locals {
+            if local.generic_receiver && local.code == v.code {
+                hidden = std.text.join(type_args(substitute(f.return_contract, types)), "+")
+                break
+            }
+        }
+    }
     if hidden != "" {
         // The caller sees the declaration identity and promised bound.
         // Only Blood emission unwraps the representation.

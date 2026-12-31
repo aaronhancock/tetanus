@@ -66,6 +66,11 @@ fn Parser.attributes(mut p: Parser) -> Vec<str> fails { Diagnostic } {
             p.pos += 2
             let _ = p.eat(",")
             p.expect(")")?
+        } else if name == "expect" {
+            p.expect("(")?
+            let _ = p.ident()?
+            while p.eat(",") && !p.at(")") { let _ = p.ident()? }
+            p.expect(")")?
         } else if name == "allow" || name == "warn" || name == "doc" || name == "inline" ||
             name == "cold" || name == "must_use" || name == "deprecated" {
             while !p.at("]") { let _ = p.take()? }
@@ -155,7 +160,9 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
     if p.eat("ops") { p.expect("::")? }
     let first = p.read_type()?
     let trait_name = if p.eat("for") { first.clone() } else { "" }
-    let owner_regions = p.type_lifetimes(if trait_name == "" { head } else { p.pos })
+    let owner_start = if trait_name == "" { head } else { p.pos }
+    let owner_regions = p.type_lifetimes(owner_start)
+    if sequence_at(p.tokens, owner_start, ["&", "'static", "str"]) { owner_regions.push("'static") }
     for declared_lifetime in owner_regions {
         if declared_lifetime != "'static" && declared_lifetime != "'_" && !outer_lifetimes.contains(declared_lifetime) {
             fail p.error("undeclared owner lifetime $declared_lifetime")

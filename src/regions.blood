@@ -522,7 +522,8 @@ fn Parser.borrow_argument(p: Parser, f: Function, index: u64, v: Expr, at: lex.T
             }
         }
     }
-    if f.regions.outlives(label, "'static") {
+    if f.regions.outlives(label, "'static") || (index == 0 && f.params[0].name == "self" &&
+        f.owner == "&str" && f.regions.owner_args.contains("'static")) {
         let arg = v.clone()
         arg.roots = borrow_roots(v)
         p.regions.require(arg, "'static", at)?

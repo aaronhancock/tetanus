@@ -10,6 +10,38 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Test each distinction without specializing the unused generic bodies.
 PAIRS = {
+    "return_bound": (
+        "trait A{fn f()->impl Copy;} impl A for (){fn f()->i32{7}}",
+        "trait A{fn f()->impl Copy;} impl A for (){fn f()->String{String::new()}}",
+        "does not implement",
+    ),
+    "return_wrapper": (
+        "trait A{fn f()->Box<impl Copy>;} impl A for (){fn f()->Box<u8>{Box::new(2)}}",
+        "trait A{fn f()->Box<impl Copy>;} impl A for (){fn f()->Option<u8>{Some(2)}}",
+        "wrong signature",
+    ),
+    "nested_return_bound": (
+        "struct W<T>(T); trait A{fn f()->W<impl Copy>;} impl A for (){fn f()->W<i32>{W(4)}}",
+        "struct W<T>(T); trait A{fn f()->W<impl Copy>;} impl A for (){fn f()->W<String>{W(String::new())}}",
+        "does not implement",
+    ),
+    "return_late_impl": (
+        "trait Tag{} struct S; trait A{fn f()->impl Tag;} impl A for (){fn f()->S{S}} impl Tag for S{}",
+        "trait Tag{} struct S; trait A{fn f()->impl Tag;} impl A for (){fn f()->S{S}}",
+        "does not implement",
+    ),
+    "return_generic_visibility": (
+        "trait A{fn f(&self)->impl Copy;} impl A for i32{fn f(&self)->i32{*self}} "
+        "fn g<T:A>(x:T){let _=x.f();} fn use_it(){g(5);}",
+        "trait A{fn f(&self)->impl Copy;} impl A for i32{fn f(&self)->i32{*self}} "
+        "fn g<T:A>(x:T){let _:i32=x.f();} fn use_it(){g(5);}",
+        "expected i32",
+    ),
+    "return_projection": (
+        "trait X{type Out;} trait A{fn f()->impl Sized;} impl<T:X> A for T where <T as X>::Out:Sized {fn f(){}}",
+        "trait X{type Out;} trait A{fn f()->impl Sized;} impl<T> A for T where <T as X>::Out:Sized {fn f(){}}",
+        "projection requires",
+    ),
     "nested_display": (
         "fn show(v:&Vec<impl std::fmt::Display>){} fn probe(){show(&vec![2]);}",
         "fn show(v:&Vec<impl std::fmt::Display>){} fn probe(){show(&vec![()]);}",
@@ -143,6 +175,23 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "refined_return": """
+        use std::fmt::Display;
+        trait Show { fn value(&self) -> impl Display; }
+        impl Show for i32 { fn value(&self) -> i32 { *self } }
+        impl Show for &'static str { fn value(&self) -> &'static str { *self } }
+        fn show<T: Show>(x: T) { println!("{}", x.value()); }
+        fn main() {
+            let n: i32 = 5i32.value();
+            show(n + 1);
+            println!("{}", "hello".value());
+        }
+    """,
+    "nested_refined_return": """
+        trait Make { fn make() -> Box<impl Sized>; }
+        impl Make for () { fn make() -> Box<i32> { Box::new(11) } }
+        fn main() { let x: Box<i32> = <() as Make>::make(); println!("{}", *x); }
+    """,
     "nested_display": """
 fn show(v: &Vec<impl std::fmt::Display>) {
     for item in v { println!("{}", item); }
