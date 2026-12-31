@@ -449,6 +449,11 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
 fn TraitImpl.accepts(entry: TraitImpl, owner: str) -> bool {
     if entry.owner == owner { return true }
     if entry.generic.is_empty() { return false }
+    // Array element types and const lengths are inferred by match_impl.
+    // Compare their outer shape here, before substituting either parameter.
+    if entry.owner.starts_with("[") && owner.starts_with("[") {
+        return slice_type(entry.owner) == slice_type(owner)
+    }
     if type_name(entry.owner) == type_name(owner) { return true }
     for b in entry.generic { if b.name == entry.owner { return true } }
     false
@@ -481,6 +486,24 @@ fn Parser.method_argument(p: Parser, start: u64) -> str {
         }
     }
     ""
+}
+
+// A generic associated call sees only methods exposed by the bounds
+// on this parameter, even when another parameter has the same concrete type.
+fn Parser.bound_function(p: Parser, param: Binding, name: str, at: lex.Token) -> Option<u64> fails { Diagnostic } {
+    let result: Option<u64> = .None
+    for i in 0..p.trait_impls.len() {
+        let entry = p.trait_impls[i]
+        if p.trait_index(type_name(entry.name)).is_none() || !entry.accepts(param.ty) { continue }
+        for method in entry.methods {
+            if p.functions[method].source_name != name { continue }
+            let .Some(args) = p.match_impl(i, param.ty, "", [], []) else { continue }
+            if !p.bound_includes(param.ty, param.code, substitute(entry.name, args)) { continue }
+            if result.is_some() { fail error_at(at, "ambiguous associated function '$name'") }
+            result = .Some(method)
+        }
+    }
+    result
 }
 
 fn Parser.resolve_method(p: Parser, owner: str, interface: str, name: str, at: lex.Token) -> u64 fails { Diagnostic } {
@@ -675,7 +698,7 @@ fn Parser.qualified_call(mut p: Parser, at: lex.Token, hint: str) -> Expr fails 
         return Expr { code: c.code.clone(), ty: c.ty.clone(), roots: ["#static"] }
     }
     let index = p.resolve_method(owner, interface, name, at)?
-    p.invoke(index, at, .None, hint)?
+    p.invoke_owner(index, at, .None, hint, owner)?
 }
 
 test "trait selection rejects ambiguous methods and missing requirements" {

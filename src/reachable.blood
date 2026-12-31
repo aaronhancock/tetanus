@@ -160,6 +160,9 @@ priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
                 sequence_at(ts, head+3, [">", "for"]) && !integer.valid(ts[head+2].text) {
                 name = ts[head+2].text.clone()
             }
+            // Array and slice receivers have no identifier of their own.
+            // A reachable trait can still select impl<T> Trait for [T; N].
+            if implementation && (name == "[" || name == "(") { name = ts[head].text.clone() }
             if name == "<" || name == "&" { name = "*" }
         }
         if kind == "use" || (kind == "extern" && name == "crate") { name = ts[i-2].text.clone() }

@@ -81,7 +81,7 @@ fn Parser.builtin_bound(p: Parser, ty: str, bound: str) -> bool {
     if p.implements.contains("$ty:$bound") { return true }
     if bound == "Copy" || bound == "Clone" {
         if is_ref(ty) { return !ty.starts_with("&mut ") }
-        if integer_pointer(ty) || ty.starts_with("#Const<") { return true }
+        if integer_pointer(ty) || ty.starts_with("#NonNull<") || ty.starts_with("#Const<") { return true }
     }
     if is_ref(ty) { return p.supports_bound(pointee(ty), bound) }
     if p.record(ty) is .Some(i) && p.records[i].derives.contains(bound) { return true }
@@ -146,7 +146,9 @@ fn Parser.resolve_bounds(p: Parser, mut params: Vec<Binding>, at: lex.Token) fai
                 let needed = p.concrete_type(bound[pos+1..].clone(), params, at)?
                 constraints.push("$owner=$needed")
             }
-            else { constraints.push(substitute(bound, params)) }
+            // Resolve projections while the owning parameter still
+            // carries the trait that declares its associated type.
+            else { constraints.push(p.concrete_type(bound, params, at)?) }
         }
         params[i].code = std.text.join(constraints, "+")
     }
@@ -172,6 +174,10 @@ fn Parser.specialize(mut p: Parser, f: Function, args: Vec<Binding>, at: lex.Tok
 }
 
 fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr>, hint: str) -> Expr fails { Diagnostic } {
+    p.invoke_owner(index, at, receiver, hint, "")?
+}
+
+fn Parser.invoke_owner(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr>, hint: str, owner: str) -> Expr fails { Diagnostic } {
     let f = p.functions[index].clone()
     if p.const_context && !f.const_fn { fail error_at(at, "non-const call in const function") }
     if f.unsafe_fn && p.unsafe_depth == 0 { fail error_at(at, "unsafe function call outside unsafe block") }
@@ -180,6 +186,10 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
     }
     if callback_function(f) { return p.invoke_callback(f, at)? }
     let types = f.generic.clone()
+    if owner != "" {
+        infer(mut types, f.owner, owner, at)?
+        require_type(at, substitute(f.owner, types), owner)?
+    }
     let lifetimes: Vec<str> = []
     if p.eat("::") {
         let j = p.pos+1
@@ -189,12 +199,16 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
             if j >= p.tokens.len() || p.tokens[j].text != "," { break }
             j += 1
         }
-        let explicit = p.type_arguments(types)?
+        // Generic arguments on the method are independent of those on
+        // the receiver type, including for associated functions without self.
+        let offset = f.owner_params
+        let method = [types[i].clone() for i in offset..types.len()]
+        let explicit = p.type_arguments(method)?
         let named = 0u64
-        for t in types { if !t.name.starts_with("#Arg") { named += 1 } }
+        for t in method { if !t.name.starts_with("#Arg") { named += 1 } }
         if explicit.len() != named { fail error_at(at, "wrong number of type parameters") }
         for i in 0..named {
-            if explicit[i] != "_" { types[i].ty = explicit[i].clone() }
+            if explicit[i] != "_" { types[offset+i].ty = explicit[i].clone() }
         }
     }
     let args: Vec<str> = []
@@ -212,6 +226,12 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
         if !is_ref(ty) && is_ref(v.ty) { fail error_at(at, "cannot move self from a borrow") }
         if !is_ref(ty) { p.check_move(v, at)? }
         p.borrow_argument(f, 0, v, at, mut roots)?
+        if ty.starts_with("&mut ") && f.result.starts_with("Option<") {
+            let payload = type_args(f.result)[0]
+            if p.needs_drop(payload) && p.record(payload) is .Some(r) && !p.records[r].lifetimes.is_empty() {
+                exclusive_root = v.code.clone()
+            }
+        }
         if ty.starts_with("&mut ") && f.result.starts_with("&") && roots.contains(v.code) {
             exclusive_root = v.code.clone()
         }

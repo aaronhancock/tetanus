@@ -144,6 +144,17 @@ priv fn Parser.debug_value(p: Parser, code: str, ty: str, spec: literal.Spec,
     let end = if pretty { debug_indent(depth) } else { "" }
     let sep = if pretty { "," } else { ", " }
     let tail = if pretty { ",$end" } else { "" }
+    if ty == "#LayoutError" { return literal.quote("LayoutError") }
+    if ty == "#Layout" {
+        let open = if pretty { "Layout {$line" } else { "Layout { " }
+        let close = if pretty { ")$tail}" } else { ") }" }
+        let size = p.render("pair.0", "usize", inner, depth+1, at)?
+        let result = "({ let pair = $code; let a = pair.1; let bits = 0u64; while a > 1 { a /= 2; bits += 1 }; "
+        result.push("let $tmp = ${literal.quote(open)}; $tmp.push(\"size: \"); $tmp.push($size); ")
+        result.push("$tmp.push(${literal.quote("$sep${line}align: ")}); $tmp.push(std.text.show(pair.1)); ")
+        result.push("$tmp.push(\" (1 << \"); $tmp.push(std.text.show(bits)); $tmp.push(${literal.quote(close)}); $tmp })")
+        return result
+    }
     if ty.starts_with("HashMap<") {
         let args = type_args(ty)
         let key = p.render("table$depth.keys_view()[idx$depth]", args[0], inner, depth+1, at)?

@@ -28,6 +28,9 @@ struct Binding {
     roots: Vec<str> = [],
     field_borrows: Vec<(u64, str)> = [],
     loan_end: u64 = 0,
+    drop_writeback: str = "",
+    dropped_ty: str = "",
+    drop_depth: u64 = 0,
     ref_pattern: bool = false,
     pattern_index: u64 = std.u64.MAX,
     pattern_owner: str = "",
@@ -43,6 +46,7 @@ struct Function {
     end: u64,
     io: bool = false,
     early_regions: u64 = 0,
+    owner_params: u64 = 0,
     opaque_result: bool = false,
     opaque_static: bool = false,
     hidden: str = "",
@@ -115,6 +119,7 @@ struct Parser {
     unsafe_depth: u64 = 0,
     const_context: bool = false,
     layout_context: bool = false,
+    impl_receiver: bool = false,
     length_budget: u64 = 0,
     in_length: bool = false,
     labels: Vec<Binding> = [],
@@ -246,6 +251,9 @@ fn Parser.local(p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic 
                 // which may itself be the last use of the binding.
                 if !p.locals[j].ref_pattern && p.locals[j].loan_end >= p.pos &&
                     (p.locals[j].shared_owner == b.code || p.locals[j].roots.contains(b.code)) {
+                    if p.locals[j].drop_writeback != "" {
+                        fail error_at(at, "cannot use '$name' while exclusively borrowed by a destructor")
+                    }
                     writable = false
                     borrowed = true
                     // A loan through Deref borrows the receiver, including
@@ -412,7 +420,7 @@ fn Parser.signature(mut p: Parser) fails { Diagnostic } {
     if !generic.is_empty() { p.check_generic_regions(regions, lifetime_start, start, p.pos)? }
     if result == "&str" { p.check_return_view(start, params)? }
     let early_regions = p.method_early_regions(lifetime_start, arguments)
-    p.register(Function { name, params, result, start, end: p.pos, io, calls, source_name, generic, regions, early_regions, opaque_result, opaque_static, owner: p.owner.clone() })
+    p.register(Function { name, params, result, start, end: p.pos, io, calls, source_name, generic, regions, early_regions, owner_params: p.impl_types.len(), opaque_result, opaque_static, owner: p.owner.clone() })
 }
 
 fn Parser.structure(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
@@ -530,8 +538,7 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
             else { p.expect("impl")?; p.impl_block(true)? }
         }
         else if p.eat("impl") {
-            if p.eat("Drop") { p.expect("for")?; let owner = p.read_type()?; p.destructor(owner)? }
-            else if p.at("error") || p.at("Error") { p.error_impl()? }
+            if p.at("error") || p.at("Error") { p.error_impl()? }
             else { p.impl_block(false)? }
         }
         else if p.at("static") && p.tokens[p.pos+1].text == "mut" {
@@ -561,8 +568,8 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
             let .Some(id) = p.function("$name::drop") else { fail p.error("missing drop implementation") }
             let drop = p.functions[id]
             if p.record(name) is .Some(index) {
-                if !p.records[index].lifetimes.is_empty() {
-                    fail p.error("Drop on a borrowed record requires lifetime checks through destruction")
+                if p.records[index].lifetimes.len() != drop.regions.owner_args.len() {
+                    fail p.error("Drop requires the original lifetime parameters")
                 }
                 let params = p.records[index].generic
                 if params.len() != drop.generic.len() { fail p.error("Drop cannot specialize a type") }
@@ -815,7 +822,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         for field in record.fields {
             let placeholders = record.generic.clone()
             for i in 0..placeholders.len() { placeholders[i].ty = "()" }
-            p.validate_type(substitute(field.ty, placeholders))?
+            p.validate_field(field.ty, record.generic, placeholders)?
             if field.lifetime == "'static" {
                 for arg in record.generic {
                     if !arg.static_bound && pointee(field.ty) == arg.name {

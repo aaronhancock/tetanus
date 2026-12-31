@@ -316,9 +316,12 @@ fn Parser.callback_pattern(mut p: Parser, ty: str) -> str fails { Diagnostic } {
 // initializer before introducing the pattern bindings, including in let-else.
 fn Parser.pattern_binding(p: Parser) -> Option<u64> {
     let complex = option_variant(p.peek()) || p.tokens[p.pos+1].text == "::"
+    let depth = 0u64
     for i in p.pos..p.tokens.len() {
         let t = p.tokens[i].text
-        if t == ";" || (p.at("(") && t == ":") { break }
+        if t == ";" || (depth == 0 && p.at("(") && t == ":") { break }
+        if t == "(" || t == "{" { depth += 1 }
+        if (t == ")" || t == "}") && depth > 0 { depth -= 1 }
         if t == "=" { if complex { return .Some(i) }; break }
         if t == ".." && (p.at("(") || p.tokens[p.pos+1].text == "(") { complex = true }
         if i > p.pos && (option_variant(t) || (i > p.pos+1 && (t == "{" || t == "("))) { complex = true }
@@ -357,6 +360,7 @@ fn Parser.field_pattern(mut p: Parser, ty: str, r: u64, mut checks: Vec<str>) ->
     let mapping = record.types_for(ty)
     let seen: Vec<str> = []
     let fields: Vec<str> = []
+    let ignored_fields = true
     p.expect("{")?
     while !p.eat("}") {
         if p.eat("..") {
@@ -364,20 +368,34 @@ fn Parser.field_pattern(mut p: Parser, ty: str, r: u64, mut checks: Vec<str>) ->
             fields.push(".."); p.expect("}")?; break
         }
         let label = p.ident()?
-        let name = record.union_field(label, p.tokens[p.pos-1])?
-        if seen.contains(name) { fail p.error("duplicate pattern field") }
-        let fty = for f in record.fields { if f.name == name { if record.union_members.is_empty() { f.visible(p.tokens[p.pos-1])? }; break substitute(f.ty, mapping) } } else { "" }
-        if fty == "" { fail p.error("unknown pattern field") }
-        let pat = if p.eat(":") { p.match_pattern(fty, mut checks)? } else { p.bind(label, fty, false) }
         if !record.union_members.is_empty() {
+            let member = for b in record.union_members { if b.name == label { break b.clone() } }
+                else { fail p.error("unknown union field '$label'") }
+            member.visible(p.tokens[p.pos-1])?
+            if !seen.is_empty() { fail p.error("union patterns require one field") }
+            let pat = if p.eat(":") { p.match_pattern(member.ty, mut checks)? } else { p.bind(label, member.ty, false) }
             let ignored = for part in pat.split(" | ") { if part != "_" { break false } } else { true }
             if ignored { pat = "_" }
-            else if p.unsafe_depth == 0 { fail p.error("matching a union field requires unsafe") }
+            else {
+                if p.unsafe_depth == 0 { fail p.error("matching a union field requires unsafe") }
+                record.union_field(label, p.tokens[p.pos-1])?
+            }
+            fields.push("f_${record.fields[0].name}: $pat")
+            seen.push(label)
+            if !p.eat(",") { p.expect("}")?; break }
+            continue
         }
+        let name = label.clone()
+        if seen.contains(name) { fail p.error("duplicate pattern field") }
+        let fty = for f in record.fields { if f.name == name { f.visible(p.tokens[p.pos-1])?; break substitute(f.ty, mapping) } } else { "" }
+        if fty == "" { fail p.error("unknown pattern field") }
+        let pat = if p.eat(":") { p.match_pattern(fty, mut checks)? } else { p.bind(label, fty, false) }
+        if pat != "_" { ignored_fields = false }
         fields.push("f_$name: $pat")
         seen.push(name)
         if !p.eat(",") { p.expect("}")?; break }
     }
     if seen.len() != record.fields.len() && !fields.contains("..") { fail p.error("missing fields in pattern") }
+    if ignored_fields && record.union_members.is_empty() && p.unsafe_depth > 0 { return "_" }
     "Rs_${record.name} { ${std.text.join(fields, ", ")} }"
 }

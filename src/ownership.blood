@@ -1,6 +1,13 @@
 namespace tetanus
 
-fn Parser.destructor(mut p: Parser, name: str) fails { Diagnostic } {
+fn Parser.destructor(mut p: Parser, name: str, regions: Vec<str>) fails { Diagnostic } {
+    for i in 0..regions.len() {
+        if regions[i] == "'_" { continue }
+        if regions[i] == "'static" { fail p.error("Drop cannot specialize a lifetime") }
+        for j in 0..i {
+            if regions[j] == regions[i] { fail p.error("Drop cannot equate distinct lifetimes") }
+        }
+    }
     let args = type_args(name)
     if args.len() != p.impl_types.len() { fail p.error("Drop cannot specialize a type") }
     for i in 0..args.len() {
@@ -12,6 +19,7 @@ fn Parser.destructor(mut p: Parser, name: str) fails { Diagnostic } {
     if !p.at("drop") { fail p.error("expected drop") }
     p.owner = name.clone()
     p.signature()?
+    p.functions[p.functions.len()-1].regions.owner_args = regions.clone()
     p.owner = ""
     let f = p.functions[p.functions.len()-1]
     if f.result != "()" || f.params.len() != 1 || f.params[0].ty != "&mut $name" ||
@@ -76,10 +84,73 @@ fn Parser.drop_call(mut p: Parser, ty: str, code: str, at: lex.Token) -> str fai
     body
 }
 
+// A destructor observes a stored borrow after its last explicit use. A
+// mutable scalar field lives in private Blood storage until that point.
+fn Parser.drop_borrow(p: Parser, value: Expr, code: str, at: lex.Token) -> str fails { Diagnostic } {
+    let .Some(i) = p.record(value.ty) else { return "" }
+    let record = p.records[i]
+    for root in value.roots {
+        if root == "#static" { continue }
+        let owner = for local in p.locals {
+            if local.code == root || root.starts_with("${local.code}.") { break true }
+        } else { false }
+        if !owner { fail error_at(at, "temporary value dropped while borrowed by a destructor") }
+    }
+    let writeback = ""
+    for field in record.fields {
+        if !field.ty.starts_with("&mut ") { continue }
+        if !copy_scalar(pointee(field.ty)) || value.roots.len() != 1 || writeback != "" {
+            fail error_at(at, "mutable destructor requires a single borrowed scalar")
+        }
+        let root = value.roots[0]
+        let local = for b in p.locals { if b.code == root && b.ty == pointee(field.ty) && b.writable { break true } } else { false }
+        if !local { fail error_at(at, "mutable destructor requires a local owner") }
+        writeback = "; $root = $code.${field.code}"
+    }
+    writeback
+}
+
+// Reuse the deferred cleanup only after a definite drop. The generated
+// defer keeps the original write-back destination across loop iterations.
+fn Parser.revive_drop(mut p: Parser, at: lex.Token) -> str fails { Diagnostic } {
+    if p.destructors.is_empty() || at.kind != "id" || p.tokens[p.pos+1].text != "=" { return "" }
+    let i = p.locals.len()
+    while i > 0 {
+        i -= 1
+        if p.locals[i].name != at.text { continue }
+        let slot = p.locals[i].clone()
+        if slot.ty != "#dropped" || slot.dropped_ty == "" || !slot.writable || p.owns_files(slot.dropped_ty) { return "" }
+        p.pos += 2
+        let rhs = p.expression(0, slot.dropped_ty)?
+        require_type(at, slot.dropped_ty, rhs.ty)?
+        p.check_move(rhs, at)?
+        if p.drop_borrow(rhs, slot.code, at)? != slot.drop_writeback {
+            fail error_at(at, "cannot redirect a deferred mutable write")
+        }
+        for root in rhs.roots {
+            if root == "#static" { continue }
+            let earlier = for j in 0..i { if p.locals[j].code == root { break true } } else { false }
+            if !earlier { fail error_at(at, "borrowed value does not outlive the destructor") }
+        }
+        p.locals[i].ty = slot.dropped_ty.clone()
+        p.locals[i].dropped_ty = ""
+        p.locals[i].roots = rhs.roots.clone()
+        p.locals[i].shared_owner = ""
+        p.locals[i].field_borrows = rhs.field_borrows.clone()
+        p.locals[i].loan_end = std.u64.MAX
+        return "${slot.code} = move ${rhs.code}; live_${slot.code} = true"
+    }
+    ""
+}
+
 fn Parser.drop_owned(mut p: Parser, value: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
     let i = for n in 0..p.locals.len() { if p.locals[n].code == value.code { break n } }
         else { fail error_at(at, "drop requires an owned local") }
     let call = p.drop_call(value.ty, value.code, at)?
+    call.push(p.locals[i].drop_writeback)
+    p.locals[i].loan_end = 0
+    p.locals[i].dropped_ty = value.ty.clone()
+    p.locals[i].drop_depth = p.depth
     p.locals[i].ty = "#dropped"
     if p.owns_files(value.ty) { return expr(p.drop_slot(value.ty, "${value.code}.take()", at)?, "()") }
     expr("({ live_${value.code} = false; $call })", "()")

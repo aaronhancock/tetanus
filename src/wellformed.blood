@@ -323,6 +323,29 @@ priv fn Parser.check_generic_arguments(p: Parser, f: Function) fails { Diagnosti
     }
 }
 
+// The layout of a thin pointer or marker does not depend on its
+// associated type. Check the projection before replacing type parameters
+// with the layout placeholders used by the Blood emitter.
+fn Parser.validate_field(p: Parser, field: str, generic: Vec<Binding>, placeholders: Vec<Binding>) fails { Diagnostic } {
+    if field.starts_with("#NonNull<#Projection") || field.starts_with("#PhantomData<#Projection") {
+        let projection = type_args(field)[0]
+        let owner = type_args(projection)[0]
+        let member = type_name(projection)[11..].clone()
+        let found = false
+        for param in generic {
+            if param.name != owner { continue }
+            for bound in param.code.split("+") {
+                if bound.contains("=") || !p.declares_member(type_name(bound), member) { continue }
+                if found { fail p.error("ambiguous associated type '$member'") }
+                found = true
+            }
+        }
+        if !found { fail p.error("unknown associated type '$member' on '$owner'") }
+        return
+    }
+    p.validate_type(substitute(field, placeholders))?
+}
+
 fn Parser.check_declarations(p: Parser) fails { Diagnostic } {
     for rule in p.trait_impls {
         if rule.name == "Ord" && p.trait_index("Ord").is_none() &&

@@ -7,6 +7,26 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 VALID = {
+    "non_null_address": """
+use std::ptr::NonNull;
+#[repr(transparent)] struct Handle<T>(NonNull<T>);
+impl<T> Copy for Handle<T>{}
+impl<T> Clone for Handle<T>{fn clone(&self)->Self{*self}}
+fn main(){
+    let zero=NonNull::<u8>::new(std::ptr::null_mut());
+    println!("{}",zero.is_none());
+    let p=NonNull::new(16usize as *mut u32).unwrap();
+    let h=Handle(p);
+    println!("{} {}",h.0.as_ptr().addr(), std::mem::size_of::<Handle<u32>>());
+}
+""",
+    "layout_debug": """
+use std::alloc::Layout;
+fn main(){
+    let x=Layout::from_size_align(17,16).unwrap();
+    println!("{:?} {:#?} {:x?}",x,x,x);
+}
+""",
     "typed_address": """
 struct Node { next: *const Node }
 struct Tag(*const u8);
@@ -238,6 +258,8 @@ fn main() {
 """,
 }
 INVALID = {
+    "non_null_const": "let _=std::ptr::NonNull::new(0usize as *const i32);",
+    "non_null_mismatch": "let _=std::ptr::NonNull::<u32>::new(0usize as *mut u8);",
     "wide_null": "let _ = std::ptr::null::<[u32]>();",
     "unknown_raw": "let _ = std::ptr::null_mut::<Unknown>();",
     "window_needs_unsafe": "let mut a = [1u8; 3]; let p = a.as_mut_ptr().cast::<[u8;2]>(); let _ = &mut *p;",

@@ -116,8 +116,20 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         p.expect(")")?
         return Expr { code: "Box.new(${value.code})", ty: "Box<${value.ty}>", roots: p.box_roots(value) }
     }
+    if p.at("(") || p.at("::") {
+        for n in 0..p.substitutions.len() {
+            let param = p.substitutions[n].clone()
+            if param.name != owner || param.code == "" { continue }
+            if p.bound_function(param, name, at)? is .Some(i) {
+                return p.invoke_owner(i, at, .None, hint, param.ty)?
+            }
+        }
+    }
     let path = "${at.text}::$name"
-    if p.function(path) is .Some(i) { return p.invoke(i, at, .None, hint)? }
+    if p.function(path) is .Some(i) {
+        let explicit = if owner == at.text { "" } else { owner.clone() }
+        return p.invoke_owner(i, at, .None, hint, explicit)?
+    }
     if name == "from_iter" && p.record(owner).is_some() && p.trait_index("FromIterator").is_none() {
         let target = if type_name(hint) == owner { hint.clone() } else { owner.clone() }
         let index = p.resolve_method(target, "", name, at)?
@@ -298,6 +310,11 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         place.roots = borrow_roots(recv)
         return place
     }
+    if ty.starts_with("#NonNull<") && name == "as_ptr" {
+        p.expect("(")?
+        p.expect(")")?
+        return expr(recv.code, "#AddrMut<${type_args(ty)[0]}>")
+    }
     if p.at("(") && (integer_pointer(ty) || backed_ptr(ty) || place_ptr(ty) ||
         (element(ty) != "" && (name == "as_mut_ptr" || name == "as_ptr" || name == "split_at_mut" ||
             (name == "as_mut_slice" && ty.starts_with("Vec<"))))) {
@@ -397,6 +414,13 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
                         }
                     }
                     let roots: Vec<str> = if f.lifetime == "'static" { ["#static"] } else { borrow_roots(recv) }
+                    if recv.block_like && !is_ref(recv.ty) && assignment(p.peek()) {
+                        // A block creates a fresh value. Assigning a field of
+                        // that temporary must not modify its source place.
+                        let slot = "temp_${p.pos}.f_$field"
+                        return Expr { code: slot.clone(), ty: substitute(f.ty, p.records[i].types_for(ty)), writable: true,
+                                      entry_setup: "let temp_${p.pos} = ($code)", entry_slot: slot }
+                    }
                     let access = if shared_slice(f.ty) { "$code.f_$field.view_of()" } else { "$code.f_$field" }
                     return Expr { code: access, ty: substitute(f.ty, p.records[i].types_for(ty)), writable, roots }
                 }

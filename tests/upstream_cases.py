@@ -13,6 +13,8 @@ LEASE = "struct Lease<'a>(&'a i32); "
 VALID = {
     "module_mut_ref": ("mod m { pub struct Key(i32); "
                        "pub fn read<'a>(x:&'a mut Key)->i32{x.0} }"),
+    "projected_marker": ("use std::marker::PhantomData; trait Family{type Item;} "
+                         "struct Marker<T:Family>(PhantomData<T::Item>);"),
     "generic_hash": ("use std::hash::{Hash,Hasher}; struct Key<T>(T); "
                      "impl<T:Hash> Hash for Key<T> {fn hash<H:Hasher>(&self,h:&mut H){self.0.hash(h)}} "
                      "fn need<T:Hash>(_:T){} fn check(){need(Key(1i32));}"),
@@ -45,6 +47,18 @@ VALID = {
 }
 INVALID = {
     "bad_transparent": ("#[repr(transparent)] struct Pair(i32,i32);", "transparent layout"),
+    "borrowed_destructor": ("struct Guard<'a>(&'a i32); impl Drop for Guard<'_>{fn drop(&mut self){}} "
+                            "fn bad(){let mut x=0;let guard=Guard(&x);x=1;}", "mutable binding"),
+    "exclusive_destructor": ("struct Guard<'a>(&'a mut i32); impl Drop for Guard<'_>{fn drop(&mut self){}} "
+                             "fn bad(){let mut x=0;let guard=Guard(&mut x);let y=x;}", "exclusively borrowed"),
+    "specialized_lifetime": ("struct Tag<'a>(&'a i32);impl Drop for Tag<'static>{fn drop(&mut self){}}",
+                             "specialize a lifetime"),
+    "equated_lifetime": ("struct Pair<'a,'b>(&'a i32,&'b i32);"
+                         "impl<'a> Drop for Pair<'a,'a>{fn drop(&mut self){}}", "distinct lifetimes"),
+    "missing_projection": ("use std::marker::PhantomData; trait Family{type Item;} "
+                           "struct Marker<T:Family>(PhantomData<T::Missing>);", "unknown associated type"),
+    "array_impl_length": ("trait A{} impl<T> A for [T;2]{} fn require<T:A>(_:T){} "
+                          "fn bad(){require([0i32;3]);}", "unsatisfied bound"),
     "bad_hash": ("use std::hash::{Hash,Hasher}; struct Key; "
                  "impl Hash for Key {fn hash<H:Hasher>(&self,h:&H){}}", "invalid Hash signature"),
     "marker_invariant": ("use std::marker; struct P<'a>(marker::PhantomData<*mut &'a ()>); "
@@ -145,6 +159,50 @@ fn main() {
 
 def run(driver, work):
     runtime = {"drop_order": DROP, "inference": INFERENCE, "boxed": BOXED}
+    runtime["borrowed_drop"] = """
+struct Watch<'a>(&'a i32);
+impl Drop for Watch<'_> {fn drop(&mut self){println!("drop {}", *self.0);}}
+fn main(){let mut x=3; let a=Watch(&x); drop(a); x=5; let b=Watch(&x);println!("end");}
+"""
+    runtime["replace_drop"] = """
+struct Tag(i32);
+impl Drop for Tag { fn drop(&mut self){println!("drop {}",self.0);} }
+fn make()->Tag { println!("make"); Tag(2) }
+fn main(){let mut t=Tag(1); t=make(); println!("live {}",t.0);}
+"""
+    runtime["loop_drop"] = """
+struct Guard<'a>(&'a mut i32);
+impl Drop for Guard<'_> { fn drop(&mut self){*self.0+=1;} }
+fn main(){
+    let mut n=0;
+    {
+        let mut guard=Guard(&mut n);
+        for _ in 0..3 {
+            drop(guard);
+            println!("{}",n);
+            n+=2;
+            guard=Guard(&mut n);
+        }
+    }
+    println!("{}",n);
+}
+"""
+    runtime["array_bound"] = """
+trait Array {type Item;fn size()->usize;}
+impl<T> Array for [T;2]{type Item=T;fn size()->usize{2}}
+fn count<A:Array>()->usize{ A::size() * std::mem::size_of::<A::Item>() }
+fn main(){println!("{} {}",count::<[i32;2]>(),count::<[u16;2]>());}
+"""
+    runtime["generic_owner"] = """
+trait Array {type Item;}
+impl<T> Array for [T;2]{type Item=T;}
+struct Store<A:Array>(A);
+impl<A:Array> Store<A>{
+    fn make()->usize{std::mem::size_of::<A>()}
+    fn size<B>()->usize{std::mem::size_of::<B>()}
+}
+fn main(){println!("{} {}",Store::<[i32;2]>::make(),Store::<[i32;2]>::size::<u16>());}
+"""
     runtime["generic_drop"] = """
 use std::fmt::Display;
 struct Tag<T: Display>(T);

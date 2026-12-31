@@ -249,6 +249,13 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
             return "let $code: Option<${blood_type(value.ty)}> = .Some(move ${value.code}); defer { $clean }"
         }
         let call = p.drop_call(value.ty, code, at)?
+        if !value.roots.is_empty() {
+            let i = p.locals.len()-1
+            let writeback = p.drop_borrow(value, code, at)?
+            p.locals[i].loan_end = std.u64.MAX
+            p.locals[i].drop_writeback = writeback.clone()
+            call.push(writeback)
+        }
         return "let $code = move ${value.code}; let live_$code = true; defer { if live_$code { $call } }"
     }
     if value.ty == "Result<File, IoError>" && !p.later_use(name) {
@@ -356,6 +363,17 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
             break
         }
     }
+    if p.needs_drop(lhs.ty) {
+        let slot = for b in p.locals { if b.code == lhs.code { break b.clone() } }
+            else { fail error_at(op, "replacing a value with a destructor requires a local binding") }
+        if p.owns_files(lhs.ty) || slot.roots != rhs.roots || lhs.code == rhs.code {
+            fail error_at(op, "unsupported change of destructor ownership")
+        }
+        // Construct the replacement before destroying the previous value.
+        let clean = p.drop_call(lhs.ty, lhs.code, op)?
+        clean.push(slot.drop_writeback)
+        return "({ let replacement = move ${rhs.code}; $clean; ${lhs.code} = move replacement })"
+    }
     if lhs.cell_guard != "" { return p.assign_cell(lhs, op, rhs)? }
     if cell_type(lhs.ty) { return p.reassign_cell(lhs, op, rhs)? }
     if !lhs.entry_setup.is_empty() {
@@ -398,7 +416,11 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         if at.kind == "eof" { fail p.error("expected '}'") }
         out.push(pad)
         if p.at("let") { p.join_iterator_tail() }
-        if p.eat("let") {
+        let revived = p.revive_drop(at)?
+        if revived != "" {
+            out.push(revived)
+            if !p.at("}") { p.expect(";")? }
+        } else if p.eat("let") {
             if p.guard_binding() {
                 let critical = p.guard_scope(hint)?
                 out.push(critical.code)
@@ -518,6 +540,14 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         out.push("\n")
     }
     p.expect("}")?
+    if !p.destructors.is_empty() {
+        for i in 0..base {
+            let slot = p.locals[i]
+            if slot.loan_end == 0 && slot.dropped_ty != "" && !slot.roots.is_empty() && slot.drop_depth == p.depth {
+                fail p.error("cannot conditionally end a destructor borrow without reinitializing the binding")
+            }
+        }
+    }
     for i in base..p.locals.len() {
         if roots.contains(p.locals[i].code) { fail p.error("borrow escapes a local binding") }
         if p.locals[i].ty == "Vec<_>" || unknown_hash(p.locals[i].ty) { fail p.error("could not infer collection type") }

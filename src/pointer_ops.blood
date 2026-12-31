@@ -52,8 +52,32 @@ fn Parser.raw_reborrow(p: Parser, ptr: Expr, mutable: bool, at: lex.Token) -> Ex
     result
 }
 
+// Keep numeric non-null addresses distinct from raw pointers. Recovering
+// the raw address does not establish a backing allocation.
+fn Parser.non_null(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
+    p.expect("::")?
+    let target = ""
+    if p.at("<") {
+        let args = p.type_list()?
+        if args.len() != 1 { fail p.error("expected a single pointee type") }
+        target = args[0].clone()
+        p.expect("::")?
+    } else if hint.starts_with("Option<#NonNull<") { target = type_args(type_args(hint)[0])[0].clone() }
+    p.expect("new")?
+    p.expect("(")?
+    let value = p.expression(0, if target == "" { "" } else { "#AddrMut<$target>" })?
+    p.finish_args()?
+    if !value.ty.starts_with("#AddrMut<") { fail p.error("NonNull::new requires a mutable raw address") }
+    let item = type_args(value.ty)[0]
+    if target != "" && item != target { fail p.error("incorrect NonNull pointee type") }
+    if !sized_type(item) { fail p.error("unsupported wide NonNull pointer") }
+    let code = "({ let address = ${value.code}; let checked: Option<u64> = if address == 0u64 { .None } else { .Some(address) }; checked })"
+    expr(code, "Option<#NonNull<$item>>")
+}
+
 fn Parser.ptr_free_call(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     p.expect("::")?
+    if p.eat("NonNull") { return p.non_null(hint)? }
     let op = p.take()?
     if op.text == "null" || op.text == "null_mut" {
         let item = ""

@@ -149,7 +149,10 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
             fail p.error("undeclared owner lifetime $declared_lifetime")
         }
     }
+    // The receiver is a lookup key. No array storage is emitted for it.
+    p.impl_receiver = true
     let owner = if trait_name == "" { first.clone() } else { p.read_type()? }
+    p.impl_receiver = false
     let head_end = p.pos
     // An inherent impl without a where clause must constrain every type
     // parameter in the self type. A projection in a where clause can
@@ -208,7 +211,7 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
         return
     }
     if trait_name == "Hash" && p.trait_index("Hash").is_none() { return p.hash_impl(owner)? }
-    if trait_name == "Drop" && p.trait_index("Drop").is_none() { return p.destructor(owner)? }
+    if trait_name == "Drop" && p.trait_index("Drop").is_none() { return p.destructor(owner, owner_regions)? }
     if (trait_name.starts_with("FromIterator<") || trait_name.starts_with("Extend<")) &&
         p.trait_index(type_name(trait_name)).is_none() {
         return p.collection_impl(owner, trait_name)?
@@ -559,7 +562,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
     let origin = p.ident()?
     p.expect("::")?
     let standard = origin == "std" || origin == "core"
-    if standard && (p.at("{") || ((p.at("io") || p.at("hash") || p.at("cmp") || p.at("mem") || p.at("ops") || p.at("borrow")) && p.pos+2 < p.tokens.len() &&
+    if standard && (p.at("{") || ((p.at("io") || p.at("hash") || p.at("ptr") || p.at("cmp") || p.at("mem") || p.at("ops") || p.at("borrow")) && p.pos+2 < p.tokens.len() &&
         p.tokens[p.pos+2].text == "{")) { return p.standard_group()? }
     if origin == "std" && os_module(p.peek()) { return p.os_import()? }
     if p.enum_index(origin) is .Some(i) { return p.import_variants(i)? }
@@ -616,6 +619,13 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
         if part == "marker" && (name == "Send" || name == "Sync" || name == "Sized" || name == "Unpin") {
             return p.expect(";")?
         }
+        if part == "ptr" && name == "NonNull" {
+            let local = if p.eat("as") { p.ident()? } else { name.clone() }
+            p.expect(";")?
+            for alias in p.aliases { if alias.name == local { fail p.error("duplicate import '$local'") } }
+            p.aliases.push(Binding { name: local, code: "T", ty: "#NonNull<T>" })
+            return
+        }
         if part == "marker" && name == "PhantomData" {
             let local = if p.eat("as") { p.ident()? } else { name.clone() }
             p.expect(";")?
@@ -646,7 +656,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
         if (part == "pin" && name == "Pin") || (part == "task" && (name == "Context" || name == "Poll")) ||
             (part == "iter" && (name == "FromIterator" || name == "Extend" || name == "IntoIterator" || name == "FusedIterator")) ||
             (part == "ops" && (name == "RangeBounds" || name == "Range")) ||
-            (part == "slice" && name == "SliceIndex") || (part == "ptr" && name == "NonNull") ||
+            (part == "slice" && name == "SliceIndex") ||
             (part == "arch" && name == "asm") || (part == "error" && name == "Error") ||
             (part == "ops" && operator_trait(name)) || (origin == "std" && part == "vec" && name == "IntoIter") ||
             (part == "convert" && (name == "From" || name == "Into" || name == "TryFrom" || name == "TryInto")) ||
@@ -820,7 +830,7 @@ priv fn Parser.rust_alignment(p: Parser, ty: str, at: lex.Token, depth: u64) -> 
         return p.rust_alignment(type_args(ty)[0], at, depth+1)?
     }
     if ty == "()" || ty.starts_with("#PhantomData<") { return 1 }
-    if ty == "&str" || ty == "String" || ty.starts_with("Box<") || ty.starts_with("#Const<") || integer_pointer(ty) || is_ref(ty) { return 8 }
+    if ty == "&str" || ty == "String" || ty.starts_with("#NonNull<") || ty.starts_with("Box<") || ty.starts_with("#Const<") || integer_pointer(ty) || is_ref(ty) { return 8 }
     if p.record(ty) is .Some(i) {
         let record = p.records[i]
         if !record.union_members.is_empty() {
@@ -846,6 +856,10 @@ fn Parser.rust_width(p: Parser, ty: str, at: lex.Token, depth: u64) -> u64 fails
     if ty.starts_with("#PhantomData<") { return 0 }
     if ty.starts_with("#MaybeUninit<") {
         return p.rust_width(type_args(ty)[0], at, depth+1)?
+    }
+    if ty.starts_with("#NonNull<") {
+        if !sized_type(type_args(ty)[0]) { fail error_at(at, "unsupported wide NonNull pointer") }
+        return 8
     }
     if ty.starts_with("Box<") || ty.starts_with("#Const<") || integer_pointer(ty) || is_ref(ty) {
         let inner = if is_ref(ty) { pointee(ty) } else { type_args(ty)[0].clone() }

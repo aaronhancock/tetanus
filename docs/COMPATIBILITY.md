@@ -1,6 +1,6 @@
 # How Tetanus measures Rust compatibility
 
-**Tetanus 0.18 supports a subset of stable Rust.** The first reference is rustc 1.94.1, revision `e408947bfd200af42db322daf0fadfe7e26d3bd1`, on `aarch64-apple-darwin`. A result on this host covers only the tested edition, flags, features and target. Rust 2021 is the default for the standalone probes. Other targets and editions need separate measurements.
+**Tetanus 0.19 supports a subset of stable Rust.** The first reference is rustc 1.94.1, revision `e408947bfd200af42db322daf0fadfe7e26d3bd1`, on `aarch64-apple-darwin`. A result on this host covers only the tested edition, flags, features and target. Rust 2021 is the default for the standalone probes. Other targets and editions need separate measurements.
 
 [Capability matrix](#rust-capability-matrix) · [Results by compiler topic](#compiler-cases-by-topic) · [Registry packages](#registry-results) · [Untested suites](#untested-upstream-suites)
 
@@ -11,14 +11,14 @@
 3. **Cargo and libraries.** Compare builds, feature resolution, target selection, tests and runtime outcomes under the same lockfile. Track direct source translation, trusted macro expansion and API-specific lowering separately. A Rust precheck, an external macro expansion or a matching application does not prove independent compilation of its dependencies. Track any required native libraries as well.
 4. **Completion.** Require 100% on applicable valid, invalid and behavior cases, no known in-scope disagreements and no unmeasured in-scope areas. Publish and justify exclusions. Preserve every previous regression suite. A passing sample is evidence only for that sample. Passing all the current checks would still leave work on the full upstream language, Cargo, library and ecosystem suites.
 
-## Coverage at 0.18
+## Coverage at 0.19
 
 | Corpus | Compile or integration result | Execution and limits |
 | --- | --- | --- |
 | [Rust By Example](../tests/COVERAGE.md) | 219/219 valid, 26/26 rejected | 203/219 exercised. The remaining 16 gate out x86-64 assembly here. |
 | [Rust Book](../tests/LANGUAGE.md) | 360/360 valid, 122/122 rejected | 17/17 reviewed comparisons. The other 343 valid listings lack a runtime comparison in this suite. |
-| [Expanded Rust UI](../tests/STANDALONE.md) | 511/987 valid, 1,311/1,311 rejected | 333/572 valid run-pass programs matched. Of these, 284 ran nonempty entry points and 49 tested build, link and startup. The other 239 remain blocked. |
-| [Rust UI sample](../tests/UPSTREAM.md) | 93/150 valid, 142/142 rejected | The small run matches all 16 reviewed cases out of 96 valid run-pass inputs. The expanded run includes the same inputs. |
+| [Expanded Rust UI](../tests/STANDALONE.md) | 514/987 valid, 1,311/1,311 rejected | 334/572 valid run-pass programs matched. Of these, 285 ran nonempty entry points and 49 tested build, link and startup. The other 238 remain blocked. |
+| [Rust UI sample](../tests/UPSTREAM.md) | 94/150 valid, 142/142 rejected | The small run matches all 16 reviewed cases out of 96 valid run-pass inputs. The expanded run includes the same inputs. |
 | [Cargo regressions](../tests/cargo.py) | 82/82 project cases | Selected offline fixtures. The upstream Cargo suite is inventoried separately. |
 | [Registry callers](../tests/registry_cases.py) | 10/10 callers, including 4 using specific API implementations | Each emitted application also builds and runs in a fresh Blood package. Five extra callers each use three different inputs. |
 | Standard library | Targeted operations exercised by the suites above | The upstream library test directories remain unexecuted. Stable public API coverage is unknown. |
@@ -63,7 +63,7 @@ The reference is stable Rust with rustc 1.94.1 and Cargo on Apple Silicon macOS.
 | [Raw pointers and unsafe operations](../tests/pointer_cases.py) | Partial | Bounded operations on known storage, selected casts and initialization checks. Integer addresses alone cannot authorize dereferencing. |
 | Layout and initialization | Partial | Selected size, alignment and `MaybeUninit` operations. Do not assume Rust ABI compatibility. |
 | [Reference counting and interior mutability](../tests/cell_cases.py) | Partial | Selected `Rc`, `Weak` and `RefCell` graphs with runtime borrow checks. The shared object store is single-threaded. |
-| Destruction and unwinding | Unavailable | No general Rust drop analysis or panic unwinding. Custom async cleanup blocks Tokio source translation. |
+| Destruction and unwinding | Partial | Selected local destructors and explicit drops work. General drop analysis and panic unwinding remain unsupported. Custom async cleanup blocks Tokio source translation. |
 | [Async functions](../tests/async_cases.py) | Partial | Blocks, closures, selected methods, boxed futures, lazy factories and conservative `Send` checks. |
 | [Futures and executors](../tests/polling_cases.py) | Partial | Ready futures, self-waking polling and selected `block_on` calls. External wakeups and a general Tokio executor are unsupported. |
 | Threads and synchronization | Partial | Selected threads, channels and local scalar mutex guards. Broad atomic and synchronization semantics are unverified. |
@@ -96,7 +96,7 @@ Each fraction uses the matching Rust cases in that topic. The runtime denominato
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 24/46 | 17/17 | 23/43 | 22 |
 | async-await | 55/94 | 132/132 | 5/12 | 39 |
-| borrowck | 24/73 | 261/261 | 18/45 | 49 |
+| borrowck | 25/73 | 261/261 | 18/45 | 48 |
 | closures | 31/91 | 80/80 | 24/57 | 60 |
 | for-loop-while | 33/51 | 14/14 | 32/50 | 18 |
 | generics | 26/36 | 35/35 | 25/33 | 10 |
@@ -108,8 +108,15 @@ Each fraction uses the matching Rust cases in that topic. The runtime denominato
 | pattern | 19/60 | 133/133 | 18/32 | 41 |
 | regions | 41/88 | 104/104 | 24/63 | 47 |
 | traits | 140/210 | 189/189 | 102/140 | 70 |
-| unsafe | 9/12 | 21/21 | 5/6 | 3 |
-| Total | 511/987 | 1311/1311 | 333/572 | 476 |
+| unsafe | 11/12 | 21/21 | 6/6 | 1 |
+| Total | 514/987 | 1311/1311 | 334/572 | 473 |
+
+## Language changes in 0.19
+
+- [Destructors](../tests/upstream_cases.py) keep borrowed locals protected through cleanup. Selected guards can write back one mutable scalar, be dropped explicitly and be reinitialized in a loop. Replacing a live local evaluates the new value before dropping the old one.
+- Generic calls can distinguish type arguments on the receiver from method arguments. Selected array implementations resolve associated types and trait functions.
+- [Pointer operations](../tests/pointer_cases.py) support address-only `NonNull` construction and conversion. This grants no right to dereference an integer address or reclaim an allocation.
+- Union patterns can ignore a field with a different type. The remaining valid unsafe case requires closures in constant array lengths.
 
 ## Language changes in 0.18
 
@@ -211,7 +218,7 @@ With the [pinned archive](../tests/UPSTREAM.md#reproduce) in place, run `make pr
 
 ### Priorities
 
-Of the 476 false rejections, 142 involve traits or `impl Trait`. Nine of 12 valid unsafe examples pass. Prioritize those gaps and the four source-only dependency failures below. Preserve the [per-case comparisons](../tests/upstream-standalone.csv) while adding coverage beyond the current 15 topics.
+Of the 473 false rejections, 142 involve traits or `impl Trait`. Eleven of 12 valid unsafe examples pass. Prioritize those gaps and the four source-only dependency failures below. Preserve the [per-case comparisons](../tests/upstream-standalone.csv) while adding coverage beyond the current 15 topics.
 
 ### Untested upstream suites
 
@@ -248,7 +255,7 @@ The trusted path uses Cargo for resolution and validation. The executable in eac
 | rustversion 1.0.23 | Select a function using compiler version attributes | Requires expansion. The tested compiler takes the branch for 1.70 or newer. |
 | itoa 1.0.19 | Buffer formatting with signed and unsigned integers | Both callers pass from Rust source, including a separate build of the emitted Blood. The full upstream test suite remains unmeasured. |
 | memchr 2.8.4 | Forward, reverse and substring byte searches, missing and empty matches | Scalar search. Direct translation stops at the `core::arch` import for AArch64 NEON vector operations. |
-| smallvec 1.16.7 | Typed creation, append, indexing, reversal, pop and conversion | Uses a Blood vector with reserved capacity. Inline storage layout is unsupported. Direct translation stops at lifetime checks for borrowed records with destructors. |
+| smallvec 1.16.7 | Typed creation, append, indexing, reversal, pop and conversion | Uses a Blood vector with reserved capacity. Inline storage layout is unsupported. Direct translation stops at `Vec::from_raw_parts`, which transfers ownership of the allocation. |
 | serde_json 1.0.157 | Decode typed integers, booleans and integer vectors, encode a vector, reject malformed input | Uses Blood JSON and its error type. Custom Serde implementations and exact error details are unverified. The source path stops at the `use crate::lib::*` glob import in `serde_core`. |
 | tokio 1.55.0 with `sync` | Send, try to receive, close, handle a failed send and drop endpoints | A bounded Blood channel implements the tested one-shot operations. Async scheduling and the Tokio executor are outside this support. Source translation stops at the custom destructor for `NotifyWaitersList`, which needs cancellation handling. |
 
@@ -279,6 +286,6 @@ These are project targets for the five pinned checked-release workloads. They ar
 | Native peak RSS relative to Rust | — | 1.10× |
 | Unstripped executable size relative to Rust | — | 1.00× |
 
-Version 0.18 passed all seven performance targets on this host. Fresh compilation took 0.8896× the time of 0.6 and 2.3633× the time of rustc. The slowest individual comparison with rustc was 2.7675×. The 0.6 compiler rejected its archived store, so it prepared a new one. All query data matched the archive. Installation metadata differed. There was no direct comparison with 0.17.
+Version 0.19 passed all seven performance targets on this host. Fresh compilation took 0.8754× the time of 0.6 and 2.2795× the time of rustc. The slowest individual comparison with rustc was 2.5173×. The 0.6 driver used the same re-prepared store as in the 0.18 study. All query data matched the archive. Installation metadata differed. There was no direct comparison with 0.18.
 
-[Measured targets and variation](../benchmarks/v0.18-results/targets.md) and [experiment details](../benchmarks/V17.md) separate empty tool caches, fresh projects, unchanged builds and edits. `make goals` verifies the performance data and fails on a missed threshold. The comparison requires the measured 0.6 driver and its installation store. The performance check cannot certify language compatibility.
+[Measured targets and variation](../benchmarks/v0.19-results/targets.md) and [experiment details](../benchmarks/V19.md) separate empty tool caches, fresh projects, unchanged builds and edits. `make goals` verifies the performance data and fails on a missed threshold. The comparison requires the measured 0.6 driver and its installation store. The performance check cannot certify language compatibility.
