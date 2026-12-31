@@ -13,7 +13,7 @@ struct Binding {
     const_usize: bool = false,
     const_trait: str = "",
     cell_lock: bool = false,
-    generic_receiver: bool = false,
+    generic_receiver: str = "",
     anonymous: str = "",
     static_bound: bool = false,
     relaxed_size: bool = false,
@@ -51,6 +51,7 @@ struct Function {
     io: bool = false,
     early_regions: u64 = 0,
     owner_params: u64 = 0,
+    impl_trait: str = "",
     return_contract: str = "",
     opaque_result: bool = false,
     opaque_static: bool = false,
@@ -107,6 +108,7 @@ struct Parser {
     delayed_impls: Vec<(u64, bool)> = [],
     constants: Vec<Binding> = [],
     substitutions: Vec<Binding> = [],
+    default_interface: str = "",
     owner: str = "",
     instances: u64 = 0,
     impl_types: Vec<Binding> = [],
@@ -657,6 +659,17 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     p.regions = sig.regions.clone()
     p.owner = sig.owner.clone()
     p.substitutions = sig.supplied.clone()
+    p.default_interface = ""
+    if sig.name.starts_with("default#") && sig.impl_trait != "" {
+        // A default body names the trait's parameters even when the impl
+        // uses different names or supplies fully concrete types.
+        let path = substitute(sig.impl_trait, sig.supplied)
+        p.default_interface = path.clone()
+        let context = p.trait_context(sig.owner, path)
+        p.substitutions.clear()
+        for b in context { if b.name != "Self" { p.substitutions.push(b.clone()) } }
+        for i in sig.owner_params..sig.supplied.len() { p.substitutions.push(sig.supplied[i].clone()) }
+    }
     p.locals = sig.params.clone()
     for arg in sig.supplied {
         if arg.const_usize { p.locals.push(Binding { name: arg.name.clone(), ty: "usize", code: "${arg.ty}u64" }) }

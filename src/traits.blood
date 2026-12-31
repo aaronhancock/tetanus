@@ -254,6 +254,7 @@ priv fn Parser.default_method(mut p: Parser, index: u64, mapping: Vec<Binding>) 
     let item = p.functions[index].clone()
     let id = p.functions.len()
     item.name = "default#$id"
+    item.owner_params = p.impl_types.len()
     item.owner = p.owner.clone()
     let generic = p.impl_types.clone()
     for t in item.generic {
@@ -455,7 +456,10 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
         }
         if methods.len() != item.methods.len() { fail p.error("unexpected method in '$name'") }
     }
-    for index in methods { p.functions[index].regions.owner_args = owner_regions.clone() }
+    for index in methods {
+        p.functions[index].regions.owner_args = owner_regions.clone()
+        p.functions[index].impl_trait = name.clone()
+    }
     p.trait_impls.push(TraitImpl { name: name.clone(), owner: owner.clone(),
         generic: p.impl_types.clone(), associated: p.associated_types.clone(), methods, regions, owner_lifetimes: owner_regions.clone() })
     p.implements.push(key)
@@ -542,6 +546,7 @@ priv fn Parser.resolve_call(p: Parser, owner: str, interface: str, name: str, at
         let entry = p.trait_impls[j]
         if owner == "" {
             if type_name(entry.name) != type_name(interface) { continue }
+            if !infer_interface && p.match_impl(j, entry.owner, interface, [], []).is_none() { continue }
         } else if infer_interface && interface == type_name(entry.name) && interface != entry.name &&
             p.trait_index(interface) is .Some(id) && !p.traits[id].generic.is_empty() {
             // A bare Trait::method path leaves the trait arguments inferred.
@@ -618,21 +623,29 @@ fn Parser.trait_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> E
     // interface, even if the implementor also implements another interface
     // with a method of the same name.
     let interface = ""
-    if recv.code == "v0_self" {
-        for entry in p.trait_impls {
-            if !entry.accepts(ty) { continue }
-            let inside = false
-            let available = false
-            for i in entry.methods {
-                let f = p.functions[i]
-                if f.name.starts_with("default#") && p.pos > f.start && p.pos < f.end { inside = true }
-                if f.source_name == at.text { available = true }
+    if recv.code == "v0_self" && p.default_interface != "" && p.trait_index(type_name(p.default_interface)) is .Some(id) {
+        for method in p.traits[id].methods {
+            if method.name == at.text { interface = p.default_interface.clone(); break }
+        }
+    }
+    // Two type parameters can specialize to the same type but carry
+    // different trait arguments. Use the receiver's own declaration.
+    for local in p.locals {
+        if local.code != recv.code || local.generic_receiver == "" { continue }
+        for param in p.substitutions {
+            if param.name != local.generic_receiver || param.code == "" { continue }
+            for bound in param.code.split("+") {
+                let .Some(t) = p.trait_index(type_name(bound)) else { continue }
+                for method in p.traits[t].methods {
+                    if method.name != at.text { continue }
+                    if interface != "" && interface != bound { fail error_at(at, "ambiguous method '${at.text}'") }
+                    interface = bound.clone()
+                }
             }
-            if inside && available { interface = substitute(entry.name, p.substitutions) }
         }
     }
     let index = p.resolve_call(ty, interface, at.text, at, p.method_argument(p.pos+1), false)?
-    p.invoke(index, at, .Some(recv.clone()), hint)?
+    p.invoke_interface(index, at, .Some(recv.clone()), hint, ty, interface)?
 }
 
 priv fn mentions_self(ty: str) -> bool {
@@ -643,10 +656,17 @@ priv fn mentions_self(ty: str) -> bool {
     false
 }
 
-fn Parser.trait_call(mut p: Parser, at: lex.Token, name: str, hint: str) -> Expr fails { Diagnostic } {
+fn Parser.trait_call(mut p: Parser, at: lex.Token, path: str, name: str, hint: str) -> Expr fails { Diagnostic } {
     let owner = ""
     let arg = ""
-    let interface = at.text.clone()
+    let interface = path.clone()
+    let open = p.pos
+    if p.at("::") {
+        let probe = p.clone()
+        probe.pos += 1
+        let _ = probe.type_list()?
+        open = probe.pos
+    }
     if p.trait_index(at.text) is .Some(i) {
         for method in p.traits[i].methods {
             if method.name != name { continue }
@@ -655,8 +675,8 @@ fn Parser.trait_call(mut p: Parser, at: lex.Token, name: str, hint: str) -> Expr
             if !inferable {
                 fail error_at(at, "cannot infer Self for '${at.text}::$name', use <Type as ${at.text}>::$name")
             }
-            if hint != "" && hint != "()" && mentions_self(method.result) && p.at("(") {
-                let end = p.outer_token(p.pos+1, p.tokens.len(), ")")
+            if hint != "" && hint != "()" && mentions_self(method.result) && p.tokens[open].text == "(" {
+                let end = p.outer_token(open+1, p.tokens.len(), ")")
                 let pattern = method.result.clone()
                 if sequence_at(p.tokens, end+1, [".", "unwrap", "(", ")"]) &&
                     (pattern.starts_with("Option<") || pattern.starts_with("Result<")) {
@@ -667,14 +687,14 @@ fn Parser.trait_call(mut p: Parser, at: lex.Token, name: str, hint: str) -> Expr
                     owner = self_type[0].ty.clone()
                 }
             }
-            if !method.params.is_empty() && pointee(method.params[0].ty) == "Self" && p.at("(") {
+            if !method.params.is_empty() && pointee(method.params[0].ty) == "Self" && p.tokens[open].text == "(" {
                 let probe = p.clone()
-                probe.pos += 1
+                probe.pos = open+1
                 if (try probe.expression(0, "")) is .Ok(v) {
                     owner = pointee(v.ty)
                     if probe.at(",") { arg = probe.method_argument(probe.pos+1) }
                     let params = p.traits[i].generic
-                    if arg != "" && params.len() == 1 && method.params.len() == 2 && method.params[1].ty == params[0].name {
+                    if path == at.text && arg != "" && params.len() == 1 && method.params.len() == 2 && method.params[1].ty == params[0].name {
                         interface = "${at.text}<$arg>"
                     }
                 }
@@ -689,7 +709,8 @@ fn Parser.trait_call(mut p: Parser, at: lex.Token, name: str, hint: str) -> Expr
         return p.dynamic_invoke(recv, method, true)?
     }
     let index = p.resolve_call(owner, interface, name, at, arg, interface == at.text)?
-    p.invoke(index, at, .None, hint)?
+    let required = if interface == at.text { "" } else { interface.clone() }
+    p.invoke_interface(index, at, .None, hint, owner, required)?
 }
 
 fn Parser.qualified_call(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
@@ -719,7 +740,7 @@ fn Parser.qualified_call(mut p: Parser, at: lex.Token, hint: str) -> Expr fails 
         return Expr { code: c.code.clone(), ty: c.ty.clone(), roots: ["#static"] }
     }
     let index = p.resolve_method(owner, interface, name, at)?
-    p.invoke_owner(index, at, .None, hint, owner)?
+    p.invoke_interface(index, at, .None, hint, owner, interface)?
 }
 
 test "trait selection rejects ambiguous methods and missing requirements" {

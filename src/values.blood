@@ -94,12 +94,12 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         p.expect("::")?
     }
     let owner = at.text.clone()
-    if p.at("<") && p.record(owner).is_some() {
+    if p.at("<") && (p.record(owner).is_some() || p.trait_index(owner).is_some()) {
         owner = compound(owner, p.type_list()?)
         p.expect("::")?
     }
     let name = p.ident()?
-    if p.trait_index(at.text).is_some() { return p.trait_call(at, name, hint)? }
+    if p.trait_index(at.text).is_some() { return p.trait_call(at, owner, name, hint)? }
     if at.text == "Box" && name == "new" {
         p.expect("(")?
         if boxed_signature(ty_hint) is .Some(index) { return p.box_callable(index, at)? }

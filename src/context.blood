@@ -159,7 +159,10 @@ fn Parser.next_context(mut p: Parser, name: str) -> str {
             }
             if i+2 < p.tokens.len() && precedence(p.tokens[i+1].text) >= 3 &&
                 p.tokens[i+2].kind == "num" { i += 1; continue }
-            if (before == "(" || before == ",") && (p.tokens[i+1].text == "," || p.tokens[i+1].text == ")") {
+            // Cloning an owned Box or Vec preserves its element type.
+            let cloned = (p.at("Box") || p.at("vec")) && sequence_at(p.tokens, i+1, [".","clone","(",")"])
+            let end = if cloned { i+5 } else { i+1 }
+            if (before == "(" || before == ",") && (p.tokens[end].text == "," || p.tokens[end].text == ")") {
                 let slot = 0u64
                 let level = 0u64
                 let j = start

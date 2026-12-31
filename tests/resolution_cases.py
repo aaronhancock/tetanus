@@ -9,7 +9,18 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Every pair differs in one obligation that rustc checks even if no
 # concrete caller instantiates the function.
+BUILD = """
+trait Build<T> { fn build<U>(n:T, other: U) -> Self; }
+struct A(u32);
+impl Build<u32> for A { fn build<U>(n:u32, _: U) -> Self { A(n) } }
+"""
+
 PAIRS = {
+    "trait_and_method_arguments": (
+        BUILD + "fn check(){let a: A = Build::<u32>::build::<bool>(3, true);}",
+        BUILD + "fn check(){let a: A = Build::<u16>::build::<bool>(3, true);}",
+        "no matching implementation of 'build'",
+    ),
     "ambiguous_vector_element": (
         "trait A{fn a(&self){}} impl A for Vec<u32>{} impl A for Vec<u64>{} "
         "fn check(){vec![1u64].a();}",
@@ -297,6 +308,27 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "sibling": """
+trait Pick<T:Default>{fn value(&self)->T{T::default()} fn other(&self)->T{ self.value() }}
+struct S;
+impl<U:Default> Pick<U> for S{}
+fn main(){println!("{} {}",Pick::<u32>::other(&S),<S as Pick<bool>>::other(&S));}
+""",
+    "dispatch": """
+trait Kind<T: Default + ToString> {
+    fn label(&self)->String { T::default().to_string() }
+}
+struct S;
+impl Kind<bool> for S {}
+impl Kind<u32> for S {}
+fn pair<X: Kind<bool>, Y: Kind<u32>>(x:X, y:Y){
+    println!("{} {}", x.label(), y.label());
+}
+fn main(){
+    pair(S,S);
+    println!("{} {}", Kind::<bool>::label(&S), <S as Kind<u32>>::label(&S));
+}
+""",
     "integer_container_bounds": """
         trait Read { fn read(&self) -> u64; }
         impl Read for Vec<u64> { fn read(&self) -> u64 { self[0] } }

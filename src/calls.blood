@@ -169,7 +169,7 @@ fn Parser.specialize(mut p: Parser, f: Function, args: Vec<Binding>, at: lex.Tok
     for i in 0..instance.params.len() {
         let pattern = f.params[i].ty
         for arg in args {
-            if arg.name == pointee(pattern) { instance.params[i].generic_receiver = true }
+            if arg.name == pointee(pattern) { instance.params[i].generic_receiver = arg.name.clone() }
         }
         instance.params[i].ty = p.concrete_type(pattern, args, at)?
     }
@@ -184,6 +184,11 @@ fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr
 }
 
 fn Parser.invoke_owner(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr>, hint: str, owner: str) -> Expr fails { Diagnostic } {
+    p.invoke_interface(index, at, receiver, hint, owner, "")?
+}
+
+fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr>, hint: str,
+                           owner: str, interface: str) -> Expr fails { Diagnostic } {
     let f = p.functions[index].clone()
     if p.const_context && !f.const_fn { fail error_at(at, "non-const call in const function") }
     if f.unsafe_fn && p.unsafe_depth == 0 { fail error_at(at, "unsafe function call outside unsafe block") }
@@ -192,6 +197,12 @@ fn Parser.invoke_owner(mut p: Parser, index: u64, at: lex.Token, receiver: Optio
     }
     if callback_function(f) { return p.invoke_callback(f, at, receiver)? }
     let types = f.generic.clone()
+    if interface != "" && f.impl_trait != "" {
+        let head = p.trait_path(f.owner, f.impl_trait)
+        let wanted = p.trait_path(owner, trait_parts(interface).0)
+        infer(mut types, head, wanted, at)?
+        require_type(at, wanted, substitute(head, types))?
+    }
     if owner != "" {
         infer(mut types, f.owner, owner, at)?
         require_type(at, substitute(f.owner, types), owner)?
@@ -367,7 +378,7 @@ fn Parser.invoke_owner(mut p: Parser, index: u64, at: lex.Token, receiver: Optio
     // over the trait sees only the bounds promised by its declaration.
     if f.return_contract.starts_with("#Return<") && receiver is .Some(v) {
         for local in p.locals {
-            if local.generic_receiver && local.code == v.code {
+            if local.generic_receiver != "" && local.code == v.code {
                 hidden = std.text.join(type_args(substitute(f.return_contract, types)), "+")
                 break
             }
@@ -419,17 +430,19 @@ fn Parser.integer_receiver(p: Parser, name: str) -> str {
     candidate
 }
 
+priv fn numeric_candidates(floating: bool) -> Vec<str> {
+    if floating { return ["f64", "f32"] }
+    ["i32", "i8", "i16", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize"]
+}
+
 priv fn Parser.numeric_impl(p: Parser, bound: str, floating: bool) -> str {
     let candidate = ""
-    for entry in p.trait_impls {
-        if type_name(entry.name) != type_name(bound) { continue }
-        let matches = if floating { is_float(entry.owner) } else { integer.valid(entry.owner) }
-        if !matches {
-            if !entry.generic.is_empty() { candidate = ""; break }
-            continue
-        }
-        if candidate != "" && candidate != entry.owner { candidate = ""; break }
-        candidate = entry.owner.clone()
+    // A blanket implementation can restrict the literal through another
+    // trait. Ask the same solver used to check the eventual specialization.
+    for ty in numeric_candidates(floating) {
+        if !p.prove_bound(ty, bound, [], []) { continue }
+        if candidate != "" { return "" }
+        candidate = ty.clone()
     }
     candidate
 }
@@ -446,7 +459,22 @@ priv fn Parser.numeric_argument(p: Parser, params: Vec<Binding>, key: str, at: l
         if t.code == "" { break }
         for bound in t.code.split("+") {
             if bound.contains("=") || p.trait_index(type_name(bound)).is_none() { continue }
-            let candidate = p.numeric_impl(bound, floating)
+            // With a second parameter still unknown, use a unique concrete
+            // owner as a hint and let resolve_bounds infer its trait arguments.
+            let unresolved = for b in inferred { if b.ty == "" && mentions_parameter(bound, b.name) { break true } } else { false }
+            let candidate = ""
+            if unresolved {
+                for entry in p.trait_impls {
+                    if type_name(entry.name) != type_name(bound) { continue }
+                    let matches = if floating { is_float(entry.owner) } else { integer.valid(entry.owner) }
+                    if !matches {
+                        if !entry.generic.is_empty() { candidate = ""; break }
+                        continue
+                    }
+                    if candidate != "" && candidate != entry.owner { candidate = ""; break }
+                    candidate = entry.owner.clone()
+                }
+            } else { candidate = p.numeric_impl(bound, floating) }
             if candidate != "" { return candidate }
         }
     }
@@ -497,7 +525,7 @@ fn Parser.integer_container(p: Parser, start: u64, bound: str) -> str {
         if i+2 >= p.tokens.len() || p.tokens[i].text != "." || p.tokens[i+2].text != "(" { return "" }
     } else if p.tokens[i].text != "," && p.tokens[i].text != ")" { return "" }
     let candidate = ""
-    for ty in ["i32","i8","i16","i64","i128","isize","u8","u16","u32","u64","u128","usize"] {
+    for ty in numeric_candidates(false) {
         let owner = shape.replace("#", ty)
         let matches = if bound == "" { p.has_trait_method(owner, p.tokens[i+1].text) }
             else { p.prove_bound(owner, bound, [], []) }
