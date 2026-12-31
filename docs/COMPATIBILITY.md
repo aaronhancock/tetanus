@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 689/987 valid standalone programs (+160 since 0.22), rejected 1,311/1,311 invalid ones and matched 450/572 valid run-pass programs (+107). The [reviewed list](../tests/upstream-runtime.csv) includes 397 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 298 valid programs failed translation or validation. The [performance rerun](#performance-at-687-valid-programs) covers the preceding compiler snapshot.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 691/987 valid standalone programs (+162 since 0.22), rejected 1,311/1,311 invalid ones and matched 450/572 valid run-pass programs (+107). The [reviewed list](../tests/upstream-runtime.csv) includes 397 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 296 valid programs failed translation or validation. The [performance rerun](#performance-at-687-valid-programs) covers the compiler at 687 valid programs.
+
+Two upstream compile-only tests now pass for inherited `Index` bounds. One uses an associated output in a default method. The other requires three different index types on the same object. [Trait resolution tests](../tests/resolution_cases.py) execute default methods, dispatch on distinct key types, project array and vector element types, and use `IndexMut` declared before `Index`. Checks on unused generic bodies cover direct indexing with declared keys. Inferred keys and complex expressions still need broader checking.
 
 Two more upstream programs compile. One checks that a function returning a static reference can satisfy a higher-ranked pointer type with a shorter result lifetime. The other creates and drops an async future with three function pointer arguments. Its runtime match covers construction and drop only. [Callback tests](../tests/iterator_cases.py) also execute calls through pointers, distinguish input loans from static results and reject invalid lifetime extensions. Mutable returns, nested reference results and general lifetime constraints on function pointers remain open.
 
@@ -159,7 +161,7 @@ The reference is stable Rust with rustc 1.94.1 and Cargo on Apple Silicon macOS.
 | Functions and methods | Partial | Forward calls, recursion, inherent methods and known function pointers, including selected shared reference results. Complex inference can require annotations. |
 | Modules and visibility | Partial | Inline and file modules, aliases, reexports and selected grouped imports. Module globs support chained reexports, visibility checks, explicit overrides and selected standard library paths. Enum variant globs and general macro imports remain incomplete. |
 | Generics and constraints | Partial | Specialization, selected defaults, associated types, const parameters and where clauses. General inference and coherence remain open. |
-| [Trait resolution](../tests/resolution_cases.py) | Partial | Selected blanket implementations, defaults, supertraits, binary and compound assignment operators, and associated type inference. Some valid implementations fail to resolve. |
+| [Trait resolution](../tests/resolution_cases.py) | Partial | Selected blanket implementations, defaults, supertraits, indexing, binary and compound assignment operators, and associated type inference. Some valid implementations fail to resolve. |
 | [Opaque types](../tests/opaque_cases.py) | Partial | Selected `impl Trait` bounds, nested iterator arguments, nested results and precise captures. General hidden type and lifetime solving remain open. |
 | Dynamic dispatch | Partial | Selected borrowed and boxed trait objects, shared methods through `Deref` wrappers, upcasts through multiple supertraits, formatting and equality. Arbitrary trait object combinations remain open. |
 | [Closures](../tests/boxed_cases.py) | Partial | Local, moving and boxed callbacks, selected function pointer arrays and matches, and selected `FnMut` and `FnOnce` forms. Boxed captures need supported owned types. |
@@ -220,9 +222,9 @@ These results cover the current compiler. The runtime denominator includes valid
 | numbers-arithmetic | 26/27 | 2/2 | 26/27 | 1 |
 | pattern | 30/60 | 133/133 | 26/32 | 30 |
 | regions | 64/88 | 104/104 | 43/63 | 24 |
-| traits | 163/210 | 189/189 | 117/140 | 47 |
+| traits | 165/210 | 189/189 | 117/140 | 45 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 689/987 | 1311/1311 | 450/572 | 298 |
+| Total | 691/987 | 1311/1311 | 450/572 | 296 |
 
 ## Language changes in 0.22
 

@@ -162,7 +162,10 @@ fn Parser.const_signature(mut p: Parser) fails { Diagnostic } {
     p.functions[index].const_fn = true
 }
 
-fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
+@derive(Copy)
+enum ImplPass { Initial, Deferred }
+
+fn Parser.impl_block(mut p: Parser, unchecked: bool, pass: ImplPass = .Initial) fails { Diagnostic } {
     let params_start = p.pos
     let mark = p.split_tokens.len()
     p.impl_types = p.generic_params()?
@@ -175,6 +178,7 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
     if !unchecked && (p.at("std") || p.at("core")) && sequence_at(p.tokens, p.pos+1, ["::", "iter", "::", "FusedIterator"]) {
         p.pos += 4
     }
+    if sequence_at(p.tokens, p.pos+1, ["::", "ops"]) { p.standard_bound_path()? }
     if p.eat("ops") { p.expect("::")? }
     let first = p.read_type()?
     let trait_name = if p.eat("for") { first.clone() } else { "" }
@@ -210,6 +214,14 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool) fails { Diagnostic } {
     }
     if trait_name != "" && p.trait_index(type_name(trait_name)).is_none() && p.at("{") {
         let after = p.later_interface(type_name(trait_name))
+        // IndexMut inherits Output from Index. Read the mutable impl
+        // after its shared counterpart even when it appears first.
+        if pass is .Initial && after == 0 && trait_name.starts_with("IndexMut<") &&
+            !p.implements.contains("$owner:Index${trait_name["IndexMut".len()..]}") {
+            let end = p.outer_token(p.pos+1, p.tokens.len(), "}")
+            if end == p.tokens.len() { fail p.error("unterminated IndexMut implementation") }
+            after = end+1
+        }
         if after != 0 {
             p.restore_tokens(mark)
             p.delayed_impls.push((params_start, unchecked))

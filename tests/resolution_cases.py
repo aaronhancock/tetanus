@@ -22,7 +22,48 @@ struct Node<V>{val:V, next:Link<Node<V>>}
 fn check<T:Send>(){}
 """
 
+INDEX_ROW = """
+struct Row([i32;2]);
+impl std::ops::Index<usize> for Row {
+    type Output=i32;
+    fn index(&self,i:usize)->&i32 { &self.0[1-i] }
+}
+trait Read<T>: core::ops::Index<usize, Output=T> {
+    fn read_at(&self,i:usize)->&T { &self[i] }
+}
+"""
+
 PAIRS = {
+    "index_output": (
+        INDEX_ROW + "impl Read<i32> for Row {}",
+        INDEX_ROW + "impl Read<u8> for Row {}",
+        "implement Index",
+    ),
+    "index_associated_name": (
+        "trait Read: std::ops::Index<usize,Output=i32>{}",
+        "trait Read: std::ops::Index<usize,Item=i32>{}",
+        "unknown associated type",
+    ),
+    "index_default_method": (
+        "trait Read:std::ops::Index<usize,Output=i32>{fn at(&self,i:usize)->&i32{&self[i]}}",
+        "trait Read{fn at(&self,i:usize)->&i32{&self[i]}}",
+        "indexing requires Self",
+    ),
+    "index_key": (
+        "fn get<T:std::ops::Index<u8,Output=i32>>(x:&T,i:u8)->i32{x[i]}",
+        "fn get<T:std::ops::Index<u8,Output=i32>>(x:&T,i:usize)->i32{x[i]}",
+        "indexing requires T",
+    ),
+    "index_assignment": (
+        "fn set<T:std::ops::IndexMut<usize,Output=i32>>(x:&mut T,i:usize){let v=x[i];x[i]=v+1;}",
+        "fn set<T:std::ops::Index<usize,Output=i32>>(x:&mut T,i:usize){let v=x[i];x[i]=v+1;}",
+        "IndexMut",
+    ),
+    "index_shared_write": (
+        "fn set<T:std::ops::IndexMut<usize,Output=i32>>(x:&mut T,i:usize){x[i]=3;}",
+        "fn set<T:std::ops::IndexMut<usize,Output=i32>>(x:&T,i:usize){x[i]=3;}",
+        "shared reference",
+    ),
     "recursive_marker": (
         RECURSIVE + "fn f(){check::<Node<i32>>();}",
         RECURSIVE + "fn f(){check::<Node<*const u8>>();}",
@@ -373,6 +414,32 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "index_default": INDEX_ROW + """
+impl Read<i32> for Row {}
+fn main(){let row=Row([3,7]);println!("{}",*row.read_at(0));}
+""",
+    "index_projection": """
+fn get<T:std::ops::Index<usize>>(x:&T,i:usize)->&T::Output{&x[i]}
+fn main(){let a=[1,2];let v=vec![3,4];println!("{} {}",*get(&a,1),*get(&v,0));}
+""",
+    "index_distinct_keys": """
+struct A; struct B;struct Row([i32;2]);
+impl std::ops::Index<A> for Row{type Output=i32;fn index(&self,_:A)->&i32{&self.0[0]}}
+impl std::ops::Index<B> for Row{type Output=i32;fn index(&self,_:B)->&i32{&self.0[1]}}
+trait Both:std::ops::Index<A,Output=i32>+std::ops::Index<B,Output=i32>{}
+impl Both for Row{}
+fn sum<T:Both>(a:&T)->i32{a[A]+a[B]}
+fn main(){println!("{}",sum(&Row([2,3])));}
+""",
+    "index_mut_before_index": """
+struct Row([i32;2]);
+impl core::ops::IndexMut<usize> for Row {fn index_mut(&mut self,i:usize)->&mut i32{&mut self.0[1-i]}}
+impl core::ops::Index<usize> for Row {type Output=i32;fn index(&self,i:usize)->&i32{&self.0[1-i]}}
+trait Edit:core::ops::IndexMut<usize,Output=i32>{}
+impl Edit for Row{}
+fn edit<T:Edit>(x:&mut T,i:usize){let n=x[i];x[i]=n+3;}
+fn main(){let mut r=Row([1,4]);edit(&mut r,0);println!("{}",r[0]);}
+""",
     "operator_output_projection": """
 use std::ops::{Mul, Sub};
 struct Factor(i32);

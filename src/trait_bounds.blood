@@ -154,6 +154,9 @@ fn Parser.bound_includes(p: Parser, owner: str, given: str, need: str) -> bool {
         seen.push(step.clone())
         let (plain, _) = trait_parts(step)
         if step == need || p.trait_path(owner, plain) == p.trait_path(owner, need) { return true }
+        if plain.starts_with("IndexMut<") && p.trait_index("IndexMut").is_none() {
+            work.push(compound("Index", type_args(step)))
+        }
         if p.trait_index(step).is_none() {
             if step == "Copy" && need == "Clone" { return true }
             if step == "Ord" && (need == "Eq" || need == "PartialOrd" || need == "PartialEq") { return true }
@@ -206,6 +209,14 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
     }
     if p.trait_index(type_name(bound)).is_none() {
         let operator = type_name(bound)
+        if (operator == "Index" || operator == "IndexMut") && (ty.starts_with("[") || ty.starts_with("Vec<")) {
+            let (plain, aliases) = trait_parts(bound)
+            let keys = type_args(plain)
+            if keys.len() == 1 && keys[0] == "usize" {
+                return aliases.is_empty() || (aliases.len() == 1 && aliases[0].name == "Self::Output" &&
+                    aliases[0].ty == element(ty))
+            }
+        }
         if arithmetic_bound(operator) && (integer.valid(ty) || is_float(ty)) {
             let (plain, aliases) = trait_parts(bound)
             let operands = type_args(plain)
@@ -335,7 +346,7 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
             }
         }
         if type_name(bound) != "Iterator" && type_name(bound) != "IntoIterator" && bound != "DoubleEndedIterator" && bound != "ExactSizeIterator" && bound != "FusedIterator" &&
-            !arithmetic_bound(type_name(bound)) && bound != "Hash" && borrow_method(bound) == "" && type_name(bound) != "FromIterator" && type_name(bound) != "Extend" &&
+            !arithmetic_bound(type_name(bound)) && operator != "Index" && operator != "IndexMut" && bound != "Hash" && borrow_method(bound) == "" && type_name(bound) != "FromIterator" && type_name(bound) != "Extend" &&
             type_name(bound) != "PartialEq" && bound != "Eq" && type_name(bound) != "PartialOrd" && bound != "Ord" &&
             bound != "Copy" && bound != "Clone" && bound != "Debug" && bound != "Display" && bound != "Default" { return p.builtin_bound(ty, bound) }
         if p.builtin_bound(ty, bound) { return true }
@@ -359,7 +370,7 @@ priv fn Parser.visit_trait(p: Parser, i: u64, mut marks: Vec<u8>, depth: u64) fa
     if marks[i] == 1 || depth > 64 { fail p.error("cyclic or deeply nested supertraits") }
     marks[i] = 1
     let builtin: Vec<str> = ["Copy", "Clone", "Debug", "Display", "Eq", "Ord", "PartialEq", "PartialOrd",
-                             "Send", "Sync", "Sized", "Unpin", "Default", "Iterator"]
+                             "Send", "Sync", "Sized", "Unpin", "Default", "Iterator", "Index", "IndexMut"]
     for parent in p.traits[i].parents {
         let base = type_name(parent)
         if p.trait_index(base) is .Some(j) {
@@ -394,7 +405,7 @@ fn Parser.validate_impls(p: Parser) fails { Diagnostic } {
         if marker && p.record(entry.owner).is_none() && p.enum_index(type_name(entry.owner)).is_none() {
             fail p.error("expected local type for marker impl")
         }
-        if declared.is_none() && arithmetic_bound(base) {
+        if declared.is_none() && (arithmetic_bound(base) || base == "Index" || base == "IndexMut") {
             let rhs = type_args(entry.name)
             let operand = if rhs.is_empty() { entry.owner.clone() } else { rhs[0].clone() }
             if p.record(pointee(entry.owner)).is_none() && p.enum_index(type_name(pointee(entry.owner))).is_none() &&
@@ -402,7 +413,7 @@ fn Parser.validate_impls(p: Parser) fails { Diagnostic } {
                 fail p.error("operator implementation requires a local operand")
             }
         }
-        if declared.is_some() || marker || arithmetic_bound(base) || base == "IntoIterator" || base == "ExactSizeIterator" || base == "FusedIterator" ||
+        if declared.is_some() || marker || arithmetic_bound(base) || base == "Index" || base == "IndexMut" || base == "IntoIterator" || base == "ExactSizeIterator" || base == "FusedIterator" ||
             base == "PartialEq" || base == "Eq" || base == "PartialOrd" || base == "Ord" || base == "Hash" || base == "Extend" || base == "FromIterator" {
             // Detect overlap when one head is a specialization of the other.
             for k in 0..i {
@@ -595,6 +606,16 @@ priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, ar
         if arithmetic_bound(base) && !base.ends_with("Assign") && p.trait_index(base).is_none() &&
             (operands.is_empty() || integer.valid(pointee(operands[0])) || is_float(pointee(operands[0]))) &&
             p.supports_bound(ty, bound) { return ty }
+    }
+    if key == "Output" && (ty.starts_with("[") || ty.starts_with("Vec<")) && p.trait_index("Index").is_none() {
+        if wanted == "Index<usize>" { return element(ty) }
+        if wanted == "" {
+            for arg in args {
+                if arg.name == owner && p.bound_includes(ty, substitute(arg.code, args), "Index<usize>") {
+                    return element(ty)
+                }
+            }
+        }
     }
     if key == "Output" && ty == "usize" && p.trait_index("SliceIndex").is_none() {
         let bound = wanted.clone()

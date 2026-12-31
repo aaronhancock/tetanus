@@ -31,6 +31,9 @@ fn Parser.check_callback_regions(p: Parser, mut prior: Vec<(str, str)>, bound: s
 fn Parser.check_default_calls(p: Parser, item: Interface, f: Function, env: Vec<Binding>) fails { Diagnostic } {
     if f.end <= f.start+4 { return }
     for i in f.start+1..f.end-3 {
+        if p.tokens[i].text == "self" && p.tokens[i+1].text == "[" {
+            p.check_index_bound(f, env, "Self", i)?
+        }
         if p.tokens[i].text != "self" || p.tokens[i+1].text != "." ||
            (p.tokens[i+3].text != "(" && p.tokens[i+3].text != "::") { continue }
         let at = p.tokens[i+2]
@@ -94,6 +97,36 @@ priv fn Parser.argument_name(p: Parser, f: Function, at: lex.Token) -> str {
     ""
 }
 
+// Check direct parameter indexing even when a generic body is never
+// instantiated. An inferred literal or a local expression needs the
+// expression checker, so only use keys with a known declaration here.
+priv fn Parser.check_index_bound(p: Parser, f: Function, env: Vec<Binding>, owner: str, i: u64) fails { Diagnostic } {
+    if p.tokens[i+3].text != "]" || p.tokens[i+2].kind != "id" { return }
+    let key = p.tokens[i+2]
+    let ty = p.argument_name(f, key)
+    if ty == "" && p.record(key.text) is .Some(r) && p.records[r].unit { ty = key.text.clone() }
+    if ty == "" { return }
+    for j in f.start+1..i {
+        if p.tokens[j].text != key.text && p.tokens[j].text != p.tokens[i].text { continue }
+        let before = p.tokens[j-1].text
+        if before == "let" || before == "mut" || before == "for" || before == "|" { return }
+    }
+    let mutable = assignment(p.tokens[i+4].text) || (i >= 2 && sequence_at(p.tokens, i-2, ["&", "mut"]))
+    if mutable {
+        for b in f.params {
+            if b.name != p.tokens[i].text { continue }
+            if is_ref(b.ty) && !b.ty.starts_with("&mut ") {
+                fail error_at(key, "cannot index a shared reference mutably")
+            }
+            if !is_ref(b.ty) && !b.writable { fail error_at(key, "mutable indexing requires a mutable binding") }
+        }
+    }
+    let op = if mutable { "IndexMut" } else { "Index" }
+    if !p.prove_bound(owner, "$op<$ty>", env, []) && !p.prove_bound(owner, "Deref", env, []) {
+        fail error_at(key, "indexing requires $owner: $op<$ty>")
+    }
+}
+
 // For uncalled templates, look only at independent binary expressions
 // with direct operands. Once a name is rebound, its original signature
 // no longer supplies a reliable type.
@@ -105,8 +138,15 @@ fn Parser.check_generic_operators(p: Parser, f: Function) fails { Diagnostic } {
         if lhs.kind != "id" { continue }
         let prior = seen.contains(lhs.text)
         seen.push(lhs.text.clone())
-        if prior { continue }
         let op = p.tokens[i+1]
+        if op.text == "[" {
+            let owner = pointee(p.argument_name(f, lhs))
+            for arg in f.generic {
+                if arg.name == owner && owner != "Self" { p.check_index_bound(f, f.generic, owner, i)? }
+            }
+            continue
+        }
+        if prior { continue }
         let arithmetic = arithmetic_trait(op.text)
         if arithmetic == "" && precedence(op.text) != 3 { continue }
         let independent = match p.tokens[i-1].text {
