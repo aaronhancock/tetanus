@@ -245,7 +245,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
             let code = "${recv.code}.f_$i"
             if shared_slice(f.ty) { code = "$code.view_of()" }
             let roots: Vec<str> = if f.lifetime == "'static" { ["#static"] } else { borrow_roots(recv) }
-            return Expr { code, ty: substitute(f.ty, p.records[r].types_for(ty)), writable, roots }
+            return Expr { code, ty: p.concrete_type(f.ty, p.records[r].types_for(ty), at)?, writable, roots }
         }
         fail error_at(at, "invalid tuple field")
     }
@@ -418,11 +418,11 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
                         // A block creates a fresh value. Assigning a field of
                         // that temporary must not modify its source place.
                         let slot = "temp_${p.pos}.f_$field"
-                        return Expr { code: slot.clone(), ty: substitute(f.ty, p.records[i].types_for(ty)), writable: true,
+                        return Expr { code: slot.clone(), ty: p.concrete_type(f.ty, p.records[i].types_for(ty), at)?, writable: true,
                                       entry_setup: "let temp_${p.pos} = ($code)", entry_slot: slot }
                     }
                     let access = if shared_slice(f.ty) { "$code.f_$field.view_of()" } else { "$code.f_$field" }
-                    return Expr { code: access, ty: substitute(f.ty, p.records[i].types_for(ty)), writable, roots,
+                    return Expr { code: access, ty: p.concrete_type(f.ty, p.records[i].types_for(ty), at)?, writable, roots,
                                   borrowed_place: recv.borrowed_place || p.destructors.contains(type_name(ty)) }
                 }
             }

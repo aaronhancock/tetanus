@@ -43,7 +43,7 @@ priv fn drop_element(ty: str) -> str {
 
 // Enumerate owned components in Rust drop order. References never
 // transfer destruction of the referent to the containing value.
-priv fn Parser.drop_parts(p: Parser, ty: str) -> Vec<Binding> {
+priv fn Parser.drop_parts(p: Parser, ty: str) -> Vec<Binding> fails { Diagnostic } {
     if is_ref(ty) { return [] }
     let item = drop_element(ty)
     if item != "" { return [Binding { name: "loop", code: "", ty: item }] }
@@ -55,7 +55,7 @@ priv fn Parser.drop_parts(p: Parser, ty: str) -> Vec<Binding> {
     } else if p.record(ty) is .Some(i) {
         let r = p.records[i]
         let params = r.types_for(ty)
-        for f in r.fields { parts.push(Binding { name: "field", code: f.code.clone(), ty: substitute(f.ty, params) }) }
+        for f in r.fields { parts.push(Binding { name: "field", code: f.code.clone(), ty: p.concrete_type(f.ty, params, p.tokens[p.pos])? }) }
     } else if p.enum_index(type_name(ty)) is .Some(i) {
         let e = p.enums[i]
         let params = e.arguments(ty)
@@ -64,21 +64,21 @@ priv fn Parser.drop_parts(p: Parser, ty: str) -> Vec<Binding> {
     parts
 }
 
-priv fn Parser.has_destructor(p: Parser, ty: str, mut seen: Vec<str>) -> bool {
+priv fn Parser.has_destructor(p: Parser, ty: str, mut seen: Vec<str>) -> bool fails { Diagnostic } {
     if ty == "" || is_ref(ty) || seen.contains(ty) { return false }
     if p.destructors.contains(type_name(ty)) { return true }
     if seen.len() >= 128 || ty.len() > 4096 { return true }
     seen.push(ty.clone())
-    for part in p.drop_parts(ty) {
-        if p.has_destructor(part.ty, mut seen) { return true }
+    for part in p.drop_parts(ty)? {
+        if p.has_destructor(part.ty, mut seen)? { return true }
     }
     false
 }
 
-fn Parser.needs_drop(p: Parser, ty: str) -> bool {
+fn Parser.needs_drop(p: Parser, ty: str) -> bool fails { Diagnostic } {
     if p.destructors.is_empty() { return false }
     let seen: Vec<str> = []
-    p.has_destructor(ty, mut seen)
+    p.has_destructor(ty, mut seen)?
 }
 
 fn Parser.drop_call(mut p: Parser, ty: str, code: str, at: lex.Token) -> str fails { Diagnostic } {
@@ -92,8 +92,8 @@ priv fn Parser.drop_tree(mut p: Parser, ty: str, code: str, at: lex.Token, depth
     if p.destructors.contains(type_name(ty)) { body.push(p.direct_drop(ty, code, at)?) }
     let arms: Vec<str> = []
     let payload = "drop_value_$depth"
-    for part in p.drop_parts(ty) {
-        let needed = p.needs_drop(part.ty)
+    for part in p.drop_parts(ty)? {
+        let needed = p.needs_drop(part.ty)?
         if part.name == "variant" {
             let pattern = if part.ty == "" { "" } else { "(part_$depth)" }
             let action = ""

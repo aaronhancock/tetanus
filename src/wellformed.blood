@@ -323,14 +323,25 @@ priv fn Parser.check_generic_arguments(p: Parser, f: Function) fails { Diagnosti
     }
 }
 
-// The layout of a thin pointer or marker does not depend on its
-// associated type. Check the projection before replacing type parameters
-// with the layout placeholders used by the Blood emitter.
-fn Parser.validate_field(p: Parser, field: str, generic: Vec<Binding>, placeholders: Vec<Binding>) fails { Diagnostic } {
-    if field.starts_with("#NonNull<#Projection") || field.starts_with("#PhantomData<#Projection") {
-        let projection = type_args(field)[0]
-        let owner = type_args(projection)[0]
-        let member = type_name(projection)[11..].clone()
+// Validate the enclosing type independently of the storage selected at
+// instantiation. An unused record must still prove its projection bounds.
+priv fn Parser.field_shape(p: Parser, field: str, generic: Vec<Binding>) -> str fails { Diagnostic } {
+    if !field.contains("#Projection") { return field.clone() }
+    if is_ref(field) { return "&${p.field_shape(pointee(field), generic)?}" }
+    if field.starts_with("[") {
+        let inner = element(field)
+        return "[${p.field_shape(inner, generic)?}${field[inner.len()+1..]}"
+    }
+    if field.starts_with("#Projection") {
+        let parts = type_args(field)
+        let owner = parts[0]
+        let member = type_name(field)[11..].clone()
+        if parts.len() == 2 {
+            if !p.declares_member(type_name(parts[1]), member) || !p.prove_bound(owner, parts[1], generic, []) {
+                fail p.error("missing associated type '$member' on '$owner'")
+            }
+            return "()"
+        }
         let found = false
         for param in generic {
             if param.name != owner { continue }
@@ -341,9 +352,15 @@ fn Parser.validate_field(p: Parser, field: str, generic: Vec<Binding>, placehold
             }
         }
         if !found { fail p.error("unknown associated type '$member' on '$owner'") }
-        return
+        return "()"
     }
-    p.validate_type(substitute(field, placeholders))?
+    let args: Vec<str> = []
+    for part in type_args(field) { args.push(p.field_shape(part, generic)?) }
+    compound(type_name(field), args)
+}
+
+fn Parser.validate_field(p: Parser, field: str, generic: Vec<Binding>, placeholders: Vec<Binding>) fails { Diagnostic } {
+    p.validate_type(substitute(p.field_shape(field, generic)?, placeholders))?
 }
 
 fn Parser.check_declarations(p: Parser) fails { Diagnostic } {

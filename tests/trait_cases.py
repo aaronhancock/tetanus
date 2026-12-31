@@ -7,6 +7,41 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 VALID = {
+    "projected_storage": """
+trait Source { type Data; }
+struct Tiny;
+struct Text;
+impl Source for Tiny { type Data = u8; }
+impl Source for Text { type Data = String; }
+struct Outer<T: Source> { inner: Packet<T> }
+struct Packet<T: Source> { value: T::Data }
+fn read<T: Source>(p: Packet<T>) -> T::Data { p.value }
+fn main() {
+    let a: Packet<Tiny> = Packet { value: 7 };
+    let b: Packet<Text> = Packet { value: String::from("hi") };
+    let c: Outer<Tiny> = Outer { inner: Packet { value: 9 } };
+    println!("{} {} {}", read(a), read(b), c.inner.value);
+}
+""",
+    "projected_drop": """
+trait Source { type Data; }
+struct Tag;
+struct Guard(i32);
+impl Drop for Guard { fn drop(&mut self) { println!("{}", self.0); } }
+impl Source for Tag { type Data = Guard; }
+struct Packet<T: Source>(<T as Source>::Data);
+fn main() { let _p: Packet<Tag> = Packet(Guard(8)); println!("before"); }
+""",
+    "projected_pattern": """
+trait Family { type Value; }
+struct Flag;
+impl Family for Flag { type Value = bool; }
+struct Slot<F: Family>(F::Value);
+fn show(slot: Slot<Flag>) -> i32 {
+    match slot { Slot(true) => 1, Slot(false) => 0 }
+}
+fn main() { println!("{} {}", show(Slot(true)), show(Slot(false))); }
+""",
     "named_variants": """
 enum Data<A> { Inline(A), Heap { value: A, len: usize } }
 fn size<T>(d: Data<T>) -> usize {
@@ -470,6 +505,17 @@ fn main() {
 }
 
 INVALID = {
+    "projection_no_bound": "trait Family {type V;} struct Slot<T>(<T as Family>::V); fn main(){}",
+    "projection_missing": "trait Family {} struct Slot<T:Family>(Option<T::V>); fn main(){}",
+    "projection_ambiguous": (
+        "trait A {type V;} trait B {type V;} struct Slot<T:A+B>(T::V); fn main(){}"),
+    "projection_mismatch": (
+        "trait Family {type V;} impl Family for u8 {type V=bool;} struct Slot<T:Family>(T::V);"
+        "fn main(){let x:Slot<u8>=Slot(42);}"),
+    "implied_conflict": (
+        "trait Parent {type Key;} trait Child: Parent<Key=u32> {} "
+        "impl Parent for u8 {type Key=u32;} impl Child for u8 {} "
+        "fn main(){ let x:&dyn Child<Key=bool> = &1u8; }"),
     "non_send_marker": "fn check<T:Send>(a:T){} fn main(){check(std::marker::PhantomData::<*const u8>);}",
     "safe_marker_impl": "struct X; impl Send for X{} fn main(){}",
     "named_variant_width": "enum Data<T>{Item{n:T}} fn main(){let _=Data::<u8>::Item{n:2u16};}",

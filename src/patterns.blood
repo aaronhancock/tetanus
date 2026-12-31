@@ -214,7 +214,8 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>)
         let record = p.records[index].clone()
         if !record.tuple { fail error_at(at, "expected a tuple struct") }
         let mapping = record.types_for(ty)
-        let types = [substitute(f.ty, mapping) for f in record.fields]
+        let types: Vec<str> = []
+        for f in record.fields { types.push(p.concrete_type(f.ty, mapping, at)?) }
         let pieces = p.tuple_fields(types, mut checks)?
         let fields: Vec<str> = []
         for i in 0..pieces.len() {
@@ -387,7 +388,7 @@ fn Parser.field_pattern(mut p: Parser, ty: str, r: u64, mut checks: Vec<str>) ->
         }
         let name = label.clone()
         if seen.contains(name) { fail p.error("duplicate pattern field") }
-        let fty = for f in record.fields { if f.name == name { f.visible(p.tokens[p.pos-1])?; break substitute(f.ty, mapping) } } else { "" }
+        let fty = for f in record.fields { if f.name == name { f.visible(p.tokens[p.pos-1])?; break p.concrete_type(f.ty, mapping, p.tokens[p.pos-1])? } } else { "" }
         if fty == "" { fail p.error("unknown pattern field") }
         let pat = if p.eat(":") { p.match_pattern(fty, mut checks)? } else { p.bind(label, fty, false) }
         if pat != "_" { ignored_fields = false }

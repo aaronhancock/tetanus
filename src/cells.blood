@@ -36,7 +36,7 @@ fn Parser.cell_call(mut p: Parser, at: lex.Token, base: str, name: str, hint: st
         require_type(at, inner, v.ty)?
         p.finish_args()?
         if v.ty == "Vec<_>" || is_ref(v.ty) { fail error_at(at, "expected a concrete owned payload") }
-        if base == "Cell" && p.needs_drop(v.ty) { fail error_at(at, "Cell payload needs a custom destructor") }
+        if base == "Cell" && p.needs_drop(v.ty)? { fail error_at(at, "Cell payload needs a custom destructor") }
         let tag = p.cell_table(v.ty)
         return cell_owned("tt_put(heap.t_$tag, move ${v.code})", "$kind<${v.ty}>")
     }
@@ -178,7 +178,10 @@ fn Parser.cell_release(mut p: Parser, ty: str, code: str, depth: u64) -> str fai
         for i in 0..fields.len() { out.push(p.cell_release(fields[i], "($code).$i", depth+1)?) }
     } else if p.record(ty) is .Some(i) {
         let r = p.records[i]
-        for f in r.fields { out.push(p.cell_release(substitute(f.ty, r.types_for(ty)), "($code).${f.code}", depth+1)?) }
+        for f in r.fields {
+            let field = p.concrete_type(f.ty, r.types_for(ty), p.tokens[p.pos])?
+            out.push(p.cell_release(field, "($code).${f.code}", depth+1)?)
+        }
     } else if p.enum_index(type_name(ty)) is .Some(i) {
         let item = p.enums[i]
         let arms = ""

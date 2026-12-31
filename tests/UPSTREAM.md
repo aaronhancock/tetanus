@@ -23,7 +23,7 @@ Run `python3 tests/upstream_cases.py` for independent, local regression cases wi
 
 ## Expanded comparison
 
-The [full filtered corpus](STANDALONE.md) checks every one of the 2,298 standalone candidates across the 15 topics. It also checks that the results for the original sample are unchanged. The smaller run keeps its 16 reviewed programs. The expanded run uses the [reviewed list](upstream-runtime.csv) of 348 programs, including those 16. Five were added after the 0.22 snapshot. The runner verifies the list digest and each source hash before execution. It reports all valid run-pass programs as the denominator. To refresh the larger report after the small snapshot, use these commands.
+The [full filtered corpus](STANDALONE.md) checks every one of the 2,298 standalone candidates across the 15 topics. It also checks that the results for the original sample are unchanged. The smaller run keeps its 16 reviewed programs. The expanded run uses the [reviewed list](upstream-runtime.csv) of 350 programs, including those 16. Seven were added after the 0.22 snapshot. The runner verifies the list digest and each source hash before execution. It reports all valid run-pass programs as the denominator. To refresh the larger report after the small snapshot, use these commands.
 
 ```sh
 python3 tests/upstream.py --all-standalone --no-regressions --output .toolchain/upstream07/standalone.json

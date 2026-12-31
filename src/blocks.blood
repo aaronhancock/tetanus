@@ -92,6 +92,7 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     } else { "" }
     let type_start = p.pos+1
     let hint = if p.eat(":") { p.read_type()? } else { "" }
+    if hint.contains("#Projection") { hint = p.concrete_type(hint, p.substitutions, p.tokens[type_start])? }
     if hint != "" { p.check_type_regions(p.regions, type_start, p.pos)? }
     if hint.starts_with("#FnPtr<") && !by_ref {
         // The normalized signature erases lifetime binders. Coercing a
@@ -107,8 +108,9 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     // A typed, never accessed local needs no storage or initialization.
     // Keep used locals on the definite-initialization path.
     if p.at(";") && !by_ref && !hint.contains("_") &&
-        (copy_scalar(hint) || (hint.starts_with("[") && hint.contains(";") && copy_scalar(element(hint)))) &&
+        hint != "" && sized_type(hint) &&
         (name == "_" || !p.later_use(name)) {
+        p.declared_type(hint, [], "", 0)?
         for c in p.constants { if c.name == name { fail p.error("expected a new local binding") } }
         p.expect(";")?
         return "let _ = ()"
@@ -258,11 +260,11 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         p.locals[i].loan_end = last
         return "let $code = ${value.code}"
     }
-    if value.ty.starts_with("#Const<") { return "let $code: view ${blood_type(value.ty)} = ${value.code}" }
-    if p.needs_drop(value.ty) {
+    if value.ty.starts_with("#Const<") { return "let $code: view ${p.storage_type(value.ty)?} = ${value.code}" }
+    if p.needs_drop(value.ty)? {
         if p.owns_files(value.ty) {
             let clean = p.drop_slot(value.ty, code, at)?
-            return "let $code: Option<${blood_type(value.ty)}> = .Some(move ${value.code}); defer { $clean }"
+            return "let $code: Option<${p.storage_type(value.ty)?}> = .Some(move ${value.code}); defer { $clean }"
         }
         let call = p.drop_call(value.ty, code, at)?
         if !value.roots.is_empty() {
@@ -280,12 +282,12 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     if value.ty == "File" && p.transfers_file(name) { return "let $code = move ${value.code}" }
     if p.cell_mode {
         let release = p.cell_release(value.ty, code, 0)?
-        if release != "" { return "let $code: ${blood_type(value.ty)} = ${stored_value(value)}; let live_$code = true; defer { if live_$code { $release } }" }
+        if release != "" { return "let $code: ${p.storage_type(value.ty)?} = ${stored_value(value)}; let live_$code = true; defer { if live_$code { $release } }" }
     }
     let cleanup = if value.ty.starts_with("Arc<") { "" } else { p.shared_cleanup(value.ty) }
     if cleanup == "" { cleanup = os_cleanup(value.ty) }
     if cleanup != "" {
-        return "let $code: ${blood_type(value.ty)} = ${stored_value(value)}; defer $cleanup(move $code)"
+        return "let $code: ${p.storage_type(value.ty)?} = ${stored_value(value)}; defer $cleanup(move $code)"
     }
     if iterator_type(value.ty) { return iterator_binding(code, value) }
     if value.ty == "Vec<_>" && value.code == "Vec.new()" && p.services.contains("Threads") {
@@ -299,17 +301,17 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     if value.ty == "&Path" { return "let $code: str = ${value.code}" }
     if value.ty == "&&str" { return "let $code: str = (${value.code}).clone()" }
     if is_ref(value.ty) && !value.ty.starts_with("&[u8;") {
-        if shared_slice(value.ty) && writable { return "let $code: ${blood_type(value.ty)} = ${value.code}" }
+        if shared_slice(value.ty) && writable { return "let $code: ${p.storage_type(value.ty)?} = ${value.code}" }
         if value.ty.starts_with("&[") { return "let $code = ${value.code}" }
         if value.block_like && copy_scalar(pointee(value.ty)) {
-            return "let $code: ${blood_type(value.ty)} = ${value.code}"
+            return "let $code: ${p.storage_type(value.ty)?} = ${value.code}"
         }
-        return "let $code: view ${blood_type(value.ty)} = ${value.code}"
+        return "let $code: view ${p.storage_type(value.ty)?} = ${value.code}"
     }
     if p.record(value.ty).is_some() && p.copy_capture(value.ty) {
-        return "let $code: ${blood_type(value.ty)} = (${value.code}).clone()"
+        return "let $code: ${p.storage_type(value.ty)?} = (${value.code}).clone()"
     }
-    "let $code: ${blood_type(value.ty)} = ${stored_value(value)}"
+    "let $code: ${p.storage_type(value.ty)?} = ${stored_value(value)}"
 }
 
 priv fn Parser.later_use(p: Parser, name: str) -> bool {
@@ -379,7 +381,7 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
             break
         }
     }
-    if p.needs_drop(lhs.ty) {
+    if p.needs_drop(lhs.ty)? {
         let slot = for b in p.locals { if b.code == lhs.code { break b.clone() } }
             else { fail error_at(op, "replacing a value with a destructor requires a local binding") }
         if p.owns_files(lhs.ty) || slot.roots != rhs.roots || lhs.code == rhs.code {
@@ -640,7 +642,7 @@ fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {
             }
             let ty = if deref { pointee(item.ty) } else { item.ty.clone() }
             let var = p.bind(name, ty, writable)
-            let cleanup = if p.needs_drop(ty) { p.drop_call(ty, var, start)? }
+            let cleanup = if p.needs_drop(ty)? { p.drop_call(ty, var, start)? }
                 else if p.cell_mode { p.cell_release(ty, var, 0)? } else { "" }
             let guard = if cleanup == "" { "" } else { "let live_$var = true; defer { if live_$var { $cleanup } }; " }
             let body = p.iter_body(start, base)?
@@ -815,7 +817,7 @@ fn Parser.record_pattern(mut p: Parser, index: u64) -> str fails { Diagnostic } 
     p.expect(";")?
     let bindings: Vec<str> = []
     for f in fields {
-        let target = if f.name == "_" { "_" } else { p.bind(f.name, substitute(f.ty, subst), f.writable) }
+        let target = if f.name == "_" { "_" } else { p.bind(f.name, p.concrete_type(f.ty, subst, at)?, f.writable) }
         bindings.push("${f.code}: $target")
     }
     if rest { bindings.push("..") }

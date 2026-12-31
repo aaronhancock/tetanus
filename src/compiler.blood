@@ -124,6 +124,7 @@ struct Parser {
     layout_context: bool = false,
     impl_receiver: bool = false,
     length_budget: u64 = 0,
+    projected_records: Vec<str> = [],
     const_arguments: Vec<(str, LengthOperand)> = [],
     in_length: bool = false,
     signatures_ready: bool = false,
@@ -688,14 +689,14 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
         if b.ty.starts_with("&mut [") && !slice_type(ty) {
             args.push("mut ${b.code}: [${blood_type(element(ty))}]")
             lengths.push("assert ${b.code}.len() == ${array_extent(ty)}u64; ")
-        } else { args.push("$mode${b.code}: ${blood_type(b.ty)}") }
+        } else { args.push("$mode${b.code}: ${p.storage_type(b.ty)?}") }
     }
     let fallible = sig.name == "main" && sig.result != "()"
     let name = if fallible { "fn program_main" } else if sig.name == "main" { "pub fn main" } else { "fn ${target_fn(sig, index)}" }
     let out = "$name(${std.text.join(args, ", ")})"
     if mutable_slice(sig.result) { out.push(" -> TtSpan") }
     else if sig.result.starts_with("&mut ") { out.push(" -> u64") }
-    else if sig.result != "()" { out.push(" -> ${blood_type(sig.result)}") }
+    else if sig.result != "()" { out.push(" -> ${p.storage_type(sig.result)?}") }
     if shared_slice(sig.result) {
         let origins: Vec<str> = []
         for input in sig.regions.inputs {
@@ -841,6 +842,9 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         if record.derives.contains("Hash") { traits.push("Hash") }
         if !traits.is_empty() { out.push("\n@derive(${std.text.join(traits, ", ")})") }
         let params = ["Rs_${arg.name}" for arg in record.generic]
+        for field in record.fields {
+            if !record.generic.is_empty() && p.storage_field(field.ty) { params.push("Storage_${field.code}") }
+        }
         let name = if params.is_empty() { "Rs_${record.name}" } else { compound("Rs_${record.name}", params) }
         let linear = if p.handle_record(record.name) { "linear " } else { "" }
         out.push("\n${linear}struct $name {\n")
@@ -855,8 +859,9 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
                     }
                 }
             }
-            let storage = if shared_slice(field.ty) { "Vec<${blood_type(element(pointee(field.ty)))}>" }
-                else { blood_type(field.ty) }
+            let storage = if !record.generic.is_empty() && p.storage_field(field.ty) { "Storage_${field.code}" }
+                else if shared_slice(field.ty) { "Vec<${blood_type(element(pointee(field.ty)))}>" }
+                else { p.storage_type(field.ty)? }
             out.push("    ${field.code}: $storage,\n")
         }
         out.push("}\n")

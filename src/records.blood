@@ -1,5 +1,73 @@
 namespace tetanus
 
+// Keep Rust's generic arguments for nominal identity. Blood also needs
+// the actual storage type of each field that depends on an associated type.
+fn Parser.storage_field(p: Parser, ty: str) -> bool {
+    if !ty.contains("<") || ty.starts_with("#PhantomData<") || ty.starts_with("#NonNull<") { return false }
+    if ty.contains("#Projection") { return true }
+    if p.projected_records.is_empty() { return false }
+    if is_ref(ty) { return p.storage_field(pointee(ty)) }
+    if ty.starts_with("[") { return p.storage_field(element(ty)) }
+    if p.projected_records.contains(type_name(ty)) { return true }
+    for part in type_args(ty) { if p.storage_field(part) { return true } }
+    false
+}
+
+// A wrapper can be declared before its projected payload. Propagate that
+// dependency outward until declaration order no longer matters.
+fn Parser.prepare_record_storage(mut p: Parser) fails { Diagnostic } {
+    for i in 0..p.records.len() {
+        if !p.records[i].generic.is_empty() { continue }
+        for j in 0..p.records[i].fields.len() {
+            let ty = p.records[i].fields[j].ty
+            if ty.contains("#Projection") {
+                p.records[i].fields[j].ty = p.concrete_type(ty, [], p.tokens[0])?
+            }
+        }
+    }
+    while true {
+        let before = p.projected_records.len()
+        for r in p.records {
+            if r.generic.is_empty() || p.projected_records.contains(r.name) { continue }
+            for field in r.fields {
+                if p.storage_field(field.ty) { p.projected_records.push(r.name.clone()); break }
+            }
+        }
+        if before == p.projected_records.len() { break }
+    }
+}
+
+fn Parser.storage_type(p: Parser, ty: str) -> str fails { Diagnostic } {
+    if p.projected_records.is_empty() || !ty.contains("<") { return blood_type(ty) }
+    blood_type(p.storage_args(ty, 0)?)
+}
+
+priv fn Parser.storage_args(p: Parser, ty: str, depth: u64) -> str fails { Diagnostic } {
+    if !ty.contains("<") { return ty.clone() }
+    if depth >= 64 { fail p.error("recursive associated field layout") }
+    if is_ref(ty) {
+        let prefix = if ty.starts_with("&mut ") { "&mut " } else { "&" }
+        return "$prefix${p.storage_args(pointee(ty), depth+1)?}"
+    }
+    if ty.starts_with("[") {
+        let item = element(ty)
+        return "[${p.storage_args(item, depth+1)?}${ty[item.len()+1..]}"
+    }
+    let args: Vec<str> = []
+    for part in type_args(ty) { args.push(p.storage_args(part, depth+1)?) }
+    if p.projected_records.contains(type_name(ty)) && p.record(ty) is .Some(i) {
+        let record = p.records[i]
+        let mapping = record.types_for(ty)
+        for field in record.fields {
+            if !p.storage_field(field.ty) { continue }
+            let resolved = p.concrete_type(field.ty, mapping, p.tokens[p.pos])?
+            p.validate_type(resolved)?
+            args.push(p.storage_args(resolved, depth+1)?)
+        }
+    }
+    compound(type_name(ty), args)
+}
+
 // Match inference holes only when the surrounding type constructors agree.
 fn inferred_type(expected: str, actual: str) -> bool {
     if expected == actual || expected == "_" { return true }
@@ -173,10 +241,10 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
         if pattern == "" { fail error_at(key, "unknown field '$name'") }
         let ty = substitute(pattern, params)
         let unresolved = for b in params { if b.ty == "" && mentions_parameter(ty, b.name) { break true } } else { false }
-        let field_hint = if unresolved { "" } else { ty.clone() }
+        let field_hint = if unresolved { "" } else { p.concrete_type(pattern, params, key)? }
         let value = if record.tuple || p.eat(":") { p.expression(0, field_hint)? } else { p.local(label, key)? }
         infer(mut params, pattern, value.ty, key)?
-        require_type(key, substitute(pattern, params), value.ty)?
+        require_type(key, p.concrete_type(pattern, params, key)?, value.ty)?
         if !is_ref(value.ty) { p.check_move(value, key)? }
         if lifetime != "" {
             if lifetime == "'static" {
@@ -217,5 +285,5 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
         for b in params { p.check_bounds(b, at)? }
         ty = compound(ty, [b.ty.clone() for b in params])
     }
-    Expr { code: "${blood_type(ty)} { ${std.text.join(fields, ", ")} }", ty, roots, field_borrows }
+    Expr { code: "${p.storage_type(ty)?} { ${std.text.join(fields, ", ")} }", ty, roots, field_borrows }
 }

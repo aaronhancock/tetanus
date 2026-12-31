@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 542/987 valid standalone programs (+13 since 0.22), rejected 1,311/1,311 invalid ones and matched 348/572 valid run-pass programs (+5). The [reviewed list](../tests/upstream-runtime.csv) includes 299 nonempty and 49 empty entry points. All earlier compile agreements and runtime matches held. The remaining 445 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 550/987 valid standalone programs (+21 since 0.22), rejected 1,311/1,311 invalid ones and matched 350/572 valid run-pass programs (+7). The [reviewed list](../tests/upstream-runtime.csv) includes 300 nonempty and 50 empty entry points. All earlier compile agreements and runtime matches held. The remaining 437 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+
+Generic structs can store associated types such as `T::Item` and `<T as Source>::Item`. The compiler resolves these fields for each concrete implementation, including inside generic wrappers. [Differential tests](../tests/trait_cases.py) cover multiple implementations, patterns, destructor order, conflicting bounds and missing trait requirements. Of the two new upstream runtime matches, one checks that a copied record keeps its original field value. The other has an empty entry point and provides no runtime evidence about its generic function.
 
 All five standalone `impl-trait/in-ctfe` cases now compile. These are compile checks. Three [local runtime comparisons](../tests/upstream_cases.py) exercise associated constants, array lengths, enum discriminants, promoted integer expressions, function pointer result layouts and exhaustive matches. Constant evaluation supports single-expression scalar calls with checked `usize` arithmetic. General control flow and arbitrary Rust constant functions remain open.
 

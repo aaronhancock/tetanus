@@ -92,7 +92,7 @@ fn Parser.object_path(p: Parser, path: str) -> str {
         for parent in p.traits[j].parents {
             let (_, fields) = trait_parts(substitute(parent, context))
             for field in fields {
-                if field.name == b.name && field.ty == b.ty { implied = true }
+                if field.name == b.name && (field.ty == b.ty || b.ty == "_") { implied = true }
             }
         }
         if !implied { args.push("#Assoc${b.name[6..]}<${b.ty}>") }
@@ -172,6 +172,7 @@ fn Parser.prepare_objects(mut p: Parser) fails { Diagnostic } {
         p.trait_impls[i].name = move concrete
     }
     p.validate_impls()?
+    p.prepare_record_storage()?
     // Resolve explicit paths in concrete signatures after collecting all
     // impls, including ones declared below their callers.
     for i in 0..p.functions.len() {
