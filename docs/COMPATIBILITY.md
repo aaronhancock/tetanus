@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 742/987 standalone programs that passed rustc metadata checks (+213 since 0.22), rejected 1,311/1,311 invalid ones and matched 485/572 valid run-pass programs (+142). The [reviewed list](../tests/upstream-runtime.csv) includes 430 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 245 programs failed translation or validation. The [performance rerun](#performance-at-737-valid-programs) covers the compiler at 737 accepted programs. All five workloads still emit byte-identical Blood. Timings were not rerun for this revision.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 744/987 standalone programs that passed rustc metadata checks (+215 since 0.22), rejected 1,311/1,311 invalid ones and matched 486/572 valid run-pass programs (+143). The [reviewed list](../tests/upstream-runtime.csv) includes 431 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 243 programs failed translation or validation. The [performance rerun](#performance-at-737-valid-programs) covers the compiler at 737 accepted programs. All five workloads still emit byte-identical Blood. Timings were not rerun for this revision.
 
-Four of the 245 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 243 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Methods that return their mutable receiver directly can chain mutations on an owned temporary or a mutable local. The upstream `borrowck-rvalues-mutable` assertions pass. [Memory tests](../tests/memory_cases.py) verify single evaluation, aliasing and rejection of borrows that outlive the temporary. This does not cover arbitrary mutable reference returns. The upstream `issue-63832-await-short-temporary-lifetime-1` checks an immediately awaited method on a temporary. Its main is empty, so a separate [async test](../tests/async_cases.py) runs a chain and compares the output with Rust.
 
 Three additional async trait cases pass. The upstream `async-default-fn-overridden` program dispatches from a default method to the override and matches Rust at runtime. The two `async-example-desugared` checks cover methods returning concrete futures and opaque futures with a `Clone` bound. Their empty entry points do not exercise polling. [Polling tests](../tests/polling_cases.py) drive both forms through two suspensions and verify the resulting output. Support is limited to direct record construction and local drivers. Manual polling requires a no-op waker, an empty `Pending` arm and a `Ready` arm that breaks the loop. A valid program with observable work in the pending arm is still rejected.
 
@@ -344,8 +346,8 @@ These results cover the current compiler. The runtime denominator includes valid
 | Rust UI topic | Valid accepted | Invalid rejected | Runtime matched | Valid blocked |
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 40/46 | 17/17 | 38/43 | 6 |
-| async-await | 69/94 | 132/132 | 8/12 | 25 |
-| borrowck | 45/73 | 261/261 | 29/45 | 28 |
+| async-await | 70/94 | 132/132 | 8/12 | 24 |
+| borrowck | 46/73 | 261/261 | 30/45 | 27 |
 | closures | 60/91 | 80/80 | 46/57 | 31 |
 | for-loop-while | 46/51 | 14/14 | 45/50 | 5 |
 | generics | 33/36 | 35/35 | 32/33 | 3 |
@@ -358,7 +360,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 70/88 | 104/104 | 49/63 | 18 |
 | traits | 174/210 | 189/189 | 125/140 | 36 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 742/987 | 1311/1311 | 485/572 | 245 |
+| Total | 744/987 | 1311/1311 | 486/572 | 243 |
 
 ## Language changes in 0.22
 

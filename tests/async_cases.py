@@ -24,6 +24,16 @@ pub mod future { pub use super::block_on; }
 """
 
 PASS = {
+    "temporary_method_chain": ("""
+struct Count { n: i32 }
+impl Count {
+    fn inc(&mut self) -> &mut Self { self.n += 1; self }
+    async fn read(&self) -> i32 { self.n }
+}
+fn make() -> Count { println!("made"); Count { n: 2 } }
+async fn drive() { println!("{}", make().inc().read().await); }
+fn main() { pollster::block_on(drive()); }
+""", "made\n3\n"),
     "inferred_object_cast": ("""
 async fn make() -> Box<dyn Send> {
     println!("poll");

@@ -356,7 +356,11 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         if by_ref { fail error_at(at, "cannot add another borrow to a map entry") }
         if name != "_" {
             if value.exclusive_root != "" {
-                p.reserve_slice(value.exclusive_root.split(".")[0], p.last_local_use(name))
+                let last = p.last_local_use(name)
+                if last != 0 && value.roots.contains("#statement") {
+                    fail error_at(at, "temporary receiver dropped while borrowed")
+                }
+                p.reserve_slice(value.exclusive_root.split(".")[0], last)
             }
             p.locals.push(Binding { name, code: value.entry_slot.clone(), ty: value.ty.clone() })
         }

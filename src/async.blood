@@ -1257,6 +1257,18 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
                 a.repeat_floor = prior
                 loop_head = false
             }
+            // The receiver is already emitted up to its closing parenthesis.
+            // Consume that token with the method so it is evaluated only once.
+            if name == "(" && close+3 < end && a.ts[close+1].text == "." && a.ts[close+3].text == "(" &&
+                a.methods.lookup(a.ts[close+2].text) is .Some(index) {
+                let after = a.mates[close+3]+1
+                if after+1 < end && sequence_at(a.ts, after, [".", "await"]) {
+                    if !inside { fail error_at(t, "await outside an async function or block") }
+                    a.consume(AsyncValue { kind: "method", start: close, open: close+3, end: after, index }, false)?
+                    i = after+2
+                    continue
+                }
+            }
             a.forward(close, close+1)
             i = close+1
             continue

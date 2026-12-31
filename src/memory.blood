@@ -38,6 +38,13 @@ fn split_result(ty: str) -> bool {
 
 fn mutable_slice(ty: str) -> bool { ty.starts_with("&mut [") && !ty.contains(";") }
 
+// A method returning its receiver mutates the caller's place directly.
+// The body must prove identity before we can omit a Blood return value.
+fn Function.returns_self(f: Function) -> bool {
+    f.result.starts_with("&mut ") && !mutable_slice(f.result) &&
+        !f.params.is_empty() && f.params[0].name == "self" && f.params[0].ty == f.result
+}
+
 fn Parser.split_parameter(p: Parser, f: Function, at: lex.Token) -> str fails { Diagnostic } {
     if f.result.starts_with("&mut ") {
         let origin = ""
@@ -45,7 +52,7 @@ fn Parser.split_parameter(p: Parser, f: Function, at: lex.Token) -> str fails { 
             let b = f.params[i]
             if !b.ty.starts_with("&mut ") || !f.regions.outlives(f.regions.inputs[i].1, f.regions.output) { continue }
             let item = if mutable_slice(f.result) { element(pointee(f.result)) } else { pointee(f.result) }
-            if element(pointee(b.ty)) == item {
+            if (i == 0 && f.returns_self()) || element(pointee(b.ty)) == item {
                 if origin != "" { fail error_at(at, "ambiguous mutable slice origin") }
                 origin = b.code.clone()
             } else if p.record(pointee(b.ty)) is .Some(index) {
@@ -81,6 +88,11 @@ fn Parser.return_span(p: Parser, value: Expr, at: lex.Token) -> str fails { Diag
         fail error_at(at, "mutable slice must refer to its backing input")
     }
     if !mutable_slice(p.result) {
+        if value.code == p.split_origin && value.ty == p.result && value.element_index == "" {
+            for b in p.locals {
+                if b.name == "self" && b.code == value.code && b.ty == p.result { return "()" }
+            }
+        }
         if value.element_index == "" { fail error_at(at, "mutable result needs an indexed place") }
         return value.element_index.clone()
     }

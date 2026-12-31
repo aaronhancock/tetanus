@@ -8,7 +8,25 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
+COUNTER = """
+struct Counter { n: i32 }
+impl Counter {
+    fn inc(&mut self) -> &mut Self { self.n += 1; self }
+    fn get(&self) -> i32 { self.n }
+}
+fn make() -> Counter { println!("made"); Counter { n: 0 } }
+"""
+
 POSITIVE = {
+    "mutable_receiver": COUNTER + """
+fn main() {
+    println!("{}", make().inc().inc().get());
+    let mut c = make();
+    let a = c.inc();
+    a.inc();
+    println!("{}", c.get());
+}
+""",
     "temporary_storage": """
 fn main() {
     let v: &mut [i32] = &mut [1, 2, 3];
@@ -203,6 +221,9 @@ fn main() {
 }
 
 INVALID = {
+    "temporary_receiver": COUNTER + "fn main() { let a = make().inc(); a.inc(); }",
+    "immutable_receiver": COUNTER + "fn main() { let c = make(); c.inc(); }",
+    "receiver_conflict": COUNTER + "fn main() { let mut c = make(); let a = c.inc(); c.inc(); a.inc(); }",
     "payload_move": 'let x=Some("x".to_string()); let v=x.as_ref(); println!("{} {}", v.unwrap(), x.unwrap());',
     "payload_alias": 'let mut x=Some(4); let v=x.as_ref(); x=None; println!("{}", v.unwrap());',
     "borrowed_element": """

@@ -283,11 +283,22 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     let restore = ""
     let loan_input = pointer_source(pointer_contract)
     let exclusive_root = ""
-    if receiver is .Some(v) {
+    if receiver is .Some(original) {
+        let v = original.clone()
         if f.params.is_empty() || f.params[0].name != "self" { fail error_at(at, "expected a method with self") }
         let ty = f.params[0].ty
         infer(mut types, pointee(ty), pointee(v.ty), at)?
         require_type(at, substitute(pointee(ty), types), pointee(v.ty))?
+        if is_ref(ty) && v.ty.starts_with("&mut ") && v.entry_slot != "" && v.entry_setup != "" {
+            object_setup.push("${v.entry_setup}; ")
+            v.code = v.entry_slot.clone()
+        } else if ty.starts_with("&mut ") && !v.named_place && !v.borrowed_place && !v.indexed && !is_ref(v.ty) && p.record(v.ty).is_some() {
+            let slot = "receiver_${p.pos}"
+            object_setup.push("let $slot = ${stored_value(v)}; ")
+            v.code = slot.clone()
+            v.roots.push("#statement")
+            v.writable = true
+        }
         if ty.starts_with("&mut ") && !(v.writable || v.ty.starts_with("&mut ")) {
             fail error_at(at, "method requires mutable self")
         }
@@ -543,8 +554,13 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     }
     if result.starts_with("&mut ") {
         if slice_origin == "" { fail error_at(at, "missing mutable slice backing input") }
-        p.check_backing(slice_origin, at)?
         let span = "$code(${std.text.join(args, ", ")})$suffix"
+        if p.functions[target].returns_self() {
+            let setup = "${object_setup}$span"
+            return Expr { code: "({ $setup; $slice_origin })", ty: result.clone(), writable: true,
+                          entry_setup: setup, entry_slot: slice_origin.clone(), exclusive_root: slice_origin, roots }
+        }
+        p.check_backing(slice_origin, at)?
         if !mutable_slice(result) {
             let slot = "$slice_origin[slot_${p.pos}]"
             return Expr { code: "({ let slot_${p.pos} = $span; $slot })", ty: result.clone(), writable: true,
