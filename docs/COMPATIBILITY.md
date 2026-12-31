@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 887/987 standalone programs that passed rustc metadata checks (+358 since 0.22), rejected 1,311/1,311 invalid ones and matched 544/572 valid run-pass programs (+201). The [reviewed list](../tests/upstream-runtime.csv) includes 484 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 100 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 888/987 standalone programs that passed rustc metadata checks (+359 since 0.22), rejected 1,311/1,311 invalid ones and matched 544/572 valid run-pass programs (+201). The [reviewed list](../tests/upstream-runtime.csv) includes 484 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 99 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 100 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 99 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Upstream issue 46742 now builds. Qualified primitive operator methods can coerce to function pointers in typed bindings and in matches that select and call a function. The [regression tests](../tests/upstream_cases.py) compare operator dispatch, noncapturing closure arms, numeric argument inference and incompatible signatures. The current implementation requires one common scalar operand and result type.
 
 Upstream issue 41366 now passes. An explicit shared `Fn` cast can supply parameter types to a noncapturing closure. For higher-ranked casts, Tetanus checks that the associated type is available for every bound lifetime before resolving it to a scalar. The [callback tests](../tests/boxed_cases.py) exercise the resulting dispatch and reject lifetime bounds that require `'static`. Capturing closures and richer type inference through lifetime-dependent projections remain unsupported in this cast path.
 
@@ -794,7 +796,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | array-slice-vec | 44/46 | 17/17 | 41/43 | 2 |
 | async-await | 83/94 | 132/132 | 9/12 | 11 |
 | borrowck | 63/73 | 261/261 | 41/45 | 10 |
-| closures | 81/91 | 80/80 | 55/57 | 10 |
+| closures | 82/91 | 80/80 | 55/57 | 9 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 35/36 | 35/35 | 33/33 | 1 |
 | impl-trait | 90/116 | 150/150 | 17/19 | 26 |
@@ -806,7 +808,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 81/88 | 104/104 | 59/63 | 7 |
 | traits | 194/210 | 189/189 | 134/140 | 16 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 887/987 | 1311/1311 | 544/572 | 100 |
+| Total | 888/987 | 1311/1311 | 544/572 | 99 |
 
 ## Language changes in 0.22
 

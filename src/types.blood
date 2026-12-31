@@ -609,7 +609,8 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let expected = type_args(hint)
     let inner = if hint.starts_with("(") && !expected.is_empty() { expected[0].clone() } else { hint.clone() }
     let start = p.pos
-    let v = p.expression(0, inner)?
+    let operator_hint = p.operator_match_hint(inner)
+    let v = p.expression(0, if operator_hint == "" { inner } else { operator_hint })?
     if p.at("..") || p.at("..=") { return p.iterator_range(v, first, hint)? }
     if p.eat(")") {
         // Grouping an erased receiver preserves the concrete place used

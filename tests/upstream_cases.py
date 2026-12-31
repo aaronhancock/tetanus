@@ -103,6 +103,10 @@ SLICE_FIELD = ("struct Window<'a>{data:&'a mut [i32]} "
                "fn bad(){let mut a=[1,2];let w=Window{data:&mut a};")
 
 INVALID = {
+    "operator_item_pointer_mismatch": (
+        "fn run(){let _: fn(i32,u32)->i32 = std::ops::Add::add;}",
+        "primitive operator item requires matching scalar operands and result",
+    ),
     "discard_malformed_expression": (
         "macro_rules! erase {($x:expr)=>{}} fn exercise(){erase!(async || {let a = });}",
         "discarding macro arguments without parsing",
@@ -758,6 +762,29 @@ fn main() {
 
 def run(driver, work):
     runtime = {"drop_order": DROP, "inference": INFERENCE, "boxed": BOXED}
+    runtime["standard_operator_items"] = """
+        fn apply(op: &str, a: i32, b: i32) -> i32 {
+            (match op {
+                "+" => ::std::ops::Add::add,
+                "-" => ::core::ops::Sub::sub,
+                "<" => |x, y| (x < y) as i32,
+                _ => unreachable!(),
+            })(a, b)
+        }
+        fn main() {
+            let mul: fn(i32, i32) -> i32 = std::ops::Mul::mul;
+            let inferred = (match true {
+                true => std::ops::Add::add,
+                false => |a, b| a * b,
+            })(6, 7u16);
+            let float: f64 = (match true {
+                true => std::ops::Add::add,
+                false => std::ops::Sub::sub,
+            })(6.5, 7.5);
+            println!("{} {} {} {} {} {}", apply("+",8,3), apply("-",8,3),
+                     apply("<",3,8), mul(6,7), inferred, float);
+        }
+    """
     runtime["discarded_async_macro_fragments"] = """
         macro_rules! choose {
             ($($x:expr),*) => {42};

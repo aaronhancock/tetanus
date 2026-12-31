@@ -1448,7 +1448,7 @@ fn Parser.pointer_binding(mut p: Parser, name: str, signature: str, writable: bo
     }
     // A pointer with a trait implementation needs a first-class value
     // and its declared fn type when passed through generic receivers.
-    if signature.starts_with("#FnPtr<") && (p.pointer_cast() || for rule in p.trait_impls {
+    if signature.starts_with("#FnPtr<") && (p.pointer_cast() || p.operator_item(p.pos).0 != "" || for rule in p.trait_impls {
         if rule.owner.starts_with("#FnPtr<") && rule.accepts(signature) { break true }
     } else { false }) && p.storable_signature(signature)? {
         if p.choice_value(signature, ";")? is .Some(value) {
@@ -2189,11 +2189,105 @@ fn Parser.call_argument(mut p: Parser, hint: str, stop: str) -> Expr fails { Dia
     value
 }
 
+// Recognize standard operator items by their qualified path. A similarly
+// named local trait still uses ordinary method resolution.
+priv fn Parser.operator_item(p: Parser, start: u64) -> (str, u64) {
+    let i = if p.tokens[start].text == "::" { start+1 } else { start }
+    if i+5 >= p.tokens.len() || (p.tokens[i].text != "std" && p.tokens[i].text != "core") ||
+        !sequence_at(p.tokens, i+1, ["::", "ops", "::"]) || p.tokens[i+5].text != "::" { return ("", start) }
+    let name = p.tokens[i+4].text
+    let op = match name {
+        "Add" => "+", "Sub" => "-", "Mul" => "*", "Div" => "/", "Rem" => "%",
+        "BitAnd" => "&", "BitOr" => "|", "BitXor" => "^", "Shl" => "<<", "Shr" => ">>",
+        _ => "",
+    }
+    if op == "" || i+6 >= p.tokens.len() || p.tokens[i+6].text != arithmetic_method(name) { return ("", start) }
+    (op, i+7)
+}
+
+// An immediately called match takes its signature from the call. Primitive
+// operator arms constrain both arguments to the result's numeric type.
+fn Parser.operator_match_hint(p: Parser, hint: str) -> str {
+    if !p.at("match") { return "" }
+    let end = p.outer_token(p.pos, p.tokens.len(), ")")
+    if !sequence_at(p.tokens, end+1, ["("]) { return "" }
+    let arms = p.outer_token(p.pos+1, end, "{")
+    if arms == end { return "" }
+    let i = arms+1
+    let found = false
+    while i < end {
+        if p.tokens[i].text == "=>" && p.operator_item(i+1).0 != "" { found = true; break }
+        let close = closer(p.tokens[i].text)
+        i = if close == "" { i+1 } else { p.outer_token(i+1, end, close)+1 }
+    }
+    if !found { return "" }
+    let scalar = if numeric_type(hint) { hint.clone() } else { "" }
+    let literals: Vec<str> = []
+    let arg = end+2
+    for k in 0..2 {
+        if arg >= p.tokens.len() { return "" }
+        let negative = p.tokens[arg].text == "-"
+        if negative { arg += 1 }
+        let token = p.tokens[arg]
+        let ty = ""
+        if token.kind == "num" {
+            literals.push("num")
+            // Detect a suffix without committing an unsuffixed operand to
+            // i32 before we see the other operand.
+            if (try number(token, "i128", negative)) is .Ok(value) {
+                if value.ty != "i128" || token.text.ends_with("i128") { ty = value.ty.clone() }
+            }
+        } else if token.kind == "float" {
+            literals.push("float")
+            if token.text.ends_with("f32") { ty = "f32" }
+            else if token.text.ends_with("f64") { ty = "f64" }
+        } else if token.kind == "id" {
+            let n = p.locals.len()
+            while n > 0 {
+                n -= 1
+                if p.locals[n].name == token.text { ty = p.locals[n].ty.clone(); break }
+            }
+            if !numeric_type(ty) { return "" }
+        } else { return "" }
+        if ty != "" {
+            if scalar != "" && ty != scalar { return "" }
+            scalar = ty
+        }
+        arg += 1
+        if k == 0 {
+            if p.tokens[arg].text != "," { return "" }
+            arg += 1
+        }
+    }
+    if p.tokens[arg].text == "," { arg += 1 }
+    if p.tokens[arg].text != ")" || (literals.contains("num") && literals.contains("float")) { return "" }
+    if scalar == "" { scalar = if literals.contains("float") { "f64" } else { "i32" } }
+    if (literals.contains("num") && !integer.valid(scalar)) || (literals.contains("float") && !is_float(scalar)) { return "" }
+    compound("#StoredFn", [scalar.clone(), scalar.clone(), scalar])
+}
+
+priv fn Parser.operator_choice(mut p: Parser, hint: str, at: lex.Token) -> Option<Expr> fails { Diagnostic } {
+    let (op, end) = p.operator_item(p.pos)
+    if op == "" || (!stored_fn(hint) && !hint.starts_with("#FnPtr<")) { return .None }
+    let args = type_args(hint)
+    if args.len() != 3 || !numeric_type(args[0]) || args[0] != args[1] || args[0] != args[2] {
+        fail error_at(at, "primitive operator item requires matching scalar operands and result")
+    }
+    let ty = args[0]
+    let operation = at.clone()
+    operation.text = op
+    let result = binary(expr("a", ty), operation, expr("b", ty))?
+    require_type(at, ty, result.ty)?
+    p.pos = end
+    .Some(expr("({ let selected: ${blood_type(hint)} = { a, b => ${result.code} }; selected })", hint))
+}
+
 // Materialize a noncapturing closure as a native Blood function value.
 // The typed local supplies context even inside an untyped array literal.
 fn Parser.choice_value(mut p: Parser, hint: str, stop: str) -> Option<Expr> fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
     if at.kind == "eof" { return .None }
+    if p.operator_choice(hint, at)? is .Some(value) { return .Some(value) }
     let id = std.u64.MAX
     let target = std.u64.MAX
     let grouped = p.at("(") && (p.tokens[p.pos+1].text == "|" || p.tokens[p.pos+1].text == "||" || p.tokens[p.pos+1].text == "move")
