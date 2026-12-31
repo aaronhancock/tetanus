@@ -103,6 +103,15 @@ SLICE_FIELD = ("struct Window<'a>{data:&'a mut [i32]} "
                "fn bad(){let mut a=[1,2];let w=Window{data:&mut a};")
 
 INVALID = {
+    "array_capture_once": (
+        'fn bad(){let x=[String::from("a"),String::from("b")];let f=||{let [a,b @ ..]=x;};f();f();}',
+        "closure has already been consumed"),
+    "array_capture_exclusive": (
+        'fn bad(){let mut x=[String::from("a")];let mut f=||{let [ref mut a]=x;};println!("{}",x[0]);f();}',
+        "closure holds an exclusive borrow"),
+    "slice_capture_immutable": (
+        "fn bad(x:&mut [String]){let f=||{if let [a,b @ ..]=x{std::mem::swap(a,&mut b[0]);}};f();}",
+        "slice pattern requires a mutable closure"),
     "slice_field_shared": (SLICE_FIELD + "let r=first(&w);w.data[0]+=1;let x=*r;}",
                            "assignment requires a mutable binding"),
     "slice_field_indexed": (SLICE_FIELD + "let r=&w.data[0];w.data[1]=3;let x=*r;}",
@@ -635,6 +644,23 @@ def run(driver, work):
             println!("{}", out.len());
         }
     """
+    runtime["array_capture_swap"] = """
+fn rotate(x: &mut [String]) {
+    let mut f = || {
+        if let [left, middle @ .., right] = x {
+            std::mem::swap(right, &mut middle[0]);
+            std::mem::swap(left, right);
+        }
+    };
+    f();
+    f();
+}
+fn main() {
+    let mut x = [String::from("A"), String::from("B"), String::from("C")];
+    rotate(&mut x);
+    println!("{} {} {}", x[0], x[1], x[2]);
+}
+"""
     runtime["slice_field_write"] = """
 struct Window<'a,T> { data: &'a mut [T] }
 fn first<'a,T>(w: &'a Window<'a,T>) -> &'a T { &w.data[0] }

@@ -227,6 +227,36 @@ priv fn Parser.copy_fields(p: Parser, b: Binding, start: u64, end: u64, static_o
     parts
 }
 
+// A destructuring let can capture the entire array by value even without
+// the move keyword. References use the pattern's default binding mode.
+priv fn Parser.array_capture(p: Parser, b: Binding, start: u64, pos: u64) -> (bool, bool) {
+    let deref = pos > start && p.tokens[pos-1].text == "*"
+    let end = if deref { pos-1 } else { pos }
+    if end < start+4 || !sequence_at(p.tokens, end-2, ["]", "="]) { return (false, false) }
+    let ty = if deref && b.ty.starts_with("Box<[") { type_args(b.ty)[0].clone() } else { pointee(b.ty) }
+    if !ty.starts_with("[") { return (false, false) }
+    let i = end-2
+    while i > start && p.tokens[i].text != "[" && p.tokens[i].text != ";" { i -= 1 }
+    if i == start || p.tokens[i-1].text != "let" { return (false, false) }
+    let moving = false
+    let exclusive = false
+    i += 1
+    while i < end-2 {
+        let by_ref = p.tokens[i].text == "ref"
+        if by_ref { i += 1 }
+        let mutable = p.tokens[i].text == "mut"
+        if mutable { i += 1 }
+        if p.tokens[i].kind == "id" && p.tokens[i].text != "_" {
+            if by_ref && mutable { exclusive = true }
+            if !by_ref && !deref && b.ty.starts_with("&mut ") && !mutable { exclusive = true }
+            if !by_ref && !is_ref(b.ty) && !p.copy_capture(element(ty)) { moving = true }
+        }
+        while i < end-2 && p.tokens[i].text != "," { i += 1 }
+        i += 1
+    }
+    (moving, exclusive)
+}
+
 fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -> str fails { Diagnostic } {
     p.capture_environment(name, writable, stop, false)?
 }
@@ -354,7 +384,18 @@ priv fn Parser.capture_environment(mut p: Parser, name: str, writable: bool, sto
                 continue
             }
         }
-        let by_value = owned || drop_arc
+        let move_array = false
+        let borrow_array = false
+        if pointee(b.ty).starts_with("[") || b.ty.starts_with("Box<[") {
+            for j in start..end {
+                if p.tokens[j].text != b.name { continue }
+                if j > start && p.tokens[j-1].text == "let" { break }
+                let (taking, exclusive) = p.array_capture(b, start, j)
+                if taking { move_array = true; once = true }
+                if exclusive { borrow_array = true }
+            }
+        }
+        let by_value = owned || drop_arc || move_array
         if by_value && !p.copy_capture(b.ty) {
             copyable = false
             // Unwrapping an owned non-Copy option consumes the capture.
@@ -385,6 +426,7 @@ priv fn Parser.capture_environment(mut p: Parser, name: str, writable: bool, sto
                         continue
                     }
                     let loan = p.capture_loan(b.code, start, j+1)
+                    if borrow_array { loan.exclusive = true }
                     if whole_capture { loan.field = "" }
                     if j+3 < end && p.tokens[j+1].text == "." && p.tokens[j+3].text == "(" &&
                         (b.ty.starts_with("Vec<") || b.ty == "String") {
@@ -437,10 +479,10 @@ priv fn Parser.capture_environment(mut p: Parser, name: str, writable: bool, sto
             let value = if is_ref(b.ty) && !b.ty.starts_with("&mut ") { b.code.clone() }
                 else { stored_value(expr(b.code, b.ty)) }
             declarations.push("let $code = $value")
-            if arc_owner(b.ty) {
+            if move_array || arc_owner(b.ty) {
                 let at = p.tokens[start].clone()
                 p.check_move(p.local(b.name, at)?, at)?
-                bound.owned_arc = true
+                bound.owned_arc = arc_owner(b.ty)
                 p.locals[i].ty = "#dropped"
             }
             bound.code = code
@@ -640,7 +682,16 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
             }
         }
     } else if f.inferred_box || (!f.writable && !(f.once && f.owned)) {
-        for i in 0..locals.len() { locals[i].writable = false }
+        for i in 0..locals.len() {
+            locals[i].writable = false
+            // Reborrowing a captured &mut slice needs a mutable closure
+            // receiver even though the reference binding itself is immutable.
+            if locals[i].ty.starts_with("&mut [") {
+                for loan in f.loans {
+                    if loan.owner == locals[i].code && loan.exclusive { fail error_at(at, "slice pattern requires a mutable closure") }
+                }
+            }
+        }
     }
     let mark = p.reservations.len()
     p.expect("(")?

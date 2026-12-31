@@ -391,6 +391,7 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
         if bound == "PartialEq<&str>" && ty == "String" { return true }
         if bound == "Default" {
             if is_ref(ty) { return ty == "&str" }
+            if ty.starts_with("Box<") { return p.prove_bound(type_args(ty)[0], bound, assumptions, path) }
             if copy_scalar(ty) || ty == "String" || option_type(ty) || ty.starts_with("Vec<") { return true }
             if ty.starts_with("[") && !slice_type(ty) {
                 let length = std.num.parse_u64(array_extent(ty)) ?? std.u64.MAX

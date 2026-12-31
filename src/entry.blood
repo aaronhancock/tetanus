@@ -45,6 +45,10 @@ priv fn Parser.default_inner(p: Parser, ty: str, at: lex.Token, depth: u64) -> E
     if ty == "bool" { return expr("false", ty) }
     if ty == "String" || ty == "&str" { return expr("\"\"", ty) }
     if ty == "()" || ty.starts_with("#PhantomData<") { return expr("()", ty) }
+    if ty.starts_with("Box<") {
+        let inner = p.default_inner(type_args(ty)[0], at, depth+1)?
+        return expr("Box.new(${inner.code})", ty)
+    }
     if ty.starts_with("(") && p.supports_bound(ty, "Default") {
         let fields: Vec<str> = []
         for item in type_args(ty) { fields.push(p.default_inner(item, at, depth+1)?.code.clone()) }

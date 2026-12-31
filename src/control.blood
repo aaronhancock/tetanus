@@ -120,7 +120,16 @@ struct ArrayLoan {
     exclusive: bool,
 }
 
-priv fn ArrayLoan.before(a: ArrayLoan, b: ArrayLoan) -> bool {
+fn ArrayLoan.index(loan: ArrayLoan, offset: str, at: lex.Token) -> str fails { Diagnostic } {
+    if !loan.spread {
+        if loan.suffix { return "(${loan.owner}.len() - ${loan.minimum-loan.lo}u64)" }
+        return "${loan.lo}u64"
+    }
+    if offset == "" { fail error_at(at, "expected a single array element") }
+    offset.clone()
+}
+
+fn ArrayLoan.before(a: ArrayLoan, b: ArrayLoan) -> bool {
     let n = std.num.max(a.minimum, b.minimum)
     let moving = a.suffix || a.spread
     if a.flexible && b.flexible && moving && !b.suffix { return false }
@@ -220,7 +229,7 @@ fn Parser.array_subject(mut p: Parser, hint: str, matching: bool) -> Expr fails 
         while i > 0 {
             i -= 1
             if p.locals[i].name != name.text { continue }
-            if !p.locals[i].ty.starts_with("&mut [") { break }
+            if !p.locals[i].ty.starts_with("&mut [") && !p.locals[i].ty.starts_with("&[") { break }
             p.pos += 2
             let v = p.local_access(name.text, name, true)?
             return Expr { code: v.code.clone(), ty: pointee(v.ty), writable: v.ty.starts_with("&mut "),
@@ -249,7 +258,7 @@ priv fn Parser.array_access(mut p: Parser, subject: Expr, start: u64, end: u64, 
         fail p.error("cannot move an array element from a borrow, loop or guarded pattern")
     }
     for i in 0..p.locals.len() {
-        if p.locals[i].code != subject.code { continue }
+        if p.locals[i].code != subject.code && (subject.box_place == "" || p.locals[i].code != subject.box_place) { continue }
         for old in p.locals[i].moved_parts {
             if start < old.1 && old.0 < end && (part == old.2 || part == std.u64.MAX || old.2 == std.u64.MAX) {
                 fail p.error("use of moved array element")
@@ -310,7 +319,7 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
     }
     let cleanup = parameter && p.needs_drop(item)?
     let owned = !copy_scalar(item) && item != "&str" && !scalar_reference(item)
-    if owned {
+    if owned && item != "String" {
         if dynamic || is_ref(subject.ty) || !p.at("[") { fail p.error("expected a fixed owned array") }
         for part in parts {
             if part == "String" || copy_scalar(part) { continue }
@@ -321,8 +330,8 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
             }
         }
     }
-    if !ty.starts_with("[") || subject.ty.starts_with("&mut ") {
-        fail p.error("expected an array or shared slice of scalar elements")
+    if !ty.starts_with("[") {
+        fail p.error("expected an array or slice")
     }
     let base = p.locals.len()
     let base_pos = p.pos
@@ -369,8 +378,10 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
         let value = ""
         let by_ref = p.eat("ref")
         let writable = p.eat("mut")
-        if by_ref && writable && (owned || !subject.writable || !subject.named_place || is_ref(subject.ty) || p.tokens[base_pos].text != "[") {
-            fail p.error("ref mut requires a writable scalar array or slice place")
+        let inferred_mut = borrowed && subject.ty.starts_with("&mut ") && !by_ref && !writable
+        if by_ref && writable && ((owned && item != "String") || (!subject.writable && !subject.ty.starts_with("&mut ")) ||
+            !subject.named_place || subject.ty.starts_with("&[") || p.tokens[base_pos].text != "[") {
+            fail p.error("ref mut requires a writable array or slice place")
         }
         if borrowed && p.edition2024 && (by_ref || writable) { fail p.error("binding modifier requires an explicit reference pattern") }
         let spread = p.at("..")
@@ -400,7 +411,7 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
             rest = true
         }
         fields.push(Binding { name: key, code: value, ty: if spread { ".." } else { "" },
-                              writable, ref_pattern: by_ref || (borrowed && !writable) })
+                              writable: writable || inferred_mut, ref_pattern: by_ref || (borrowed && !writable) })
         if !p.eat(",") { p.expect("]")?; break }
     }
     let width = if rest { fields.len()-1 } else { fields.len() }
@@ -428,7 +439,7 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
         let loan = ArrayLoan { owner: subject.code.clone(), minimum: n, lo: first,
             hi: if spread { first+n-width } else { first+1 }, suffix, spread,
             flexible: dynamic && rest, exclusive: f.ref_pattern && f.writable }
-        if !owned && (f.name != "_" || f.code != "") {
+        if (!owned || item == "String") && (f.name != "_" || f.code != "") {
             for j in 0..base {
                 if p.locals[j].loan_end < p.pos { continue }
                 let .Some(old) = p.locals[j].array_loan else { continue }
@@ -515,7 +526,7 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
                 let call = p.drop_call(item, code, p.tokens[base_pos])?
                 binds.push("let live_$code = true; defer { if live_$code { $call } }; ")
             }
-            if !owned && f.ref_pattern { p.locals[p.locals.len()-1].array_loan = .Some(loan) }
+            if (!owned || item == "String") && f.ref_pattern { p.locals[p.locals.len()-1].array_loan = .Some(loan) }
         }
     }
     let result = ArrayPattern { condition: std.text.join(checks, " && "), binds, width, rest, literals }

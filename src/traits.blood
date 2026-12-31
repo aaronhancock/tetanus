@@ -924,6 +924,13 @@ fn Parser.qualified_call(mut p: Parser, at: lex.Token, hint: str) -> Expr fails 
     if p.eat(">") {
         p.expect("::")?
         let method = p.take()?
+        if method.text == "default" && owner.starts_with("[") && !slice_type(owner) && p.trait_index("Default").is_none() {
+            p.expect("(")?
+            p.expect(")")?
+            let ty = if element(owner) == "_" && hint.starts_with("[") { "[${element(hint)}; ${array_extent(owner)}]" }
+                else { owner.clone() }
+            return p.entry_default(ty, method)?
+        }
         if method.text == "into_vec" && owner.starts_with("[") && slice_type(owner) {
             p.expect("(")?
             let expected = if element(owner) == "_" { element(hint) } else { element(owner) }

@@ -453,7 +453,8 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             require_type(t, item, value.ty)?
             return Expr { code: value.code.clone(), ty: hint.clone(), roots: borrow_roots(value) }
         }
-        let array_temp = p.at("[")
+        let array_temp = p.at("[") || sequence_at(p.tokens, p.pos, ["Default", "::", "default"]) ||
+            sequence_at(p.tokens, p.pos, ["<", "["])
         let start = p.pos
         let v = p.expression(11, pointee(hint))?
         if exclusive && v.dynamic_case != std.u64.MAX && v.ty.starts_with("dyn ") {
@@ -538,7 +539,8 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
                 v.field_loans = [CaptureLoan { owner: v.box_place.clone(), field: "", exclusive: true }]
             }
             if v.field_loans.len() == 1 { v.field_loans[0].exclusive = true }
-            return Expr { code: v.code.clone(), ty: "&mut ${v.ty}", field_loans: v.field_loans.clone(), exclusive_root: v.code.clone(),
+            return Expr { code: v.code.clone(), ty: "&mut ${v.ty}", field_loans: v.field_loans.clone(),
+                          array_loan: v.array_loan.clone(), element_index: v.element_index.clone(), exclusive_root: v.code.clone(),
                           box_setup: v.box_setup.clone(), projected_slot: v.projected_slot.clone(),
                           temporary_storage: if temporary { v.ty.clone() } else { "" } }
         }
@@ -1064,7 +1066,8 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str) -> Expr fails { Diagnost
                           element_index: offset, roots: borrow_roots(v) }
         }
         if v.slice_span != "" {
-            return Expr { code: "${v.slice_origin}[tt_index(${v.slice_span}, $first)]", ty: item, writable, indexed: true, roots: v.roots.clone() }
+            return Expr { code: "${v.slice_origin}[tt_index(${v.slice_span}, $first)]", ty: item, writable, indexed: true,
+                          array_loan: v.array_loan.clone(), element_index: "tt_index(${v.slice_span}, $first)", roots: v.roots.clone() }
         }
         if text { fail error_at(at, "strings require a UTF-8 byte range") }
         if ty.starts_with("[&mut ") && !v.roots.is_empty() {

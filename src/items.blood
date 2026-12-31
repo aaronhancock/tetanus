@@ -974,6 +974,16 @@ fn Parser.swap_call(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
     let b = p.expression(0, a.ty)?
     require_type(at, a.ty, b.ty)?
     p.finish_args()?
+    // Two disjoint pattern bindings can still have the same Blood base.
+    // Index that base once instead of lending it twice to mem.swap.
+    if a.array_loan is .Some(left) && b.array_loan is .Some(right) && left.owner == right.owner {
+        if !left.exclusive || !right.exclusive || (!left.before(right) && !right.before(left)) {
+            fail error_at(at, "swap requires distinct mutable places")
+        }
+        let x = left.index(a.element_index, at)?
+        let y = right.index(b.element_index, at)?
+        return expr("({ let lhs = $x; let rhs = $y; std.slice.swap(mut ${left.owner}, lhs, rhs) })", "()")
+    }
     if a.code == b.code || a.slice_span != "" || b.slice_span != "" {
         fail error_at(at, "swap requires distinct mutable places")
     }
