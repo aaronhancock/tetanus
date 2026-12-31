@@ -406,7 +406,10 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails 
             let other = if !result { "None" } else if name == "unwrap" { "Err" } else { "Ok" }
             "tt_panic<()>(\"called `$kind::$name()` on a `$other` value\"); assert false"
         } else { "assert false" }
-        let output = expr("({ let .$variant(value) = move ($code) else { $failure }; value })", types[i])
+        // The move checks above permit consuming a borrowed enum only
+        // when its contents are Copy. Give Blood an owned copy to unpack.
+        let owned = if is_ref(recv.ty) || recv.borrowed_place || recv.indexed { "($code).clone()" } else { code.clone() }
+        let output = expr("({ let .$variant(value) = move ($owned) else { $failure }; value })", types[i])
         if tracked_reference(output.ty) { output.roots = borrow_roots(recv) }
         output.cell_owned = recv.cell_owned
         return output

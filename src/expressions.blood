@@ -195,7 +195,12 @@ fn number(t: lex.Token, hint: str, negative: bool) -> Expr fails { Diagnostic } 
     Expr { code: n.code.clone(), ty: n.ty.clone(), literal_num: if negative { "" } else { t.text.clone() } }
 }
 
-fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
+fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
+    let hint = expected.clone()
+    if !p.trait_impls.is_empty() && (p.at("(") || p.at("Some") || p.at("vec")) {
+        let inferred = p.integer_container(p.pos, "")
+        if inferred != "" { hint = inferred }
+    }
     if p.at("if") && p.tokens[p.pos + 1].text == "let" { return p.if_let(hint)? }
     if p.at("if") { return p.conditional(hint)? }
     if p.at("{") {

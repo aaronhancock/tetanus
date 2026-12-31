@@ -70,6 +70,9 @@ PAIRS = {
 
 # These functions are deliberately never instantiated.
 DECLARATIONS = {
+    "borrowed_option_unwrap": (
+        "fn read(v:&Option<ITEM>)->ITEM{v.unwrap()}",
+        "ITEM", "u64", "String", "E0507", "cannot move out of a borrowed enum"),
     "loop_loan": (
         "fn take<I: Iterator>(xs:&mut I)->Vec<&I::Item> { let mut out=Vec::new();"
         "for ref item in xs { BODY } out }",

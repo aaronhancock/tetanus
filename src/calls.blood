@@ -273,6 +273,16 @@ fn Parser.invoke_owner(mut p: Parser, index: u64, at: lex.Token, receiver: Optio
                 else { "" }
             if inner != "" { suggestion = if borrowed { "&$inner" } else { inner } }
         }
+        if unresolved && (p.at("vec") || p.at("Some") || p.at("(")) {
+            for param in types {
+                if param.name != expected || param.code == "" { continue }
+                for bound in param.code.split("+") {
+                    if p.trait_index(type_name(bound)).is_none() { continue }
+                    let inferred = p.integer_container(p.pos, bound)
+                    if inferred != "" { suggestion = inferred; break }
+                }
+            }
+        }
         let value = p.expression(0, suggestion)?
         if expected.starts_with("&dyn ") && is_ref(value.ty) && value.ty != expected {
             value = p.borrow_object(value, expected, at)?
@@ -440,4 +450,59 @@ priv fn Parser.numeric_argument(p: Parser, params: Vec<Binding>, key: str, at: l
         }
     }
     ""
+}
+
+// Keep an integer element unresolved until the receiver method or argument
+// bound can be checked against the entire constructed type.
+fn Parser.integer_container(p: Parser, start: u64, bound: str) -> str {
+    let i = start
+    let shape = "#"
+    let closes = 0u64
+    while i < p.tokens.len() {
+        if closes >= 48 { return "" }
+        if p.tokens[i].text == "(" { i += 1 }
+        else if sequence_at(p.tokens, i, ["Some", "("]) {
+            shape = shape.replace("#", "Option<#>")
+            i += 2
+        } else { break }
+        closes += 1
+    }
+    let vector = sequence_at(p.tokens, i, ["vec", "!", "["])
+    if vector {
+        shape = shape.replace("#", "Vec<#>")
+        i += 3
+    }
+    if shape == "#" { return "" }
+    loop {
+        if i < p.tokens.len() && p.tokens[i].text == "-" { i += 1 }
+        if i >= p.tokens.len() || p.tokens[i].kind != "num" { return "" }
+        let token = p.tokens[i]
+        if token.text.contains("i") || token.text.contains("u") { return "" }
+        i += 1
+        if !vector || i >= p.tokens.len() || p.tokens[i].text != "," { break }
+        i += 1
+        if i < p.tokens.len() && p.tokens[i].text == "]" { break }
+    }
+    if vector {
+        if i >= p.tokens.len() || p.tokens[i].text != "]" { return "" }
+        i += 1
+    }
+    for _ in 0..closes {
+        if i >= p.tokens.len() || p.tokens[i].text != ")" { return "" }
+        i += 1
+    }
+    if i >= p.tokens.len() { return "" }
+    if bound == "" {
+        if i+2 >= p.tokens.len() || p.tokens[i].text != "." || p.tokens[i+2].text != "(" { return "" }
+    } else if p.tokens[i].text != "," && p.tokens[i].text != ")" { return "" }
+    let candidate = ""
+    for ty in ["i32","i8","i16","i64","i128","isize","u8","u16","u32","u64","u128","usize"] {
+        let owner = shape.replace("#", ty)
+        let matches = if bound == "" { p.has_trait_method(owner, p.tokens[i+1].text) }
+            else { p.prove_bound(owner, bound, [], []) }
+        if !matches { continue }
+        if ty == "i32" || candidate != "" { return "" }
+        candidate = owner
+    }
+    candidate
 }

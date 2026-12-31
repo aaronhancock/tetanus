@@ -10,6 +10,18 @@ ROOT = Path(__file__).resolve().parents[1]
 # Every pair differs in one obligation that rustc checks even if no
 # concrete caller instantiates the function.
 PAIRS = {
+    "ambiguous_vector_element": (
+        "trait A{fn a(&self){}} impl A for Vec<u32>{} impl A for Vec<u64>{} "
+        "fn check(){vec![1u64].a();}",
+        "trait A{fn a(&self){}} impl A for Vec<u32>{} impl A for Vec<u64>{} "
+        "fn check(){vec![1].a();}",
+        "unsupported method",
+    ),
+    "explicit_option_element": (
+        "trait A{fn a(&self){}} impl A for Option<u64>{} fn check(){Some(1).a();}",
+        "trait A{fn a(&self){}} impl A for Option<u64>{} fn check(){Some(1u32).a();}",
+        "unsupported method",
+    ),
     "add_associated_output": (
         "use std::ops::Add; trait Sum<T:Add<Output=T>> {} impl Sum<u32> for () {}",
         "use std::ops::Add; trait Sum<T:Add<Output=i64>> {} impl Sum<u32> for () {}",
@@ -285,6 +297,15 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "integer_container_bounds": """
+        trait Read { fn read(&self) -> u64; }
+        impl Read for Vec<u64> { fn read(&self) -> u64 { self[0] } }
+        impl Read for Option<Option<u64>> { fn read(&self) -> u64 { self.unwrap().unwrap() } }
+        fn get<T: Read>(v: T) -> u64 { v.read() }
+        fn main() {
+            println!("{} {}", get(vec![5000000000, 1]), Some(Some(6000000000)).read());
+        }
+    """,
     "numeric_bound_families": """
         trait Label { fn label(&self) -> &'static str; }
         impl Label for u32 { fn label(&self) -> &'static str { "integer" } }
