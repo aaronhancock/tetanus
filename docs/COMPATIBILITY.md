@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 804/987 standalone programs that passed rustc metadata checks (+275 since 0.22), rejected 1,311/1,311 invalid ones and matched 517/572 valid run-pass programs (+174). The [reviewed list](../tests/upstream-runtime.csv) includes 460 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 183 programs failed translation or validation. The [performance rerun](#performance-at-800-valid-programs) covers commit `1682ebb`. All five workloads still emit identical Blood source. Timings have not been repeated for this change.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 806/987 standalone programs that passed rustc metadata checks (+277 since 0.22), rejected 1,311/1,311 invalid ones and matched 519/572 valid run-pass programs (+176). The [reviewed list](../tests/upstream-runtime.csv) includes 462 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 181 programs failed translation or validation. The [performance rerun](#performance-at-800-valid-programs) covers commit `1682ebb`. All five workloads still emit identical Blood source. Timings have not been repeated for this change.
 
-Four of the 183 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 181 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The upstream `match/issue-36401` and `regions/regions-lifetime-static-items-enclosing-scopes` programs now match Rust at runtime. Constants and immutable statics support nested arrays, tuples and enums with scalar payloads. Inline block modules support scoped paths and shadowing, and mutable borrows of temporary `None` values work for Copy options. [Regression tests](../tests/upstream_cases.py) check dynamic indexing, visibility, duplicate names, invalid unused modules and moves from statics.
 
 The upstream `issue-51348-multi-ref-mut-in-guard` case now matches Rust at runtime. Guarded alternatives can bind different scalar fields by `ref mut` in a Copy `Option` or `Result`. Guards can read the selected fields. On exit from the selected arm, the generated code writes changes back to the original variant. [Regression tests](../tests/upstream_cases.py) cover failed guards, reordered bindings, early returns, argument evaluation order and invalid borrows. Nested payloads beyond flat scalar tuples, escaping pattern loans and general non-Copy variants remain open.
 
@@ -632,14 +634,14 @@ These results cover the current compiler. The runtime denominator includes valid
 | generics | 33/36 | 35/35 | 32/33 | 3 |
 | impl-trait | 78/116 | 150/150 | 17/19 | 38 |
 | lifetimes | 24/40 | 100/100 | 5/8 | 16 |
-| match | 22/28 | 40/40 | 20/22 | 6 |
+| match | 23/28 | 40/40 | 21/22 | 5 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 40/60 | 133/133 | 27/32 | 20 |
-| regions | 74/88 | 104/104 | 53/63 | 14 |
+| regions | 75/88 | 104/104 | 54/63 | 13 |
 | traits | 186/210 | 189/189 | 132/140 | 24 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 804/987 | 1311/1311 | 517/572 | 183 |
+| Total | 806/987 | 1311/1311 | 519/572 | 181 |
 
 ## Language changes in 0.22
 

@@ -65,6 +65,11 @@ VALID = {
 MOVED = "struct S; impl Drop for S { fn drop(&mut self) {} } fn f(b:bool){ let mut g=S; "
 
 INVALID = {
+    "block_module_private": ("fn f(){mod t{fn n(){}} t::n();}", "private item"),
+    "block_module_escape": ("fn f(){{mod t{pub fn n(){}}} t::n();}", "t::n"),
+    "block_module_duplicate": ("fn f(){mod t{} mod t{}}", "duplicate block module"),
+    "block_module_unused": ("fn f(){mod t{pub fn n()->u8{true}}}", "expected u8"),
+    "move_static_enum": ("enum E{A} static C:E=E::A;fn f(){let a=C;}", "cannot move"),
     "immutable_variant": (
         "fn f(x:Option<i32>){match x{Some(ref mut n)=>{*n+=1;},None=>()}}",
         "ref mut requires a writable"),
@@ -332,6 +337,28 @@ def run(driver, work):
             let result = change(note(1), &mut Some(note(2)), note(3));
             println!("{}", result);
         }
+    """
+    runtime["block_module"] = """
+        mod t { pub fn get() -> u32 { 99 } }
+        fn main() {
+            println!("{}", t::get());
+            mod t {
+                enum E { On(u32), Off }
+                static C: E = E::On(7);
+                pub fn get() -> u32 { match C { E::On(n) => n, E::Off => 0 } }
+            }
+            { mod t { pub fn get() -> u32 { 33 } } println!("{}", t::get()); }
+            println!("{} {}", t::get(), crate::t::get());
+        }
+    """
+    runtime["static_table"] = """
+        enum Tag { Off, On(u32) }
+        static TABLE: [(u8, Tag); 3] = [(1, Tag::Off), (2, Tag::On(9)), (3, Tag::On(12))];
+        fn decode(i: usize) -> u32 {
+            match TABLE[i] { (k, Tag::On(n)) => n + k as u32, _ => 0 }
+        }
+        fn fill(x: &mut Option<i32>) -> i32 { *x = Some(42); x.unwrap() }
+        fn main() { println!("{} {} {} {}", decode(1), decode(0), decode(2), fill(&mut None)); }
     """
     runtime["guarded_variant_loans"] = """
         fn update(x: &mut Result<(u32, u32), (u32, u32)>) -> u32 {
