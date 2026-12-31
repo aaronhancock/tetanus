@@ -289,6 +289,21 @@ fn Parser.last_local_use(p: Parser, name: str) -> u64 {
         if token.text == "{" { depth += 1 }
         if depth == 0 && token.text == "let" && i+2 < p.tokens.len() {
             let next = if p.tokens[i+1].text == "mut" { i+2 } else { i+1 }
+            // An unconditional array pattern can shadow an earlier loan.
+            // Its initializer still sees the old name.
+            if p.tokens[next].text == "[" && i > 0 && p.tokens[i-1].text != "if" && p.tokens[i-1].text != "while" {
+                let close = p.outer_token(next+1, p.tokens.len(), "]")
+                if close+1 < p.tokens.len() && p.tokens[close+1].text == "=" {
+                    for j in next+1..close {
+                        if p.tokens[j].text != name { continue }
+                        let end = p.outer_token(close+2, p.tokens.len(), ";")
+                        for k in close+2..end {
+                            if p.tokens[k].text == name { last = k+1 }
+                        }
+                        return last
+                    }
+                }
+            }
             if p.tokens[next].text == "(" {
                 let j = next+1
                 while j < p.tokens.len() && p.tokens[j].text != ")" && p.tokens[j].text != "=" {

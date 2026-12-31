@@ -30,6 +30,19 @@ INVALID = {
 }
 
 PATTERN_ERRORS = {
+    "same_element": ("let mut a = [1, 2]; let [ref x, ..] = a; let [ref mut y, ..] = a; *y += *x;",
+                     "overlapping array pattern borrows"),
+    "possible_overlap": ("let mut a = [1, 2]; let v: &mut [i32] = &mut a; "
+                         "if let [ref x, ..] = *v { if let [.., ref mut y] = *v { *y += *x; } }",
+                         "overlapping array pattern borrows"),
+    "whole_copy": ("let mut a = [1, 2]; let [ref mut x, ..] = a; let whole @ [..] = a; *x = 2;",
+                   "array element is mutably borrowed"),
+    "element_reborrow": ("let mut a = [1, 2]; let [ref mut x, ..] = a; let z = &*x; "
+                         "let [ref mut y, ..] = a; *y = *z;", "ref mut requires a writable"),
+    "rest_reborrow": ("let mut a = [1, 2]; let [_, ref mut tail @ ..] = a; let z = &tail[0]; "
+                      "let [_, ref mut y] = a; *y = *z;", "ref mut requires a writable"),
+    "guard_write": ("let mut a = [1, 2]; match a { [ref mut x, ..] if { *x = 9; true } => {}, _ => () }",
+                    "assignment requires a mutable"),
     "arity": ("let [a] = [1, 2];", "wrong number"),
     "rest": ("let [.., x, ..] = [1, 2];", "duplicate rest"),
     "name": ("let [x, x] = [1, 2];", "duplicate array binding"),
@@ -43,6 +56,39 @@ PATTERN_ERRORS = {
 }
 
 RUNTIME = {
+    "mutable_slice_parts": """
+        fn change(s: &mut [i32]) {
+            if let [ref mut first, ref mut rest @ .., ref mut last] = *s {
+                *first += 1;
+                *last += 3;
+                if rest.len() > 0 { rest[0] += 2; }
+            }
+            if let [ref first, _, ..] = *s {
+                if let [.., ref mut last] = *s { *last += *first; }
+            }
+        }
+        fn main() {
+            let mut a = [1, 2, 3, 4];
+            change(&mut a);
+            let [ref x, ..] = a;
+            let [_, ref mut y, ..] = a;
+            *y += *x;
+            println!("{:?}", a);
+        }
+    """,
+    "mutable_array_parts": """
+        fn show(items: &[&i32]) { println!("{} {}", *items[0], *items[1]); }
+        fn main() {
+            let mut a = [1, 2, 3];
+            let [ref mut x, ..] = a;
+            let [ref mut x, ref mut y, ..] = a;
+            *x += 10;
+            *y += 20;
+            show(&[x, y]);
+            match a { [ref mut z, ..] if *z > 0 => *z = 2, _ => () }
+            println!("{:?}", a);
+        }
+    """,
     "disjoint_moves": """
         fn main() {
             let a = [(String::from("a"), String::from("b")), (String::from("c"), String::from("d"))];

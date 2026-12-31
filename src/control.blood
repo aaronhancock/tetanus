@@ -39,6 +39,28 @@ fn Parser.label_jump(mut p: Parser, kind: lex.Token) -> str fails { Diagnostic }
     fail error_at(token, "undeclared loop label")
 }
 
+// Half-open bounds at the minimum matching length. A suffix moves both
+// endpoints as the slice grows. A rest binding moves only its upper end.
+struct ArrayLoan {
+    owner: str,
+    minimum: u64,
+    lo: u64,
+    hi: u64,
+    suffix: bool,
+    spread: bool,
+    flexible: bool,
+    exclusive: bool,
+}
+
+priv fn ArrayLoan.before(a: ArrayLoan, b: ArrayLoan) -> bool {
+    let n = std.num.max(a.minimum, b.minimum)
+    let moving = a.suffix || a.spread
+    if a.flexible && b.flexible && moving && !b.suffix { return false }
+    let end = if moving { a.hi + (n-a.minimum) } else { a.hi }
+    let start = if b.suffix { b.lo + (n-b.minimum) } else { b.lo }
+    end <= start
+}
+
 // Length tests precede every element read. An unguarded slice arm either
 // covers a single length or all lengths at least its number of fixed fields.
 struct ArrayPattern {
@@ -73,13 +95,28 @@ priv fn Parser.array_bind(mut p: Parser, base: u64, subject: Expr,
 // moved array. All ordinary expression uses still require the entire place.
 fn Parser.array_subject(mut p: Parser, hint: str, matching: bool) -> Expr fails { Diagnostic } {
     let token = p.tokens[p.pos].clone()
+    // Projection checks each bound element after the pattern is parsed.
+    if !matching && p.at("*") && p.pos+2 < p.tokens.len() &&
+        (p.tokens[p.pos+2].text == ";" || p.tokens[p.pos+2].text == "{") {
+        let name = p.tokens[p.pos+1].clone()
+        let i = p.locals.len()
+        while i > 0 {
+            i -= 1
+            if p.locals[i].name != name.text { continue }
+            if !p.locals[i].ty.starts_with("&mut [") { break }
+            p.pos += 2
+            let v = p.local_access(name.text, name, true)?
+            return Expr { code: v.code.clone(), ty: pointee(v.ty), writable: v.ty.starts_with("&mut "),
+                          borrowed_place: true, named_place: true, roots: borrow_roots(v) }
+        }
+    }
     if token.kind == "id" && ((!matching && p.tokens[p.pos+1].text == ";") ||
         (matching && sequence_at(p.tokens, p.pos+1, ["{", "["]))) {
         let i = p.locals.len()
         while i > 0 {
             i -= 1
             if p.locals[i].name != token.text { continue }
-            if !p.locals[i].moved_parts.is_empty() {
+            if !p.locals[i].moved_parts.is_empty() || (!matching && p.locals[i].ty.starts_with("[")) {
                 p.pos += 1
                 return p.local_access(token.text, token, true)?
             }
@@ -126,6 +163,7 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str) -> ArrayPattern 
         fail p.error("expected an array or shared slice of scalar elements")
     }
     let base = p.locals.len()
+    let base_pos = p.pos
     let binds = ""
     if !p.at("&") && !p.at("[") {
         let name = p.ident()?
@@ -162,7 +200,9 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str) -> ArrayPattern 
         let value = ""
         let by_ref = p.eat("ref")
         let writable = p.eat("mut")
-        if by_ref && writable { fail p.error("mutable element loans in patterns are unsupported") }
+        if by_ref && writable && (owned || !subject.writable || !subject.named_place || is_ref(subject.ty) || p.tokens[base_pos].text != "[") {
+            fail p.error("ref mut requires a writable scalar array or slice place")
+        }
         if borrowed && p.edition2024 && (by_ref || writable) { fail p.error("binding modifier requires an explicit reference pattern") }
         let spread = p.at("..")
         if !spread && p.tokens[p.pos].kind == "id" && !p.at("true") && !p.at("false") {
@@ -204,6 +244,18 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str) -> ArrayPattern 
         let value = "$tmp[$index]"
         let field_ty = item.clone()
         let first = if suffix { n-(fields.len()-i) } else { i }
+        let spread = f.ty == ".."
+        let loan = ArrayLoan { owner: subject.code.clone(), minimum: n, lo: first,
+            hi: if spread { first+n-width } else { first+1 }, suffix, spread,
+            flexible: dynamic && rest, exclusive: f.ref_pattern && f.writable }
+        if !owned && (f.name != "_" || f.code != "") {
+            for j in 0..base {
+                if p.locals[j].loan_end < p.pos { continue }
+                let .Some(old) = p.locals[j].array_loan else { continue }
+                if old.owner != loan.owner || (!loan.exclusive && !old.exclusive) { continue }
+                if !old.before(loan) && !loan.before(old) { fail p.error("overlapping array pattern borrows") }
+            }
+        }
         if f.ty == "tuple" {
             for group in tuples {
                 if group.0 != i { continue }
@@ -247,8 +299,28 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str) -> ArrayPattern 
         }
         if f.code != "" { literals = true; checks.push("$value == ${f.code}") }
         if f.name == "_" { continue }
-        if f.ref_pattern { field_ty = "&$field_ty" }
-        binds.push(p.array_bind(base, subject, f, field_ty, value)?)
+        if loan.exclusive {
+            let end = p.last_local_use(f.name)
+            let root = subject.code
+            let slot = if loan.suffix { "($root.len() - ${fields.len()-i}u64)" } else { index.clone() }
+            let binding = Binding { name: f.name.clone(), code: "$root[$slot]", ty: "&mut $field_ty",
+                roots: borrow_roots(subject), array_loan: .Some(loan), loan_end: end }
+            for j in base..p.locals.len() {
+                if p.locals[j].name == f.name { fail p.error("duplicate array binding") }
+            }
+            if spread {
+                let span = "span_${p.pos}_$i"
+                binds.push("let $span = tt_subrange(tt_full($root.len()), $slot, $root.len() - ${width-i}u64); ")
+                binding.slice_origin = root.clone()
+                binding.slice_span = span.clone()
+                binding.code = "tt_view($root, $span)"
+            }
+            p.locals.push(move binding)
+        } else {
+            if f.ref_pattern { field_ty = "&$field_ty" }
+            binds.push(p.array_bind(base, subject, f, field_ty, value)?)
+            if !owned && f.ref_pattern { p.locals[p.locals.len()-1].array_loan = .Some(loan) }
+        }
     }
     ArrayPattern { condition: std.text.join(checks, " && "), binds, width, rest, literals }
 }
@@ -271,12 +343,20 @@ fn Parser.array_match(mut p: Parser, subject: Expr, hint: str) -> Expr fails { D
             let start = p.tokens[p.pos].clone()
             // Bindings are read-only until a match guard succeeds.
             let writes: Vec<bool> = []
+            let types: Vec<str> = []
             for i in base..p.locals.len() {
                 writes.push(p.locals[i].writable)
+                types.push(p.locals[i].ty.clone())
+                if p.locals[i].ty.starts_with("&mut ") {
+                    p.locals[i].ty = "&${pointee(p.locals[i].ty)}"
+                }
                 p.locals[i].writable = false
             }
             let guard = p.expression(0, "bool")?
-            for i in 0..writes.len() { p.locals[base+i].writable = writes[i] }
+            for i in 0..writes.len() {
+                p.locals[base+i].writable = writes[i]
+                p.locals[base+i].ty = types[i].clone()
+            }
             require_type(start, "bool", guard.ty)?
             if condition != "" { condition.push(" && ") }
             condition.push("({ ${pattern.binds}${guard.code} })")
@@ -321,7 +401,7 @@ fn Parser.array_let(mut p: Parser) -> str fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
     let hint = annotation.clone()
     if hint == "" && !rest && p.tokens[begin].text == "[" { hint = "[_; $width]" }
-    let subject = p.array_subject(hint, false)?
+    let subject = if p.tokens[begin].text == "[" { p.array_subject(hint, false)? } else { p.expression(0, hint)? }
     require_type(at, annotation, subject.ty)?
     if shared_slice(annotation) { subject.ty = annotation.clone() }
     let fallback = ""

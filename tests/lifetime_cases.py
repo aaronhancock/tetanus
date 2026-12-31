@@ -11,6 +11,18 @@ LONG = "fn choose<'a>(x:&'a str,y:&'a str,b:bool)->&'a str{if b{x}else{y}}"
 DATA = 'let mut x=String::from("x"); let mut y=String::from("yy");'
 VIEW = "fn view<T>(v:&[T])->&[T]{v} "
 CASES = {
+    "nested_reborrow": """
+        fn read<'a, 'b>(x: &'a &'b mut isize) -> &'a isize {
+            let y = &*x;
+            &**y
+        }
+        fn main() {
+            let mut n = 42isize;
+            let m = &mut n;
+            let y = read(&m);
+            println!("{}", *y);
+        }
+    """,
     "slice_inference": """
         fn read(_:u8, a:&[u16])->u16 { a[0] }
         fn main() {

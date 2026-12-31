@@ -4,10 +4,13 @@ fn Parser.collection(mut p: Parser, at: lex.Token, hint: str, dynamic: bool) -> 
     let item = element(hint)
     if item == "_" { item = "" }
     if item == "" && !dynamic { item = p.choice_hint(false) }
+    let references = !dynamic && slice_type(hint) && tracked_reference(item) && copy_scalar(pointee(item))
     let values: Vec<str> = []
     let roots: Vec<str> = []
     while !p.eat("]") {
         let value = if !dynamic && p.choice_value(item, "]")? is .Some(v) { v.clone() } else { p.expression(0, item)? }
+        if references && value.ty.starts_with("&mut ") && pointee(value.ty) == pointee(item) { value.ty = item.clone() }
+        if references { add_roots(mut roots, value) }
         p.check_move(value, at)?
         if item == "" { item = value.ty.clone() }
         require_type(at, item, value.ty)?
@@ -39,7 +42,7 @@ fn Parser.collection(mut p: Parser, at: lex.Token, hint: str, dynamic: bool) -> 
     }
     if item.is_empty() && dynamic { return expr("Vec.new()", "Vec<_>") }
     if item.is_empty() { fail error_at(at, "empty collection needs a type annotation") }
-    if is_ref(item) { fail error_at(at, "collections of references are unsupported") }
+    if is_ref(item) && !references { fail error_at(at, "collections of references are unsupported") }
     let code = "[${std.text.join(values, ", ")}]"
     if dynamic {
         return Expr { code: "({ let items: Vec<${blood_type(item)}> = $code; items })", ty: "Vec<$item>", roots }

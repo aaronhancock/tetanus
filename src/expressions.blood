@@ -409,7 +409,7 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
         }
         if !is_ref(v.ty) { fail error_at(t, "cannot dereference '${v.ty}'") }
         return Expr { code: v.code.clone(), ty: pointee(v.ty), writable: v.ty.starts_with("&mut "),
-                      borrowed_place: true, entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone(),
+                      roots: v.roots.clone(), borrowed_place: true, entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone(),
                       cell_guard: v.cell_guard.clone(), cell_owned: v.cell_owned }
     }
     if name == "try" && p.eat("!") {
@@ -739,7 +739,7 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str) -> Expr fails { Diagnost
                           element_index: offset, roots: borrow_roots(v) }
         }
         if v.slice_span != "" {
-            return Expr { code: "${v.slice_origin}[tt_index(${v.slice_span}, $first)]", ty: item, writable, indexed: true }
+            return Expr { code: "${v.slice_origin}[tt_index(${v.slice_span}, $first)]", ty: item, writable, indexed: true, roots: v.roots.clone() }
         }
         if text { fail error_at(at, "strings require a UTF-8 byte range") }
         return Expr { code: "${v.code}[$first]", ty: item, writable, indexed: true, roots: borrow_roots(v) }
