@@ -592,6 +592,11 @@ fn Parser.check_declarations(p: Parser) fails { Diagnostic } {
             let local = env.clone()
             for param in method.generic { local.push(param.clone()) }
             p.declared_bounds(local)?
+            for pred in method.trait_predicates {
+                if !pred.0.starts_with("Self::") { continue }
+                p.declared_type(pred.0, local, item.name, 0)?
+                p.declared_type("#Opaque<${pred.1}>", local, item.name, 0)?
+            }
             if method.fallback is .Some(i) { p.check_default_calls(item, p.functions[i], local)? }
             for arg in method.params { p.declared_type(arg.ty, local, item.name, 0)? }
             p.declared_type(method.result, local, item.name, 0)?

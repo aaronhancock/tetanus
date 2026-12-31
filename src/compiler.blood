@@ -443,7 +443,7 @@ fn pointee(ty: str) -> str {
 }
 
 // Collect signatures before lowering bodies so calls may be forward or recursive.
-fn Parser.signature(mut p: Parser) fails { Diagnostic } {
+fn Parser.signature(mut p: Parser, inherited: Vec<(str, str)> = []) fails { Diagnostic } {
     let source_name = p.ident()?
     let name = if p.owner == "" { source_name.clone() } else if p.owner.starts_with("dyn ") {
         "${p.owner}::$source_name"
@@ -477,7 +477,7 @@ fn Parser.signature(mut p: Parser) fails { Diagnostic } {
     if opaque_result || result.contains("#Return<") { p.check_captures(arrow, p.pos, generic, params)? }
     let opaque_static = opaque_result && p.opaque_static(arrow, p.pos)
     if result.contains("&") { p.check_elision(arguments, arrow, params)? }
-    if p.eat("where") { p.where_bounds(mut generic)? }
+    if p.eat("where") { p.where_bounds(mut generic, "", inherited)? }
     for t in generic {
         if !t.static_bound && t.type_lifetimes.is_empty() { continue }
         for i in 0..params.len() {
@@ -921,6 +921,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     let asynchronous = false
     let ordering = false
     let lifetime_lint = false
+    let raw_lifetimes = false
     let deny = false
     let modules = false
     let nested = false
@@ -942,11 +943,21 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         after_use = t.text == "use"
         if t.text == "deny" { deny = true }
         if t.text == "elided_lifetimes_in_paths" { lifetime_lint = true }
+        if t.kind == "lifetime" && t.text.starts_with("'r#") { raw_lifetimes = true }
     }
     if cfg { tokens = resolve_cfg(tokens)? }
     if macros {
         tokens = expand_macros(tokens)?
         if cfg { tokens = resolve_cfg(tokens)? }
+    }
+    // Macro matchers and stringify! observe spelling. Region and label
+    // lookup instead compare the names, including the special 'static.
+    if raw_lifetimes {
+        for i in 0..tokens.len() {
+            if tokens[i].kind != "lifetime" || !tokens[i].text.starts_with("'r#") { continue }
+            let name = tokens[i].text[3..].clone()
+            if name == "static" || !reserved(name) { tokens[i].text = "'$name" }
+        }
     }
     if lifetime_lint { lifetime_lints(mut tokens)? }
     if deny && has_item_lints(tokens) { tokens = item_lints(mut tokens)? }

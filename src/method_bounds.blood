@@ -43,6 +43,7 @@ fn Parser.generic_method_calls(p: Parser, f: Function) fails { Diagnostic } {
         let matches = 0u64
         let owner = ""
         let params: Vec<Binding> = []
+        let restricted: Option<Requirement> = .None
         for item in p.traits {
             if !item.generic.is_empty() { continue }
             for method in item.methods {
@@ -50,12 +51,28 @@ fn Parser.generic_method_calls(p: Parser, f: Function) fails { Diagnostic } {
                 matches += 1
                 owner = item.name.clone()
                 params = method.generic.clone()
+                if !method.trait_predicates.is_empty() { restricted = .Some(method.clone()) }
             }
         }
         if matches != 1 { continue }
         if ty != "" {
             if !p.standard_method_bound(ty, at.text, f.generic) && !p.prove_bound(ty, owner, f.generic, []) && !p.prove_bound("&$ty", owner, f.generic, []) {
                 fail error_at(at, "no bound on '$ty' provides '${at.text}'")
+            }
+            // Uninstantiated callers must also prove the method's
+            // projection bounds, either by equality or a where clause.
+            if restricted is .Some(method) {
+                let fields: Vec<Binding> = []
+                for param in f.generic {
+                    if param.name != ty { continue }
+                    for b in param.code.split("+") {
+                        let (plain, aliases) = trait_parts(b)
+                        if plain == owner { fields = aliases }
+                    }
+                }
+                if !p.method_predicates(ty, owner, method, fields, f.generic) {
+                    fail error_at(at, "unsatisfied trait method bound")
+                }
             }
         } else {
             let numeric = for entry in p.trait_impls {

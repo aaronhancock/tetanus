@@ -137,6 +137,8 @@ def main():
             for ok, variant in [(True, good), (False, bad)]:
                 compare(name, template.replace(marker, variant), 2021, ok, code, diagnostic)
 
+        for edition in (2015, 2018, 2021, 2024):
+            compare("raw_lifetime", "fn f<'r#a>(_: &'a ()) {}", edition, edition >= 2021, "found `#`", "found '#'")
         source = "#![deny(impl_trait_overcaptures)] fn read(_: &u8) -> impl Sized {}"
         for edition in (2021, 2024):
             compare("capture_edition", source, edition, edition == 2024, "will capture more lifetimes", "impl_trait_overcaptures")
@@ -144,7 +146,7 @@ def main():
         for edition in [2021, 2024]:
             compare("tail", source, edition, edition == 2021, "temporary value dropped", "temporary value dropped")
         compare("named", "fn len(){let s=String::new(); let _ = {s.as_str()}.len();}", 2024, True, "", "")
-    print(f"loans: {len(CASES)} valid/invalid pairs and five edition checks match Rust")
+    print(f"loans: {len(CASES)} valid/invalid pairs and nine edition checks match Rust")
 
 
 if __name__ == "__main__":

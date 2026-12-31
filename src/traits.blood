@@ -147,11 +147,11 @@ fn Parser.associated_type(mut p: Parser) -> str fails { Diagnostic } {
 
 // Separate the name used to register a method from its public short name.
 // Two interfaces can define the same method on a single type.
-fn Parser.trait_signature(mut p: Parser) -> u64 fails { Diagnostic } {
+fn Parser.trait_signature(mut p: Parser, inherited: Vec<(str, str)> = []) -> u64 fails { Diagnostic } {
     let key = p.tokens[p.pos].clone()
     let index = p.functions.len()
     p.tokens[p.pos].text = "trait#$index"
-    p.signature()?
+    p.signature(inherited)?
     p.functions[index].source_name = key.text.clone()
     index
 }
@@ -324,6 +324,14 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
                     }
                 }
             }
+            // Associated types may be declared after this method. Keep
+            // their predicates until the caller supplies a concrete Self.
+            for b in bounds[bounds.len()-1].code.split("+") {
+                let eq = b.find("=") ?? b.len()
+                if b.starts_with("Self::") && eq < b.len() {
+                    trait_predicates.push((b[..eq].clone(), b[eq+1..].clone()))
+                }
+            }
             sized_only = bounds[bounds.len()-1].code.split("+").contains("Sized")
             for i in 0..local.len() { local[i] = bounds[i].clone() }
         }
@@ -350,7 +358,7 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
             p.pos = start
             p.impl_types = generic.clone()
             p.impl_types.push(Binding { name: "Self", code: "", ty: "" })
-            fallback = .Some(p.trait_signature()?)
+            fallback = .Some(p.trait_signature(trait_predicates)?)
             p.impl_types.clear()
         }
         methods.push(Requirement { generic: local, trait_predicates, name: key, params, result, result_lifetime, fallback, asynchronous, sized_only, early, opaque_result, opaque_static })
@@ -559,7 +567,16 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
                 continue
             }
             p.expect("fn")?
-            methods.push(p.trait_signature()?)
+            let inherited: Vec<(str, str)> = []
+            for method in item.methods {
+                if method.name != p.peek() || p.impl_types.is_empty() { continue }
+                for pred in method.trait_predicates {
+                    if pred.0.starts_with("Self::") {
+                        inherited.push((substitute(pred.0, mapping), substitute(pred.1, mapping)))
+                    }
+                }
+            }
+            methods.push(p.trait_signature(inherited)?)
         }
         p.associated_types.truncate(declared)
         if supplied != item.constants.len() { fail p.error("missing associated constant") }
@@ -723,12 +740,18 @@ fn Parser.bound_function(p: Parser, param: Binding, name: str, at: lex.Token) ->
 
 // A condition on a trait parameter restricts this method, not the
 // entire impl. Prove it after substituting the selected trait arguments.
-fn Parser.method_predicates(p: Parser, receiver: str, path: str, method: Requirement) -> bool {
+fn Parser.method_predicates(p: Parser, receiver: str, path: str, method: Requirement, associated: Vec<Binding>, assumptions: Vec<Binding> = []) -> bool {
     if method.trait_predicates.is_empty() { return true }
     let map = p.trait_context(receiver, path)
+    for field in associated { map.push(field.clone()) }
     for pred in method.trait_predicates {
         let (subject, bound) = constraint_parts(Binding { name: pred.0.clone(), ty: substitute(pred.0, map), code: "" }, pred.1, map)
-        if !p.supports_bound(subject, bound) { return false }
+        if !assumptions.is_empty() && subject.starts_with("Self::") {
+            let field = subject[6..]
+            if p.prove_bound("#Projection$field<$receiver>", bound, assumptions, []) ||
+                p.prove_bound("#Projection$field<$receiver, $path>", bound, assumptions, []) { continue }
+        }
+        if !p.prove_bound(subject, bound, assumptions, []) { return false }
     }
     true
 }
@@ -761,7 +784,9 @@ priv fn Parser.resolve_call(p: Parser, owner: str, interface: str, name: str, at
                     if method.name != name || method.trait_predicates.is_empty() { continue }
                     let bare = infer_interface && interface == type_name(entry.name)
                     let args = p.match_impl(j, owner, if bare { "" } else { interface }, [], []) ?? []
-                    if !p.method_predicates(owner, substitute(entry.name, args), method) {
+                    let associated = entry.associated.clone()
+                    for k in 0..associated.len() { associated[k].ty = substitute(associated[k].ty, args) }
+                    if !p.method_predicates(owner, substitute(entry.name, args), method, associated) {
                         fail error_at(at, "unsatisfied trait method bound")
                     }
                 }

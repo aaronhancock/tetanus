@@ -231,6 +231,30 @@ priv fn pending_modules(tokens: Vec<lex.Token>) -> bool {
 // editions and a dependency need not use its caller's keyword rules.
 fn apply_edition(mut tokens: Vec<lex.Token>, edition: str) {
     if edition == "2021" { return }
+    // Before Rust 2021 a raw lifetime spelling is three token trees.
+    if (edition == "2015" || edition == "2018") && (for t in tokens {
+        if t.kind == "lifetime" && t.text.starts_with("'r#") { break true }
+    } else { false }) {
+        let split: Vec<lex.Token> = []
+        for t in tokens {
+            if t.kind == "lifetime" && t.text.starts_with("'r#") {
+                let prefix = t.clone()
+                prefix.text = "'r"
+                split.push(move prefix)
+                let hash = t.clone()
+                hash.kind = "sym"
+                hash.text = "#"
+                hash.col += 2
+                split.push(move hash)
+                let name = t.clone()
+                name.kind = "id"
+                name.text = t.text[3..].clone()
+                name.col += 3
+                split.push(move name)
+            } else { split.push(t.clone()) }
+        }
+        tokens = move split
+    }
     for i in 0..tokens.len() {
         tokens[i].pre2021 = edition == "2015" || edition == "2018"
         if edition != "2015" && edition != "2024" { continue }

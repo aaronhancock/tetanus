@@ -112,14 +112,14 @@ fn Record.types_for(record: Record, actual: str) -> Vec<Binding> {
 // Associate a compound predicate with a parameter occurring anywhere
 // in its subject or bound. Both halves are substituted at specialization.
 fn mentions_parameter(ty: str, name: str) -> bool {
-    if ty == name { return true }
+    if ty == name || (name == "Self" && ty.starts_with("Self::")) { return true }
     if is_ref(ty) { return mentions_parameter(pointee(ty), name) }
     if ty.starts_with("[") { return mentions_parameter(element(ty), name) }
     for t in type_args(ty) { if mentions_parameter(t, name) { return true } }
     false
 }
 
-fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>, impl_owner: str = "") fails { Diagnostic } {
+fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>, impl_owner: str = "", inherited: Vec<(str, str)> = []) fails { Diagnostic } {
     let reference_bounds: Vec<(str, str)> = []
     while !p.at("{") && !p.at(";") {
         if p.tokens[p.pos].kind == "lifetime" {
@@ -179,6 +179,12 @@ fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>, impl_owner: str 
             if target == params.len() {
                 target = 0
                 while target < params.len() && !mentions_parameter(bound, params[target].name) { target += 1 }
+            }
+            // Repeating the trait method's own projection constraint
+            // imposes no additional obligation on the implementation.
+            if sequence_at(p.tokens, subject, ["Self", "::"]) && inherited.contains((name.clone(), bound.clone())) {
+                if !p.eat("+") { break }
+                continue
             }
             if target == params.len() {
                 // A concrete predicate must already hold, even if the

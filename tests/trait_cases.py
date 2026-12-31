@@ -133,7 +133,44 @@ fn main(){
 }
 """
 
+PROJECTED_METHOD = """
+trait Ready {}
+impl Ready for i32 {}
+trait Check {
+    type Item;
+    fn read(&self) -> i32 where Self::Item: Ready;
+}
+struct S;
+impl Check for S {
+    type Item = i32;
+    fn read(&self) -> i32 where Self::Item: Ready { 42 }
+}
+fn main() {
+    let s = S;
+    let view: &dyn Check<Item=i32> = &s;
+    println!("{} {}", s.read(), view.read());
+}
+"""
+UNSATISFIED_METHOD = PROJECTED_METHOD.replace("impl Ready for i32 {}", "").replace(
+    "impl Check for S", "impl<T> Check for T")
+CALLS = 'println!("{} {}", s.read(), view.read());'
+
 VALID = {
+    "projected_method": PROJECTED_METHOD,
+    "projected_where": PROJECTED_METHOD + "fn call<T:Check>(v:T) where T::Item:Ready {v.read();}",
+    "projected_qualified": PROJECTED_METHOD + "fn call<T:Check>(v:T) where <T as Check>::Item:Ready {v.read();}",
+    "projected_equal": PROJECTED_METHOD + "fn call<T:Check<Item=i32>>(v:T) {v.read();}",
+    "projected_late_item": PROJECTED_METHOD.replace("type Item;", "").replace("Ready;", "Ready; type Item;"),
+    "projected_unused": UNSATISFIED_METHOD.replace(CALLS, ""),
+    "raw_lifetime": """
+macro_rules! spell { ('a) => {1}; ($t:lifetime) => {2}; }
+fn pick<'r#a>(x:&'a i32) -> &'r#a i32 { x }
+fn main() {
+    let value = 17;
+    'r#done: loop { break 'done; }
+    println!("{} {} {}",stringify!('r#a),spell!('r#a),*pick(&value));
+}
+""",
     "borrowed_callback": BORROWED_CALLBACK,
     "direct_callback": BORROWED_CALLBACK.split("    let r =")[0] + '    println!("{}", twice(&mut op,6));}',
     "callback_reborrow": BORROWED_CALLBACK.replace("op(4,8)", "twice(r,4)"),
@@ -946,6 +983,12 @@ fn main() {
 }
 
 INVALID = {
+    "projected_missing": PROJECTED_METHOD + "fn call<T:Check>(v:T) {v.read();}",
+    "projected_wrong": PROJECTED_METHOD + "fn call<T:Check<Item=bool>>(v:T) {v.read();}",
+    "projected_direct": UNSATISFIED_METHOD.replace(CALLS, "s.read();"),
+    "projected_dyn": UNSATISFIED_METHOD.replace(CALLS, "view.read();"),
+    "projected_concrete": UNSATISFIED_METHOD.replace(CALLS, "").replace("impl<T> Check for T", "impl Check for S"),
+    "projected_unknown": UNSATISFIED_METHOD.replace(CALLS, "").replace("trait Ready {}", ""),
     "callback_overlap": BORROWED_CALLBACK.replace("twice(obj,5)", "op(1,2)"),
     "callback_alias_overlap": BORROWED_CALLBACK.replace("twice(obj,5)", "twice(r,5)"),
     "callback_second_loan": BORROWED_CALLBACK.replace("twice(obj,5)", "twice(&mut op,5)"),
