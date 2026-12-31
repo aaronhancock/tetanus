@@ -88,6 +88,7 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str) -> Expr fails { Di
     let left = p.prefix(hint)?
     let compared = false
     while true {
+        if p.at("(") && stored_fn(pointee(left.ty)) { left = p.call_stored(left)?; continue }
         if p.at("(") && boxed_signature(pointee(left.ty)) is .Some(index) {
             left = p.call_boxed(left, index)?
             continue
@@ -458,6 +459,15 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
             return p.format_macro(name, t)?
         }
         fail error_at(t, "unsupported macro '$name!'")
+    }
+    if p.at("(") {
+        let i = p.locals.len()
+        while i > 0 {
+            i -= 1
+            if p.locals[i].name != name { continue }
+            if stored_fn(pointee(p.locals[i].ty)) { return p.local(name, t)? }
+            break
+        }
     }
     if p.at("(") && p.closure_id(name) is .Some(id) { return p.call_closure(id, t, hint)? }
     if p.function(name) is .Some(index) && (p.at("(") || p.at("::")) {

@@ -104,6 +104,12 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     let hint = if p.eat(":") { p.read_type()? } else { "" }
     if hint.contains("#Projection") { hint = p.concrete_type(hint, p.substitutions, p.tokens[type_start])? }
     if hint != "" { p.check_type_regions(p.regions, type_start, p.pos)? }
+    if hint.starts_with("#FnPtr<") && sequence_at(p.tokens, p.pos, ["=", "match"]) {
+        hint = compound("#StoredFn", type_args(hint))
+    } else if hint.starts_with("[#FnPtr<") && !slice_type(hint) {
+        let item = compound("#StoredFn", type_args(element(hint)))
+        hint = "[$item; ${array_extent(hint)}]"
+    }
     if hint.starts_with("#FnPtr<") && !by_ref {
         // The normalized signature erases lifetime binders. Coercing a
         // nested reference here could silently change invariant regions.
@@ -132,6 +138,17 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     } else { p.expect("=")? }
     let at = p.tokens[p.pos].clone()
     if delayed && !p.at("if") && !p.at(name) { fail error_at(at, "expected '=' to initialize '$name'") }
+    if name == "_" && hint == "" && !by_ref && p.at("(") &&
+        (p.tokens[p.pos+1].text == "|" || p.tokens[p.pos+1].text == "||") {
+        let end = p.outer_token(p.pos+1, p.tokens.len(), ")")
+        if end+1 < p.tokens.len() && p.tokens[end+1].text == ";" {
+            p.pos += 1
+            p.discard_closure(")")?
+            p.expect(")")?
+            p.expect(";")?
+            return "let _ = ()"
+        }
+    }
     if reborrow && (p.at("|") || p.at("||") || p.at("move") || p.closure_id(at.text).is_some()) {
         fail error_at(at, "expected a shared reference")
     }

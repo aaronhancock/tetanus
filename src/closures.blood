@@ -3,6 +3,7 @@ namespace tetanus
 // A local closure is specialized at its direct calls. Its body sees names
 // from the definition site. Actuals evaluate once, in caller order.
 struct Closure {
+    unsafe_depth: u64 = 0,
     immutable_fn_mut: bool = false,
     captures: Vec<Binding>,
     loans: Vec<CaptureLoan> = [],
@@ -83,7 +84,7 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
     let angles = 0u64
     let identifiers: Vec<str> = []
     let loans: Vec<CaptureLoan> = []
-    while depth > 0 || angles > 0 || (!p.at(stop) && !(stop == ")" && p.at(","))) {
+    while depth > 0 || angles > 0 || (!p.at(stop) && !(stop != ";" && p.at(","))) {
         let t = p.take()?
         // A comma inside a cast type or turbofish belongs to the body.
         if depth == 0 && t.text == "<" && (angles > 0 || p.tokens[p.pos-2].text == "::" ||
@@ -173,7 +174,8 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
         captures.push(move bound)
     }
     let id = p.closures.len()
-    p.closures.push(Closure { captures, loans, params, result, start, end, writable, owned, copyable, stored: stop == ";" })
+    p.closures.push(Closure { captures, loans, params, result, start, end, writable, owned, copyable,
+                              unsafe_depth: p.unsafe_depth, stored: stop == ";" })
     let _ = p.bind(name, "#closure$id", writable)
     if stop == ";" && !owned {
         let last = p.last_local_use(name)
@@ -322,6 +324,9 @@ fn Parser.inline_closure(mut p: Parser, index: u64, move locals: Vec<Binding>, m
         locals[i].ty = "&${locals[i].ty}"
         locals[i].roots = [locals[i].code.clone()]
     }
+    // Unsafe permission belongs to the definition, never the call site.
+    let caller_depth = p.unsafe_depth
+    p.unsafe_depth = f.unsafe_depth
     p.locals = move locals
     p.pos = f.start
     let mark = p.split_tokens.len()
@@ -330,6 +335,7 @@ fn Parser.inline_closure(mut p: Parser, index: u64, move locals: Vec<Binding>, m
         if tracked_reference(value.ty) { fail error_at(at, "assignment of a borrowed value requires capture lifetime checking") }
         value = expr("({ ${p.assign(value)?} })", "()")
     }
+    p.unsafe_depth = caller_depth
     p.restore_tokens(mark)
     if p.pos != f.end { fail p.error("unexpected tokens in closure") }
     if !borrowed_arguments.is_empty() && value.ty.contains("&") {
@@ -874,4 +880,140 @@ test "callbacks check argument types, result types and FnOnce consumption" {
     ] {
         assert (try translate(source)).is_err()
     }
+}
+
+// Look ahead for a function item so a closure in an earlier arm or array
+// slot gets the same parameter types. Any unsafe item makes the call unsafe.
+fn stored_fn(ty: str) -> bool {
+    ty.starts_with("#StoredFn<") || ty.starts_with("#UnsafeFn<")
+}
+
+fn Parser.choice_hint(p: Parser, arms: bool) -> str {
+    let depth = 0u64
+    let start = !arms
+    let sig = ""
+    let unsafe_call = false
+    for i in p.pos..p.tokens.len()-1 {
+        let t = p.tokens[i].text
+        if t == ")" || t == "}" || t == "]" {
+            if depth == 0 { break }
+            depth -= 1
+        }
+        if depth == 0 {
+            let next = p.tokens[i+1].text
+            if start && p.tokens[i].kind == "id" && (next == "," || next == "]" || next == "}" || next == "as") &&
+                p.function(t) is .Some(n) && !(for b in p.locals { if b.name == t { break true } } else { false }) {
+                let f = p.functions[n]
+                if f.generic.is_empty() {
+                    sig = pointer_signature(f)
+                    if f.unsafe_fn { unsafe_call = true }
+                }
+            }
+            start = if arms { t == "=>" } else { t == "," }
+        }
+        if t == "(" || t == "{" || t == "[" { depth += 1 }
+    }
+    if sig == "" { return "" }
+    compound(if unsafe_call { "#UnsafeFn" } else { "#StoredFn" }, type_args(sig))
+}
+
+// Materialize a noncapturing closure as a native Blood function value.
+// The typed local supplies context even inside an untyped array literal.
+fn Parser.choice_value(mut p: Parser, hint: str, stop: str) -> Option<Expr> fails { Diagnostic } {
+    let at = p.tokens[p.pos].clone()
+    if at.kind == "eof" { return .None }
+    let id = std.u64.MAX
+    let target = std.u64.MAX
+    let grouped = p.at("(") && (p.tokens[p.pos+1].text == "|" || p.tokens[p.pos+1].text == "||")
+    if grouped {
+        let end = p.outer_token(p.pos+1, p.tokens.len(), ")")
+        if end+1 >= p.tokens.len() || p.tokens[end+1].text == "(" { return .None }
+    }
+    if grouped || p.at("|") || p.at("||") || p.at("move") {
+        if grouped { p.expect("(")? }
+        let base = p.locals.len()
+        id = p.closures.len()
+        let _ = p.capture_closure("_", false, if grouped { ")" } else { stop })?
+        p.locals.truncate(base)
+        if grouped { p.expect(")")? }
+    } else {
+        if at.kind != "id" { return .None }
+        let next = p.tokens[p.pos+1].text
+        if next != stop && next != "," && next != "as" { return .None }
+        if p.closure_id(at.text) is .Some(n) { id = n }
+        else if p.function(at.text) is .Some(n) {
+            for b in p.locals { if b.name == at.text { return .None } }
+            target = n
+        } else { return .None }
+        p.pos += 1
+    }
+    let signature = if stored_fn(hint) { compound("#FnPtr", type_args(hint)) } else { "" }
+    let cast = p.eat("as")
+    if cast {
+        let ty = p.read_type()?
+        if !ty.starts_with("#FnPtr<") { fail error_at(at, "expected a function pointer cast") }
+        require_type(at, signature, ty)?
+        signature = ty
+    }
+    let code = ""
+    if id != std.u64.MAX {
+        if p.closures[id].taken || !p.closures[id].captures.is_empty() {
+            fail error_at(at, "expected an available noncapturing closure")
+        }
+        if signature != "" { p.constrain_callback(id, signature, at)? }
+        let c = p.closures[id].clone()
+        target = c.target
+        if target == std.u64.MAX {
+            let names: Vec<str> = []
+            let types: Vec<str> = []
+            for arg in c.params {
+                if arg.ty == "" { fail error_at(at, "cannot infer closure parameter type") }
+                names.push(arg.code.clone())
+                types.push(arg.ty.clone())
+            }
+            let body = p.inline_closure(id, c.params.clone(), "({ ", at, c.result)?
+            types.push(body.ty.clone())
+            signature = compound("#FnPtr", types)
+            code = "{ ${std.text.join(names, ", ")} => ${body.code} }"
+        }
+    }
+    if target != std.u64.MAX {
+        let f = p.functions[target]
+        if f.private_scope != "" && f.private_scope != "crate" && at.scope != f.private_scope &&
+            !at.scope.starts_with("${f.private_scope}::") { fail error_at(at, "private function") }
+        if !f.generic.is_empty() || f.io || f.name == "main" || p.cell_mode { fail error_at(at, "expected a concrete pure function") }
+        if f.unsafe_fn && (cast || !hint.starts_with("#UnsafeFn<")) { fail error_at(at, "unsafe function requires an unsafe pointer") }
+        require_type(at, signature, pointer_signature(f))?
+        signature = pointer_signature(f)
+        // Rust scalar parameters are passed by value. Stored Blood
+        // functions read their arguments, so adapt the calling convention.
+        let names: Vec<str> = []
+        let args: Vec<str> = []
+        for i in 0..f.params.len() {
+            names.push("arg$i")
+            args.push("move arg$i")
+        }
+        code = "{ ${std.text.join(names, ", ")} => ${target_fn(f, target)}(${std.text.join(args, ", ")}) }"
+    }
+    for ty in type_args(signature) {
+        if !copy_scalar(ty) { fail error_at(at, "stored functions require scalar arguments and results") }
+    }
+    let ty = if stored_fn(hint) { hint.clone() } else { compound("#StoredFn", type_args(signature)) }
+    .Some(expr("({ let selected: ${blood_type(ty)} = $code; selected })", ty))
+}
+
+fn Parser.call_stored(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
+    let ty = pointee(value.ty)
+    if ty.starts_with("#UnsafeFn<") && p.unsafe_depth == 0 { fail p.error("unsafe function call outside unsafe block") }
+    if p.const_context { fail p.error("function pointer call in const function") }
+    let signature = type_args(ty)
+    let args: Vec<str> = []
+    p.expect("(")?
+    for i in 0..signature.len()-1 {
+        if i > 0 { p.expect(",")? }
+        args.push(p.arg_code(signature[i])?)
+    }
+    if !args.is_empty() { let _ = p.eat(",") }
+    p.expect(")")?
+    expr("({ let invoke = ${value.code}; invoke(${std.text.join(args, ", ")}) })", signature[signature.len()-1])
 }

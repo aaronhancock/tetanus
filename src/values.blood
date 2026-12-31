@@ -3,10 +3,11 @@ namespace tetanus
 fn Parser.collection(mut p: Parser, at: lex.Token, hint: str, dynamic: bool) -> Expr fails { Diagnostic } {
     let item = element(hint)
     if item == "_" { item = "" }
+    if item == "" && !dynamic { item = p.choice_hint(false) }
     let values: Vec<str> = []
     let roots: Vec<str> = []
     while !p.eat("]") {
-        let value = p.expression(0, item)?
+        let value = if !dynamic && p.choice_value(item, "]")? is .Some(v) { v.clone() } else { p.expression(0, item)? }
         p.check_move(value, at)?
         if item == "" { item = value.ty.clone() }
         require_type(at, item, value.ty)?

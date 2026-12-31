@@ -11,6 +11,52 @@ from textwrap import dedent
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAMS = {
+    "unsafe_closure_body": """
+        unsafe fn value() -> i32 { 7 }
+        fn main() {
+            let g = || unsafe { value() };
+            let table = [g, || 1];
+            let v = table[0]();
+            println!("{} {}", v, g());
+        }
+    """,
+    "select_function": """
+        fn sum(a:i32, b:i32)->i32 { a+b }
+        fn next(n:&mut i32)->i32 { *n+=1; *n }
+        fn main(){
+            let mut n=0;
+            let chosen = match next(&mut n) {
+                1 => |a,b| a*10+b,
+                _ => sum,
+            };
+            let x=chosen(next(&mut n), next(&mut n));
+            let table=[sum, |a,b| a-b];
+            let y=table[(next(&mut n)%2) as usize](x,5);
+            println!("{} {} {}",x,y,n);
+        }
+    """,
+    "typed_functions": """
+        fn twice(n:i32)->i32 { n*2 }
+        fn main(){
+            let a:fn(i32)->i32 = match false { true=>twice, false=>|v|v+1 };
+            let b:[fn(i32)->i32;2] = [|v|v-1,twice];
+            println!("{} {} {}",a(3),b[0](4),b[1](5));
+        }
+    """,
+    "unsafe_choice": """
+        unsafe fn inc(n:i32)->i32 { n+1 }
+        fn main(){
+            let functions = [|n|n-1,inc];
+            for f in &functions { println!("{}", unsafe { f(9) }); }
+        }
+    """,
+    "discard_grouped_closure": """
+        fn main(){
+            let mut n = 0;
+            let _ = (|| { n += 1; });
+            println!("{}", n);
+        }
+    """,
     "for_each_remaining": """
         fn values() -> impl Iterator<Item=i32> { (1..4).map(|x| x*2) }
         fn main() {
@@ -316,6 +362,15 @@ fn main() {
 }
 
 REJECTED = {
+    "unsafe_selection_site": "unsafe fn f()->i32{1} fn main(){let g=||f();unsafe{let _=[g,||1];}}",
+    "unsafe_invocation_site": "unsafe fn f()->i32{1} fn main(){let g=||f();unsafe{g();}}",
+    "choice_capture": "fn f(x:i32)->i32{x} fn main(){let a=1;let _=[f,|x|x+a];}",
+    "choice_result": "fn f(x:i32)->i32{x} fn main(){let _=[f,|x| x>0];}",
+    "choice_parameter": "fn f(x:i32)->i32{x} fn main(){let _=[|x:u8|x as i32,f];}",
+    "choice_unsafe": "unsafe fn f(){} fn main(){let g=match 0{0=>||{},_=>f};g();}",
+    "choice_unsafe_array": "unsafe fn f(){} fn main(){let a=[f,||{}];a[1]();}",
+    "choice_unsafe_annotation": "unsafe fn f(){} fn main(){let g:fn()=match 1{0=>f,_=>||{}};}",
+    "discard_bad_body": "fn main(){let _=(||{let y:bool=1;});}",
     "for_each_cast_payload": "fn main(){(0..3).for_each(|x|{let _ = Ok(x) as Result<bool, ()>;});}",
     "for_each_consumed": "fn main(){let mut r=0..2; r.for_each(|_|{}); r.next();}",
     "for_each_result": "fn main(){ (1..3).for_each(|x| x + 1); }",
@@ -470,6 +525,11 @@ fn main() {
 
 
 DIAGNOSTICS = {
+    "unsafe_selection_site": b"unsafe function call",
+    "unsafe_invocation_site": b"unsafe function call",
+    "choice_unsafe": b"unsafe function call",
+    "choice_unsafe_array": b"unsafe function call",
+    "choice_capture": b"noncapturing closure",
     "for_each_cast_payload": b"expected bool, found i32",
     "for_each_consumed": b"use of moved value",
     "for_each_result": b"expected (), found i32",

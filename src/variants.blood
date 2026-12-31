@@ -443,6 +443,7 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let exhaustive = false
     let prefix = ""
     let suffix = ""
+    let choice = if stored_fn(hint) { hint.clone() } else { p.choice_hint(true) }
     let covered = 0u64
     while !p.eat("}") {
         let checks: Vec<str> = []
@@ -537,7 +538,8 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             copies.push("let copy_$original = $original; ")
             p.locals[i].code = "copy_$original"
         }
-        let arm = if ty == "!" { p.match_arm(hint)? } else { p.match_arm(ty)? }
+        let expected_arm = if ty != "!" { ty } else if choice != "" { choice } else { hint }
+        let arm = if p.choice_value(expected_arm, "}")? is .Some(v) { v.clone() } else { p.match_arm(expected_arm)? }
         if copies != "" { arm.code = "{ $copies${arm.code} }" }
         if tracked_reference(arm.ty) { add_roots(mut roots, arm) }
         if ty == "!" { ty = arm.ty.clone() }
