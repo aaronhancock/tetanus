@@ -103,6 +103,14 @@ SLICE_FIELD = ("struct Window<'a>{data:&'a mut [i32]} "
                "fn bad(){let mut a=[1,2];let w=Window{data:&mut a};")
 
 INVALID = {
+    "discard_malformed_expression": (
+        "macro_rules! erase {($x:expr)=>{}} fn exercise(){erase!(async || {let a = });}",
+        "discarding macro arguments without parsing",
+    ),
+    "discard_malformed_repeat": (
+        "macro_rules! erase {($($x:expr),*)=>{}} fn exercise(){erase!(42, move { 1 });}",
+        "discarding macro arguments without parsing",
+    ),
     "ctor_identity": ('enum E { A(i32), B(i32) } fn f() { let mut make=E::A; make=E::B; }', "expected"),
     "ctor_moved": ('enum E { A(String) } fn f(s:String) { let make=E::A; let _v=make(s); println!("{}",s); }', "moved"),
     "ctor_arg": ('enum E { A(i32) } fn f() { let make=E::A; let _v=make(true); }', "expected i32"),
@@ -750,6 +758,17 @@ fn main() {
 
 def run(driver, work):
     runtime = {"drop_order": DROP, "inference": INFERENCE, "boxed": BOXED}
+    runtime["discarded_async_macro_fragments"] = """
+        macro_rules! choose {
+            ($($x:expr),*) => {42};
+            ($($x:tt)*) => {0};
+        }
+        macro_rules! erase {($x:block) => {}}
+        fn main() {
+            erase!({ absent; });
+            println!("{}", choose!(async move || { missing }, (42), || {}));
+        }
+    """
     runtime["push_static"] = """
         fn main() {
             let mut out: Vec<&'static i32> = Vec::new();
