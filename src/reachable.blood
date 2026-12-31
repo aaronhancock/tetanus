@@ -222,3 +222,167 @@ priv fn direct_import(nodes: Vec<CrateNode>, module: str) -> str {
     }
     alias
 }
+
+// A single lifetime use is linted only when it can be elided on an
+// input. Uses in the result, bounds and body still count toward the total.
+priv fn single_use_lifetimes(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64) fails { Diagnostic } {
+    let args = start+1
+    let depth = 1u64
+    while args < end && depth > 0 {
+        let word = ts[args].text
+        if word == "<" { depth += 1 }
+        if word == ">" { depth -= 1 }
+        if word == ">>" { depth = if depth < 2 { 0 } else { depth-2 } }
+        args = if mates[args] > args { mates[args]+1 } else { args+1 }
+    }
+    if args >= end || ts[args].text != "(" { fail error_at(ts[start], "expected function parameters") }
+    let j = start+1
+    while j < args && ts[j].kind == "lifetime" {
+        let uses = 0u64
+        let input = false
+        let nested = 0u64
+        for k in j+1..end {
+            if ts[k].text == "fn" && ts[k+1].text == "(" { nested = mates[k+1] }
+            if ts[k].kind == "lifetime" && ts[k].text == ts[j].text {
+                uses += 1
+                input = k > args && k < mates[args] && k > nested
+            }
+        }
+        if uses == 1 && input { fail error_at(ts[j], "lifetime parameter ${ts[j].text} only used once") }
+        j += 1
+        while j < args && (ts[j].text == ":" || ts[j].text == "+") { j += 2 }
+        if j >= args || ts[j].text != "," { break }
+        j += 1
+    }
+}
+
+// Follow references only from live items. A private recursive cycle
+// cannot make itself live, and a local binding can hide a function.
+priv fn live_names(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64, mut names: Vec<str>) {
+    let shadows: Vec<(str, u64, u64)> = []
+    let scopes: Vec<u64> = [end]
+    for j in start..end {
+        let t = ts[j]
+        if t.text == "{" { scopes.push(mates[j]); continue }
+        if t.text == "}" && scopes.len() > 1 { scopes.truncate(scopes.len()-1); continue }
+        if t.kind != "id" || ts[j-1].text == "." { continue }
+        if ts[j-1].text == "let" || (ts[j-1].text == "mut" && ts[j-2].text == "let") {
+            let k = j+1
+            while k < end && ts[k].text != ";" {
+                k = if mates[k] > k { mates[k]+1 } else { k+1 }
+            }
+            shadows.push((t.text.clone(), k, scopes[scopes.len()-1]))
+            continue
+        }
+        if ts[j+1].text == ":" && scopes.len() == 1 {
+            shadows.push((t.text.clone(), j, end))
+            continue
+        }
+        if for shadow in shadows { if shadow.0 == t.text && shadow.1 < j && j < shadow.2 { break true } } else { false } { continue }
+        if !names.contains(t.text) { names.push(t.text.clone()) }
+    }
+}
+
+priv fn item_lint(name: str) -> bool {
+    name == "missing_debug_implementations" || name == "single_use_lifetimes" || name == "dead_code"
+}
+
+fn has_item_lints(ts: Vec<lex.Token>) -> bool {
+    for i in 0..ts.len() {
+        if ts[i].text == "deny" && i+2 < ts.len() && ts[i+1].text == "(" && item_lint(ts[i+2].text) { return true }
+    }
+    false
+}
+
+// Check the original item boundaries before async lowering introduces
+// generated functions and erases the lifetimes on the source signature.
+fn item_lints(ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
+    let mates = local_delimiters(ts)?
+    let items: Vec<ReachItem> = []
+    reach_items(ts, mates, 0, ts.len()-1, "", std.u64.MAX, 0, mut items)?
+    let levels = Map.new<str, bool>()
+    let checked = Vec.filled<bool>(ts.len(), false)
+    let roots: Vec<str> = ["main"]
+    let denied: Vec<u64> = []
+    let declarations: Vec<(u64, u64)> = []
+    let cursor = 0u64
+    for item in items {
+        if item.parent != std.u64.MAX || item.owner != "" { continue }
+        let local = levels.clone()
+        let debug = false
+        let i = if cursor == 0 { 0 } else { item.start }
+        while i < item.end && (ts[i].text == "#" || ts[i].text == ";") {
+            if ts[i].text == ";" { i += 1; continue }
+            let inner = ts[i+1].text == "!"
+            if inner && cursor != 0 { fail error_at(ts[i], "unexpected inner attribute") }
+            let open = if inner { i+2 } else { i+1 }
+            if open >= item.end || ts[open].text != "[" { fail error_at(ts[i], "expected attribute") }
+            let end = mates[open]
+            let level = ts[open+1].text
+            if level == "derive" {
+                for j in open+2..end { if ts[j].text == "Debug" { debug = true } }
+            }
+            if (level == "deny" || level == "allow" || level == "warn") && end >= open+5 &&
+                ts[open+2].text == "(" && mates[open+2] == end-1 && item_lint(ts[open+3].text) {
+                let j = open+3
+                while j < end-1 {
+                    let lint = ts[j].text
+                    if !item_lint(lint) { fail error_at(ts[j], "unsupported lint '$lint' in item lint list") }
+                    if inner { levels.insert(lint.clone(), level == "deny") }
+                    local.insert(lint.clone(), level == "deny")
+                    j += 1
+                    if j == end-1 { break }
+                    if ts[j].text != "," { fail error_at(ts[j], "expected a comma between lints") }
+                    j += 1
+                }
+                for k in i..end+1 { checked[k] = true }
+            }
+            i = end+1
+        }
+        cursor = item.end
+        if i >= item.end { continue }
+        let public = ts[i].text == "pub"
+        if public { i += 1 }
+        while i+1 < item.end && (ts[i].text == "async" || ts[i].text == "unsafe" ||
+            (ts[i].text == "const" && ts[i+1].text == "fn")) { i += 1 }
+        let kind = ts[i].text
+        let single = local.get("single_use_lifetimes") ?? false
+        let missing = local.get("missing_debug_implementations") ?? false
+        let dead = local.get("dead_code") ?? false
+        if (kind == "mod" && (single || missing || dead)) || (single && (kind == "impl" || kind == "trait")) {
+            fail error_at(ts[i], "item lint in nested scope is unsupported")
+        }
+        if public && !debug && missing &&
+            (kind == "struct" || kind == "enum" || kind == "union") {
+            fail error_at(ts[i], "public type '${item.name}' does not implement Debug")
+        }
+        if kind == "fn" && single && ts[i+2].text == "<" {
+            single_use_lifetimes(ts, mates, i+2, item.end)?
+        }
+        if kind == "static" && ts[i+1].text == "mut" { i += 1 }
+        declarations.push((i+1, item.end))
+        if public || !dead || item.name == "_" {
+            roots.push(item.name.clone())
+        } else if kind != "fn" && kind != "const" && kind != "static" {
+            fail error_at(ts[i], "dead_code currently requires free functions, constants or statics")
+        } else if !item.name.starts_with("_") { denied.push(i+1) }
+    }
+    if !denied.is_empty() {
+        let done = Vec.filled<bool>(declarations.len(), false)
+        loop {
+            let changed = false
+            for j in 0..declarations.len() {
+                let (name, end) = declarations[j]
+                if done[j] || !roots.contains(ts[name].text) { continue }
+                done[j] = true
+                changed = true
+                live_names(ts, mates, name+1, end, mut roots)
+            }
+            if !changed { break }
+        }
+        for i in denied {
+            if !roots.contains(ts[i].text) { fail error_at(ts[i], "dead_code: unused item '${ts[i].text}'") }
+        }
+    }
+    [ts[i].clone() for i in 0..ts.len() if !checked[i]]
+}

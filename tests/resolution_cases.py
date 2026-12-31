@@ -16,6 +16,11 @@ impl Build<u32> for A { fn build<U>(n:u32, _: U) -> Self { A(n) } }
 """
 
 PAIRS = {
+    "constant_range": (
+        "const LO:char='a';const HI:char='z';fn test(c:char){match c{LO..=HI=>(),_=>()}}",
+        "const LO:char='a';const HI:char='z';fn test(c:char){match c{HI..=LO=>(),_=>()}}",
+        "empty or reversed pattern range"),
+
     "trait_and_method_arguments": (
         BUILD + "fn check(){let a: A = Build::<u32>::build::<bool>(3, true);}",
         BUILD + "fn check(){let a: A = Build::<u16>::build::<bool>(3, true);}",
@@ -308,6 +313,17 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "range_endpoints": """
+#![deny(dead_code)]
+const LOW:i32 = -4;
+const START:u8=2;
+const END:u8=4;
+fn classify(n:u8)->i32 { match n { START..END => 1, END.. => 2, _ => 0 } }
+fn main(){
+    println!("{} {} {} {}",classify(1),classify(2),classify(3),classify(4));
+    println!("{}", match -1 { LOW..=0 => true, _ => false });
+}
+""",
     "sibling": """
 trait Pick<T:Default>{fn value(&self)->T{T::default()} fn other(&self)->T{ self.value() }}
 struct S;

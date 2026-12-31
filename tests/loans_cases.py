@@ -29,6 +29,34 @@ CASES = {
     "box_type": (
         "fn wrap<F:FnMut()>(f:F){let _:Box<F>=Box::new(VALUE);}",
         "VALUE", "f", "|| ()", "mismatched types", "caller-selected"),
+    "grouped_levels": (
+        "#![deny(single_use_lifetimes,missing_debug_implementations)] "
+        "#[derive(Debug)] pub struct Item; LEVEL fn f<'a>(_: &'a str) {}",
+        "LEVEL", "#[warn(single_use_lifetimes)]", "", "only used once", "only used once"),
+    "underscore_root": (
+        "#![deny(dead_code)] fn helper(){} VIS fn _caller(){helper()}",
+        "VIS", "pub", "", "never used", "dead_code"),
+    "single_async_input": (
+        "#[deny(single_use_lifetimes)] async fn get<'a>(x:&'a str) RETURN {}",
+        "RETURN {}", "-> &'a str {x}", "{}", "only used once", "only used once"),
+    "single_override": (
+        "#![deny(single_use_lifetimes)] LEVEL fn f<'a>(_: &'a str) {}",
+        "LEVEL", "#[allow(single_use_lifetimes)]", "", "only used once", "only used once"),
+    "single_use_body": (
+        "#[deny(single_use_lifetimes)] fn f<'a>(x:&'a str){USE}",
+        "USE", "let y:&'a str=x;", "", "only used once", "only used once"),
+    "public_debug": (
+        "#![deny(missing_debug_implementations)] DERIVE pub struct Item(i32);",
+        "DERIVE", "#[derive(Debug)]", "", "does not implement", "does not implement Debug"),
+    "debug_visibility": (
+        "#![deny(missing_debug_implementations)] VIS enum State { Ready }",
+        "VIS", "", "pub", "does not implement", "does not implement Debug"),
+    "unreachable_cycle": (
+        "#![deny(dead_code)] fn first(){second()} fn second(){first()} pub fn entry(){CALL}",
+        "CALL", "first()", "", "never used", "dead_code"),
+    "shadowed_function": (
+        "#![deny(dead_code)] fn helper(){} pub fn entry(){CALL let helper=1;}",
+        "CALL", "helper();", "", "never used", "dead_code"),
     "elided_scope": (
         "struct Borrow<'a>(&'a i32); fn outside(x:Borrow){} "
         "#[deny(elided_lifetimes_in_paths)] mod group { fn check(x:super::BorrowLIFE) {} }",

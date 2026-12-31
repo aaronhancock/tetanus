@@ -25,6 +25,23 @@ fn Parser.pattern_literal(mut p: Parser, ty: str) -> str fails { Diagnostic } {
         p.expect("::")?
         return scalar_limit(ty, p.take()?.text == "MAX")
     }
+    if p.tokens[p.pos].kind == "id" {
+        for b in p.constants {
+            if b.name != p.peek() { continue }
+            let at = p.take()?
+            if b.immutable_static || b.writable { fail error_at(at, "static variable cannot be used as a pattern") }
+            require_type(at, ty, b.ty)?
+            let token = p.tokens[b.const_start].clone()
+            if p.tokens[b.const_start+1].text == ";" {
+                if token.kind == "char" || token.kind == "byte" { return scalar_literal(token, ty)?.code }
+                if token.kind == "num" { return number(token, ty, false)?.code }
+            }
+            if token.text == "-" && p.tokens[b.const_start+1].kind == "num" && p.tokens[b.const_start+2].text == ";" {
+                return number(p.tokens[b.const_start+1], ty, true)?.code
+            }
+            fail error_at(at, "expected a literal constant as a range bound")
+        }
+    }
     let negative = p.eat("-")
     let at = p.take()?
     if at.kind == "num" {
@@ -269,7 +286,8 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>)
         if p.eat("@") { checks.push(p.bound_condition(local, ty)?) }
         return local
     }
-    if p.tokens[p.pos].kind != "id" || p.at("true") || p.at("false") || p.limit_type(p.pos) != "" {
+    if (p.tokens[p.pos].kind == "id" && p.tokens[p.pos+1].text.starts_with("..")) ||
+        p.tokens[p.pos].kind != "id" || p.at("true") || p.at("false") || p.limit_type(p.pos) != "" {
         let lower = if p.range_start() { "" } else { p.pattern_literal(ty)? }
         if !p.range_start() { return lower }
         let tmp = "range_${p.pos}"

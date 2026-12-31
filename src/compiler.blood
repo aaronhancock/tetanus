@@ -799,6 +799,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     let asynchronous = false
     let ordering = false
     let lifetime_lint = false
+    let deny = false
     let modules = false
     let nested = false
     let braces = 0u64
@@ -817,6 +818,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         // parser. Qualified expressions also need the module resolver.
         if t.text == "mod" || (t.text == "crate" && !after_use) || t.kind == "dependency" { modules = true }
         after_use = t.text == "use"
+        if t.text == "deny" { deny = true }
         if t.text == "elided_lifetimes_in_paths" { lifetime_lint = true }
     }
     if cfg { tokens = resolve_cfg(tokens)? }
@@ -825,6 +827,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         if cfg { tokens = resolve_cfg(tokens)? }
     }
     if lifetime_lint { lifetime_lints(mut tokens)? }
+    if deny && has_item_lints(tokens) { tokens = item_lints(tokens)? }
     // Scope nested functions before classifying their calls as futures.
     if nested && asynchronous && !modules { tokens = lift_items(tokens)?; nested = false }
     if asynchronous { tokens = lower_async(tokens)? }
