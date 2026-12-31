@@ -854,6 +854,50 @@ fn Parser.trait_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> E
     p.invoke_interface(index, at, .Some(recv.clone()), hint, ty, interface)?
 }
 
+// Only the published bounds participate in method lookup. Resolve a
+// concrete implementation after choosing the interface, so another
+// implementation on the hidden type cannot shadow a declared method.
+fn Parser.opaque_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Option<Expr> fails { Diagnostic } {
+    let ty = pointee(recv.ty)
+    let parts = type_args(ty)
+    let interface = ""
+    let returns_self = false
+    let work = parts[1].split("+")
+    let i = 0u64
+    while i < work.len() {
+        if i >= 256 || work[i].len() > 4096 { fail error_at(at, "trait resolution overflow") }
+        let (bound, _) = trait_parts(work[i])
+        i += 1
+        let .Some(t) = p.trait_index(type_name(bound)) else { continue }
+        let map = p.trait_context(ty, bound)
+        for parent in p.traits[t].parents {
+            let next = substitute(parent, map)
+            if !work.contains(next) { work.push(next) }
+        }
+        for method in p.traits[t].methods {
+            if method.name != at.text || method.params.is_empty() || method.params[0].name != "self" { continue }
+            if interface != "" && interface != bound { fail error_at(at, "ambiguous method '${at.text}'") }
+            if method.opaque_result || (method.result != "Self" && method.result.contains("Self")) {
+                fail error_at(at, "unresolved opaque method result")
+            }
+            for j in 1..method.params.len() {
+                if method.params[j].ty.contains("Self") { fail error_at(at, "expected a known method parameter type") }
+            }
+            interface = bound.clone()
+            returns_self = method.result == "Self"
+        }
+    }
+    if interface == "" { return .None }
+    let index = p.resolve_method(parts[0], interface, at.text, at)?
+    if !is_ref(p.functions[index].params[0].ty) { p.check_move(recv, at)? }
+    let inner = recv.clone()
+    inner.ty = if recv.ty.starts_with("&mut ") { "&mut ${parts[0]}" }
+        else if is_ref(recv.ty) { "&${parts[0]}" } else { parts[0].clone() }
+    let result = p.invoke_interface(index, at, .Some(inner), hint, parts[0], interface)?
+    if returns_self { result.ty = ty.clone() }
+    .Some(result)
+}
+
 priv fn mentions_self(ty: str) -> bool {
     if ty == "Self" { return true }
     if is_ref(ty) { return mentions_self(pointee(ty)) }

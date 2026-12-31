@@ -103,6 +103,24 @@ SLICE_FIELD = ("struct Window<'a>{data:&'a mut [i32]} "
                "fn bad(){let mut a=[1,2];let w=Window{data:&mut a};")
 
 INVALID = {
+    "opaque_private_method": ("""
+trait Public { fn again(self) -> Self; }
+trait Other { fn secret(&self); }
+struct A;
+impl Public for A { fn again(self) -> Self { self } }
+impl Other for A { fn secret(&self) {} }
+fn produce() -> impl Public { A }
+fn bad() { produce().again().secret(); }
+""", "unsupported method 'secret'"),
+    "opaque_ambiguous_method": ("""
+trait Left { fn read(&self); }
+trait Right { fn read(&self); }
+struct A;
+impl Left for A { fn read(&self) {} }
+impl Right for A { fn read(&self) {} }
+fn produce() -> impl Left + Right { A }
+fn bad() { produce().read(); }
+""", "ambiguous method 'read'"),
     "item_late": ("fn get<'a>(v:&'a i32)->i32{*v} fn bad(){let f=get::<'static>;}",
                   "cannot specify late-bound lifetimes"),
     "item_static": ("fn get<'a:'a>(v:&'a i32)->i32{*v} "
@@ -668,6 +686,26 @@ def run(driver, work):
             println!("{}", out.len());
         }
     """
+    runtime["opaque_callback"] = """
+trait Label { fn value(&self) -> u8; }
+trait Public: Label { fn again(self) -> Self; }
+trait Other { fn value(&self) -> u8; }
+struct Consumer<'a>(fn(&'a u8) -> u8);
+impl<'a> Label for Consumer<'a> {
+    fn value(&self) -> u8 { (self.0)(&5) }
+}
+impl<'a> Public for Consumer<'a> { fn again(self) -> Self { self } }
+impl<'a> Other for Consumer<'a> { fn value(&self) -> u8 { 0 } }
+fn pick<'a,'b>(x: Consumer<'a>, y: Consumer<'b>, first: bool) -> impl Public {
+    if first { x } else { y }
+}
+fn one(n: &u8) -> u8 { *n + 1 }
+fn two(n: &u8) -> u8 { *n + 2 }
+fn main() {
+    println!("{}", pick(Consumer(one), Consumer(two), true).again().value());
+    println!("{}", pick(Consumer(one), Consumer(two), false).value());
+}
+"""
     runtime["item_lifetimes"] = """
 fn read<'a:'a, T:Copy>(x:&'a T) -> T { *x }
 fn call<'a>(x:&'a i32) -> i32 {

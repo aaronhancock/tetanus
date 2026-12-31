@@ -513,6 +513,24 @@ priv fn Parser.hidden_bound(p: Parser, f: Function, ty: str, bound: str) fails {
     }
 }
 
+// A callback that accepts a short borrow can also accept a static one.
+// When all lifetimes occur only in callback inputs, neither branch of
+// a defining use needs to retain a loan in the hidden result.
+priv fn Parser.input_only_record(p: Parser, ty: str) -> bool {
+    let .Some(index) = p.record(ty) else { return false }
+    let record = p.records[index]
+    if record.lifetimes.is_empty() || !record.generic.is_empty() { return false }
+    for field in record.fields {
+        if !field.ty.starts_with("#FnPtr<") { return false }
+        let parts = type_args(field.ty)
+        if !copy_scalar(parts[parts.len()-1]) { return false }
+        for j in 0..parts.len()-1 {
+            if !copy_scalar(pointee(parts[j])) { return false }
+        }
+    }
+    true
+}
+
 // Branch unification yields a representation with lifetime arguments erased.
 // Only use it when no hidden region must be reconstructed from that result.
 priv fn Parser.region_free_result(p: Parser, ty: str) -> bool {
@@ -640,7 +658,8 @@ fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
             // Array literals can infer their element width from the
             // reflexive Into implementation. Still verify the hidden type.
             if (try probe.block(array_target)) is .Ok(body) {
-                if p.region_free_result(body.ty) || (array_target == body.ty && !array_target.contains("&")) { ty = body.ty.clone() }
+                if p.region_free_result(body.ty) || p.input_only_record(body.ty) ||
+                    (array_target == body.ty && !array_target.contains("&")) { ty = body.ty.clone() }
                 else if tracked_reference(body.ty) && body.roots.len() == 1 && body.roots[0] == "#static" {
                     ty = body.ty.clone()
                     out_region = "'static"
