@@ -62,11 +62,19 @@ priv fn Parser.first_write(mut p: Parser, name: str, hint: str, depth: u64) -> E
         require_type(at, yes.ty, no.ty)?
         return expr("(if ${condition.code} { ${stored_value(yes)} } else { ${stored_value(no)} })", yes.ty)
     }
+    if depth == 0 && p.at("match") {
+        let result = p.match_expr(hint, name)?
+        require_type(at, hint, result.ty)?
+        if !copy_scalar(result.ty) && !scalar_reference(result.ty) { fail error_at(at, "expected a scalar match initializer") }
+        return result
+    }
     if !p.eat(name) || !p.eat("=") { fail error_at(at, "expected '=' to initialize '$name'") }
     let value = p.expression(0, hint)?
     require_type(at, hint, value.ty)?
     p.check_move(value, at)?
-    if is_ref(value.ty) || tracked_reference(value.ty) || !value.roots.is_empty() ||
+    // Copying a dereferenced scalar ends the loan at this statement.
+    if copy_scalar(value.ty) { value.roots.clear() }
+    if is_ref(value.ty) || !value.roots.is_empty() ||
         !value.field_borrows.is_empty() || value.ty.starts_with("#") || value.ty == "!" {
         fail error_at(at, "delayed initialization requires an owned value")
     }
@@ -156,10 +164,10 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     let delayed = !by_ref && name != "_" && p.eat(";")
     if delayed {
         for c in p.constants { if c.name == name { fail p.error("expected a new local binding") } }
-        p.locals.push(Binding { name: name.clone(), ty: "#uninitialized", code: "" })
+        p.locals.push(Binding { name: name.clone(), ty: "#uninitialized", code: "", writable, pending_type: hint.clone() })
     } else { p.expect("=")? }
     let at = p.tokens[p.pos].clone()
-    if delayed && !p.at("if") && !p.at("loop") && !p.at(name) { fail error_at(at, "expected '=' to initialize '$name'") }
+    if delayed && !p.at("match") && !p.at("if") && !p.at("loop") && !p.at(name) { return "" }
     if name == "_" && hint == "" && !by_ref && p.at("(") &&
         (p.tokens[p.pos+1].text == "|" || p.tokens[p.pos+1].text == "||") {
         let end = p.outer_token(p.pos+1, p.tokens.len(), ")")
@@ -720,6 +728,20 @@ priv fn Parser.finish_declarations(p: Parser, code: str, declarations: Vec<(u64,
     out
 }
 
+// A first write after intervening statements must be in the declaring
+// block. Keep the unreadable slot in scope while checking the RHS.
+priv fn Parser.pending_write(p: Parser, base: u64) -> Option<u64> {
+    if p.tokens[p.pos].kind != "id" || p.tokens[p.pos+1].text != "=" { return .None }
+    let i = p.locals.len()
+    while i > base {
+        i -= 1
+        if p.locals[i].name != p.peek() { continue }
+        if p.locals[i].ty == "#uninitialized" { return .Some(i) }
+        break
+    }
+    .None
+}
+
 fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false) -> Expr fails { Diagnostic } {
     if p.depth >= 96 { fail p.error("block nesting limit reached") }
     let base = p.locals.len()
@@ -757,6 +779,14 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false) -> Expr fa
         if revived != "" {
             out.push(revived)
             if !p.at("}") { p.expect(";")? }
+        } else if p.pending_write(base) is .Some(slot) {
+            let b = p.locals[slot].clone()
+            let initial = p.first_write(b.name, b.pending_type, 0)?
+            if !copy_scalar(initial.ty) { fail error_at(at, "deferred write requires a scalar value") }
+            let code = "v${slot}_${b.name}"
+            p.locals[slot].ty = initial.ty.clone()
+            p.locals[slot].code = code.clone()
+            out.push("let $code = ${initial.code}")
         } else if p.eat("let") {
             if p.guard_binding() {
                 let critical = p.guard_scope(hint)?
@@ -936,6 +966,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false) -> Expr fa
         }
     }
     for i in base..p.locals.len() {
+        if p.locals[i].ty == "#uninitialized" { fail p.error("possibly uninitialized binding '${p.locals[i].name}'") }
         if p.locals[i].ty.starts_with("#PendingFn") { fail p.error("cannot infer function item type") }
         if roots.contains(p.locals[i].code) { fail p.error("borrow escapes a local binding") }
         for j in 0..base {

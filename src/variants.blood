@@ -233,6 +233,7 @@ fn Parser.variant(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagn
             let value = p.expression(0, expected)?
             infer(mut params, field, value.ty, at)?
             require_type(at, substitute(field, params), value.ty)?
+            if scalar_reference(value.ty) { add_roots(mut roots, value) }
             values.push(stored_value(value))
         }
         let _ = p.eat(",")
@@ -253,6 +254,7 @@ priv fn Parser.variant_field(mut p: Parser, ty: str, at: lex.Token, mut roots: V
     let expected = if link { "&${type_args(ty)[0]}" } else { ty.clone() }
     let value = p.expression(0, expected)?
     require_type(at, expected, value.ty)?
+    if scalar_reference(value.ty) { add_roots(mut roots, value) }
     if link {
         add_roots(mut roots, value)
         if value.shared_owner != "" && value.named_place { return "Box.new((${value.code}).to_owned())" }
@@ -284,6 +286,7 @@ fn Parser.variant_value(mut p: Parser, at: lex.Token, member: Binding) -> Expr f
             else {
                 let v = p.expression(0, member.ty)?
                 require_type(at, member.ty, v.ty)?
+                if scalar_reference(v.ty) { add_roots(mut roots, v) }
                 v.code.clone()
             }
         let _ = p.eat(",")
@@ -443,7 +446,33 @@ fn Parser.match_arm(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     lhs
 }
 
-fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
+// Turn a first assignment in every arm into the value of the match.
+// An arm-local binding must not stand in for the outer destination.
+priv fn Parser.initializing_arm(mut p: Parser, name: str, hint: str, base: u64) -> Expr fails { Diagnostic } {
+    let block = p.eat("{")
+    let at = p.tokens[p.pos].clone()
+    for i in base..p.locals.len() {
+        if p.locals[i].name == name { fail error_at(at, "pattern shadows uninitialized binding '$name'") }
+    }
+    if !p.eat(name) || !p.eat("=") { fail error_at(at, "possibly uninitialized binding '$name'") }
+    let value = p.expression(0, hint)?
+    require_type(at, hint, value.ty)?
+    p.check_move(value, at)?
+    if scalar_reference(value.ty) {
+        value.roots = borrow_roots(value)
+        for i in base..p.locals.len() {
+            if value.roots.contains(p.locals[i].code) { fail error_at(at, "borrow escapes match arm") }
+        }
+    }
+    if block {
+        let _ = p.eat(";")
+        p.expect("}")?
+    }
+    value.block_like = block
+    value
+}
+
+fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr fails { Diagnostic } {
     p.expect("match")?
     let expected = p.parse_match_hint(hint)
     if p.tokens[p.pos].kind == "num" && p.tokens[p.pos+1].text == "{" {
@@ -473,6 +502,9 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let start = p.pos
     let subject = p.array_subject(expected, true)?
     p.expect("{")?
+    if initializing != "" && (p.starts_array_pattern() || p.at("ref") || subject.ty == "!") {
+        fail p.error("unsupported delayed match pattern")
+    }
     // A wildcard does not read a local place. Keep evaluating arbitrary
     // scrutinee expressions, including calls with observable effects.
     if subject.named_place && p.pos == start+2 && sequence_at(p.tokens, p.pos, ["_", "=>"]) {
@@ -622,7 +654,9 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                     if field.place == place { p.locals[i].roots = [place.clone()]; break }
                 }
             }
-            if subject.ty == "&str" && p.locals[i].ty == "&str" {
+            if (subject.ty == "&str" && p.locals[i].ty == "&str") ||
+                (scalar_reference(p.locals[i].ty) && !p.locals[i].ref_pattern &&
+                    (scalar_reference(subject.ty) || !subject.roots.is_empty())) {
                 p.locals[i].roots = borrow_roots(subject)
             }
             if p.locals[i].ref_pattern {
@@ -682,13 +716,14 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         // A Blood match binding is read-only unless the whole input moves.
         let copies = ""
         for i in base..p.locals.len() {
-            if !p.locals[i].writable || !copy_scalar(p.locals[i].ty) { continue }
+            if !p.locals[i].writable || (!copy_scalar(p.locals[i].ty) && !scalar_reference(p.locals[i].ty)) { continue }
             let original = p.locals[i].code.clone()
             copies.push("let copy_$original = $original; ")
             p.locals[i].code = "copy_$original"
         }
         let expected_arm = if ty != "!" { ty } else if choice != "" { choice } else { hint }
-        let arm = if p.choice_value(expected_arm, "}")? is .Some(v) { v.clone() } else { p.match_arm(expected_arm)? }
+        let arm = if initializing != "" { p.initializing_arm(initializing, expected_arm, base)? }
+            else if p.choice_value(expected_arm, "}")? is .Some(v) { v.clone() } else { p.match_arm(expected_arm)? }
         // A push in a tuple-pattern arm can resolve an empty vector in
         // the scrutinee. Blood needs that type at the constructor itself.
         if subject.ty.contains("Vec<_>") && !subject.tuple_places.is_empty() {

@@ -65,6 +65,14 @@ VALID = {
 MOVED = "struct S; impl Drop for S { fn drop(&mut self) {} } fn f(b:bool){ let mut g=S; "
 
 INVALID = {
+    "early_read": ("fn f(){let n; let x=4; n=n+x;}", "use of uninitialized"),
+    "deferred_twice": ("fn f(){let n; let x=4; n=x; n=2;}", "mutable binding"),
+    "missing_arm_write": ("fn f(b:bool){let n; match b {true=>n=1,false=>{}} let x=n;}",
+                          "possibly uninitialized"),
+    "shadowed_arm_write": ("fn f(){let n; match 42 {mut n=>{n=1;}} let x=n;}",
+                           "pattern shadows uninitialized"),
+    "live_payload_loan": ("enum Wrap<'a>{V(&'a isize)} fn f(){let mut x=3;let y=Wrap::V(&x);"
+                          "let z:&isize;match y{Wrap::V(a)=>{z=a;}}x=7;let v=*z;}", "mutable binding"),
     "borrowed_static_impl": ("trait Q: 'static {} impl<'a> Q for (&'a i32,) {}", "requires a 'static reference"),
     "static_type_argument": ("fn need<T:'static>(){} fn f<'a>(){need::<Box<&'a i32>>();}",
                              "required 'static lifetime"),
@@ -704,6 +712,32 @@ fn main() {
             println!("{} {} {}", *a, *b, **nested);
             pair.0 = 8;
             println!("{}", pair.0);
+        }
+    """
+    runtime["delayed_writes"] = """
+        fn forward(v: &isize) -> &isize {
+            let n;
+            match v { x => { n = x; } }
+            n
+        }
+        enum Wrap<'a> { V(&'a isize) }
+        fn pick(b: bool) -> u32 {
+            let n;
+            match b { true => n = 3u32, false => { n = 8; } }
+            n
+        }
+        fn main() {
+            let mut n: u32;
+            let source = 4;
+            n = source;
+            n += pick(true) + pick(false);
+            let mut x = 3;
+            let y = Wrap::V(&x);
+            let z: &isize;
+            match y { Wrap::V(a) => { z = a; } }
+            println!("{} {}", n, *forward(z));
+            x = 7;
+            println!("{}", x);
         }
     """
     runtime["conditional_default"] = """

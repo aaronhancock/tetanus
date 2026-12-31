@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 777/987 standalone programs that passed rustc metadata checks (+248 since 0.22), rejected 1,311/1,311 invalid ones and matched 505/572 valid run-pass programs (+162). The [reviewed list](../tests/upstream-runtime.csv) includes 449 nonempty and 56 empty entry points. All earlier compile agreements and runtime matches held. The remaining 210 programs failed translation or validation. The [performance rerun](#performance-at-777-valid-programs) covers this revision.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 782/987 standalone programs that passed rustc metadata checks (+253 since 0.22), rejected 1,311/1,311 invalid ones and matched 510/572 valid run-pass programs (+167). The [reviewed list](../tests/upstream-runtime.csv) includes 454 nonempty and 56 empty entry points. All earlier compile agreements and runtime matches held. The remaining 205 programs failed translation or validation. The [performance rerun](#performance-at-777-valid-programs) covers the preceding compiler. The five workloads still generate byte-identical Blood source. Timing measurements have not been repeated for this revision.
 
-Four of the 210 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 205 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Five more upstream programs match Rust at runtime. Tetanus supports a first scalar assignment after intervening statements in the declaring block and a first assignment in every arm of selected matches. Shared scalar references extracted from enums retain the original borrow. A copied scalar can outlive the temporary borrow used to read it. Type inference now uses selected later assignments, comparisons and swaps. [Local comparisons](../tests/upstream_cases.py) check early reads, repeated assignments, missing writes, shadowing and mutation during a loan. General control-flow analysis for delayed initialization remains incomplete.
 
 Three more upstream trait-object programs match Rust at runtime. They cover excluding methods that require `Self: Sized`, dispatch with a projected implementation and upcasting to a supertrait whose function pointer accepts any input lifetime. Three more programs pass checking, including generic associated constants and a trait with a `'static` supertrait bound in an async signature. [Local comparisons](../tests/upstream_cases.py) exercise default method predicates, explicit lifetime arguments and a generic `From` implementation used to select an integer constant through `Into`. Static lifetime checks cover selected direct and nested references. General higher-ranked inference and arbitrary constant expressions remain open.
 
@@ -477,7 +479,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 41/46 | 17/17 | 38/43 | 5 |
 | async-await | 74/94 | 132/132 | 9/12 | 20 |
-| borrowck | 49/73 | 261/261 | 31/45 | 24 |
+| borrowck | 51/73 | 261/261 | 33/45 | 22 |
 | closures | 63/91 | 80/80 | 48/57 | 28 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 33/36 | 35/35 | 32/33 | 3 |
@@ -487,10 +489,10 @@ These results cover the current compiler. The runtime denominator includes valid
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 37/60 | 133/133 | 27/32 | 23 |
-| regions | 70/88 | 104/104 | 49/63 | 18 |
+| regions | 73/88 | 104/104 | 52/63 | 15 |
 | traits | 184/210 | 189/189 | 131/140 | 26 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 777/987 | 1311/1311 | 505/572 | 210 |
+| Total | 782/987 | 1311/1311 | 510/572 | 205 |
 
 ## Language changes in 0.22
 
