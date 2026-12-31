@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 727/987 valid standalone programs (+198 since 0.22), rejected 1,311/1,311 invalid ones and matched 476/572 valid run-pass programs (+133). The [reviewed list](../tests/upstream-runtime.csv) includes 421 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 260 valid programs failed translation or validation. The [performance rerun](#performance-at-723-valid-programs) covers the preceding compiler at 723 valid programs.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 729/987 valid standalone programs (+200 since 0.22), rejected 1,311/1,311 invalid ones and matched 478/572 valid run-pass programs (+135). The [reviewed list](../tests/upstream-runtime.csv) includes 423 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 258 valid programs failed translation or validation. The [performance rerun](#performance-at-723-valid-programs) covers the earlier compiler at 723 valid programs. The current compiler emitted byte-identical Blood for all five workloads. Fresh compile times were not remeasured for this revision.
+
+Two additional region tests now match rustc at runtime. Both use a generic record named `Box` and a trait bound that constrains a borrowed integer. Tetanus can infer the integer type through a single-field wrapper passed directly to a generic function in the next statement. It also preserves a shared reference when cloning a field through a `T: Clone` bound on the receiver. The [trait tests](../tests/trait_cases.py) cover tuple fields, concrete cloning and mismatched result types. General inference across statements and full name resolution remain incomplete.
 
 Four more region tests match rustc. Two exercise early-bound trait lifetimes at runtime, including dispatch through a borrowed trait object and a local record named `Box`. Two check recursive enum constructors but have empty entry points. The [trait suite](../tests/trait_cases.py) separately builds and traverses a tree. [Region checks](../tests/regions_cases.py) reject escaping nodes and mismatched child lifetimes, including references to temporary variants in unused generic functions.
 
@@ -300,10 +302,10 @@ These results cover the current compiler. The runtime denominator includes valid
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 26/27 | 2/2 | 26/27 | 1 |
 | pattern | 31/60 | 133/133 | 26/32 | 29 |
-| regions | 68/88 | 104/104 | 47/63 | 20 |
+| regions | 70/88 | 104/104 | 49/63 | 18 |
 | traits | 172/210 | 189/189 | 124/140 | 38 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 727/987 | 1311/1311 | 476/572 | 260 |
+| Total | 729/987 | 1311/1311 | 478/572 | 258 |
 
 ## Language changes in 0.22
 

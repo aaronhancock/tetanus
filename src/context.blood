@@ -192,19 +192,7 @@ fn Parser.next_context(mut p: Parser, name: str) -> str {
             let cloned = (p.at("Box") || p.at("vec")) && sequence_at(p.tokens, i+1, [".","clone","(",")"])
             let end = if cloned { i+5 } else { i+1 }
             if (before == "(" || before == ",") && (p.tokens[end].text == "," || p.tokens[end].text == ")") {
-                let slot = 0u64
-                let level = 0u64
-                let j = start
-                while j > p.pos {
-                    j -= 1
-                    let text = p.tokens[j].text
-                    if closing(text) { level += 1 }
-                    if closer(text) != "" {
-                        if level == 0 { break }
-                        level -= 1
-                    }
-                    if level == 0 && text == "," { slot += 1 }
-                }
+                let (j, slot) = p.argument_position(start)
                 if j > 0 && p.tokens[j].text == "(" {
                     let param = p.call_context(j, slot, false)
                     // Constrain the stored element, preserving the owning
@@ -492,4 +480,21 @@ fn Parser.cell_context(p: Parser, name: str) -> str {
         return "$prefix$base<$ty>"
     }
     ""
+}
+
+fn Parser.argument_position(p: Parser, start: u64) -> (u64, u64) {
+    let slot = 0u64
+    let level = 0u64
+    let j = start
+    while j > p.pos {
+        j -= 1
+        let text = p.tokens[j].text
+        if closing(text) { level += 1 }
+        if closer(text) != "" {
+            if level == 0 { break }
+            level -= 1
+        }
+        if level == 0 && text == "," { slot += 1 }
+    }
+    (j, slot)
 }

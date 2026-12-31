@@ -60,6 +60,7 @@ struct Function {
     io: bool = false,
     early_regions: u64 = 0,
     owner_params: u64 = 0,
+    owner_pattern: str = "",
     impl_trait: str = "",
     return_contract: str = "",
     opaque_result: bool = false,
@@ -92,6 +93,7 @@ struct Record {
 }
 
 struct Parser {
+    local_box: str = "",
     edition2024: bool = false,
     regions: Regions = Regions {},
     cell_mode: bool = false,
@@ -168,6 +170,7 @@ struct Parser {
 }
 
 struct Expr {
+    clone_reference: bool = false,
     opaque_iterator: bool = false,
     dynamic_case: u64 = std.u64.MAX,
     named_place: bool = false,
@@ -890,13 +893,29 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     if asynchronous { tokens = lower_async(tokens)? }
     if modules { tokens = resolve_modules(expand_groups(tokens)?)? }
     if nested { tokens = lift_items(tokens)? }
+    // Keep user-defined generic Box records distinct from Blood's owning Box.
+    let local_box = ""
+    if for i in 1..tokens.len() {
+        if tokens[i].text == "Box" && tokens[i-1].text == "struct" { break true }
+    } else { false } {
+        local_box = "TtLocalBox"
+        while for token in tokens { if token.text == local_box { break true } } else { false } {
+            local_box.push("_")
+        }
+        for i in 1..(tokens.len()-1) {
+            if tokens[i].text == "Box" && tokens[i-1].text != "::" && tokens[i-1].text != "." &&
+                tokens[i-1].text != "fn" && tokens[i+1].text != ":" {
+                tokens[i].text = local_box.clone()
+            }
+        }
+    }
     let (services, cell_mode, indirect) = runtime_requirements(tokens)
     if panic_tests {
         for capability in ["std.sys.Process", "std.sys.Fs", "std.sys.Env"] {
             if !services.contains(capability) { services.push(", $capability") }
         }
     }
-    let p = Parser { cell_mode, services, panic_tests, indirect, tokens, functions: [], records: [], enums: [], locals: [] }
+    let p = Parser { local_box, cell_mode, services, panic_tests, indirect, tokens, functions: [], records: [], enums: [], locals: [] }
     if ordering { p.install_ordering() }
     if release { p.features.push("#release") }
     p.collect()?

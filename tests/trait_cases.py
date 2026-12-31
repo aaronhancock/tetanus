@@ -43,6 +43,25 @@ impl Read for u8 { fn read(&self) -> i32 { *self as i32 + 1 } }
 IDENTITY = "fn id<T>(x: T) -> T { x }\n"
 
 VALID = {
+    "generic_reference_clone": """
+        trait Read<T> { fn read(&self) -> T; }
+        struct Holder<A>(A);
+        impl<U: Clone> Read<U> for Holder<U> {
+            fn read(&self) -> U { self.0.clone() }
+        }
+        fn take<'a, H: Read<&'a u16>>(_: i32, h: H) -> u16 { *h.read() }
+        fn main() {
+            let h = Holder(&9);
+            assert_eq!(take(1, h), 9);
+            let n: i32 = (&1i32).clone();
+            assert_eq!(n, 1);
+        }
+    """,
+    "shadow_box_debug": """
+        #[derive(Debug)] struct Box<T> { v: T }
+        struct TtLocalBox;
+        fn main() { let b = Box { v: 9 }; println!("{:?}", b); }
+    """,
     "recursive_enum_borrows": """
         enum Tree<'a> { Leaf(i32), Pair(&'a Tree<'a>, &'a Tree<'a>) }
         fn pair<'a>(a: &'a Tree<'a>, b: &'a Tree<'a>) -> Tree<'a> { Tree::Pair(a,b) }
@@ -715,6 +734,12 @@ fn main() {
 }
 
 INVALID = {
+    "concrete_clone_reference": "fn main() { let n: &i32 = (&1i32).clone(); }",
+    "generic_clone_value": """
+        struct Holder<A>(A);
+        impl<U: Clone> Holder<U> { fn read(&self) -> U { self.0.clone() } }
+        fn main() { let h = Holder(&9u16); let n: u16 = h.read(); }
+    """,
     "borrowed_from_string": """
 use std::error::Error;
 fn main(){let e:&dyn Error=From::from("x");}

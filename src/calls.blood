@@ -173,6 +173,7 @@ fn Parser.specialize(mut p: Parser, f: Function, args: Vec<Binding>, at: lex.Tok
     instance.generic.clear()
     instance.supplied = args.clone()
     instance.result = p.concrete_type(f.result, args, at)?
+    instance.owner_pattern = f.owner.clone()
     instance.owner = substitute(f.owner, args)
     for i in 0..instance.params.len() {
         let pattern = f.params[i].ty
@@ -640,18 +641,24 @@ fn Parser.integer_container(p: Parser, start: u64, bound: str, local: str = "") 
             shape = shape.replace("#", "Option<#>")
             i += 2
         } else if p.record(p.tokens[i].text) is .Some(r) {
-            // A single field of type T preserves the literal's position
-            // through nested wrappers. Leave other shapes to ordinary inference.
+            // A borrow belongs to the argument for Wrapper<T>(T), but
+            // to the field for Wrapper<T>(&T).
             let record = p.records[r]
-            if record.generic.len() != 1 || record.fields.len() != 1 ||
-                record.fields[0].ty != record.generic[0].name { return "" }
+            if record.generic.len() != 1 || record.fields.len() != 1 { return "" }
+            let param = record.generic[0].name
+            let borrowed = record.fields[0].ty == "&$param"
+            if !borrowed && record.fields[0].ty != param { return "" }
             shape = shape.replace("#", "${record.name}<#>")
-            if record.tuple && sequence_at(p.tokens, i+1, ["("]) { i += 2 }
+            if record.tuple && sequence_at(p.tokens, i+1, ["("]) { i += 2; closes.push(")") }
             else if !record.tuple && sequence_at(p.tokens, i+1, ["{", record.fields[0].name.clone(), ":"]) {
                 i += 4
                 closes.push("}")
-                continue
             } else { return "" }
+            if sequence_at(p.tokens, i, ["&"]) {
+                i += 1
+                if !borrowed { shape = shape.replace("#", "&#") }
+            } else if borrowed { return "" }
+            continue
         } else { break }
         closes.push(")")
     }
@@ -682,18 +689,41 @@ fn Parser.integer_container(p: Parser, start: u64, bound: str, local: str = "") 
         i += 1
     }
     if i >= p.tokens.len() { return "" }
+    let required = bound.clone()
     if local != "" {
-        if !sequence_at(p.tokens, i, [";", local.clone(), "."]) { return "" }
-        i += 2
+        if p.tokens[i].text != ";" { return "" }
+        i += 1
+        // Follow the first use in the next statement to a direct call.
+        while i < p.tokens.len() && p.tokens[i].text != local {
+            let t = p.tokens[i].text
+            if t == ";" || t == "{" || t == "}" || t == "let" { return "" }
+            i += 1
+        }
+        if i+1 >= p.tokens.len() { return "" }
+        if p.tokens[i+1].text != "." {
+            if p.tokens[i-1].text != "(" && p.tokens[i-1].text != "," { return "" }
+            let (open, slot) = p.argument_position(i)
+            if open < 2 || p.tokens[open].text != "(" || p.tokens[open-2].text == "." { return "" }
+            let .Some(id) = p.function(p.tokens[open-1].text) else { return "" }
+            let f = p.functions[id]
+            if slot >= f.params.len() { return "" }
+            for param in f.generic {
+                if param.name == f.params[slot].ty { required = param.code.clone(); break }
+            }
+            if required == "" { return "" }
+        }
+        i += 1
     }
-    if bound == "" {
+    if required == "" {
         if i+2 >= p.tokens.len() || p.tokens[i].text != "." || p.tokens[i+2].text != "(" { return "" }
     } else if p.tokens[i].text != "," && p.tokens[i].text != ")" { return "" }
     let candidate = ""
     for ty in numeric_candidates(false) {
         let owner = shape.replace("#", ty)
-        let matches = if bound == "" { p.has_trait_method(owner, p.tokens[i+1].text) }
-            else { p.prove_bound(owner, bound, [], []) }
+        let matches = if required == "" { p.has_trait_method(owner, p.tokens[i+1].text) }
+            else { for part in required.split("+") {
+                if !p.prove_bound(owner, part, [], []) { break false }
+            } else { true } }
         if !matches { continue }
         if ty == "i32" || candidate != "" { return "" }
         candidate = owner

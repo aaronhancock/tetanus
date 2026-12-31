@@ -263,6 +263,22 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
     fail error_at(at, "unsupported associated item '${at.text}::$name'")
 }
 
+// Resolve T.clone() under its declared Clone bound before specialization.
+// For T = &U this copies the reference, whereas a concrete &U can clone U.
+priv fn Parser.clone_field(p: Parser, recv: Expr, record: Record, field: str) -> bool {
+    if p.locals.is_empty() || p.locals[0].name != "self" || p.locals[0].code != recv.code { return false }
+    let .Some(id) = p.defining_function else { return false }
+    if p.functions[id].owner_pattern == "" { return false }
+    for param in record.types_for(p.functions[id].owner_pattern) {
+        if param.name != field { continue }
+        for arg in p.substitutions {
+            if arg.name == param.ty && arg.ty.starts_with("&") && !arg.ty.starts_with("&mut ") &&
+                arg.code.split("+").contains("Clone") { return true }
+        }
+    }
+    false
+}
+
 // Keep ordinary reads shared. Materialize a mutable view only when a
 // projected field becomes an assignment target or a mutable callback.
 priv fn Expr.box_field(v: Expr, field: str) -> str {
@@ -314,12 +330,17 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
             let code = "${recv.code}.f_$i"
             if shared_slice(f.ty) { code = "$code.view_of()" }
             let roots: Vec<str> = if f.lifetime == "'static" { ["#static"] } else { borrow_roots(recv) }
-            return Expr { code, ty: p.concrete_type(f.ty, p.records[r].types_for(ty), at)?, writable, roots, named_place: recv.named_place,
+            return Expr { code, ty: p.concrete_type(f.ty, p.records[r].types_for(ty), at)?, writable, roots,
+                          clone_reference: p.clone_field(recv, p.records[r], f.ty), named_place: recv.named_place,
                           box_setup: recv.box_setup.clone(), projected_slot: recv.box_field("f_$i") }
         }
         fail error_at(at, "invalid tuple field")
     }
     let name = p.ident()?
+    if recv.clone_reference && name == "clone" && p.eat("(") {
+        p.expect(")")?
+        return Expr { code: recv.code.clone(), ty: recv.ty.clone(), roots: borrow_roots(recv) }
+    }
     if ty.starts_with("#MaybeUninit<") { return p.storage_member(recv, at)? }
     if ty == "#Layout" {
         p.expect("(")?
@@ -538,7 +559,8 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
                                       entry_setup: "let temp_${p.pos} = ($code)", entry_slot: slot }
                     }
                     let access = if shared_slice(f.ty) { "$code.f_$field.view_of()" } else { "$code.f_$field" }
-                    return Expr { code: access, ty: p.concrete_type(f.ty, p.records[i].types_for(ty), at)?, writable, roots, named_place: recv.named_place,
+                    return Expr { code: access, ty: p.concrete_type(f.ty, p.records[i].types_for(ty), at)?, writable, roots,
+                                  clone_reference: p.clone_field(recv, p.records[i], f.ty), named_place: recv.named_place,
                                   box_setup: recv.box_setup.clone(), projected_slot: recv.box_field("f_$field"),
                                   borrowed_place: recv.borrowed_place || p.destructors.contains(type_name(ty)) }
                 }
