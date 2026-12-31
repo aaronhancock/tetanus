@@ -389,7 +389,9 @@ fn pointee(ty: str) -> str {
 // Collect signatures before lowering bodies so calls may be forward or recursive.
 fn Parser.signature(mut p: Parser) fails { Diagnostic } {
     let source_name = p.ident()?
-    let name = if p.owner == "" { source_name.clone() } else { "${type_name(p.owner)}::$source_name" }
+    let name = if p.owner == "" { source_name.clone() } else if p.owner.starts_with("dyn ") {
+        "${p.owner}::$source_name"
+    } else { "${type_name(p.owner)}::$source_name" }
     if source_name == "_" || p.function(name).is_some() { fail p.error("invalid or duplicate function '$name'") }
     for c in p.constants { if c.name == name { fail p.error("duplicate item '$name'") } }
     let lifetime_start = p.pos

@@ -433,7 +433,8 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     if name == "drain" && ty.starts_with("Vec<") { return p.drain_all(recv, at)? }
     if os_method(ty, name) { return p.os_member(recv, at, hint)? }
     if hash_name(type_name(ty)) { return p.hash_member(recv, at, hint)? }
-    if p.at("(") && p.function("${type_name(ty)}::$name") is .Some(i) {
+    let owner = if ty.starts_with("dyn ") { ty.clone() } else { type_name(ty) }
+    if p.at("(") && p.function("$owner::$name") is .Some(i) {
         return p.invoke(i, at, .Some(recv.clone()), hint)?
     }
     if integer.valid(ty) && p.at("(") {

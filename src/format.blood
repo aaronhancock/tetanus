@@ -295,6 +295,7 @@ fn Parser.render(p: Parser, code: str, source: str, spec: literal.Spec,
         return p.render("($code).with({ v => v.clone() })", type_args(ty)[0], spec, depth + 1, at)?
     }
     if ty == "Utf8Error" { return "tt_utf8_message($code, ${spec.mode.ends_with("?")})" }
+    if boxed_error(ty) { return p.render(code, "&str", spec, depth + 1, at)? }
     if ty == "#Error" { return "($code).clone()" }
     if parse_error_type(ty) {
         if spec.mode.ends_with("?") { return "tt_debug_$ty($code)" }
@@ -396,7 +397,7 @@ priv fn Parser.format_value(mut p: Parser, parts: Vec<literal.Part>, move args: 
     for i in 0..args.len() {
         if !args[i].used { fail error_at(at, "unused format argument $i") }
         let ty = pointee(args[i].value.ty)
-        let view_type = if mutex_item(ty) != "" { ": view ${blood_type(ty)}" } else { "" }
+        let view_type = if boxed_error(ty) || mutex_item(ty) != "" { ": view ${blood_type(ty)}" } else { "" }
         out.push("${pad}let arg$i$view_type = ${args[i].value.code}\n")
     }
     if p.cell_mode {

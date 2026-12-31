@@ -712,6 +712,11 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             return
         }
         if part == "marker" && (name == "Send" || name == "Sync" || name == "Sized" || name == "Unpin") {
+            if marker_trait(name) && p.eat("as") {
+                let alias = p.ident()?
+                for b in p.imported { if b.name == alias { fail p.error("duplicate marker import") } }
+                p.imported.push(Binding { name: alias, ty: "#MarkerTrait", code: name.clone() })
+            }
             return p.expect(";")?
         }
         if part == "ptr" && name == "NonNull" {

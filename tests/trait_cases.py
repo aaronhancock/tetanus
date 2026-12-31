@@ -43,6 +43,23 @@ impl Read for u8 { fn read(&self) -> i32 { *self as i32 + 1 } }
 IDENTITY = "fn id<T>(x: T) -> T { x }\n"
 
 VALID = {
+    "boxed_display": """
+use std::error::Error;
+fn main(){let e:Box<dyn Error>="abc".into();println!("{} {:?}",e,e);}
+""",
+    "boxed_markers": """
+use std::error::Error;
+fn main(){let e:Box<dyn Error+Sync+Send+Send>=From::from("xyz".to_string());println!("{}",e);}
+""",
+    "borrowed_message": """
+use std::error::Error; fn error(s:&str)->Box<dyn Error>{s.into()}
+fn main(){println!("{}",error("hello"));}
+""",
+    "inherent_alias": """
+use std::marker::Send as Safe;
+trait T {} impl T for i32 {} impl dyn T+Send+Safe { fn val(&self)->i32 { 37 } }
+fn main(){let x=Box::new(1i32) as Box<dyn T+Safe>; println!("{}",x.val());}
+""",
     "method_item_inference": READ_IMPLS + """
 fn main() {
     let f = Read::read;
@@ -680,6 +697,26 @@ fn main() {
 }
 
 INVALID = {
+    "borrowed_from_string": """
+use std::error::Error;
+fn main(){let e:&dyn Error=From::from("x");}
+""",
+    "send_only": """
+use std::error::Error;
+fn main(){let e:Box<dyn Error+Send>=From::from("x");}
+""",
+    "moved_message": """
+use std::error::Error;
+fn main(){let x="a".to_string();let e:Box<dyn Error>=x.into();println!("{}",x);}
+""",
+    "add_markers": """
+use std::error::Error;
+fn main(){let e:Box<dyn Error>="abc".into();let b:Box<dyn Error+Send+Sync>=e;}
+""",
+    "wrong_markers": """
+trait T {} impl T for i32 {} impl dyn T+Send {fn val(&self) {}}
+fn main(){let x=Box::new(1i32) as Box<dyn T>;x.val();}
+""",
     "method_item_ambiguous": READ_IMPLS + "fn main() { let f = Read::read; }",
     "method_item_conflict": READ_IMPLS + "fn main() { let f = Read::read; let g = f; f(&3i32); g(&4u8); }",
     "item_arg_type": IDENTITY + "fn main() { let f = id::<u32>; f(2i32); }",

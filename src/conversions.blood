@@ -164,7 +164,18 @@ priv fn Parser.conversion_args(p: Parser, c: Conversion, source: str, target: st
 }
 
 fn Parser.convert_value(mut p: Parser, value: Expr, target: str, method: str, at: lex.Token) -> Expr fails { Diagnostic } {
-    if target == "#Error" && (method == "into" || method == "from") { return p.box_error(value, at)? }
+    if boxed_error(target) && value.ty != target && (method == "into" || method == "from") {
+        p.check_move(value, at)?
+        if value.ty == "String" || value.ty == "&str" {
+            if target != "#BoxError" && target != "#BoxErrorSendSync" {
+                fail error_at(at, "unsupported error object conversion")
+            }
+            return expr(if value.ty == "String" { value.code.clone() } else { "(${value.code}).clone()" }, target)
+        }
+        if target != "#BoxError" { fail error_at(at, "cannot prove error object marker bounds") }
+        let boxed = p.box_error(value, at)?
+        return expr(boxed.code, target)
+    }
     let fallible = method.starts_with("try_")
     for c in p.conversions {
         if c.method == "from_str" || !(c.method == method ||

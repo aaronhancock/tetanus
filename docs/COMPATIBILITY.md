@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 719/987 valid standalone programs (+190 since 0.22), rejected 1,311/1,311 invalid ones and matched 469/572 valid run-pass programs (+126). The [reviewed list](../tests/upstream-runtime.csv) includes 416 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 268 valid programs failed translation or validation. The [performance rerun](#performance-at-719-valid-programs) covers the same compiler.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 721/987 valid standalone programs (+192 since 0.22), rejected 1,311/1,311 invalid ones and matched 471/572 valid run-pass programs (+128). The [reviewed list](../tests/upstream-runtime.csv) includes 418 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 266 valid programs failed translation or validation. The [performance rerun](#performance-at-719-valid-programs) covers the earlier compiler at 719 valid programs.
+
+Two more trait-object programs match Rust at runtime. Tetanus converts strings into boxed errors with either no marker bounds or both Send and Sync. Inherent methods on trait objects use the full set of bounds, accounting for aliases and duplicates. [Trait tests](../tests/trait_cases.py) cover formatting, moves, borrowed inputs and attempts to add missing bounds. Erased errors store a message. General downcasting and preservation of arbitrary error payloads remain unsupported.
 
 Three more upstream programs match Rust at runtime. These cover jumps out of nested loop expressions, integer inference for an empty vector used in a for loop and writes to a scalar in a loop that may never execute. [Loop tests](../tests/iterator_cases.py) exercise labeled values, jumps from match arms, repeated copies of an option and rejection of potentially uninitialized reads. Labeled blocks and general path-sensitive initialization remain incomplete.
 
@@ -160,7 +162,7 @@ Using the prepared installation store cut fresh build time by 26.64% versus the 
 | sieve | 48.4 / 20.7 | 29.4 / 27.1 | 28.5 / 28.2 | 8.8 / 22.5 | 154.4 / 132.8 |
 | strings | 52.0 / 26.7 | 30.4 / 27.4 | 28.8 / 29.1 | 9.4 / 22.2 | 162.6 / 144.9 |
 
-The check stage saved 22–28 ms per workload. The Close stage, which finds definitions needed for linking, cost 12–14 ms more. Profiling that extra work is the next opportunity to reduce fresh build time. All five workloads produced identical Blood source to the earlier 709-program snapshot. The profiled executables matched the control hashes. Rebuilding under both experiment filenames (`program` and `tetanus`) reproduced each recorded hash. Only the Mach-O UUID and code signature differed between names.
+The check stage saved 22–28 ms per workload. The Close stage, which finds definitions needed for linking, cost 12–14 ms more. In a follow-up experiment, a separate Blood build disabled Close cache writes. After two warmups and six alternating fresh builds per configuration, median Close time increased on all five workloads and median wall time increased on four. Only sieve improved overall (138.11 to 136.10 ms). Outputs and executable hashes matched the controls. We kept the stock compiler. All five workloads produced identical Blood source to the earlier 709-program snapshot. The profiled executables matched the control hashes. Rebuilding under both experiment filenames (`program` and `tetanus`) reproduced each recorded hash. Only the Mach-O UUID and code signature differed between names.
 
 ## Coverage at 0.22
 
@@ -258,9 +260,9 @@ These results cover the current compiler. The runtime denominator includes valid
 | numbers-arithmetic | 26/27 | 2/2 | 26/27 | 1 |
 | pattern | 31/60 | 133/133 | 26/32 | 29 |
 | regions | 64/88 | 104/104 | 43/63 | 24 |
-| traits | 170/210 | 189/189 | 122/140 | 40 |
+| traits | 172/210 | 189/189 | 124/140 | 38 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 719/987 | 1311/1311 | 469/572 | 268 |
+| Total | 721/987 | 1311/1311 | 471/572 | 266 |
 
 ## Language changes in 0.22
 

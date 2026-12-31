@@ -120,7 +120,7 @@ fn blood_type(ty: str) -> str {
     if integer_pointer(ty) || ty.starts_with("#NonNull<") { return "u64" }
     if split_result(ty) { return "(TtSpan, TtSpan)" }
     if ty.starts_with("#Const<") { return blood_type(type_args(ty)[0]) }
-    if ty == "#Error" { return "str" }
+    if ty == "#Error" || boxed_error(ty) { return "str" }
     if ty == "FmtResult" { return "()" }
     if is_ref(ty) { return blood_type(pointee(ty)) }
     if os_type(ty) { return os_target(ty) }
@@ -359,9 +359,18 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
     }
     if p.eat("dyn") {
         if p.eat("error") { p.expect("::")? }
-        p.expect("Error")?
-        if p.eat("+") { p.expect("'static")? }
-        return "#Error"
+        let start = p.pos
+        let path = p.object_type()?
+        let (principal, markers) = object_bounds(path[4..].clone())
+        if principal != "Error" || markers.contains("Unpin") { fail p.error("unsupported error bounds") }
+        for i in start..p.pos {
+            if p.tokens[i].kind == "lifetime" && p.tokens[i].text != "'static" {
+                fail p.error("expected a static error object")
+            }
+        }
+        let key = "#Error"
+        for marker in markers { key.push(marker) }
+        return key
     }
     if p.eat("Self") {
         if p.iterator_item != "" && p.eat("::") { p.expect("Item")?; return p.iterator_item.clone() }
@@ -430,7 +439,7 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
             return substitute(alias.ty, mapping)
         }
         if args.is_empty() && name != "Option" && name != "Result" && name != "Vec" && name != "Box" { return p.default_type(name) }
-        if name == "Box" && args.len() == 1 && args[0] == "#Error" { return "#Error" }
+        if name == "Box" && args.len() == 1 && args[0].starts_with("#Error") { return "#Box${args[0][1..]}" }
         let want = if name == "Result" { 2u64 } else { 1u64 }
         if name != "Option" && name != "Vec" && name != "Box" && name != "Result" {
             return p.default_type(compound(name, args))
@@ -459,7 +468,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
     if ty == "#Layout" || ty == "#LayoutError" || ty == "#JsonError" || ty == "#TryRecvError" { return }
     if ty.starts_with("#SmallVec<") || oneshot(ty) { return p.validate_type(type_args(ty)[0])? }
     if integer_pointer(ty) || ty.starts_with("#NonNull<") { return p.validate_type(type_args(ty)[0])? }
-    if ty == "!" || ty == "#Error" || ty == "Utf8Error" || ty.starts_with("#Const<") { return }
+    if ty == "!" || ty == "#Error" || boxed_error(ty) || ty == "Utf8Error" || ty.starts_with("#Const<") { return }
     if ty.starts_with("#MaybeUninit<") {
         if !copy_scalar(type_args(ty)[0]) { fail p.error("stored MaybeUninit requires a scalar") }
         return
