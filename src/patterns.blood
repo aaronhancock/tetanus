@@ -35,7 +35,8 @@ priv fn Parser.pattern_constant(mut p: Parser, ty: str, at: lex.Token) -> Option
         p.expect("as")?
         interface = p.read_type()?
         p.close_type()?
-    } else { owner = p.ident()? }
+    } else if p.eat("Self") { owner = p.owner.clone() }
+    else { owner = p.ident()? }
     p.expect("::")?
     let field = p.ident()?
     if interface == "" && p.trait_index(owner) is .Some(j) {
@@ -502,10 +503,29 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>,
     }
     if p.standard_family(at.text) { at = p.take()? }
     if at.text == "Self" && p.at("::") && p.enum_index(type_name(p.owner)).is_some() {
-        require_type(at, p.owner, ty)?
+        if p.variant_name(type_name(p.owner), p.tokens[p.pos+1].text) { require_type(at, p.owner, ty)? }
         at.text = type_name(p.owner)
     }
     if reserved(at.text) { fail error_at(at, "expected a pattern") }
+    // Lower an associated enum constant as its structural pattern. No
+    // comparison or move of inactive, potentially non-Copy fields is needed.
+    if p.at("::") && p.tokens[p.pos+1].kind == "id" && p.enum_index(ty) is .Some(e) &&
+        !p.variant_name(at.text, p.tokens[p.pos+1].text) && p.constant_index(at.text, "", p.tokens[p.pos+1].text, at)? is .Some(index) {
+        let b = p.constants[index]
+        require_type(at, ty, b.ty)?
+        if !p.enums[e].derives.contains("PartialEq") { fail error_at(at, "constant pattern requires derived PartialEq") }
+        if !p.constant_variant(ty, at.text, b.const_start) { fail error_at(at, "expected an enum constructor constant") }
+        let resume = p.pos+2
+        let base = p.locals.len()
+        let owner = p.owner.clone()
+        p.owner = at.text.clone()
+        p.pos = b.const_start
+        let pattern = p.match_pattern(expected, mut checks)?
+        if p.locals.len() != base || !p.at(";") { fail error_at(at, "expected a structural constant pattern") }
+        p.owner = owner
+        p.pos = resume
+        return pattern
+    }
     if ty == "IoKind" && at.text == "ErrorKind" { return p.io_kind()? }
     if p.record(at.text) is .Some(r) && p.records[r].unit && !p.at("{") {
         require_type(at, at.text, ty)?

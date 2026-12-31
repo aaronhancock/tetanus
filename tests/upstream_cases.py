@@ -103,6 +103,19 @@ SLICE_FIELD = ("struct Window<'a>{data:&'a mut [i32]} "
                "fn bad(){let mut a=[1,2];let w=Window{data:&mut a};")
 
 INVALID = {
+    "enum_const_equality": ("""
+enum E { N(u8) }
+impl E { const ZERO: Self = Self::N(0); }
+fn classify(x:E) -> bool { match x { E::ZERO => true, _ => false } }
+""", "requires derived PartialEq"),
+    "unused_associated_const": ("""
+#![deny(dead_code)]
+pub enum A { Empty }
+pub enum B { Empty }
+impl A { const LIMIT:u8 = 4; }
+impl B { const LIMIT:u8 = 5; }
+pub fn limit() -> u8 { A::LIMIT }
+""", "unused item 'B::LIMIT'"),
     "opaque_private_method": ("""
 trait Public { fn again(self) -> Self; }
 trait Other { fn secret(&self); }
@@ -1942,6 +1955,23 @@ fn main() {
         impl<T> Wrapper<T> { const RESULT: i32 = <Wrapper<T> as Value>::N; }
         fn main() { println!("{}", Wrapper::<u8>::RESULT); }
     """
+    runtime["associated_pattern"] = """
+#![deny(dead_code)]
+#[derive(PartialEq, Eq)]
+pub enum State { Empty, Ready(u8), Pending(Vec<u8>) }
+impl State {
+    const OK: Self = Self::Ready(7);
+    const OFF: State = State::Empty;
+    const LOW: u16 = 2;
+}
+fn classify(s:State)->i32 {
+    match s { State::OK => 1, State::OFF => 2, _ => 3 }
+}
+fn main(){
+    println!("{} {} {}", classify(State::OK), classify(State::OFF), classify(State::Ready(8)));
+    println!("{}", match 3 { State::LOW..5 => 4, _ => 5 });
+}
+"""
     runtime["constant_pattern"] = """
         fn classify(i:i32)->i32 { match i { key => 2, _ => 1 } }
         const key:i32=4;

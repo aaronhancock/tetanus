@@ -136,6 +136,23 @@ priv fn Parser.constant_data(p: Parser, ty: str, allow_pointer: bool, depth: u64
     false
 }
 
+// A const constructs only its active enum payload. Statics still need
+// every variant checked because the type itself must be Sync.
+fn Parser.constant_variant(p: Parser, ty: str, owner: str, start: u64) -> bool {
+    let .Some(index) = p.enum_index(ty) else { return false }
+    if start+3 >= p.tokens.len() || p.tokens[start+1].text != "::" { return false }
+    let head = p.tokens[start].text
+    if head != ty && (head != "Self" || owner != ty) { return false }
+    for member in p.enums[index].variants {
+        if p.tokens[start+2].text != member.name { continue }
+        if member.ty == "" { return p.tokens[start+3].text == ";" }
+        if p.tokens[start+3].text != "(" || !p.constant_data(member.ty, true) { return false }
+        let end = p.outer_token(start+4, p.tokens.len(), ")")
+        return end+1 < p.tokens.len() && p.tokens[end+1].text == ";"
+    }
+    false
+}
+
 fn Parser.constant(mut p: Parser, scope: str, interface: str) fails { Diagnostic } {
     let immutable_static = p.tokens[p.pos-1].text == "static"
     let item_name = p.ident()?
@@ -158,7 +175,10 @@ fn Parser.constant(mut p: Parser, scope: str, interface: str) fails { Diagnostic
         p.validate_type(ty)?
     }
     let borrowed = shared_slice(ty) && copy_scalar(element(pointee(ty)))
-    if !borrowed && !integer_pointer(ty) && !p.constant_data(ty, !immutable_static) && ty != "&str" { fail p.error("unsupported constant type '$ty'") }
+    if !borrowed && !integer_pointer(ty) && !p.constant_data(ty, !immutable_static) && ty != "&str" &&
+        (immutable_static || !p.constant_variant(ty, p.owner, p.pos+1)) {
+        fail p.error("unsupported constant type '$ty'")
+    }
     p.expect("=")?
     let at = p.tokens[p.pos].clone()
     let const_start = p.pos

@@ -178,6 +178,12 @@ fn Parser.enum_code(p: Parser) -> str fails { Diagnostic } {
 }
 
 // Both construction and destructuring consume the same qualified path.
+fn Parser.variant_name(p: Parser, owner: str, field: str) -> bool {
+    let .Some(index) = p.enum_index(owner) else { return false }
+    for member in p.enums[index].variants { if member.name == field { return true } }
+    false
+}
+
 fn Parser.enum_member(mut p: Parser, at: lex.Token) -> Binding fails { Diagnostic } {
     let .Some(index) = p.enum_index(at.text) else {
         fail error_at(at, "unknown enum '${at.text}'")
@@ -227,6 +233,10 @@ priv fn Parser.variant_args(mut p: Parser, e: Enumeration, at: lex.Token) -> (st
 // and the payloads. Never guess a type for a missing alternative.
 fn Parser.variant(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
     let .Some(index) = p.enum_index(at.text) else { fail error_at(at, "unknown enum") }
+    if p.at("::") && p.tokens[p.pos+1].kind == "id" && !p.variant_name(at.text, p.tokens[p.pos+1].text) &&
+        p.constant_index(at.text, "", p.tokens[p.pos+1].text, at)?.is_some() {
+        return p.associated(at, hint)?
+    }
     let e = p.enums[index].clone()
     let explicit = p.at("::") && p.tokens[p.pos+1].text == "<"
     let omitted: Vec<str> = []
@@ -657,9 +667,16 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
     p.expect("match")?
     let expected = p.parse_match_hint(hint)
     if p.tokens[p.pos].kind == "num" && p.tokens[p.pos+1].text == "{" {
-        if p.tokens[p.pos+2].kind == "byte" { expected = "u8" }
-        for b in p.constants {
-            if b.name == p.tokens[p.pos+2].text && integer.valid(b.ty) { expected = b.ty.clone(); break }
+        let first = p.tokens[p.pos+2]
+        if first.kind == "byte" { expected = "u8" }
+        if first.kind == "id" && p.pos+4 < p.tokens.len() && p.tokens[p.pos+3].text == "::" {
+            let owner = if first.text == "Self" { p.owner.clone() } else { first.text.clone() }
+            if p.constant_index(owner, "", p.tokens[p.pos+4].text, first)? is .Some(index) &&
+                integer.valid(p.constants[index].ty) { expected = p.constants[index].ty.clone() }
+        } else {
+            for b in p.constants {
+                if b.name == first.text && integer.valid(b.ty) { expected = b.ty.clone(); break }
+            }
         }
     }
     // Infer numeric literal types from the first arm's associated constants.

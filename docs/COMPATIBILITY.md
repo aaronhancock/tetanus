@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 867/987 standalone programs that passed rustc metadata checks (+338 since 0.22), rejected 1,311/1,311 invalid ones and matched 538/572 valid run-pass programs (+195). The [reviewed list](../tests/upstream-runtime.csv) includes 478 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 120 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 868/987 standalone programs that passed rustc metadata checks (+339 since 0.22), rejected 1,311/1,311 invalid ones and matched 539/572 valid run-pass programs (+196). The [reviewed list](../tests/upstream-runtime.csv) includes 479 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 119 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 120 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 119 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Associated constants can select enum variants in match arms, including when an inactive variant owns a vector. Numeric range patterns can infer a literal's type from a qualified constant. Upstream issue 110508 matches at runtime. The [regression tests](../tests/upstream_cases.py) compare branch outputs and reject missing structural equality and unused constants with the same name on different types. General constant evaluation in patterns and method reachability under `deny(dead_code)` remain incomplete.
 
 The [lifetime tests](../tests/loans_cases.py) compare denied `impl_trait_overcaptures` diagnostics across Rust 2021 and 2024, including explicit outlives bounds and shared versus mutable receivers. For tuple elements hidden behind `impl Trait` in an associated type, Tetanus checks the concrete implementation and, under `deny(opaque_hidden_inferred_bound)`, checks whether the exposed bounds suffice. Two upstream compile checks now pass. Deeply nested variance and general associated type constraints remain incomplete.
 
@@ -768,11 +770,11 @@ These results cover the current compiler. The runtime denominator includes valid
 | match | 24/28 | 40/40 | 21/22 | 4 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
-| pattern | 51/60 | 133/133 | 28/32 | 9 |
+| pattern | 52/60 | 133/133 | 29/32 | 8 |
 | regions | 79/88 | 104/104 | 57/63 | 9 |
 | traits | 192/210 | 189/189 | 134/140 | 18 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 867/987 | 1311/1311 | 538/572 | 120 |
+| Total | 868/987 | 1311/1311 | 539/572 | 119 |
 
 ## Language changes in 0.22
 
