@@ -46,18 +46,30 @@ fn Parser.deref_impl(mut p: Parser, owner: str, interface: str) fails { Diagnost
         p.associated_types.clear()
         return
     }
-    if mutable { fail p.error("DerefMut currently requires a slice target") }
-    p.expect("deref")?
+    let tag = if mutable { "&mut " } else { "&" }
+    p.expect(if mutable { "deref_mut" } else { "deref" })?
     let params = p.params()?
-    if params.len() != 1 || params[0].name != "self" || params[0].ty != "&$owner" {
-        fail p.error("Deref requires a shared &self receiver")
+    if params.len() != 1 || params[0].name != "self" || params[0].ty != "$tag$owner" {
+        fail p.error("invalid $interface receiver")
     }
     p.expect("->")?
     let at = p.tokens[p.pos].clone()
-    require_type(at, "&$target", p.read_type()?)?
+    require_type(at, "$tag$target", p.read_type()?)?
     p.expect("{")?
+    let start = p.pos
+    while assertion_macro(p.peek()) {
+        p.pos += 1
+        p.expect("!")?
+        p.expect("(")?
+        let end = p.outer_token(p.pos, p.tokens.len(), ")")
+        if end == p.tokens.len() { fail p.error("unclosed assertion") }
+        p.pos = end+1
+        p.expect(";")?
+    }
+    let checks: Option<(u64, u64)> = if start == p.pos { .None } else { .Some((start, p.pos)) }
     let explicit = p.eat("return")
     p.expect("&")?
+    if mutable { p.expect("mut")? }
     p.expect("self")?
     p.expect(".")?
     let field = p.take()?
@@ -65,27 +77,67 @@ fn Parser.deref_impl(mut p: Parser, owner: str, interface: str) fails { Diagnost
     if explicit { let _ = p.eat(";") }
     p.expect("}")?
     p.expect("}")?
-    let id = p.trait_impls.len()
-    let generic = ["Rs_${b.name}" for b in p.impl_types]
-    let name = if generic.is_empty() { "tt_deref_$id" } else { compound("tt_deref_$id", generic) }
-    p.definitions.push("\nfn $name(root: ${blood_type(owner)}) -> view ${blood_type(target)} from { root } { root.f_${field.text} }\n")
+    if !mutable {
+        let id = p.trait_impls.len()
+        let generic = ["Rs_${b.name}" for b in p.impl_types]
+        let name = if generic.is_empty() { "tt_deref_$id" } else { compound("tt_deref_$id", generic) }
+        p.definitions.push("\nfn $name(root: ${blood_type(owner)}) -> view ${blood_type(target)} from { root } { root.f_${field.text} }\n")
+    }
     p.associated_types[0].code = field.text.clone()
-    p.trait_impls.push(TraitImpl { name: "Deref", owner: owner.clone(), generic: p.impl_types.clone(),
-        associated: p.associated_types.clone(), methods: [] })
+    p.trait_impls.push(TraitImpl { name: interface.clone(), owner: owner.clone(), generic: p.impl_types.clone(),
+        associated: p.associated_types.clone(), methods: [], deref_checks: checks })
     p.owner = ""
     p.impl_types.clear()
     p.associated_types.clear()
 }
 
-fn Parser.project_deref(mut p: Parser, v: Expr, at: lex.Token) -> Option<Expr> fails { Diagnostic } {
+// Run the preconditions on the original receiver before accessing the
+// projected field. Method-local names must not resolve in the caller.
+priv fn Parser.deref_preconditions(mut p: Parser, entry: TraitImpl, v: Expr, args: Vec<Binding>) -> str fails { Diagnostic } {
+    let .Some((start, end)) = entry.deref_checks else { return "" }
+    if !v.named_place { fail p.error("checked dereference needs a stable receiver") }
+    if p.depth >= 64 { fail p.error("recursive dereference check") }
+    p.depth += 1
+    let unsafe_depth = p.unsafe_depth
+    p.unsafe_depth = 0
+    let resume = p.pos
+    let locals = p.locals.clone()
+    let substitutions = p.substitutions.clone()
+    p.locals = [Binding { name: "self", ty: "&${v.ty}", code: v.code.clone() }]
+    p.substitutions = args.clone()
+    p.pos = start
+    let code = ""
+    while p.pos < end {
+        let check = p.expression(0, "()")?
+        p.expect(";")?
+        code.push("${check.code}; ")
+    }
+    p.pos = resume
+    p.unsafe_depth = unsafe_depth
+    p.depth -= 1
+    p.locals = move locals
+    p.substitutions = move substitutions
+    code
+}
+
+fn Parser.project_deref(mut p: Parser, v: Expr, at: lex.Token, mutable: bool = false) -> Option<Expr> fails { Diagnostic } {
     for i in 0..p.trait_impls.len() {
         let entry = p.trait_impls[i]
-        if entry.name != "Deref" || !entry.accepts(v.ty) || entry.associated.is_empty() { continue }
+        if entry.name != (if mutable { "DerefMut" } else { "Deref" }) || !entry.accepts(v.ty) || entry.associated.is_empty() { continue }
         let args = entry.generic.clone()
         infer(mut args, entry.owner, v.ty, at)?
         require_type(at, substitute(entry.owner, args), v.ty)?
+        for arg in args {
+            if p.field_closure_id(arg.ty) is .Some(id) {
+                for bound in arg.code.split("+") {
+                    if callable_type(bound) { p.constrain_callback(id, substitute(bound, args), at)? }
+                }
+            }
+        }
+        p.resolve_bounds(mut args, at)?
         for arg in args { p.check_bounds(arg, at)? }
         if !entry.methods.is_empty() {
+            if mutable { return .None }
             let index = entry.methods[0]
             let f = p.functions[index].clone()
             let n = if args.is_empty() { index } else { p.specialize(f, args, at)? }
@@ -102,7 +154,16 @@ fn Parser.project_deref(mut p: Parser, v: Expr, at: lex.Token) -> Option<Expr> f
             if f.name == entry.associated[0].code { break f.clone() }
         } else { fail error_at(at, "unknown field in Deref projection") }
         require_type(at, target, substitute(field.ty, record.types_for(v.ty)))?
-        return .Some(expr("tt_deref_$i(${v.code})", target))
+        let checks = p.deref_preconditions(entry, v, args)?
+        if mutable {
+            if !v.writable { fail error_at(at, "DerefMut requires a mutable binding") }
+            p.check_backing(v.code, at)?
+            let slot = "${v.code}.${field.code}"
+            return .Some(Expr { code: slot.clone(), ty: target, writable: true, box_setup: checks, projected_slot: slot })
+        }
+        let view = "tt_deref_$i(${v.code})"
+        if checks != "" { view = "({ $checks$view })" }
+        return .Some(Expr { code: view, ty: target, roots: borrow_roots(v), borrowed_place: true })
     }
     .None
 }

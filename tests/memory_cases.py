@@ -17,7 +17,39 @@ impl Counter {
 fn make() -> Counter { println!("made"); Counter { n: 0 } }
 """
 
+CHECKED_DEREF = """
+use std::ops::{Deref, DerefMut};
+struct Guard<T, F> { inner: T, valid: F }
+impl<T, F: Fn(&T) -> bool> Deref for Guard<T, F> {
+    type Target = T;
+    fn deref(&self) -> &Self::Target {
+        assert!((self.valid)(&self.inner));
+        &self.inner
+    }
+}
+impl<T, F: Fn(&T) -> bool> DerefMut for Guard<T, F> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        assert!((self.valid)(&self.inner));
+        &mut self.inner
+    }
+}
+fn main() {
+    let mut list = Guard { inner: vec![1], valid: |xs: &Vec<_>| {
+        println!("len {}", xs.len());
+        !xs.is_empty()
+    }};
+    list.push(2);
+    assert_eq!(*list, vec![1,2]);
+    println!("{}", list.len());
+    let mut n = Guard { inner: 5, valid: |x: &i32| { println!("check {}", x); *x > 0 } };
+    *n += 3;
+    *n = 10;
+    println!("{}", *n);
+}
+"""
+
 POSITIVE = {
+    "checked_deref": CHECKED_DEREF,
     "zeroed_values": """
 use std::mem::zeroed as zero;
 fn main() {
@@ -250,6 +282,12 @@ fn main() {
 }
 
 INVALID = {
+    "immutable_wrapper": CHECKED_DEREF.replace("mut list", "list"),
+    "borrowed_wrapper": CHECKED_DEREF.replace(
+        "list.push(2);", 'let view = &*list; list.push(2); println!("{}", view.len());'),
+    "wrong_predicate": CHECKED_DEREF.replace("xs: &Vec<_>", "xs: &Vec<bool>").replace("vec![1]", "vec![1i32]"),
+    "wrong_deref_field": CHECKED_DEREF.replace("&mut self.inner", "&mut self.missing"),
+    "move_out_of_deref": CHECKED_DEREF.replace("list.push(2);", "let moved = *list;"),
     "zeroed_safe": "let _ = std::mem::zeroed::<i32>();",
     "zeroed_unknown": "unsafe { std::mem::zeroed(); }",
     "inferred_mut_pointer": "let n=1; let _ = &n as *mut _ as *const ();",
@@ -351,14 +389,18 @@ def verify(driver, work):
     if b"cannot dereference an integer address" not in invoke(driver, "check", path, status=1).stderr:
         raise AssertionError("missing integer dereference diagnostic")
 
-    path = work / "out_of_bounds.rs"
-    path.write_text(OUT_OF_BOUNDS)
-    invoke(*rustc, path, "-o", "reference")
-    invoke(work / "reference", status=101)
-    result = subprocess.run([driver, "run", path], cwd=work, capture_output=True, timeout=60)
-    if result.returncode == 0 or b"assertion_failed" not in result.stderr:
-        raise AssertionError(("split bound", result))
-    print(f"memory: {len(POSITIVE)} matching runs, {len(INVALID)} rejections, 3 guard checks")
+    for name, source in {
+        "out_of_bounds": OUT_OF_BOUNDS,
+        "deref_guard": CHECKED_DEREF.replace("!xs.is_empty()", "xs.is_empty()"),
+    }.items():
+        path = work / f"{name}.rs"
+        path.write_text(source)
+        invoke(*rustc, path, "-o", "reference")
+        invoke(work / "reference", status=101)
+        result = subprocess.run([driver, "run", path], cwd=work, capture_output=True, timeout=60)
+        if result.returncode == 0 or b"assertion_failed" not in result.stderr:
+            raise AssertionError((name, result))
+    print(f"memory: {len(POSITIVE)} matching runs, {len(INVALID)} rejections, 4 guard checks")
 
 
 def main():

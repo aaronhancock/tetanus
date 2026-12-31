@@ -640,10 +640,10 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
             return p.invoke(index, at, .Some(borrowed), hint)?
         }
     }
-    if name == "deref" && p.at("(") && p.project_deref(expr(recv.code, ty), at)? is .Some(inner) {
+    if name == "deref" && p.at("(") && p.project_deref(Expr { code: recv.code.clone(), ty: ty.clone(), named_place: recv.named_place }, at)? is .Some(inner) {
         p.expect("(")?
         p.expect(")")?
-        return expr(inner.code, "&${inner.ty}")
+        return Expr { code: inner.code.clone(), ty: "&${inner.ty}", roots: borrow_roots(recv) }
     }
     if p.at("(") && (name == "into" || name == "try_into") { return p.convert_into(recv, at, hint)? }
     if ty.starts_with("Vec<") && name == "push" && p.handle_record(element(ty)) {
@@ -666,6 +666,19 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     // Prefer methods on the wrapper. Only project a dynamic target after
     // exhausting the receiver's own inherent and trait candidates.
     if p.at("(") && p.record(ty).is_some() {
+        let write = name == "push" || name == "push_str" || name == "pop" || name == "clear"
+        if write || name == "len" || name == "is_empty" {
+            let source = recv.clone()
+            source.ty = ty.clone()
+            source.writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
+            if p.project_deref(source, at, write)? is .Some(target) &&
+                (target.ty.starts_with("Vec<") || target.ty == "String") {
+                p.pos -= 1
+                let result = p.member(target, hint)?
+                if target.box_setup != "" { result.code = "({ ${target.box_setup}${result.code} })" }
+                return result
+            }
+        }
         for entry in p.trait_impls {
             if entry.name != "Deref" || !entry.accepts(ty) || !entry.associated[0].ty.starts_with("dyn ") { continue }
             let source = Expr { code: recv.code.clone(), ty: ty.clone(), roots: borrow_roots(recv) }
