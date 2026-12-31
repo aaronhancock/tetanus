@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 888/987 standalone programs that passed rustc metadata checks (+359 since 0.22), rejected 1,311/1,311 invalid ones and matched 544/572 valid run-pass programs (+201). The [reviewed list](../tests/upstream-runtime.csv) includes 484 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 99 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 889/987 standalone programs that passed rustc metadata checks (+360 since 0.22), rejected 1,311/1,311 invalid ones and matched 544/572 valid run-pass programs (+201). The [reviewed list](../tests/upstream-runtime.csv) includes 484 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 98 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 99 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 98 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Upstream issue 84434 now passes. Constants can contain noncapturing function pointers in struct literals and fixed slices of records. Ordinary fields still use Blood constant evaluation. Tetanus can also carry the input loan through POSIX `Path::parent` and the tested `Option::and_then` path callback. Callable aggregates requiring stable static storage and callbacks that need the panic diagnostic service remain unsupported.
 
 Upstream issue 46742 now builds. Qualified primitive operator methods can coerce to function pointers in typed bindings and in matches that select and call a function. The [regression tests](../tests/upstream_cases.py) compare operator dispatch, noncapturing closure arms, numeric argument inference and incompatible signatures. The current implementation requires one common scalar operand and result type.
 
@@ -801,14 +803,14 @@ These results cover the current compiler. The runtime denominator includes valid
 | generics | 35/36 | 35/35 | 33/33 | 1 |
 | impl-trait | 90/116 | 150/150 | 17/19 | 26 |
 | lifetimes | 31/40 | 100/100 | 6/8 | 9 |
-| match | 25/28 | 40/40 | 21/22 | 3 |
+| match | 26/28 | 40/40 | 21/22 | 2 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 55/60 | 133/133 | 30/32 | 5 |
 | regions | 81/88 | 104/104 | 59/63 | 7 |
 | traits | 194/210 | 189/189 | 134/140 | 16 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 888/987 | 1311/1311 | 544/572 | 99 |
+| Total | 889/987 | 1311/1311 | 544/572 | 98 |
 
 ## Language changes in 0.22
 

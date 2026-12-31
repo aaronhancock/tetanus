@@ -195,14 +195,18 @@ fn Parser.os_call(p: Parser, name: str) -> bool {
     }
 }
 
-fn Parser.path_arg(mut p: Parser) -> str fails { Diagnostic } {
+priv fn Parser.path_value(mut p: Parser) -> Expr fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
     let value = p.expression(0, "&str")?
     let ty = pointee(pointee(value.ty))
     if ty != "String" && ty != "&str" && ty != "Path" && ty != "PathBuf" {
         fail error_at(at, "expected a path or a string")
     }
-    value.code
+    value
+}
+
+fn Parser.path_arg(mut p: Parser) -> str fails { Diagnostic } {
+    p.path_value()?.code
 }
 
 fn Parser.os_expression(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
@@ -273,9 +277,16 @@ fn Parser.os_expression(mut p: Parser, at: lex.Token, hint: str) -> Expr fails {
         return expr("std.text.from_utf8_lossy(${value.code})", "String")
     }
     if base == "Path" && name == "new" || base == "PathBuf" && name == "from" {
-        let path = p.path_arg()?
+        let path = p.path_value()?
         p.finish_args()?
-        return expr("($path).clone()", if base == "Path" { "&Path" } else { "PathBuf" })
+        let code = "(${path.code}).clone()"
+        if base == "PathBuf" { return expr(code, "PathBuf") }
+        let roots = borrow_roots(path)
+        if !path.named_place && !roots.contains("#static") &&
+            !(for b in p.locals { if roots.contains(b.code) { break true } } else { false }) {
+            roots.push("#statement")
+        }
+        return Expr { code, ty: "&Path", roots }
     }
     if base == "PathBuf" && name == "new" { p.expect(")")?; return expr("\"\"", "PathBuf") }
     if base == "File" && (name == "open" || name == "create") {
@@ -402,6 +413,9 @@ fn Parser.os_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr
             return expr("({ $code = std.path.join($path, $other) })", "()")
         }
         p.expect(")")?
+        if name == "parent" {
+            return Expr { code: "tt_path_parent($code)", ty: "Option<&Path>", roots: borrow_roots(recv) }
+        }
         if name == "display" { return expr("($code).clone()", "String") }
         if name == "to_str" { return expr("Option.Some<str>(($code).clone())", "Option<&str>") }
         if name == "to_path_buf" || name == "clone" { return expr("($code).clone()", "PathBuf") }

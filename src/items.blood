@@ -112,11 +112,16 @@ priv fn Parser.constant_data(p: Parser, ty: str, allow_pointer: bool, depth: u64
     if integer_pointer(ty) { return allow_pointer }
     if depth > 32 { return false }
     if copy_scalar(ty) || ty == "()" { return true }
+    if ty.starts_with("#FnPtr<") { return (try p.storable_signature(ty)).unwrap_or(false) }
     if is_ref(ty) && !ty.starts_with("&mut ") { return p.constant_data(pointee(ty), allow_pointer, depth+1) }
     if p.record(ty) is .Some(i) {
-        for field in p.records[i].fields {
-            if field.ty != "&str" && !copy_scalar(field.ty) && !(field.ty.starts_with("[") && !slice_type(field.ty) &&
-                copy_scalar(element(field.ty))) { return false }
+        let record = p.records[i]
+        let args = record.types_for(ty)
+        for field in record.fields {
+            let field_ty = substitute(field.ty, args)
+            if field_ty.starts_with("#FnPtr<") && (try p.storable_signature(field_ty)).unwrap_or(false) { continue }
+            if field_ty != "&str" && !copy_scalar(field_ty) &&
+                !(field_ty.starts_with("[") && !slice_type(field_ty) && copy_scalar(element(field_ty))) { return false }
         }
         return true
     }
@@ -174,7 +179,7 @@ fn Parser.constant(mut p: Parser, scope: str, interface: str) fails { Diagnostic
         if immutable_static { fail p.error("raw pointers do not implement Sync") }
         p.validate_type(ty)?
     }
-    let borrowed = shared_slice(ty) && copy_scalar(element(pointee(ty)))
+    let borrowed = shared_slice(ty) && p.constant_data(element(pointee(ty)), !immutable_static)
     if !borrowed && !integer_pointer(ty) && !p.constant_data(ty, !immutable_static) && ty != "&str" &&
         (immutable_static || !p.constant_variant(ty, p.owner, p.pos+1)) {
         fail p.error("unsupported constant type '$ty'")
@@ -182,8 +187,25 @@ fn Parser.constant(mut p: Parser, scope: str, interface: str) fails { Diagnostic
     p.expect("=")?
     let at = p.tokens[p.pos].clone()
     let const_start = p.pos
+    let data = if shared_slice(ty) { element(pointee(ty)) } else { ty.clone() }
+    let factory = if p.record(data) is .Some(i) {
+        let record = p.records[i]
+        let args = record.types_for(data)
+        for field in record.fields {
+            if substitute(field.ty, args).starts_with("#FnPtr<") { break true }
+        } else { false }
+    } else { false }
+    if factory {
+        if immutable_static { fail error_at(at, "static callable aggregates need stable storage") }
+        if shared_slice(ty) {
+            if !sequence_at(p.tokens, p.pos, ["&", "["]) { fail error_at(at, "expected a literal array for a callable constant") }
+        } else if at.text != type_name(ty) {
+            fail error_at(at, "expected a record literal for a callable constant")
+        }
+    }
     let previous = p.const_context
     p.const_context = true
+    p.callable_constant = factory
     let folded: Option<u64> = .None
     let value = if integer.valid(ty) && !integer.wide(ty) && at.kind == "id" && p.tokens[p.pos+1].text == "(" &&
         p.function(at.text) is .Some(id) && p.functions[id].const_fn {
@@ -192,6 +214,7 @@ fn Parser.constant(mut p: Parser, scope: str, interface: str) fails { Diagnostic
         expr("$n${integer.target(ty)}", ty)
     } else { p.expression(0, ty)? }
     p.const_context = previous
+    p.callable_constant = false
     p.check_move(value, at)?
     require_type(at, ty, value.ty)?
     p.expect(";")?
@@ -206,8 +229,15 @@ fn Parser.constant(mut p: Parser, scope: str, interface: str) fails { Diagnostic
             }
         }
     }
+    if factory {
+        if shared_slice(ty) && (!pointee(value.ty).starts_with("[") || slice_type(pointee(value.ty))) {
+            fail error_at(at, "callable slice constant requires a fixed backing array")
+        }
+        p.definitions.push("\nfn $code() -> ${blood_type(value.ty)} { ${value.code} }\n")
+        code.push("()")
+    }
     p.constants.push(Binding { name, code: code.clone(), ty, folded, const_start, immutable_static, private_scope: scope.clone(), const_trait: interface.clone() })
-    if code == value.code { return }
+    if factory || code == value.code { return }
     p.definitions.push("\nconst $code: ${blood_type(value.ty)} = ${value.code}\n")
 }
 

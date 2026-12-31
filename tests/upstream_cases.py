@@ -103,6 +103,18 @@ SLICE_FIELD = ("struct Window<'a>{data:&'a mut [i32]} "
                "fn bad(){let mut a=[1,2];let w=Window{data:&mut a};")
 
 INVALID = {
+    "callable_constant_field_evaluated": (
+        'struct R { n:u32, cb:fn(i32)->i32 } const VALUE:R=R{n:100/(5-5),cb:|n|n+1}; '
+        'fn exercise(){println!("{}",VALUE.n);}', "division by zero",
+    ),
+    "parent_path_escapes": (
+        "use std::path::Path; fn f()->Option<&'static Path>{ let s=String::from(\"a/b\"); Path::new(&s).parent() }",
+        "does not live long enough",
+    ),
+    "parent_path_owner_mutated": (
+        'use std::path::Path; fn exercise(){let mut s=String::from("a/b");let p=Path::new(&s).parent();'
+        's.push_str("/c");println!("{:?}",p.unwrap().display());}', "requires a mutable binding",
+    ),
     "operator_item_pointer_mismatch": (
         "fn run(){let _: fn(i32,u32)->i32 = std::ops::Add::add;}",
         "primitive operator item requires matching scalar operands and result",
@@ -762,6 +774,32 @@ fn main() {
 
 def run(driver, work):
     runtime = {"drop_order": DROP, "inference": INFERENCE, "boxed": BOXED}
+    runtime["constant_path_callback"] = """
+use std::path::Path;struct Factory{f:fn(Option<&Path>)->i32}
+const MAKE:Factory=Factory{f:|b| if let Some(parent)=b.and_then(|p|p.parent()){ if parent.to_str()==Some("a"){1}else{2} }else{0}};
+fn main(){let n=(MAKE.f)(Some(Path::new("a/b")));println!("{}",n);}
+    """
+    runtime["constant_callable_slice"] = """
+trait Value{fn get(&self)->u32;} impl Value for u32{fn get(&self)->u32{*self}}
+struct Exhibit { number:usize, factory:fn(&usize)->Box<dyn Value> }
+const EXHIBITS:&[Exhibit]=&[Exhibit{number:2+3,factory:|n| Box::new(*n as u32)},Exhibit{number:"Hello world".len(),factory:|_| Box::new(7u32)}];
+fn main(){let v=(EXHIBITS[0].factory)(&EXHIBITS[1].number);println!("{}",v.get());}
+    """
+    runtime["path_parent_components"] = """
+        use std::path::Path;
+        fn main() {
+            for input in ["", "/", "./", "a", "a/.", "//a", "a//b", "a/../b", "a/./b", "a/b//.", "ñ/β"] {
+                let parent = Path::new(input).parent();
+                match parent {
+                    Some(p) => println!("some:{:?}", p.display()),
+                    None => println!("none"),
+                }
+            }
+            let input = String::from("a/b");
+            let parent = Path::new(&input).parent();
+            println!("{}", parent.unwrap().display());
+        }
+    """
     runtime["standard_operator_items"] = """
         fn apply(op: &str, a: i32, b: i32) -> i32 {
             (match op {

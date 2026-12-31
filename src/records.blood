@@ -274,6 +274,7 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
     while !record.unit && !p.eat(close) {
         let key = p.tokens[p.pos].clone()
         if !record.tuple && p.eat("..") {
+            if p.callable_constant { fail error_at(key, "callable constant requires explicit fields") }
             if !record.union_members.is_empty() { fail error_at(key, "union update syntax is not allowed") }
             let target = if params.is_empty() { record.name.clone() }
                 else { compound(record.name, [if b.ty == "" { "_" } else { b.ty.clone() } for b in params]) }
@@ -383,6 +384,13 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
             (value.ty.starts_with("Vec<") && p.handle_record(element(value.ty))) {
             p.transfer_local(value.code)
             text = "move $text"
+        }
+        if p.callable_constant && !field_hint.starts_with("#FnPtr<") {
+            // Keep ordinary fields in the constant evaluator even when
+            // the record's function pointer must be constructed at runtime.
+            let constant = "C_field_${p.pos}_${p.definitions.len()}"
+            p.definitions.push("\nconst $constant: ${blood_type(value.ty)} = $text\n")
+            text = constant
         }
         fields.push(text.clone())
         seen.push(name.clone())

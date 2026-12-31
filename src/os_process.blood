@@ -72,6 +72,27 @@ fn Parser.child_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails {
 
 fn os_support(code: str) -> str {
     let result = concurrency_support(code)
+    if code.contains("tt_path_parent(") {
+        result.push(r#"
+fn tt_path_parent(path: str) -> Option<str> {
+    let end = 0u64
+    let previous = 0u64
+    let last = 0u64
+    while end < path.len() {
+        while end < path.len() && path.byte(end) == 47 { end += 1 }
+        let start = end
+        while end < path.len() && path.byte(end) != 47 { end += 1 }
+        if start < end && !(start > 0 && end == start + 1 && path.byte(start) == 46) {
+            previous = last
+            last = end
+        }
+    }
+    if last == 0 { return .None }
+    if previous == 0 && path.starts_with("/") { return .Some("/") }
+    .Some(path[..previous].clone())
+}
+"#)
+    }
     if code.contains("tt_net_") { result.push(network_support(code)) }
     if code.contains("tt_input_line(") {
         // Consume no bytes beyond a newline. Later calls see the rest of the

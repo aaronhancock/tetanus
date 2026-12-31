@@ -346,6 +346,10 @@ priv fn Parser.closure_method(mut p: Parser, recv: Expr, at: lex.Token, types: V
         if name != "map" || (!tracked_reference(parameter) && !parameter.starts_with("#FnPtrBound")) { fail error_at(at, "unsupported borrowed callback result") }
         mapped.roots = borrow_roots(recv)
     }
+    if name == "and_then" && parameter == "&Path" && output == "Option<&Path>" {
+        if cb.body.roots != [cb.arg] { fail error_at(at, "cannot prove the parent path borrow") }
+        mapped.roots = borrow_roots(recv)
+    }
     if cb.required_region != "" {
         let declared = for b in p.locals { if b.code == recv.code { break b.lifetime.clone() } } else { "" }
         if !p.regions.outlives(declared, cb.required_region) {

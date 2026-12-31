@@ -2130,11 +2130,13 @@ fn Parser.storable_signature(p: Parser, signature: str) -> bool fails { Diagnost
     for i in 0..parts.len() {
         if copy_scalar(parts[i]) { continue }
         if i+1 == parts.len() {
+            if parts[i].starts_with("Box<dyn ") { return !p.needs_drop(parts[i])? }
             return p.enum_index(parts[i]) is .Some(e) && p.enums[e].lifetimes.is_empty() &&
                 !p.needs_drop(parts[i])? && !p.owns_files(parts[i])
         }
         if parts[i] == "String" { continue }
-        if scalar_reference(parts[i]) || parts[i].starts_with("&dyn ") { continue }
+        if scalar_reference(parts[i]) || parts[i].starts_with("&dyn ") ||
+            parts[i] == "&Path" || parts[i] == "Option<&Path>" { continue }
         // Record arguments are passed to the native callable by value.
         // A destructor would require a transfer at the call boundary.
         if p.record(parts[i]).is_none() || p.needs_drop(parts[i])? { return false }
@@ -2338,8 +2340,23 @@ fn Parser.choice_value(mut p: Parser, hint: str, stop: str) -> Option<Expr> fail
                 names.push(arg.code.clone())
                 types.push(arg.ty.clone())
             }
-            let body = p.inline_closure(id, c.params.clone(), "({ ", at, c.result)?
-            types.push(body.ty.clone())
+            let const_context = p.const_context
+            let callable_constant = p.callable_constant
+            p.const_context = false
+            p.callable_constant = false
+            let locals = c.params.clone()
+            let setup = "({ "
+            for i in 0..locals.len() {
+                if locals[i].ty != "Option<&Path>" { continue }
+                let argument = locals[i].code.clone()
+                let copy = "copy_$argument"
+                setup.push("let $copy = $argument.clone(); ")
+                locals[i].code = copy
+            }
+            let body = p.inline_closure(id, move locals, setup, at, c.result)?
+            p.const_context = const_context
+            p.callable_constant = callable_constant
+            types.push(if body.ty == "!" && c.result != "" { c.result.clone() } else { body.ty.clone() })
             signature = compound("#FnPtr", types)
             code = "{ ${std.text.join(names, ", ")} => ${body.code} }"
         }
