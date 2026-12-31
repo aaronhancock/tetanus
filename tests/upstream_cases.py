@@ -60,6 +60,10 @@ VALID = {
     "field_static": SLOT + "fn set<'r>(mut s:Slot<'r>, x:&'static i32){s.value=x;}",
 }
 INVALID = {
+    "short_range": ("fn f(x:u8){let 0..=254=x;}", "refutable upper bound"),
+    "short_lower": ("fn f(x:i8){let -127..=127=x;}", "refutable lower bound"),
+    "reversed_alternative": ("fn f(x:u8){match x{1 | 8..=2=>(),_=>()}}", "empty or reversed"),
+    "mixed_limits": ("fn f(x:u8){match x{u16::MAX=>(),_=>()}}", "expected u8"),
     "integer_suffix_conflict": ("fn f(){let n= -128i16;let _m:i8 = n;}", "expected i8, found i16"),
     "negative_overflow": ("fn f(){let n= -129;let _m:i8 = n;}", "out of range for 'i8'"),
     "opaque_hidden_bound": (WIDTH + "const fn make()->impl Copy{0u8} const N:usize=width(make());",
@@ -381,6 +385,19 @@ fn main() {
     let w = echo::<Vec<u64>>(v);
     println!("{} {} {} {}", n, y, z, w[0]);
 }
+    """
+    runtime["range_guards"] = """
+        fn next(n:&mut i32)->i32 { *n += 1; *n }
+        fn main(){
+            let mut n=0;
+            if let x @ 1..=2 = next(&mut n) { println!("{}", x); }
+            while let 2..=3 = next(&mut n) { println!("{}", n); }
+            let r = match 2 { 1..=3 | 2..=4 if next(&mut n)==6 => 7, _=>0 };
+            println!("{} {}", n, r);
+            let u8::MIN..=u8::MAX = 1u8;
+            let v = match (0, 255) { (u16::MIN, u8::MAX)=>1, _=>0 };
+            println!("{}",v);
+        }
     """
     runtime["constant_pattern"] = """
         fn classify(i:i32)->i32 { match i { key => 2, _ => 1 } }

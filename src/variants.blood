@@ -280,6 +280,11 @@ priv fn Parser.let_guard(mut p: Parser) -> (str, str, str) fails { Diagnostic } 
     }
     let pattern = p.match_pattern(ty, mut checks)?
     let binding = p.locals.len() == base+1 && pattern == p.locals[base].code && (copy_scalar(ty) || ty == "&str")
+    if (binding || pattern.starts_with("range_") || pattern.starts_with("constant_")) && !checks.is_empty() && !mutable {
+        p.expect("=")?
+        p.pos = end
+        return (std.text.join(checks, " && "), "", "let $pattern = ${subject.code}; ")
+    }
     if (pattern == "_" || binding) && checks.is_empty() && !mutable {
         p.expect("=")?
         p.pos = end
@@ -379,11 +384,36 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             if b.name == p.tokens[p.pos+2].text && integer.valid(b.ty) { expected = b.ty.clone(); break }
         }
     }
+    // Infer numeric literal types from the first arm's associated constants.
+    if p.tokens[p.pos].kind == "num" && p.tokens[p.pos+1].text == "{" && p.limit_type(p.pos+2) != "" {
+        expected = p.limit_type(p.pos+2)
+    } else if p.at("(") {
+        let i = p.pos+1
+        while i+1 < p.tokens.len() && p.tokens[i].kind == "num" && p.tokens[i+1].text == "," { i += 2 }
+        if i+3 < p.tokens.len() && p.tokens[i].kind == "num" && sequence_at(p.tokens, i+1, [")", "{", "("]) {
+            let types: Vec<str> = []
+            let j = i+4
+            while p.limit_type(j) != "" {
+                types.push(p.limit_type(j))
+                j += 3
+                if j >= p.tokens.len() || p.tokens[j].text != "," { break }
+                j += 1
+            }
+            if types.len() > 1 && types.len()*2 == i-p.pos+1 { expected = "(${std.text.join(types, ", ")})" }
+        }
+    }
     let subject = p.array_subject(expected, true)?
     p.expect("{")?
-    if p.starts_array_pattern() { return p.array_match(subject, hint)? }
+    // A fixed one-element enum array can dispatch directly on its element.
+    // Keep the array in place and allow only Copy payload bindings.
+    let singleton = p.at("[") && subject.ty.starts_with("[") && subject.ty.ends_with("; 1]") &&
+        p.enum_index(type_name(element(subject.ty))).is_some()
+    if singleton {
+        subject.code = "(${subject.code})[0u64]"
+        subject.ty = element(subject.ty)
+    } else if p.starts_array_pattern() { return p.array_match(subject, hint)? }
     if p.at("}") { fail p.error("expected at least one match arm") }
-    if p.eat("ref") {
+    if !singleton && p.eat("ref") {
         let exclusive = p.eat("mut")
         if exclusive && !subject.writable { fail p.error("ref mut requires a mutable value") }
         let name = p.ident()?
@@ -411,11 +441,26 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let consume = false
     let roots: Vec<str> = []
     let exhaustive = false
+    let prefix = ""
+    let suffix = ""
     let covered = 0u64
     while !p.eat("}") {
         let checks: Vec<str> = []
         let start = p.pos
-        let pattern = p.match_pattern(subject.ty, mut checks)?
+        let bracket = singleton && p.eat("[")
+        if singleton && !bracket && !p.at("_") { fail p.error("expected an array pattern") }
+        let key = "range_$start"
+        let choices = p.scalar_alternatives(subject.ty, key)?
+        let guarded_prefix = !choices.is_empty() && p.at("if") && code == ""
+        let pattern = if singleton && !bracket { p.expect("_")?; "_" }
+            else if choices.is_empty() { p.match_pattern(subject.ty, mut checks)? } else { key.clone() }
+        if bracket {
+            let _ = p.eat(",")
+            p.expect("]")?
+            for i in base..p.locals.len() {
+                if !copy_scalar(p.locals[i].ty) || p.locals[i].ref_pattern { fail p.error("expected a scalar enum payload") }
+            }
+        }
         // Blood sees constant and range patterns as guards. A final open
         // range is unconditional once earlier arms cover every smaller value.
         if subject.ty.starts_with("u") && integer.valid(subject.ty) && !integer.wide(subject.ty) && p.at("=>") {
@@ -464,8 +509,13 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             let start = p.tokens[p.pos].clone()
             let guard = p.expression(0, "bool")?
             require_type(start, "bool", guard.ty)?
-            checks.push("(${guard.code})")
+            // Rust retries the guard for each matching alternative.
+            if choices.is_empty() { checks.push("(${guard.code})") }
+            else {
+                for j in 0..choices.len() { choices[j].push(" && (${guard.code})") }
+            }
         }
+        if !choices.is_empty() { checks.push("(${std.text.join(choices, " || ")})") }
         if !checks.is_empty() { pattern.push(" if ${std.text.join(checks, " && ")}") }
         p.expect("=>")?
         let at = p.tokens[p.pos].clone()
@@ -498,7 +548,13 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         }
         // Rust type-checks arms after an unguarded wildcard and warns.
         // Blood rejects those arms, so emit only the reachable prefix.
-        if !exhaustive { code.push("$pad$pattern => ${arm.code},\n") }
+        // Blood match guards must be pure. Evaluate a leading guarded
+        // disjunction before dispatching the remaining arms on the saved input.
+        if guarded_prefix {
+            prefix.push("let $key = ${subject.code}; if ${checks[0]} { ${arm.code} } else { ")
+            suffix.push(" }")
+            subject.code = key.clone()
+        } else if !exhaustive { code.push("$pad$pattern => ${arm.code},\n") }
         if pattern == "_" { exhaustive = true }
         p.locals.truncate(base)
         if !p.eat(",") && !p.at("}") && !arm.block_like {
@@ -508,6 +564,7 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     p.depth -= 1
     let mode = if consume && !is_ref(subject.ty) { "move " } else { "" }
     code = "match $mode(${subject.code}) {\n$code${p.indent()}}"
+    if prefix != "" { code = "({ $prefix$code$suffix })" }
     Expr { code, ty, block_like: true, roots }
 }
 

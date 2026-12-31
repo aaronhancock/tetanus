@@ -65,6 +65,10 @@ priv fn Parser.first_write(mut p: Parser, name: str, hint: str, depth: u64) -> E
 
 fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     if p.at("") { fail p.error("incomplete let statement") }
+    let kind = p.tokens[p.pos].kind
+    if kind == "num" || kind == "char" || kind == "byte" || p.at("-") || p.at("..=") || p.limit_type(p.pos) != "" {
+        return p.range_let()?
+    }
     if p.starts_array_pattern() { return p.array_let()? }
     let reborrow = sequence_at(p.tokens, p.pos, ["&", "ref"])
     if reborrow {

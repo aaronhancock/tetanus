@@ -1,7 +1,30 @@
 namespace tetanus
 
+priv fn scalar_limit(ty: str, high: bool) -> str {
+    if ty == "char" { return if high { "1114111u32" } else { "0u32" } }
+    let suffix = integer.target(ty)
+    let max = integer.max_value(ty)
+    if high { return "$max$suffix" }
+    if ty.starts_with("i") { return "-${max+1}$suffix" }
+    "0$suffix"
+}
+
+fn Parser.limit_type(p: Parser, i: u64) -> str {
+    if i+2 >= p.tokens.len() || p.tokens[i+1].text != "::" { return "" }
+    let ty = p.tokens[i].text
+    let item = p.tokens[i+2].text
+    if integer.valid(ty) && !integer.wide(ty) && (item == "MIN" || item == "MAX") { return ty.clone() }
+    ""
+}
+
 // Match literals use the subject's type, including the signed minimum value.
 fn Parser.pattern_literal(mut p: Parser, ty: str) -> str fails { Diagnostic } {
+    if p.limit_type(p.pos) != "" {
+        let at = p.take()?
+        require_type(at, ty, at.text)?
+        p.expect("::")?
+        return scalar_limit(ty, p.take()?.text == "MAX")
+    }
     let negative = p.eat("-")
     let at = p.take()?
     if at.kind == "num" {
@@ -64,6 +87,54 @@ priv fn Parser.scalar_condition(mut p: Parser, subject: str, ty: str, lower: str
     }
     terms.push("$subject $cmp $upper")
     std.text.join(terms, " && ")
+}
+
+// An ordinary let requires coverage of the entire scalar domain.
+fn Parser.range_let(mut p: Parser) -> str fails { Diagnostic } {
+    let begin = p.pos
+    while !p.at("=") {
+        if p.at(";") || p.at("}") { fail p.error("expected range initializer") }
+        let _ = p.take()?
+    }
+    p.expect("=")?
+    let value = p.expression(0, "")?
+    p.expect(";")?
+    let end = p.pos
+    p.pos = begin
+    let ty = value.ty
+    if ty != "char" && (!integer.valid(ty) || integer.wide(ty)) { fail p.error("expected a scalar range") }
+    let lower = !p.range_start()
+    if lower && p.pattern_literal(ty)? != scalar_limit(ty, false) { fail p.error("refutable lower bound") }
+    if p.eat("..=") {
+        if p.pattern_literal(ty)? != scalar_limit(ty, true) { fail p.error("refutable upper bound") }
+    } else if lower { p.expect("..")? }
+    else { fail p.error("expected an inclusive upper bound") }
+    p.expect("=")?
+    p.pos = end
+    "let _ = ${value.code}"
+}
+
+fn Parser.scalar_alternatives(mut p: Parser, ty: str, key: str) -> Vec<str> fails { Diagnostic } {
+    let choices: Vec<str> = []
+    if ty != "char" && (!integer.valid(ty) || integer.wide(ty)) { return choices }
+    let range = false
+    let alternate = false
+    let i = p.pos
+    while i < p.tokens.len() {
+        let t = p.tokens[i]
+        if t.text == "|" { alternate = true }
+        else if t.text == "..=" || t.text == ".." { range = true }
+        else if t.kind != "num" && t.kind != "char" && t.kind != "byte" && t.text != "-" { break }
+        i += 1
+    }
+    if !range || !alternate { return choices }
+    let _ = p.eat("|")
+    while true {
+        let lower = if p.range_start() { "" } else { p.pattern_literal(ty)? }
+        choices.push("(${p.scalar_condition(key, ty, lower)?})")
+        if !p.eat("|") { break }
+    }
+    choices
 }
 
 priv fn Parser.bound_condition(mut p: Parser, subject: str, ty: str) -> str fails { Diagnostic } {
@@ -198,7 +269,7 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>)
         if p.eat("@") { checks.push(p.bound_condition(local, ty)?) }
         return local
     }
-    if p.tokens[p.pos].kind != "id" || p.at("true") || p.at("false") {
+    if p.tokens[p.pos].kind != "id" || p.at("true") || p.at("false") || p.limit_type(p.pos) != "" {
         let lower = if p.range_start() { "" } else { p.pattern_literal(ty)? }
         if !p.range_start() { return lower }
         let tmp = "range_${p.pos}"
