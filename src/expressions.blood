@@ -519,6 +519,11 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
         while i > 0 {
             i -= 1
             if p.locals[i].name != name { continue }
+            if p.locals[i].ty.starts_with("#PendingFn") {
+                let index = std.num.parse_u64(p.locals[i].ty[10..].clone().split(":")[0]) ?? std.u64.MAX
+                if index >= p.functions.len() { fail error_at(t, "unknown generic function item") }
+                return p.invoke_interface(index, t, .None, hint, "", "", i)?
+            }
             if p.locals[i].ty.starts_with("#FnItem") {
                 let index = std.num.parse_u64(p.locals[i].ty[7..]) ?? std.u64.MAX
                 if index >= p.functions.len() { fail error_at(t, "unknown function item") }

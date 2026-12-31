@@ -163,7 +163,32 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     if reborrow && (p.at("|") || p.at("||") || p.at("move") || p.closure_id(at.text).is_some()) {
         fail error_at(at, "expected a shared reference")
     }
-    if p.at("|") || p.at("||") || p.at("move") {
+    if hint == "" && !by_ref && at.kind == "id" && p.tokens[p.pos+1].text == ";" {
+        // Copies of the same function binding share one inference variable.
+        let local = p.locals.len()
+        let pending = ""
+        let shadowed = false
+        while local > 0 {
+            local -= 1
+            if p.locals[local].name != at.text { continue }
+            shadowed = true
+            if p.locals[local].ty.starts_with("#PendingFn") { pending = p.locals[local].ty.clone() }
+            break
+        }
+        if !shadowed && p.function(at.text) is .Some(index) && !p.functions[index].generic.is_empty() {
+            let scope = p.functions[index].private_scope
+            if scope != "" && scope != "crate" && at.scope != scope && !at.scope.starts_with("${scope}::") {
+                fail error_at(at, "private function")
+            }
+            pending = "#PendingFn$index:${p.locals.len()}"
+        }
+        if pending != "" {
+            p.pos += 2
+            let code = p.bind(name, pending, writable)
+            return "let $code = ()"
+        }
+    }
+    if p.at("|") || p.at("||") || p.at("move") || p.grouped_closure(";") {
         if hint != "" && hint != "_" { fail error_at(at, "closure does not match the annotated binding type") }
         return p.closure_binding(name, writable)?
     }
@@ -765,6 +790,7 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         }
     }
     for i in base..p.locals.len() {
+        if p.locals[i].ty.starts_with("#PendingFn") { fail p.error("cannot infer function item type") }
         if roots.contains(p.locals[i].code) { fail p.error("borrow escapes a local binding") }
         for j in 0..base {
             if p.locals[j].loan_end >= p.pos && reference_collection(p.locals[j].ty) && p.locals[j].roots.contains(p.locals[i].code) {

@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 679/987 valid standalone programs (+150 since 0.22), rejected 1,311/1,311 invalid ones and matched 441/572 valid run-pass programs (+98). The [reviewed list](../tests/upstream-runtime.csv) includes 388 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 308 valid programs failed translation or validation. The [performance rerun](#performance-at-679-valid-programs) covers this compiler snapshot.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 683/987 valid standalone programs (+154 since 0.22), rejected 1,311/1,311 invalid ones and matched 445/572 valid run-pass programs (+102). The [reviewed list](../tests/upstream-runtime.csv) includes 392 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 304 valid programs failed translation or validation. The [performance rerun](#performance-at-679-valid-programs) covers the preceding compiler snapshot.
+
+Four more upstream programs match at runtime. They exercise generic functions passed as callbacks, local functions, wrappers that return a function item and closures inside parentheses or blocks. [Callback tests](../tests/boxed_cases.py) compare returned functions and borrowed arguments with Rust. Copies of a generic function binding share one inferred type. Inference across arbitrary control flow and general higher-ranked callback bounds remain incomplete.
 
 Five more upstream programs match at runtime. They cover arithmetic supertraits, compound assignments, trait objects with multiple `PartialEq` implementations, recursive `Send` bounds and integer inference through nested records. A sixth program checks an `AddAssign` implementation at compile time. [Trait resolution tests](../tests/resolution_cases.py) cover associated outputs, operator side effects and invalid implementations. Operator selection still has gaps for complex places, overlapping generic implementations and inference across multiple statements.
 
@@ -204,19 +206,19 @@ These results cover the current compiler. The runtime denominator includes valid
 | array-slice-vec | 33/46 | 17/17 | 32/43 | 13 |
 | async-await | 64/94 | 132/132 | 6/12 | 30 |
 | borrowck | 43/73 | 261/261 | 27/45 | 30 |
-| closures | 53/91 | 80/80 | 40/57 | 38 |
+| closures | 54/91 | 80/80 | 41/57 | 37 |
 | for-loop-while | 42/51 | 14/14 | 41/50 | 9 |
-| generics | 31/36 | 35/35 | 30/33 | 5 |
+| generics | 32/36 | 35/35 | 31/33 | 4 |
 | impl-trait | 66/116 | 150/150 | 13/19 | 50 |
 | lifetimes | 22/40 | 100/100 | 5/8 | 18 |
 | match | 22/28 | 40/40 | 20/22 | 6 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 26/27 | 2/2 | 26/27 | 1 |
 | pattern | 26/60 | 133/133 | 22/32 | 34 |
-| regions | 61/88 | 104/104 | 41/63 | 27 |
+| regions | 63/88 | 104/104 | 43/63 | 25 |
 | traits | 163/210 | 189/189 | 117/140 | 47 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 679/987 | 1311/1311 | 441/572 | 308 |
+| Total | 683/987 | 1311/1311 | 445/572 | 304 |
 
 ## Language changes in 0.22
 

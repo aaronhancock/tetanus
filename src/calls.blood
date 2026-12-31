@@ -191,8 +191,17 @@ fn Parser.invoke_owner(mut p: Parser, index: u64, at: lex.Token, receiver: Optio
     p.invoke_interface(index, at, receiver, hint, owner, "")?
 }
 
+fn Parser.fix_function_item(mut p: Parser, item: u64, target: u64, at: lex.Token) fails { Diagnostic } {
+    let prior = p.locals[item].ty.clone()
+    let fixed = "#FnItem$target"
+    if !prior.starts_with("#PendingFn") { return require_type(at, prior, fixed)? }
+    for j in 0..p.locals.len() {
+        if p.locals[j].ty == prior { p.locals[j].ty = fixed.clone() }
+    }
+}
+
 fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr>, hint: str,
-                           owner: str, interface: str) -> Expr fails { Diagnostic } {
+                           owner: str, interface: str, item: u64 = std.u64.MAX) -> Expr fails { Diagnostic } {
     let f = p.functions[index].clone()
     if p.const_context && !f.const_fn { fail error_at(at, "non-const call in const function") }
     if f.unsafe_fn && p.unsafe_depth == 0 { fail error_at(at, "unsafe function call outside unsafe block") }
@@ -394,6 +403,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     if needs_hint && hint != "" && hint != "()" { infer(mut types, f.result, hint, at)? }
     if !types.is_empty() { p.resolve_bounds(mut types, at)? }
     let target = if types.is_empty() { index } else { p.specialize(f, types, at)? }
+    if item != std.u64.MAX { p.fix_function_item(item, target, at)? }
     let suffix = if f.io { "?" } else { "" }
     if p.functions[target].result.starts_with("&mut ") {
         let base = p.split_parameter(p.functions[target], at)?

@@ -7,6 +7,38 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 CASES = {
+    "generic_callback_order": """
+fn id<A>(x:A)->A{x}
+fn apply<T,U,F:Fn(T)->U>(f:F,x:T)->U{f(x)}
+fn last<T,U,F:Fn(T)->U>(x:T,f:F)->U{f(x)}
+fn main(){
+    let f=id;
+    let g=f;
+    println!("{}",apply(g,5));
+    println!("{}",f(6));
+    println!("{}",last(true,id));
+}
+""",
+    "returned_function_item": """
+fn inc(n:i32)->i32{n+1}
+fn ret<F:FnOnce(i32)->i32>(f:F)->F{println!("ret");f}
+fn main(){
+    let a=ret(ret(inc));
+    println!("{}",a(1));
+    let b:fn(i32)->i32=ret(inc);
+    println!("{}",b(3));
+}
+""",
+    "grouped_callback": """
+fn apply<T,F:FnOnce(T)->T>(x:T,f:F)->T{f(x)}
+fn main(){
+    fn inc(x:i32)->i32{x+1}
+    let n=4;
+    let f=({|x:i32|inc(x)+n});
+    let r=apply(&n,({|x|x}));
+    println!("{}",f(*r));
+}
+""",
     "disjoint_box_fields": """
 struct Pair { a:i32, b:i32 }
 fn bump(x:&mut i32){*x+=1;}
@@ -212,6 +244,20 @@ fn main(){
 }
 
 INVALID = {
+    "inconsistent_function_copy": "fn id<A>(x:A)->A{x} fn main(){let f=id;let g=f;g(1);f(true);}",
+    "unknown_function_type": "fn id<A>(x:A)->A{x} fn main(){let f=id;}",
+    "return_consumed_callback": "fn ret<F:FnOnce()>(f:F)->F{f();f} fn foo(){} fn main(){ret(foo);}",
+    "grouped_argument_type": "fn main(){let f=({|x:i32|x});f(false);}",
+    "immutable_grouped_callback": "fn main(){let mut n=0;let f=({||n+=1});f();}",
+    "write_during_callback_borrow": """
+fn apply<T,F:FnOnce(T)->T>(x:T,f:F)->T{f(x)}
+fn main(){let mut n=1;let r=apply(&n,({|x|x}));n=3;println!("{}",r);}
+""",
+    "escaped_grouped_reference": """
+fn apply<T,F:FnOnce(T)->T>(x:T,f:F)->T{f(x)}
+fn bad()->&'static i32{let n=1;apply(&n,({|x|x}))}
+fn main(){}
+""",
     "overlapping_box_fields": """
 struct Pair { a:i32, b:i32 }
 fn main(){

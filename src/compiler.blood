@@ -267,6 +267,10 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool) ->
         let b = p.locals[i]
         if b.name == name && name != "_" {
             if !projecting && !b.moved_parts.is_empty() { fail error_at(at, "use of partially moved array '$name'") }
+            if b.ty.starts_with("#closure") && b.code == "()" && p.closure_id(name) is .Some(id) {
+                if p.closures[id].taken { fail error_at(at, "closure has already been consumed") }
+                return expr("()", "#FnItem${p.closures[id].target}")
+            }
             if b.ty == "#uninitialized" { fail error_at(at, "use of uninitialized binding '$name'") }
             if b.ty == "#dropped" || b.ty == "#consumed_receiver" { fail error_at(at, "use after drop") }
             if b.cell_lock { return cell_guard_read(b) }
