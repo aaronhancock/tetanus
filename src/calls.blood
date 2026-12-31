@@ -5,6 +5,7 @@ namespace tetanus
 // recursive calls see the registered instance before entering the body.
 fn target_fn(f: Function, i: u64) -> str {
     if f.name == "main" { return "main" }
+    if f.closure_body != "" { return "tt_lambda_$i" }
     if !f.supplied.is_empty() { return "generic_${i}_${f.source_name}" }
     if !f.owner.is_empty() { return "method_${i}_${f.source_name}" }
     "rs_${f.name}"
@@ -320,7 +321,10 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             }
         }
         let first = p.tokens[p.pos].clone()
-        let value = if stored_fn(expected) && p.choice_value(expected, ")")? is .Some(callback) {
+        let value = if unresolved && (p.at("|") || p.at("||") || p.at("move") ||
+            (p.closure_id(first.text).is_some() && (p.tokens[p.pos+1].text == ")" || p.tokens[p.pos+1].text == ","))) {
+            p.closure_item(first)?
+        } else if stored_fn(expected) && p.choice_value(expected, ")")? is .Some(callback) {
             callback.clone()
         } else { p.expression(0, suggestion)? }
         if p.at("..") { value = p.stored_range(value, first)? }

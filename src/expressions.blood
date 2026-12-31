@@ -500,7 +500,17 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
         if !p.at(")") { fail p.error("expected ')' after try! argument") }
         return p.propagate(v)?
     }
-    if name == "self" { return p.local("self", t)? }
+    if name == "self" {
+        let receiver = p.local("self", t)?
+        let ty = pointee(receiver.ty)
+        if p.at("(") && (stored_fn(ty) || ty.starts_with("#FnPtr<")) { return p.call_stored(receiver)? }
+        if p.at("(") && ty.starts_with("#FnItem") {
+            let index = std.num.parse_u64(ty[7..]) ?? std.u64.MAX
+            if index >= p.functions.len() { fail error_at(t, "unknown function item") }
+            return p.invoke(index, t, .None, hint)?
+        }
+        return receiver
+    }
     if name == "Self" && !p.owner.is_empty() {
         let owner = lex.Token { kind: "id", text: p.owner.clone(), line: t.line, col: t.col, scope: t.scope.clone() }
         if p.at("::") {

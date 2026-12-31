@@ -27,7 +27,42 @@ fn bump(c: &mut dyn Counter) -> i32 { c.inc(2) }
 fn read(c: &dyn Counter) -> i32 { c.value() }
 """
 
+CALLABLE = """
+trait Apply { fn apply(&self, x: i32) -> i32; }
+impl<F: Fn(i32) -> i32> Apply for F {
+    fn apply(&self, x: i32) -> i32 { self(x) }
+}
+fn run<T: Apply>(f: T) { println!("{} {}", f.apply(3), f.apply(5)); }
+"""
+
 VALID = {
+    "callable_receivers": CALLABLE + """
+fn double(x: i32) -> i32 { x * 2 }
+fn main() {
+    let add = |x: i32| x + 1;
+    run(double);
+    run(add);
+    run(add);
+    run(|x: i32| x - 1);
+    println!("{}", add(7));
+}
+""",
+    "callable_output_inference": """
+trait Producer {}
+impl<T: Copy, F: FnMut() -> T> Producer for F {}
+fn make() -> i32 { 42 }
+fn consume<T: Producer>(_: T) { println!("ok"); }
+fn main() { consume(make); }
+""",
+    "function_pointer_receiver": """
+trait Apply { fn apply(&self, n: i32) -> i32; }
+impl Apply for fn(i32) -> i32 {
+    fn apply(&self, n: i32) -> i32 { self(n) }
+}
+fn inc(n: i32) -> i32 { n + 1 }
+fn run<T: Apply>(f: &T) { println!("{}", f.apply(5)); }
+fn main() { let f: fn(i32) -> i32 = inc; run(&f); }
+""",
     "mutable_object_reborrow": COUNTER + """
 struct Count { n: i32 }
 impl Counter for Count {
@@ -610,6 +645,30 @@ fn main() {
 }
 
 INVALID = {
+    "unsafe_callable": CALLABLE + "unsafe fn f(x:i32)->i32{x} fn main(){run(f);}",
+    "wrong_callable_input": CALLABLE + "fn main(){run(|x:bool| 1i32);}",
+    "wrong_callable_result": CALLABLE + "fn f(x:i32)->u32{0} fn main(){run(f);}",
+    "wrong_callable_arity": CALLABLE + "fn f()->i32{0} fn main(){run(f);}",
+    "callable_output_bound": """
+trait Producer {}
+impl<T: Copy, F: FnOnce() -> T> Producer for F {}
+fn make() -> String { String::new() }
+fn consume<T: Producer>(_: T) {}
+fn main() { consume(make); }
+""",
+    "callable_static_input": """
+trait Read {}
+impl<F: Fn(&i32) -> i32> Read for F {}
+fn take<T: Read>(_: T) {}
+fn main() { take(|x: &'static i32| *x); }
+""",
+    "item_is_not_pointer": """
+trait Apply {}
+impl Apply for fn(i32) -> i32 {}
+fn run<T: Apply>(_: T) {}
+fn inc(n: i32) -> i32 { n + 1 }
+fn main() { run(inc); }
+""",
     "shared_object_mutation": COUNTER + """
 fn main() { let x = 1; let c = &x as &dyn Counter; c.inc(1); }
 """,

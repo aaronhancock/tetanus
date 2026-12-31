@@ -49,6 +49,7 @@ struct Binding {
 }
 
 struct Function {
+    closure_body: str = "",
     name: str,
     params: Vec<Binding>,
     result: str,
@@ -792,7 +793,8 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     if sig.io { out.push(" needs { std.sys.Stdio$services } fails { std.sys.IoError }") }
     else if services != "" { out.push(" needs { ${services[2..services.len()]} }") }
     let mark = p.split_tokens.len()
-    let body = p.block(sig.result)?
+    let body = if sig.closure_body == "" { p.block(sig.result)? }
+        else { expr("{ ${sig.closure_body} }", sig.result) }
     if prelude != "" { body.code = "{ $prelude${body.code} }" }
     if p.cell_mode { body.code = p.cell_body(sig, body.code)? }
     if p.services.contains("std.sys.Net") { body.code = p.socket_guards(sig.params, body.code) }

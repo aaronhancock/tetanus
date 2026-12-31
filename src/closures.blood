@@ -115,7 +115,7 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
             let arg = p.ident()?
             if by_ref && arg == "_" { fail p.error("expected a named ref binding") }
             let typed = p.eat(":")
-            let lifetime = if typed && deref_pattern && p.at("&") {
+            let lifetime = if typed && p.at("&") && (deref_pattern || p.tokens[p.pos+1].text == "'static") {
                 if explicit_lifetime(p.tokens[p.pos+1]) { p.tokens[p.pos+1].text.clone() } else { "#late" }
             } else { "" }
             let ty = if typed { p.read_type()? } else { "" }
@@ -694,7 +694,9 @@ fn Parser.check_pointer_input(p: Parser, signature: str, index: u64, value: Expr
 }
 
 fn pointer_wrapper(f: Function) -> bool {
-    for b in f.params { if b.ty.starts_with("#FnPtr") { return true } }
+    // A generic argument specialized to a pointer is already a runtime
+    // value. Only declared pointer parameters need wrapper inlining.
+    for b in f.params { if b.generic_receiver == "" && b.ty.starts_with("#FnPtr") { return true } }
     false
 }
 
@@ -758,8 +760,39 @@ fn Parser.validate_pointer_wrapper(mut p: Parser, f: Function) -> str fails { Di
 
 fn callback_function(f: Function) -> bool {
     if pointer_wrapper(f) { return true }
-    for b in f.generic { if callable_type(b.code) { return true } }
+    // Callable bounds on impl parameters describe the receiver. They
+    // are resolved by specialization, not by parsing another argument.
+    for i in f.owner_params..f.generic.len() { if callable_type(f.generic[i].code) { return true } }
     false
+}
+
+// A noncapturing closure has a unique zero-sized environment. Preserve
+// its identity across generic specialization even after locals are cleared.
+fn Parser.closure_item(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
+    let base = p.locals.len()
+    let id = p.closures.len()
+    if p.closure_id(at.text) is .Some(local) {
+        id = local
+        let _ = p.take()?
+    } else {
+        let _ = p.capture_closure("_", false, ")")?
+        p.locals.truncate(base)
+    }
+    let c = p.closures[id].clone()
+    if c.taken { fail error_at(at, "closure has already been consumed") }
+    if c.target != std.u64.MAX { return expr("()", "#FnItem${c.target}") }
+    if !c.captures.is_empty() || !c.copyable { fail error_at(at, "expected a noncapturing closure") }
+    for b in c.params {
+        if b.ty == "" { fail error_at(at, "cannot infer closure parameter type") }
+        p.validate_type(b.ty)?
+    }
+    let body = p.inline_closure(id, c.params.clone(), "({ ", at, "")?
+    if is_ref(body.ty) || body.ty == "!" { fail error_at(at, "expected an owned closure result") }
+    let index = p.functions.len()
+    p.register(Function { name: "#lambda$index", params: c.params.clone(), start: c.start, end: c.end,
+        result: body.ty.clone(), calls: [], closure_body: body.code.clone() })
+    p.closures[id].target = index
+    expr("()", "#FnItem$index")
 }
 
 fn Parser.constrain_callback(mut p: Parser, index: u64, signature: str, at: lex.Token) fails { Diagnostic } {
@@ -882,6 +915,17 @@ priv fn Parser.check_pointer_regions(mut p: Parser, call: u64, signature: str, a
 
 fn Parser.pointer_binding(mut p: Parser, name: str, signature: str, writable: bool) -> str fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
+    // A pointer with a trait implementation needs a first-class value
+    // and its declared fn type when passed through generic receivers.
+    if signature.starts_with("#FnPtr<") && (for rule in p.trait_impls {
+        if rule.owner.starts_with("#FnPtr<") && rule.accepts(signature) { break true }
+    } else { false }) && p.storable_signature(signature)? {
+        if p.choice_value(signature, ";")? is .Some(value) {
+            p.expect(";")?
+            let local = p.bind(name, signature, writable)
+            return "let $local = ${value.code}"
+        }
+    }
     let code = ""
     let literal = p.at("|") || p.at("||") || p.at("move") || p.grouped_closure(";")
     let call = p.callback_argument(true, signature, ";", mut code)?

@@ -38,6 +38,27 @@ fn default_arguments(bound: str, params: Vec<Binding>, owner: str) -> str {
     compound(base, args)
 }
 
+// A function item has a unique type, but its safe call signature
+// supplies the input and output types for all three call traits.
+priv fn Parser.item_signature(p: Parser, ty: str, bound: str) -> str {
+    if !callable_type(bound) { return "" }
+    if ty.starts_with("#FnPtr<") || ty.starts_with("#StoredFn<") {
+        return compound(type_name(bound), type_args(ty))
+    }
+    if !ty.starts_with("#FnItem") { return "" }
+    let index = std.num.parse_u64(ty[7..]) ?? std.u64.MAX
+    if index >= p.functions.len() { return "" }
+    let f = p.functions[index]
+    if f.unsafe_fn || !f.generic.is_empty() || is_ref(f.result) { return "" }
+    let args: Vec<str> = []
+    for param in f.params {
+        if is_ref(param.ty) && param.lifetime == "'static" { return "" }
+        args.push(param.ty.clone())
+    }
+    args.push(f.result.clone())
+    compound(type_name(bound), args)
+}
+
 // A concrete receiver and a single matching trait implementation can
 // determine generic parameters seen only in a where clause.
 fn Parser.infer_bounds(p: Parser, mut params: Vec<Binding>, at: lex.Token,
@@ -47,6 +68,11 @@ fn Parser.infer_bounds(p: Parser, mut params: Vec<Binding>, at: lex.Token,
         let constraints = params[i].code.split("+")
         for bound in constraints {
             if !bound.contains("<") || bound.contains("=") { continue }
+            if callable_type(bound) {
+                let signature = p.item_signature(params[i].ty, bound)
+                if signature != "" { infer(mut params, bound, signature, at)? }
+                continue
+            }
             let candidate = ""
             for j in 0..p.trait_impls.len() {
                 let entry = p.trait_impls[j]
@@ -208,6 +234,10 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
         if markers.contains(bound) || p.bound_includes(ty, principal, bound) { return true }
     }
     if p.trait_index(type_name(bound)).is_none() {
+        if ty.starts_with("#FnItem") || ty.starts_with("#FnPtr<") || ty.starts_with("#StoredFn<") {
+            if callable_type(bound) { return p.item_signature(ty, bound) == bound }
+            if bound == "Send" || bound == "Sync" || bound == "Unpin" { return true }
+        }
         let operator = type_name(bound)
         if (operator == "Index" || operator == "IndexMut") && (ty.starts_with("[") || ty.starts_with("Vec<")) {
             let (plain, aliases) = trait_parts(bound)
