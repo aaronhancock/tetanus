@@ -41,17 +41,130 @@ fn unknown_hash(ty: str) -> bool {
 }
 
 fn Parser.hash_import(mut p: Parser) fails { Diagnostic } {
-    if p.eat("*") { p.expect(";")?; return }
+    if p.eat("*") {
+        p.imported.push(Binding { name: "BinaryHeap", ty: "#Heap", code: "" })
+        p.expect(";")?
+        return
+    }
     let grouped = p.eat("{")
     let names: Vec<str> = []
     while true {
         let name = p.ident()?
-        if !hash_name(name) || names.contains(name) { fail p.error("unknown or duplicate collection '$name'") }
+        if name == "BinaryHeap" { p.imported.push(Binding { name: name.clone(), ty: "#Heap", code: "" }) }
+        if (!hash_name(name) && name != "BinaryHeap") || names.contains(name) { fail p.error("unknown or duplicate collection '$name'") }
         names.push(name)
         if !grouped || !p.eat(",") || p.at("}") { break }
     }
     if grouped { p.expect("}")? }
     p.expect(";")?
+}
+
+fn Parser.heap_imported(p: Parser) -> bool {
+    for b in p.imported { if b.ty == "#Heap" { return true } }
+    false
+}
+
+fn heap_item(ty: str, at: lex.Token) -> str fails { Diagnostic } {
+    let args = type_args(ty)
+    if args.len() != 1 { fail error_at(at, "BinaryHeap requires one element type") }
+    let item = args[0]
+    if item != "_" && item != "String" && item != "bool" && item != "char" &&
+        (!integer.valid(item) || integer.wide(item)) {
+        fail error_at(at, "unsupported BinaryHeap element type '$item'")
+    }
+    item.clone()
+}
+
+fn Parser.heap_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let ty = if hint.starts_with("#Heap<") { hint.clone() } else { "#Heap<_>" }
+    if p.at("<") {
+        ty = compound("#Heap", p.type_list()?)
+        p.expect("::")?
+    }
+    let item = heap_item(ty, at)?
+    let method = p.ident()?
+    p.expect("(")?
+    if method == "from" {
+        let source = p.expression(0, "Vec<$item>")?
+        p.finish_args()?
+        let array = source.ty.starts_with("[") && !slice_type(source.ty)
+        if !array && !source.ty.starts_with("Vec<") { fail error_at(at, "expected a vector or array") }
+        let elem = element(source.ty)
+        if elem != "_" { require_type(at, item, elem)?; item = elem.clone() }
+        ty = "#Heap<$item>"
+        let _ = heap_item(ty, at)?
+        if item == "_" { fail error_at(at, "cannot infer heap element type") }
+        p.check_move(source, at)?
+        if source.named_place && !p.copy_capture(source.ty) { p.transfer_local(source.code) }
+        let input = if array { "tt_vec(${source.code})" } else { stored_value(source) }
+        return expr("std.BinaryHeap.from_vec<${blood_type(item)}>($input)", ty)
+    }
+    let size = ""
+    if method == "with_capacity" {
+        size = p.arg_code("usize")?
+        p.finish_args()?
+    } else {
+        if method != "new" && method != "default" { fail error_at(at, "unknown BinaryHeap constructor") }
+        p.expect(")")?
+    }
+    let target = if method == "default" { "new" } else { method.clone() }
+    let params = if item == "_" { "" } else { "<${blood_type(item)}>" }
+    expr("std.BinaryHeap.$target$params($size)", ty)
+}
+
+fn Parser.heap_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let ty = pointee(recv.ty)
+    let item = heap_item(ty, at)?
+    let name = at.text
+    let code = recv.code
+    let writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable || !recv.named_place }
+    if !writable && (name == "pop" || name == "clear") {
+        fail error_at(at, "'$name' requires a mutable heap")
+    }
+    p.expect("(")?
+    if name == "push" {
+        let value = p.expression(0, item)?
+        require_type(at, item, value.ty)?
+        p.finish_args()?
+        // The push argument may be the final use of a peek loan.
+        if !writable && recv.named_place && recv.borrowed_place {
+            for b in p.locals {
+                if b.code != code { continue }
+                let current = p.local(b.name, at)?
+                writable = current.code == code && current.writable
+                break
+            }
+        }
+        if !writable { fail error_at(at, "push requires a mutable heap") }
+        if item == "_" {
+            let inferred = "#Heap<${value.ty}>"
+            let _ = heap_item(inferred, at)?
+            let index = for i in 0..p.locals.len() {
+                if p.locals[i].code == code && p.locals[i].ty == ty { break i }
+            } else { fail error_at(at, "heap needs a type annotation") }
+            p.locals[index].ty = inferred.clone()
+        }
+        p.check_move(value, at)?
+        if value.named_place && !p.copy_capture(value.ty) { p.transfer_local(value.code) }
+        return expr("$code.push(${stored_value(value)})", "()")
+    }
+    p.expect(")")?
+    if item == "_" { fail error_at(at, "cannot infer heap element type") }
+    if name == "len" || name == "capacity" { return expr("$code.$name()", "usize") }
+    if name == "is_empty" { return expr("$code.is_empty()", "bool") }
+    if name == "clear" { return expr("$code.clear()", "()") }
+    if name == "pop" { return expr("$code.pop()", "Option<$item>") }
+    if name == "peek" {
+        let roots: Vec<str> = if recv.named_place || is_ref(recv.ty) { borrow_roots(recv) } else { ["#temporary"] }
+        return Expr { code: "$code.peek_cloned()", ty: "Option<&$item>", roots }
+    }
+    if name == "into_sorted_vec" || name == "into_vec" {
+        if is_ref(recv.ty) { fail error_at(at, "cannot consume a borrowed heap") }
+        p.check_move(recv, at)?
+        if recv.named_place { p.transfer_local(code) }
+        return expr("$code.$name()", "Vec<$item>")
+    }
+    fail error_at(at, "unsupported BinaryHeap method '$name'")
 }
 
 fn Parser.validate_hash(p: Parser, ty: str) fails { Diagnostic } {

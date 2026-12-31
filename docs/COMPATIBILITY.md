@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 758/987 standalone programs that passed rustc metadata checks (+229 since 0.22), rejected 1,311/1,311 invalid ones and matched 494/572 valid run-pass programs (+151). The [reviewed list](../tests/upstream-runtime.csv) includes 438 nonempty and 56 empty entry points. All earlier compile agreements and runtime matches held. The remaining 229 programs failed translation or validation. The [performance rerun](#performance-at-748-valid-programs) covers the 748-program compiler. This revision emits identical Blood for all five workloads. Timings were not rerun.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 760/987 standalone programs that passed rustc metadata checks (+231 since 0.22), rejected 1,311/1,311 invalid ones and matched 496/572 valid run-pass programs (+153). The [reviewed list](../tests/upstream-runtime.csv) includes 440 nonempty and 56 empty entry points. All earlier compile agreements and runtime matches held. The remaining 227 programs failed translation or validation. The [performance rerun](#performance-at-748-valid-programs) covers the 748-program compiler. This revision emits identical Blood for all five workloads. Timings were not rerun.
 
-Four of the 229 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 227 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+All 65 standalone loop inputs now agree with rustc at check time, and all 50 valid run-pass programs in that topic match at runtime. The two new executions cover labeled and nested `while let` loops over a priority queue and destruction of boxed temporaries in `if` and `while` tests. Tetanus uses Blood’s native `std.BinaryHeap` for supported integers up to 64 bits, booleans, characters and strings. [Collection tests](../tests/collections_cases.py) cover duplicate priorities, sorted extraction, loans from `peek` and drop order. Custom ordering implementations and general temporary lifetime analysis remain incomplete.
 
 Two additional upstream programs match Rust at runtime. One passes tuples through a trait object and casts functions taking a shared trait object to pointers. The other converts an opaque result to a higher-ranked function pointer and invokes it. [Callback tests](../tests/iterator_cases.py) also cover capture rejection, moved values and destructor order. Tetanus lowers `std::hint::black_box` to Blood’s optimizer barrier for native integers, floats and booleans. Other supported values are evaluated once and passed through without an optimizer barrier.
 
@@ -375,7 +377,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | async-await | 70/94 | 132/132 | 8/12 | 24 |
 | borrowck | 46/73 | 261/261 | 30/45 | 27 |
 | closures | 61/91 | 80/80 | 47/57 | 30 |
-| for-loop-while | 49/51 | 14/14 | 48/50 | 2 |
+| for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 33/36 | 35/35 | 32/33 | 3 |
 | impl-trait | 73/116 | 150/150 | 15/19 | 43 |
 | lifetimes | 24/40 | 100/100 | 5/8 | 16 |
@@ -386,7 +388,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 70/88 | 104/104 | 49/63 | 18 |
 | traits | 178/210 | 189/189 | 127/140 | 32 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 758/987 | 1311/1311 | 494/572 | 229 |
+| Total | 760/987 | 1311/1311 | 496/572 | 227 |
 
 ## Language changes in 0.22
 

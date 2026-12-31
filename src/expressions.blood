@@ -120,6 +120,24 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
             if iterator_type(left.ty) { left = p.resume_iterator(left, hint)?; continue }
             if p.at("iter") || p.at("iter_mut") || p.at("into_iter") { left = p.iterator(left, hint)? }
             else {
+                // A fresh receiver borrowed for a boolean test lives through
+                // the call and is destroyed before either branch runs.
+                if hint == "bool" && !p.destructors.is_empty() && !left.named_place && !is_ref(left.ty) &&
+                    !left.indexed && !left.borrowed_place && p.tokens[p.pos+1].text == "(" && p.needs_drop(left.ty)? {
+                    let inner = if left.ty.starts_with("Box<") { type_args(left.ty)[0].clone() } else { left.ty.clone() }
+                    if p.function("${type_name(inner)}::${p.peek()}") is .Some(id) {
+                        let f = p.functions[id]
+                        if f.result == "bool" && !f.params.is_empty() && f.params[0].ty == "&$inner" && !p.owns_files(inner) {
+                            let at = p.tokens[p.pos].clone()
+                            let slot = "receiver_${p.pos}"
+                            let cleanup = p.drop_call(left.ty, slot, at)?
+                            let next = p.member(expr(slot, left.ty), hint)?
+                            next.code = "({ let $slot = move ${left.code}; defer { $cleanup }; ${next.code} })"
+                            left = next
+                            continue
+                        }
+                    }
+                }
                 let next = p.member(left, hint)?
                 if tracked_reference(next.ty) && next.roots.is_empty() &&
                     (pointee(left.ty) == "String" || left.ty == "&str" || is_ref(left.ty)) {
@@ -685,7 +703,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     if name == "drop" && p.at("(") { return p.drop_value()? }
     for b in p.imported {
         if b.name == name {
-            if b.ty == "#BorrowTrait" || b.ty == "#HashTrait" || b.ty == "#MarkerTrait" { continue }
+            if b.ty == "#Heap" || b.ty == "#BorrowTrait" || b.ty == "#HashTrait" || b.ty == "#MarkerTrait" { continue }
             if b.ty == "#StandardModule" {
                 if name == "hint" && sequence_at(p.tokens, p.pos, ["::", "black_box"]) {
                     p.pos += 2
@@ -736,6 +754,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             p.pos += 2
             p.expect("::")?
             let at = p.take()?
+            if at.text == "BinaryHeap" { p.expect("::")?; return p.heap_constructor(at, hint)? }
             if !hash_name(at.text) { fail p.error("unknown collection") }
             return p.associated(at, hint)?
         }

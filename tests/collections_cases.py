@@ -381,7 +381,42 @@ fn main() {
 }
 """
 
-ACCEPT = [mutable_callbacks, callback_context, nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
+heap = """
+use std::collections::BinaryHeap;
+fn main() {
+    let mut h = BinaryHeap::from([3, 1, 4, 4]);
+    let top = h.peek().unwrap();
+    h.push(*top);
+    println!("{} {}", h.len(), h.pop().unwrap());
+    println!("{:?}", h.into_sorted_vec());
+    let mut q = BinaryHeap::new();
+    q.push(1u64);
+    q.push(9u64);
+    let mut sum = 0;
+    while let Some(x) = q.pop() { sum += x; }
+    println!("{} {}", sum, q.is_empty());
+    let mut names = BinaryHeap::from(vec![String::from("a"), String::from("b")]);
+    let name = names.peek().unwrap();
+    println!("{}", name);
+    names.clear();
+    println!("{}", names.len());
+}
+"""
+
+temporary_conditions = """
+struct Test(i32);
+impl Drop for Test { fn drop(&mut self) { println!("drop {}", self.0); } }
+impl Test { fn ok(&self) -> bool { self.0 > 0 } }
+fn main() {
+    let kept = Box::new(Test(9));
+    let mut i = 2;
+    while Test(i).ok() { println!("body"); i -= 1; }
+    if Box::new(Test(1)).ok() && kept.ok() { println!("both"); }
+    if Box::new(Test(0)).ok() { println!("never"); } else { println!("done"); }
+}
+"""
+
+ACCEPT = [heap, temporary_conditions, mutable_callbacks, callback_context, nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
           reassign, wrappers, sharing, typed, array_keys, large_keys]
 
 REJECT = {
@@ -421,6 +456,14 @@ BAD_WRAPPERS = {
 }
 
 REJECT.update(BAD_WRAPPERS)
+for name, body in {
+    "heap_live_peek": 'let p=h.peek().unwrap(); h.pop(); println!("{}",p);',
+    "heap_consume": 'let v=h.into_sorted_vec(); println!("{}",h.len());',
+    "heap_shared": "let q=&h; q.clear();",
+    "heap_wrong_value": "h.push(true);",
+}.items():
+    REJECT[name] = ("use std::collections::BinaryHeap; fn main(){let mut h=BinaryHeap::from(vec![1,2]);"
+                    + body + "}")
 REJECT["callback_capture"] = 'fn main(){let mut x=1;let f=|n:&mut i32|{*n+=x;};f(&mut x);}'
 REJECT["callback_alias"] = 'fn main(){let mut x=1;let f=|n:&mut i32,k:&mut i32|*n+=*k;f(&mut x,&mut x);}'
 REJECT["callback_shared_second"] = 'fn main(){let mut x=1;let f=|n:&mut i32,k:&i32|*n+=*k;f(&mut x,&x);}'

@@ -130,14 +130,31 @@ fn Parser.integer_context(p: Parser, name: str) -> str {
             }
             if !linked.contains(t.text) { continue }
             // Equality against a known integer constrains both operands.
-            if i >= 3 && i+3 < end && p.tokens[i-1].text == "(" && p.tokens[i-2].text == "!" &&
-                (p.tokens[i-3].text == "assert_eq" || p.tokens[i-3].text == "assert_ne") &&
-                p.tokens[i+1].text == "," && p.tokens[i+3].text == ")" {
+            let arg = if i >= 5 && p.tokens[i-1].text == "," { i-2 } else { i }
+            if arg >= 3 && arg+3 < end && p.tokens[arg-1].text == "(" && p.tokens[arg-2].text == "!" &&
+                (p.tokens[arg-3].text == "assert_eq" || p.tokens[arg-3].text == "assert_ne") &&
+                p.tokens[arg+1].text == "," && p.tokens[arg+3].text == ")" {
+                let other = p.tokens[if arg == i { i+2 } else { arg }].text
                 let n = p.locals.len()
                 while n > 0 {
                     n -= 1
-                    if p.locals[n].name != p.tokens[i+2].text { continue }
+                    if p.locals[n].name != other { continue }
                     if integer.valid(p.locals[n].ty) { return p.locals[n].ty.clone() }
+                    break
+                }
+                for c in p.constants { if c.name == other && integer.valid(c.ty) { return c.ty.clone() } }
+            }
+            if i >= 3 && i+7 < end && sequence_at(p.tokens, i-3, ["let", "Some", "("]) &&
+                sequence_at(p.tokens, i+1, [")", "="]) && sequence_at(p.tokens, i+4, [".", "pop", "(", ")"]) {
+                let n = p.locals.len()
+                while n > 0 {
+                    n -= 1
+                    if p.locals[n].name != p.tokens[i+3].text { continue }
+                    let container = pointee(p.locals[n].ty)
+                    if container.starts_with("#Heap<") || container.starts_with("Vec<") {
+                        let item = type_args(container)[0]
+                        if integer.valid(item) { return item.clone() }
+                    }
                     break
                 }
             }

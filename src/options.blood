@@ -552,7 +552,10 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token, expected: str 
         let owned = if is_ref(recv.ty) || recv.borrowed_place || recv.indexed ||
             (!result && tracked_reference(types[0]) && recv.named_place) { "($code).clone()" } else { code.clone() }
         let output = expr("({ let .$variant(value) = move ($owned) else { $failure }; value })", types[i])
-        if tracked_reference(output.ty) { output.roots = borrow_roots(recv) }
+        if tracked_reference(output.ty) {
+            output.roots = borrow_roots(recv)
+            output.owned_reference = scalar_reference(output.ty) || output.ty == "&String"
+        }
         output.cell_owned = recv.cell_owned
         return output
     }

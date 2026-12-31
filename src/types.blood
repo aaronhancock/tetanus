@@ -134,6 +134,7 @@ fn blood_type(ty: str) -> str {
     if ty.starts_with("(") || ty.contains("<") {
         let args = [blood_type(arg) for arg in type_args(ty)]
         let base = type_name(ty)
+        if base == "#Heap" { return compound("std.BinaryHeap", args) }
         if hash_name(base) { return compound(hash_target(base), args) }
         if base == "" || base == "Option" || base == "Vec" || base == "Box" || base == "Result" {
             return compound(base, args)
@@ -199,6 +200,13 @@ fn Parser.read_type(mut p: Parser, width: u64 = std.u64.MAX) -> str fails { Diag
 }
 
 fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
+    if (p.at("BinaryHeap") && p.heap_imported()) || (p.at("std") && sequence_at(p.tokens, p.pos+1, ["::", "collections", "::", "BinaryHeap"])) {
+        let at = p.tokens[p.pos].clone()
+        p.pos += if p.at("std") { 5 } else { 1 }
+        let ty = compound("#Heap", p.type_list()?)
+        let _ = heap_item(ty, at)?
+        return ty
+    }
     if p.tokens[p.pos].kind == "api" {
         let at = p.take()?
         return p.api_type(at)?
@@ -495,6 +503,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
         p.object_context(path, [], false)?
         return
     }
+    if ty.starts_with("#Heap<") { let _ = heap_item(ty, p.tokens[0])?; return }
     if hash_name(type_name(ty)) { return p.validate_hash(ty)? }
     if cell_type(ty) {
         if type_args(ty).len() != 1 { fail p.error("expected one type argument") }

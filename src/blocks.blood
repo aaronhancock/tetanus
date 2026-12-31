@@ -495,7 +495,7 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     if value.ty == "Vec<_>" && value.code == "Vec.new()" && p.services.contains("Threads") {
         return "let $code = Vec.new_linear()"
     }
-    if value.ty == "Vec<_>" || unknown_hash(value.ty) { return "let $code = ${value.code}" }
+    if value.ty == "Vec<_>" || value.ty == "#Heap<_>" || unknown_hash(value.ty) { return "let $code = ${value.code}" }
     if value.ty == "&String" && value.code.contains("[") {
         return "let $code: str = (${value.code}).clone()"
     }
@@ -507,7 +507,7 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         let base = value.ty.clone()
         while base.starts_with("&&") { base = pointee(base) }
         if base.starts_with("&[") { return "let $code = ${value.code}" }
-        if value.block_like && copy_scalar(pointee(value.ty)) {
+        if value.owned_reference || (value.block_like && copy_scalar(pointee(value.ty))) {
             return "let $code: ${p.storage_type(value.ty)?} = ${value.code}"
         }
         return "let $code: view ${p.storage_type(value.ty)?} = ${value.code}"
@@ -912,7 +912,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false) -> Expr fa
                 fail p.error("collection retains a borrow of a local binding")
             }
         }
-        if p.locals[i].ty == "Vec<_>" || unknown_hash(p.locals[i].ty) { fail p.error("could not infer collection type") }
+        if p.locals[i].ty == "Vec<_>" || p.locals[i].ty == "#Heap<_>" || unknown_hash(p.locals[i].ty) { fail p.error("could not infer collection type") }
     }
     if !declarations.is_empty() { out = p.finish_declarations(out, declarations) }
     p.locals.truncate(base)
