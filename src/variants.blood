@@ -807,6 +807,8 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
     let saved_subject = false
     let move_subject = false
     let seen_patterns: Vec<str> = []
+    let gaps = p.pair_domain(subject.ty)
+    let pair_only = !gaps.is_empty()
     let covered = 0u64
     while !p.eat("}") {
         let checks: Vec<str> = []
@@ -818,8 +820,15 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         let loans = p.variant_loans(subject)?
         let choices: Vec<str> = []
         if loans.is_empty() { choices = p.scalar_alternatives(subject.ty, key)? }
+        let pair_complete = false
+        if !gaps.is_empty() {
+            choices = p.pair_choices(subject.ty, key, mut gaps)?
+            if choices.is_empty() { pair_only = false }
+            pair_complete = gaps.is_empty()
+            if pair_complete { choices.clear() }
+        }
         let guarded_prefix = !choices.is_empty() && p.at("if") && code == ""
-        let pattern = if constant is .Some(c) {
+        let pattern = if pair_complete { "_" } else if constant is .Some(c) {
             require_type(p.tokens[start], array_ty, c.ty)?
             if c.immutable_static || c.writable { fail p.error("static variable cannot be used as a pattern") }
             p.pos += 1
@@ -1051,6 +1060,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         }
     }
     p.depth -= 1
+    if pair_only && !gaps.is_empty() { fail p.error("integer pair match is not exhaustive") }
     if consume && subject.indexed { p.check_move(subject, p.tokens[start])? }
     let mode = if consume && !is_ref(subject.ty) { "move " } else { "" }
     for place in moved { p.transfer_local(place) }

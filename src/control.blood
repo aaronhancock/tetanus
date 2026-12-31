@@ -320,11 +320,13 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
     let cleanup = parameter && p.needs_drop(item)?
     let owned = !copy_scalar(item) && item != "&str" && !scalar_reference(item)
     let record_item = p.record(item)
+    let variants = subject.ty.starts_with("&[") && !p.at("&") &&
+        (option_type(item) || p.enum_index(type_name(item)).is_some())
     if record_item is .Some(r) {
         if !p.records[r].union_members.is_empty() || (!parameter && p.needs_drop(item)?) {
             fail p.error("unsupported array pattern element")
         }
-    } else if owned && item != "String" {
+    } else if owned && item != "String" && !variants {
         if dynamic || is_ref(subject.ty) || !p.at("[") { fail p.error("expected a fixed owned array") }
         for part in parts {
             if part != "String" && !copy_scalar(part) { fail p.error("unsupported array pattern element") }
@@ -351,6 +353,32 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
     let components: Vec<(u64, Vec<Binding>)> = []
     p.expect("[")?
     while !p.eat("]") {
+        if variants && !p.at("..") && !sequence_at(p.tokens, p.pos+1, ["@", ".."]) {
+            // Match each element in place. An @ binding borrows the whole
+            // element only after the slice length and variant checks pass.
+            let first = p.locals.len()
+            let guards: Vec<str> = []
+            let pattern = p.match_pattern(item, mut guards, "#element")?
+            let key = "_"
+            let payloads: Vec<Binding> = []
+            for j in first..p.locals.len() {
+                let b = p.locals[j]
+                if b.writable || b.ref_pattern || b.subpattern != "" { fail p.error("expected an implicit shared slice binding") }
+                if b.code == "#element" || pattern == b.code {
+                    key = b.name.clone()
+                    if pattern == b.code { pattern = "_" }
+                } else {
+                    if !copy_scalar(b.ty) { fail p.error("expected a scalar variant payload") }
+                    payloads.push(b.clone())
+                }
+            }
+            p.locals.truncate(first)
+            if !payloads.is_empty() { components.push((fields.len(), move payloads)) }
+            if !guards.is_empty() { pattern.push(" if ${std.text.join(guards, " && ")}") }
+            fields.push(Binding { name: key, code: if pattern == "_" { "" } else { pattern }, ty: "variant", ref_pattern: true })
+            if !p.eat(",") { p.expect("]")?; break }
+            continue
+        }
         if record_item is .Some(r) && p.at(p.records[r].name) && p.tokens[p.pos+1].text == "{" {
             let at = p.tokens[p.pos].clone()
             let record = p.records[r].clone()
@@ -528,7 +556,20 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
                 else { value = "({ let part = [$value; $count]; for j in 0u64..${count}u64 { part[j] = $tmp[$index + j] }; part })" }
             }
         }
-        if f.code == "#range" {
+        if f.ty == "variant" && f.code != "" {
+            literals = true
+            checks.push("(match $value { ${f.code} => true, _ => false })")
+            // The pattern has succeeded on this immutable element. Project
+            // scalar payloads while retaining the source loan for each name.
+            for group in components {
+                if group.0 != i { continue }
+                for b in group.1 {
+                    let code = "(match $value { ${f.code} => ${b.code}, _ => tt_uninhabited<${blood_type(b.ty)}>() })"
+                    binds.push(p.array_bind(base, subject, b, "&${b.ty}", code, nested)?)
+                    p.locals[p.locals.len()-1].array_loan = .Some(loan.clone())
+                }
+            }
+        } else if f.code == "#range" {
             literals = true
             checks.push(ranges[range_index].condition(value))
             range_index += 1

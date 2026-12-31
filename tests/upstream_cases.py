@@ -103,6 +103,32 @@ SLICE_FIELD = ("struct Window<'a>{data:&'a mut [i32]} "
                "fn bad(){let mut a=[1,2];let w=Window{data:&mut a};")
 
 INVALID = {
+    "pair_single_gap": ("""
+fn gap(x:i8,y:i8)->i32 {
+    match (x,y) {
+        (..0,_) | (1..,_) => 0,
+        (0,..0) | (0,1..) => 1,
+    }
+}
+""", "integer pair match is not exhaustive"),
+    "pair_guard_gap": ("""
+fn gap(x:u8,y:u8,ok:bool)->i32 {
+    match (x,y) {
+        (0..=10,_) if ok => 1,
+        (11..,_) => 2,
+    }
+}
+""", "integer pair match is not exhaustive"),
+    "slice_duplicate": ("""
+fn get(x:&[Option<i32>])->i32 {match x { [Some(n), Some(n)] => *n, _=>0 }}
+""", "duplicate array binding"),
+    "slice_escape": ("""
+fn leak()->&'static i32 {
+    let data=[Some(4)];
+    let view:&[Option<i32>]=&data;
+    match view { [Some(n)]=>n, _=>&0 }
+}
+""", "borrow escapes a local binding"),
     "enum_const_equality": ("""
 enum E { N(u8) }
 impl E { const ZERO: Self = Self::N(0); }
@@ -1955,6 +1981,51 @@ fn main() {
         impl<T> Wrapper<T> { const RESULT: i32 = <Wrapper<T> as Value>::N; }
         fn main() { println!("{}", Wrapper::<u8>::RESULT); }
     """
+    runtime["integer_pair_ranges"] = """
+fn classify(x:i8,y:i8)->i32 {
+    match (x,y) {
+        (0, _) => 1,
+        (..=-1, ..=0) => 2,
+        (1.., 0..) => 3,
+        (1.., ..=-1) | (..=-1, 1..) => 4,
+    }
+}
+fn main(){
+    let mut i = -128i32;
+    while i < 128 {
+        let mut j = -128i32;
+        while j < 128 {
+            let n = classify(i as i8,j as i8);
+            let expected = if i == 0 {1} else if i < 0 && j <= 0 {2} else if i > 0 && j >= 0 {3} else {4};
+            assert_eq!(n, expected);
+            j+=1;
+        }
+        i+=1;
+    }
+    println!("{}",i);
+}
+"""
+    runtime["slice_variants"] = """
+enum Event { Start, Data(i32), End }
+fn score(events:&[Event]) -> i32 {
+    match events {
+        [Event::Start, .., Event::Data(n)] if *n > 0 => *n,
+        [Event::Data(a), Event::Data(b), ..] => *a + *b,
+        [Event::End | Event::Start] => -1,
+        _ => 0
+    }
+}
+fn last(v:&[Option<i32>])->i32 {
+    let [.., Some(n)] = v else { return 0; };
+    *n
+}
+fn main() {
+    let values=vec![Event::Start,Event::End,Event::Data(7)];
+    println!("{} {} {}", score(&values), score(&values[..1]), score(&values[..0]));
+    println!("{} {}", score(&[Event::Data(3),Event::Data(5)]), score(&[Event::Start,Event::Data(-1)]));
+    println!("{} {} {}", last(&[None, Some(9)]), last(&[None]), last(&[]));
+}
+"""
     runtime["associated_pattern"] = """
 #![deny(dead_code)]
 #[derive(PartialEq, Eq)]

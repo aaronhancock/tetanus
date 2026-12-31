@@ -198,6 +198,114 @@ fn Parser.range_let(mut p: Parser) -> str fails { Diagnostic } {
     "let _ = ${value.code}"
 }
 
+// Integer pair patterns cover rectangles. Subtract only unguarded arms
+// from the remaining domain, preserving gaps at exclusive endpoints.
+@derive(Copy)
+struct PairRange {
+    left: i64,
+    right: i64,
+    low: i64,
+    high: i64,
+}
+
+priv fn PairRange.subtract(r: PairRange, cut: PairRange, mut out: Vec<PairRange>) {
+    if r.right < cut.left || cut.right < r.left || r.high < cut.low || cut.high < r.low {
+        out.push(r)
+        return
+    }
+    let middle = r
+    if r.left < cut.left {
+        out.push(PairRange { left: r.left, right: cut.left-1, low: r.low, high: r.high })
+        middle.left = cut.left
+    }
+    if cut.right < r.right {
+        out.push(PairRange { left: cut.right+1, right: r.right, low: r.low, high: r.high })
+        middle.right = cut.right
+    }
+    if r.low < cut.low {
+        out.push(PairRange { left: middle.left, right: middle.right, low: r.low, high: cut.low-1 })
+    }
+    if cut.high < r.high {
+        out.push(PairRange { left: middle.left, right: middle.right, low: cut.high+1, high: r.high })
+    }
+}
+
+priv fn pair_limit(ty: str) -> (i64, i64) {
+    let high = integer.max_value(ty).to_i64()
+    (if ty.starts_with("i") { -high-1 } else { 0i64 }, high)
+}
+
+fn Parser.pair_domain(p: Parser, ty: str) -> Vec<PairRange> {
+    if !ty.starts_with("(") { return [] }
+    let parts = type_args(ty)
+    if parts.len() != 2 { return [] }
+    for part in parts {
+        if !integer.valid(part) || integer.wide(part) || integer.max_value(part) > std.i64.MAX.to_u64() { return [] }
+    }
+    let end = p.outer_token(p.pos, p.tokens.len(), "}")
+    if !(for i in p.pos..end {
+        if p.tokens[i].text == ".." || p.tokens[i].text == "..=" { break true }
+    } else { false }) { return [] }
+    let (left, right) = pair_limit(parts[0])
+    let (low, high) = pair_limit(parts[1])
+    [PairRange { left, right, low, high }]
+}
+
+priv fn Parser.pair_axis(mut p: Parser, ty: str, slot: str) -> (i64, i64, str) fails { Diagnostic } {
+    let (lo, hi) = pair_limit(ty)
+    if p.eat("_") { return (lo, hi, "true") }
+    let lower = if p.range_start() { "" } else { p.pattern_literal(ty)? }
+    let r = p.scalar_range(ty, lower)?
+    let suffix = integer.target(ty).len()
+    if lower != "" { lo = std.num.parse_i64(lower[..lower.len()-suffix]) ?? fail p.error("invalid range start") }
+    if r.cmp == "" { hi = lo }
+    else if r.upper != "" {
+        hi = std.num.parse_i64(r.upper[..r.upper.len()-suffix]) ?? fail p.error("invalid range end")
+        if r.cmp == "<" {
+            if hi <= lo { fail p.error("empty pattern range") }
+            hi -= 1
+        }
+    }
+    (lo, hi, r.condition(slot))
+}
+
+fn Parser.pair_choices(mut p: Parser, ty: str, key: str, mut gaps: Vec<PairRange>) -> Vec<str> fails { Diagnostic } {
+    if gaps.is_empty() || !p.at("(") { return [] }
+    // Bindings and nested patterns use ordinary structural matching.
+    let end = p.pos
+    while end+1 < p.tokens.len() {
+        let t = p.tokens[end]
+        if t.text == "=>" || t.text == "if" { break }
+        if t.text == ".." && (p.tokens[end-1].text == "(" || p.tokens[end-1].text == ",") &&
+            (p.tokens[end+1].text == "," || p.tokens[end+1].text == ")") { return [] }
+        if t.kind != "num" && t.text != "_" && t.text != "(" && t.text != ")" && t.text != "," &&
+            t.text != ".." && t.text != "..=" && t.text != "-" && t.text != "|" { return [] }
+        if t.text == "(" && end != p.pos && p.tokens[end-1].text != "|" { return [] }
+        if t.text == "|" && p.tokens[end-1].text != ")" { return [] }
+        end += 1
+    }
+    let parts = type_args(ty)
+    let choices: Vec<str> = []
+    while true {
+        p.expect("(")?
+        let (left, right, a) = p.pair_axis(parts[0], "$key.0")?
+        p.expect(",")?
+        let (low, high, b) = p.pair_axis(parts[1], "$key.1")?
+        let _ = p.eat(",")
+        p.expect(")")?
+        choices.push("($a && $b)")
+        if p.tokens[end].text == "=>" {
+            let cut = PairRange { left, right, low, high }
+            let next: Vec<PairRange> = []
+            for gap in gaps { gap.subtract(cut, mut next) }
+            if next.len() > 16384 { fail p.error("tuple pattern coverage limit reached") }
+            gaps = move next
+        }
+        if !p.eat("|") { break }
+    }
+    choices
+}
+
 fn Parser.scalar_alternatives(mut p: Parser, ty: str, key: str) -> Vec<str> fails { Diagnostic } {
     let choices: Vec<str> = []
     if ty != "char" && (!integer.valid(ty) || integer.wide(ty)) { return choices }
