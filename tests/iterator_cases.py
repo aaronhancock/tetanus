@@ -11,6 +11,43 @@ from textwrap import dedent
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAMS = {
+    "forward_shared_items": """
+        fn values<'a>(data: &'a [usize]) -> impl Iterator<Item=usize> + 'a {
+            data.iter().map(|x| x).map(|x| *x)
+        }
+        fn main() {
+            let a = [1usize, 4, 7];
+            for x in values(&a) { println!("{}", x); }
+            let total: usize = a.iter().map(|x| x).map(|y| y).copied().sum();
+            println!("{}", total);
+        }
+    """,
+    "flat_map_owned": """
+        fn pair(x: i32) -> impl Iterator<Item=i32> {
+            Some(x).into_iter().flat_map(|n| vec![n, n+1])
+        }
+        fn main() {
+            let mut it = 1..4;
+            it.next();
+            let a: Vec<_> = it.flat_map(|n| 0..n).collect();
+            let b: Vec<_> = (1..4).flat_map(pair).collect();
+            let sum = (1..4).flat_map(|x| [x, x+1]).flat_map(|n| Some(n)).sum::<i32>();
+            println!("{:?} {:?} {}", a, b, sum);
+        }
+    """,
+    "flat_map_short_circuit": """
+        fn main() {
+            let _ = Some(1).into_iter().flat_map(|x| vec![1/(x-1)]);
+            let a = (1..4).flat_map(|x| (0..4).map(move |y| 12/(2-y)+x)).next();
+            let b = (1..4).flat_map(|x| Some(x).into_iter().flat_map(|y| vec![y,y+1]))
+                .find(|v| *v > 2);
+            println!("{:?} {:?}", a, b);
+            for x in (1..4).flat_map(|n| vec![n,n+10]) {
+                if x > 10 { break; }
+                println!("{}", x);
+            }
+        }
+    """,
     "labeled_blocks": """
         fn pick(n: u8) -> i32 {
             'answer: {
@@ -628,6 +665,21 @@ fn main() {
 }
 
 REJECTED = {
+    "flat_map_borrow": """
+        fn main(){let _=(1..4).flat_map(|x| (0..4).map(|y| x+y)).next();}
+    """,
+    "flat_map_scalar": "fn main(){let _ = (1..4).flat_map(|x| x).count();}",
+    "flat_map_capture": "fn main(){let v=vec![1,2];let _=(1..4).flat_map(|_|v).count();}",
+    "map_local_escape": """
+        fn bad() -> impl Iterator<Item=&'static i32> {
+            let a = [3,2];
+            a.iter().map(|x| x)
+        }
+        fn main() {}
+    """,
+    "map_local_reference": """
+        fn main(){let a=vec![1,2];let _=a.into_iter().map(|x| &x).copied().sum::<i32>();}
+    """,
     "block_unlabeled_break": "fn main(){'a:{break;}}",
     "block_cross_continue": "fn main(){loop{'a:{continue;}break;}}",
     "block_target_continue": "fn main(){'a:{continue 'a;}}",

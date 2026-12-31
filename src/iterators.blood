@@ -63,7 +63,7 @@ fn Parser.resume_iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { 
         return p.reverse_range(recv.code, type_args(recv.ty)[0], hint)?
     }
     let consuming = match p.peek() {
-        "map" | "filter" | "filter_map" | "take_while" | "copied" | "cloned" |
+        "map" | "flat_map" | "filter" | "filter_map" | "take_while" | "copied" | "cloned" |
         "sum" | "product" | "fold" | "count" | "collect" | "partition" | "for_each" => true,
         _ => false,
     }
@@ -88,7 +88,7 @@ fn Parser.resume_iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { 
         return lowered
     }
     if recv.ty.starts_with("#Sequence<") && (p.at("for_each") || p.at("fold") || p.at("count") ||
-        p.at("map") || p.at("filter") || p.at("sum") || p.at("copied")) {
+        p.at("map") || p.at("flat_map") || p.at("filter") || p.at("sum") || p.at("copied")) {
         let _ = p.consume_sequence(recv)
         let state = "remaining_${p.pos}"
         let item = type_args(recv.ty)[0]
@@ -273,7 +273,7 @@ priv fn Parser.reverse_range(mut p: Parser, bounds: str, item: str, hint: str) -
 
 // These scalar references share the underlying loop value. Retain the Rust
 // type until the pattern has consumed each '&', including filter's extra borrow.
-priv fn Parser.iter_closure(mut p: Parser, parameter: str, code: str, expected: str) -> Expr fails { Diagnostic } {
+priv fn Parser.iter_closure(mut p: Parser, parameter: str, code: str, expected: str, flat_item: Option<str> = .None) -> Expr fails { Diagnostic } {
     p.expect("(")?
     if p.at("Result") || p.at("Option") {
         let family = p.take()?
@@ -306,7 +306,8 @@ priv fn Parser.iter_closure(mut p: Parser, parameter: str, code: str, expected: 
         if !c.copyable { p.closures[id].taken = true }
         return expr("({ let ${mapper.arg} = $code; ${mapper.body.code} })", mapper.body.ty)
     }
-    if !p.at("|") { return p.iterator_callback(parameter, code, expected)? }
+    let owned = p.eat("move")
+    if !owned && !p.at("|") { return p.iterator_callback(parameter, code, expected)? }
     p.expect("|")?
     let ty = parameter.clone()
     let refs = if p.eat("&&") { 2u64 } else if p.eat("&") {
@@ -324,13 +325,41 @@ priv fn Parser.iter_closure(mut p: Parser, parameter: str, code: str, expected: 
     }
     p.expect("|")?
     let base = p.locals.len()
-    p.locals.push(Binding { name, code: code.clone(), ty })
+    let flat = flat_item ?? ""
+    p.locals.push(Binding { name: name.clone(), code: code.clone(), ty, flat_parameter: flat != "" })
     let start = p.pos
-    let body = p.expression(0, expected)?
+    let hint = if flat == "" { expected.clone() }
+        else if p.at("vec") && flat != "_" { "Vec<$flat>" }
+        else { "#FlatMap<$flat>" }
+    let body = p.expression(0, hint)?
+    if flat != "" && p.eat("..") {
+        let end = p.expression(0, body.ty)?
+        require_type(p.tokens[start], body.ty, end.ty)?
+        if !integer.valid(body.ty) { fail p.error("expected an integer range") }
+        body = expr("(${body.code}, ${end.code})", "#Range<${body.ty}>")
+    }
     p.locals.truncate(base)
+    if flat != "" && body.named_place && !p.copy_capture(body.ty) && body.code != code {
+        fail error_at(p.tokens[start], "cannot move a capture out of a flat_map callback")
+    }
     // No jump from an inlined closure may escape into the surrounding Rust function.
     for i in start..p.pos {
         let t = p.tokens[i]
+        if t.kind == "id" && t.text != name && (i == start || p.tokens[i-1].text != ".") {
+            let j = base
+            while j > 0 {
+                j -= 1
+                let b = p.locals[j]
+                if b.name != t.text { continue }
+                if !owned && b.flat_parameter {
+                    fail error_at(t, "returned iterator borrows a flat_map argument. Use a move closure")
+                }
+                if owned && !p.copy_capture(b.ty) {
+                    fail error_at(t, "iterator move closure requires Copy captures")
+                }
+                break
+            }
+        }
         let binding = t.text == "=" && i >= start + 2 && p.tokens[i-2].text == "let"
         if t.text == "return" || t.text == "break" || t.text == "continue" || t.text == "?" ||
             t.text == "mut" || (assignment(t.text) && !binding) ||
@@ -350,7 +379,11 @@ priv fn Parser.iter_closure(mut p: Parser, parameter: str, code: str, expected: 
                 fail error_at(p.tokens[start], "cannot move a captured String from an iterator closure. Use .clone()")
             }
         }
-    } else if !iter_scalar(body.ty) && !option_type(body.ty) {
+    } else if scalar_reference(body.ty) && body.ty == parameter && body.code == code && refs == 0 {
+        // Shared scalar references use a copied value in Blood. Keep the
+        // source loan when the adapter forwards its argument unchanged.
+        body.roots = [code.clone()]
+    } else if flat == "" && !iter_scalar(body.ty) && !option_type(body.ty) {
         fail error_at(p.tokens[start], "unsupported closure result '${body.ty}'")
     }
     let _ = p.eat(",")
@@ -461,7 +494,7 @@ fn Parser.join_iterator_tail(mut p: Parser) {
     let source = p.tokens[name+2]
     if source.kind != "id" { return }
     let adapter = p.tokens[name+4].text
-    if adapter != "filter" && adapter != "map" && adapter != "filter_map" && adapter != "take_while" { return }
+    if adapter != "filter" && adapter != "flat_map" && adapter != "map" && adapter != "filter_map" && adapter != "take_while" { return }
     let .Ok(v) = try p.local(source.text, source) else { return }
     if !v.ty.starts_with("#Iter<") && !v.ty.starts_with("#Range<") { return }
     let end = p.outer_token(name+4, p.tokens.len(), ";")
@@ -495,6 +528,8 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
     let pad = "${p.indent()}    "
     let inner = "$pad    "
     let steps = ""
+    let close_loops = ""
+    let exit_loop = "break"
     let init = ""
     let output = ""
     let storage = ""
@@ -505,6 +540,10 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
     let counter = cursor.clone()
     p.depth += 2
     while true {
+        if (p.at(")") || p.at(",")) && hint.starts_with("#FlatMap<") {
+            output = "#AdaptedLoop<$ty>"
+            break
+        }
         if p.at("}") && hint.starts_with("#Sequence<") {
             if source == "" { fail p.error("cannot materialize a returned open-ended range") }
             let item = type_args(hint)[0]
@@ -520,6 +559,7 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
         if p.at("{") && p.pos > start {
             // The for body is the consumer. Splice it directly into this loop
             // so break/continue control the original source and its callbacks.
+            if exit_loop != "break" { fail p.error("nested callback iterators require an explicit consumer") }
             output = "#AdaptedLoop<$ty>"
             break
         }
@@ -577,16 +617,64 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
             init = "()"
             break
         }
+        if name == "flat_map" {
+            let expected = if hint.starts_with("#Sequence<") || hint.starts_with("#FlatMap<") { type_args(hint)[0].clone() } else { "_" }
+            let body = p.iter_closure(ty, value, "", .Some(expected))?
+            let seq = "flat_${p.pos}"
+            let result_ty = if hidden_iterator(body.ty) { type_args(body.ty)[0].clone() } else { body.ty.clone() }
+            value = "entry_${p.pos}"
+            if result_ty.starts_with("#AdaptedLoop<") {
+                // Inline the inner adapter. Its callbacks must stop immediately
+                // when the outer consumer has enough items.
+                ty = type_args(result_ty)[0].clone()
+                value = body.entry_slot.clone()
+                steps.push("${inner}let stop_$seq = false\n${body.code}")
+                close_loops = "${body.entry_setup}${inner}}\n${inner}if stop_$seq { $exit_loop }\n$close_loops"
+                exit_loop = "stop_$seq = true; break"
+            } else if result_ty.starts_with("Option<") {
+                ty = type_args(result_ty)[0].clone()
+                steps.push("${inner}let .Some($value) = move (${body.code}) else { continue }\n")
+            } else {
+                let range_result = result_ty.starts_with("#Range<")
+                if range_result {
+                    ty = type_args(result_ty)[0].clone()
+                    steps.push("${inner}let $seq = ${body.code}\n")
+                } else if result_ty.starts_with("Vec<") || result_ty.starts_with("[") {
+                    ty = element(result_ty)
+                    steps.push("${inner}let $seq = (move (${body.code}), 0u64, false)\n")
+                } else if result_ty.starts_with("#Sequence<") {
+                    ty = type_args(result_ty)[0].clone()
+                    steps.push("${inner}let $seq = move (${body.code})\n")
+                } else { fail error_at(method, "flat_map requires an array, vector, option or iterator") }
+                // Only exhaustion resumes the parent. A short-circuiting
+                // consumer must break out through every active inner loop.
+                steps.push("${inner}let done_$seq = false\n${inner}while true {\n")
+                if range_result {
+                    steps.push("${inner}if $seq.0 >= $seq.1 { done_$seq = true; break }\n")
+                    steps.push("${inner}let $value = $seq.0\n${inner}$seq.0 += 1\n")
+                } else {
+                    let len = if result_ty.starts_with("[") { "${array_extent(result_ty)}u64" } else { "$seq.0.len()" }
+                    if result_ty.starts_with("#Sequence<") {
+                        steps.push("${inner}if $seq.2 && $seq.1 == $len { $seq.1 = 0 }\n")
+                    }
+                    steps.push("${inner}if $seq.1 == $len { done_$seq = true; break }\n")
+                    steps.push("${inner}let $value = $seq.0[$seq.1]\n${inner}$seq.1 += 1u64\n")
+                }
+                close_loops = "${inner}}\n${inner}if !done_$seq { $exit_loop }\n$close_loops"
+            }
+            if !iter_scalar(ty) || ty == "&str" { fail error_at(method, "flat_map requires owned scalar items") }
+            continue
+        }
         if name == "map" || name == "filter_map" || name == "find_map" {
             let body = p.iter_closure(ty, value, "")?
             // Collecting views may copy their data in Blood. Keep the
             // Rust source of each view for loan and return checks.
-            if name == "map" && body.ty == "&str" {
+            if name == "map" && (body.ty == "&str" || scalar_reference(body.ty)) {
                 let mapped: Vec<str> = []
                 for root in borrow_roots(body) {
                     if root != value { mapped.push(root.clone()) }
                     else if !origins.is_empty() { for prior in origins { mapped.push(prior.clone()) } }
-                    else if initial == "&String" { mapped.push(source.clone()) }
+                    else if initial == "&String" || scalar_reference(initial) { mapped.push(source.clone()) }
                 }
                 origins = move mapped
             }
@@ -601,7 +689,7 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
             if name == "find_map" {
                 output = ty.clone()
                 init = ".None"
-                steps.push("$inner$result = ${body.code}\n${inner}if $result.is_some() { break }\n")
+                steps.push("$inner$result = ${body.code}\n${inner}if $result.is_some() { $exit_loop }\n")
                 break
             }
             ty = type_args(ty)[0].clone()
@@ -610,7 +698,7 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
         }
         if name == "filter" || name == "take_while" {
             let body = p.iter_closure("&$ty", value, "bool")?
-            let exit = if name == "filter" { "continue" } else { "break" }
+            let exit = if name == "filter" { "continue" } else { exit_loop.clone() }
             steps.push("${inner}if !(${body.code}) { $exit }\n")
             continue
         }
@@ -638,7 +726,7 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
             if name == "position" {
                 output = "Option<usize>"
                 setup = "${pad}let index_$input = 0u64\n"
-                steps.push("${inner}if ${body.code} { $result = .Some(index_$input); break }\n")
+                steps.push("${inner}if ${body.code} { $result = .Some(index_$input); $exit_loop }\n")
                 steps.push("${inner}index_$input += 1u64\n")
             } else {
                 let string = pointee(ty) == "String"
@@ -660,7 +748,7 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
                 output = "Option<$ty>"
                 let found = if pointee(ty) == "&str" || (string && borrowed) { "$value.clone()" }
                     else if string { "move $value" } else { value.clone() }
-                steps.push("${inner}if ${body.code} { $result = .Some($found); break }\n")
+                steps.push("${inner}if ${body.code} { $result = .Some($found); $exit_loop }\n")
             }
             break
         }
@@ -678,7 +766,7 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
             output = "bool"
             init = if name == "any" { "false" } else { "true" }
             steps.push("$inner$result = ${body.code}\n")
-            steps.push("${inner}if $result != $init { break }\n")
+            steps.push("${inner}if $result != $init { $exit_loop }\n")
             break
         }
         if name == "collect" {
@@ -706,7 +794,7 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
                 if ty.starts_with("Option<") {
                     output = "Option<$storage>"
                     setup = "${pad}let $tag = true\n"
-                    steps.push("${inner}let .Some(collected) = move $value else { $tag = false; break }\n")
+                    steps.push("${inner}let .Some(collected) = move $value else { $tag = false; $exit_loop }\n")
                     steps.push("$inner$result.push(move collected)\n")
                     finish = "if $tag { Option.Some<$vec>(move $result) } else { Option.None<$vec> }"
                 } else {
@@ -715,7 +803,7 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
                     output = "Result<$storage, ${payload[1]}>"
                     setup = "${pad}let $tag: Option<$err> = .None\n"
                     steps.push("${inner}match move $value { .Ok(v) => $result.push(move v), ")
-                    steps.push(".Err(e) => { $tag = .Some(move e); break } }\n")
+                    steps.push(".Err(e) => { $tag = .Some(move e); $exit_loop } }\n")
                     finish = "match move $tag { .Some(e) => Result.Err<$vec, $err>(move e), .None => Result.Ok<$vec, $err>(move $result) }"
                 }
             } else {
@@ -782,10 +870,12 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
     }
     if for_loop {
         out.push(steps)
-        return Expr { code: out, ty: output, entry_slot: value }
+        return Expr { code: out, ty: output, entry_slot: value, entry_setup: close_loops }
     }
-    out.push("$steps$pad}\n$pad$finish\n${p.indent()}})")
-    if output == "Vec<&str>" { return Expr { code: out, ty: output, roots: origins } }
+    out.push("$steps$close_loops$pad}\n$pad$finish\n${p.indent()}})")
+    if output == "Vec<&str>" || reference_collection(output) || output.starts_with("Option<&") {
+        return Expr { code: out, ty: output, roots: origins }
+    }
     expr(out, output)
 }
 
