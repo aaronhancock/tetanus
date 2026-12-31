@@ -56,6 +56,28 @@ PATTERN_ERRORS = {
 }
 
 RUNTIME = {
+    "slice_constants": r"""
+        const RAW: &[u8] = b"a\xFF";
+        const ALIAS: &[u8] = RAW;
+        const N: u8 = ALIAS[1];
+        const ZERO: &[u8] = b"";
+        const KEY: &i32 = &42;
+        fn lookup(x: &[u8], enabled: bool) -> i32 {
+            match x {
+                ALIAS if enabled => 1,
+                b"a\xFF" => 2,
+                ZERO => 3,
+                [_, _] => 4,
+                _ => 5,
+            }
+        }
+        fn main() {
+            let bytes: &'static [u8] = b"a\xFF";
+            println!("{} {} {}", lookup(bytes, true), lookup(bytes, false), N);
+            println!("{} {} {}", lookup(b"", true), lookup(b"ab", true), lookup(b"a", true));
+            println!("{}", match &42 { KEY => 1, _ => 0 });
+        }
+    """,
     "mutable_slice_parts": """
         fn change(s: &mut [i32]) {
             if let [ref mut first, ref mut rest @ .., ref mut last] = *s {
@@ -246,6 +268,14 @@ def main():
         exercise(driver, work, "uninit", "fn main(){let a:[u8;3];let b=a;}", "expected '='")
         exercise(driver, work, "const_index",
                  "const A:[u8;2]=[1,2];const B:u8=A[2];fn main(){}", "constant array index out of bounds")
+        exercise(driver, work, "const_slice_bounds",
+                 'const A:&[u8]=b"a";const B:u8=A[1];fn main(){}', "bounds")
+        exercise(driver, work, "slice_pattern_on_array",
+                 'const A:&[u8]=b"a";fn f(x:&[u8;1]){match x{A=>(),_=>()}}fn main(){}',
+                 "expected &[u8; 1], found &[u8]")
+        exercise(driver, work, "array_pattern_on_slice",
+                 'const A:&[u8;1]=b"a";fn f(x:&[u8]){match x{A=>(),_=>()}}fn main(){}',
+                 "expected &[u8], found &[u8; 1]")
         exercise(driver, work, "unknown_width",
                  "fn f<const N:usize>(a:[u8;N]){let [head,..]=a;} fn main(){}", "without a fixed length")
         exercise(driver, work, "width_mismatch",
@@ -257,7 +287,7 @@ def main():
             exercise(driver, work, name, source, reason)
         for name, source in RUNTIME.items():
             exercise(driver, work, name, source, execute=True)
-    print(f"Arrays and patterns matched Rust on {len(VALID)} valid, {2 * len(INVALID) + 13 + len(PATTERN_ERRORS)} invalid "
+    print(f"Arrays and patterns matched Rust on {len(VALID)} valid, {2 * len(INVALID) + 16 + len(PATTERN_ERRORS)} invalid "
           f"and {len(RUNTIME)} executions")
 
 

@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 643/987 valid standalone programs (+114 since 0.22), rejected 1,311/1,311 invalid ones and matched 411/572 valid run-pass programs (+68). The [reviewed list](../tests/upstream-runtime.csv) includes 358 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 344 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 647/987 valid standalone programs (+118 since 0.22), rejected 1,311/1,311 invalid ones and matched 415/572 valid run-pass programs (+72). The [reviewed list](../tests/upstream-runtime.csv) includes 362 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 340 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+
+Four more upstream programs match at runtime with borrowed constants, byte strings and guarded slice patterns. [Array tests](../tests/array_cases.py) cover slice aliases, constant indexing, empty byte strings, failed guards and type mismatches between fixed arrays and slices. These checks cover scalar elements. They do not establish address identity or general constant evaluation.
 
 Seven more upstream loop programs compile and match at runtime, one with an empty entry point. They cover diverging loops, `break` in call arguments, a mutable reference pattern over `iter::once`, borrowed pairs and resuming a map iterator. [Iterator tests](../tests/iterator_cases.py) check the values after resumption, loan conflicts and reuse after a move. Map iteration order can differ from Rust. These comparisons use order-independent sums. Reinitializing a moved value only on paths that repeat a loop remains unsupported in some cases.
 

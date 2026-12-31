@@ -101,7 +101,9 @@ fn Parser.constant(mut p: Parser, scope: str, interface: str) fails { Diagnostic
                 copy_scalar(element(field.ty))) { break false }
         } else { true }
     } else { false }
-    if !copy_scalar(ty) && !fixed_array && !plain && ty != "&str" { fail p.error("unsupported constant type '$ty'") }
+    let borrowed = ty.starts_with("&[") && copy_scalar(element(pointee(ty))) ||
+        (is_ref(ty) && !ty.starts_with("&mut ") && copy_scalar(pointee(ty)))
+    if !borrowed && !copy_scalar(ty) && !fixed_array && !plain && ty != "&str" { fail p.error("unsupported constant type '$ty'") }
     p.expect("=")?
     let at = p.tokens[p.pos].clone()
     let const_start = p.pos
@@ -119,7 +121,18 @@ fn Parser.constant(mut p: Parser, scope: str, interface: str) fails { Diagnostic
     require_type(at, ty, value.ty)?
     p.expect(";")?
     let code = if p.owner == "" && item_name != "_" { "C_$name" } else { "AC_${p.constants.len()}_$item_name" }
+    // A slice alias can reuse its constant backing array. A Blood slice
+    // view cannot itself be stored as an escaping constant.
+    if shared_slice(ty) && shared_slice(value.ty) {
+        for b in p.constants {
+            if b.code == value.code && b.ty == ty {
+                code = b.code.clone()
+                break
+            }
+        }
+    }
     p.constants.push(Binding { name, code: code.clone(), ty, folded, const_start, immutable_static, private_scope: scope.clone(), const_trait: interface.clone() })
+    if code == value.code { return }
     p.definitions.push("\nconst $code: ${blood_type(value.ty)} = ${value.code}\n")
 }
 

@@ -380,6 +380,7 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     p.expect("match")?
     let expected = p.parse_match_hint(hint)
     if p.tokens[p.pos].kind == "num" && p.tokens[p.pos+1].text == "{" {
+        if p.tokens[p.pos+2].kind == "byte" { expected = "u8" }
         for b in p.constants {
             if b.name == p.tokens[p.pos+2].text && integer.valid(b.ty) { expected = b.ty.clone(); break }
         }
@@ -411,7 +412,9 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     if singleton {
         subject.code = "(${subject.code})[0u64]"
         subject.ty = element(subject.ty)
-    } else if p.starts_array_pattern() { return p.array_match(subject, hint)? }
+    } else if p.starts_array_pattern() || p.tokens[p.pos].kind == "bytes" || p.array_constant().is_some() {
+        return p.array_match(subject, hint)?
+    }
     if p.at("}") { fail p.error("expected at least one match arm") }
     if !singleton && p.eat("ref") {
         let exclusive = p.eat("mut")

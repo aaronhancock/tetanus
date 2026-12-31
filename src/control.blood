@@ -144,8 +144,31 @@ priv fn Parser.array_access(mut p: Parser, subject: Expr, start: u64, end: u64, 
     if taking { fail p.error("moving array elements requires an owned local") }
 }
 
+fn Parser.array_constant(p: Parser) -> Option<Binding> {
+    if p.tokens[p.pos].kind == "id" {
+        for b in p.constants {
+            if b.name == p.peek() && b.ty.starts_with("&[") { return .Some(b.clone()) }
+        }
+    }
+    .None
+}
+
 fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str) -> ArrayPattern fails { Diagnostic } {
     if p.eat("_") { return ArrayPattern {} }
+    // Byte strings coerce to slices in patterns. Named constants must
+    // match the scrutinee type exactly, including a fixed array length.
+    if p.tokens[p.pos].kind == "bytes" {
+        let at = p.take()?
+        let value = scalar_literal(at, subject.ty)?
+        require_type(at, subject.ty, value.ty)?
+        return ArrayPattern { condition: "std.slice.eq($tmp, ${value.code})", literals: true }
+    }
+    if p.array_constant() is .Some(b) {
+        let at = p.take()?
+        if b.immutable_static || b.writable { fail error_at(at, "static variable cannot be used as a pattern") }
+        if b.ty != subject.ty { fail error_at(at, "expected ${subject.ty}, found ${b.ty}") }
+        return ArrayPattern { condition: "std.slice.eq($tmp, ${b.code})", literals: true }
+    }
     let ty = pointee(subject.ty)
     let item = element(ty)
     let dynamic = slice_type(ty)

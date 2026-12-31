@@ -345,9 +345,9 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>)
         if pattern == "" {
             for b in p.constants {
                 if b.name != at.text { continue }
-                if b.writable { fail error_at(at, "static variable cannot be used as a pattern") }
-                require_type(at, b.ty, ty)?
+                if b.writable || b.immutable_static { fail error_at(at, "static variable cannot be used as a pattern") }
                 let candidate = "constant_${p.pos}"
+                require_type(at, b.ty, if is_ref(b.ty) { expected } else { ty })?
                 checks.push("($candidate == ${b.code})")
                 return candidate
             }

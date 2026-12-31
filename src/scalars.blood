@@ -42,10 +42,10 @@ fn scalar_literal(t: lex.Token, hint: str) -> Expr fails { Diagnostic } {
         let bytes = literal.byte_string(t.text) catch {
             literal.Invalid { message } => fail error_at(t, message)
         }
-        if bytes.is_empty() { return expr("({ let empty: [u8; 0] = []; empty })", "&[u8; 0]") }
+        if bytes.is_empty() { return Expr { code: "({ let empty: [u8; 0] = []; empty })", ty: "&[u8; 0]", roots: ["#static"] } }
         let items: Vec<str> = []
         for b in bytes { items.push("${b}u8") }
-        return expr("[${std.text.join(items, ", ")}]", "&[u8; ${bytes.len()}]")
+        return Expr { code: "[${std.text.join(items, ", ")}]", ty: "&[u8; ${bytes.len()}]", roots: ["#static"] }
     }
     let byte = t.kind == "byte"
     let value = literal.character(t.text, byte) catch {
