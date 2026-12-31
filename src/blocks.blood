@@ -201,7 +201,10 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     let previous = p.initializer
     let value_start = p.pos
     p.initializer = p.pos
-    let context = if hint == "" && p.at("[") && p.tokens[p.pos+1].kind == "num" {
+    let context = if hint == "" && sequence_at(p.tokens, p.pos, ["&", "["]) {
+        let inferred = p.next_context(name)
+        if shared_slice(inferred) { inferred } else { "" }
+    } else if hint == "" && p.at("[") && p.tokens[p.pos+1].kind == "num" {
         let inferred = p.next_context(name)
         if inferred.starts_with("[") { inferred } else { "" }
     } else { hint.clone() }
@@ -301,6 +304,9 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         let owner = if value.shared_owner == "" { value.code.clone() } else { value.shared_owner.clone() }
         let i = p.locals.len()-1
         let last = p.last_local_use(name)
+        if last != 0 && value.roots.contains("#statement") {
+            fail error_at(at, "temporary vector dropped while borrowed")
+        }
         p.locals[i].shared_owner = owner
         p.locals[i].roots = borrow_roots(value)
         p.locals[i].loan_end = last
@@ -425,6 +431,9 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     if op.text != "=" && integer.valid(lhs.ty) { require_type(op, lhs.ty, pointee(rhs.ty))? }
     else { require_type(op, lhs.ty, rhs.ty)? }
     if tracked_reference(lhs.ty) {
+        if rhs.roots.contains("#statement") || rhs.temporary_storage.starts_with("Vec<") {
+            fail error_at(op, "temporary vector dropped while borrowed")
+        }
         for field in p.regions.fields {
             if field.place != lhs.code { continue }
             rhs.roots = borrow_roots(rhs)

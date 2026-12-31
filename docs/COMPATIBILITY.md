@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 618/987 valid standalone programs (+89 since 0.22), rejected 1,311/1,311 invalid ones and matched 391/572 valid run-pass programs (+48). The [reviewed list](../tests/upstream-runtime.csv) includes 341 nonempty and 50 empty entry points. All earlier compile agreements and runtime matches held. The remaining 369 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 625/987 valid standalone programs (+96 since 0.22), rejected 1,311/1,311 invalid ones and matched 398/572 valid run-pass programs (+55). The [reviewed list](../tests/upstream-runtime.csv) includes 348 nonempty and 50 empty entry points. All earlier compile agreements and runtime matches held. The remaining 362 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+
+Seven additional upstream region programs match at runtime. The compiler infers numeric element types from direct calls borrowing a box, vector or fixed array. A borrowed vector can supply a shared slice argument, including when the callee infers the element type. [Lifetime tests](../tests/lifetime_cases.py) check that the owner stays borrowed through the last use, that a returned view cannot escape a local vector and that borrowing a temporary directly in a binding differs from passing it through a function. More complex lifetime and control flow constraints remain open.
 
 Five more upstream closure programs compile, including three checked at runtime. A match or fixed array can select among named functions and noncapturing closures using a native Blood function pointer. The current implementation requires scalar inputs and outputs and functions without Blood effects. If any candidate is unsafe, calling the selected function requires an unsafe context. Inlined closure bodies use the safety context at their definition. [Callback tests](../tests/iterator_cases.py) cover selection order, signatures, captures, discarded closures and unsafe calls.
 
@@ -79,7 +81,7 @@ The reference is stable Rust with rustc 1.94.1 and Cargo on Apple Silicon macOS.
 | [Numbers and arithmetic](../tests/units_cases.py) | Partial | Integers through 128 bits, 64-bit pointer-sized integers, floats, shifts and checked operations. Wide integers use two words. Cast, overflow and ABI edge cases remain. |
 | Control flow | Partial | Blocks, branching, ranges, loop values, `while let`, `if let`, `let else` and selected delayed initialization. |
 | Patterns and matching | Partial | Enum payloads, guards, alternatives, tuple rest and shared slice patterns. Mutable slice patterns and full exhaustiveness checking remain open. |
-| [Arrays and slices](../tests/array_cases.py) | Partial | Fixed arrays, slices, selected const lengths and indexing. Arbitrary const evaluation remains open. |
+| [Arrays and slices](../tests/array_cases.py) | Partial | Fixed arrays, shared slice coercions from vectors, selected const lengths and indexing. Arbitrary const evaluation remains open. |
 | Records, enums and unions | Partial | Named and tuple structs, payload enums, explicit discriminants, selected derives and same-type union fields. General layout equivalence is unverified. |
 | Functions and methods | Partial | Forward calls, recursion, inherent methods and known function pointers. Complex inference can require annotations. |
 | Modules and visibility | Partial | Inline and file modules, aliases, reexports and selected grouped imports. Module globs support chained reexports, visibility checks, explicit overrides and selected standard library paths. Enum variant globs and general macro imports remain incomplete. |

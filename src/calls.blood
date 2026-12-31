@@ -295,6 +295,11 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             }
         }
         let value = p.expression(0, suggestion)?
+        // With an unresolved element type there was no expression hint.
+        // Infer T from the slice view, not from the Vec container.
+        if unresolved && shared_slice(expected) && value.ty.starts_with("&Vec<") {
+            value = value.vector_slice()
+        }
         if expected.starts_with("&dyn ") && is_ref(value.ty) && value.ty != expected {
             value = p.borrow_object(value, expected, at)?
         }
@@ -347,6 +352,9 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
                 value.code = value.slice_origin.clone()
             }
             slice_origin = value.code.clone()
+        }
+        if tracked_reference(value.ty) && value.temporary_storage.starts_with("Vec<") {
+            value.roots.push("#statement")
         }
         p.borrow_argument(f, i, value, at, mut roots)?
         if cell_type(ty) { value.code = p.move_handle(value)? }

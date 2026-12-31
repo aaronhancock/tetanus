@@ -9,7 +9,40 @@ ROOT = Path(__file__).resolve().parents[1]
 FIRST = "fn first<'a,'b>(x:&'a str,y:&'b str)->&'a str{x}"
 LONG = "fn choose<'a>(x:&'a str,y:&'a str,b:bool)->&'a str{if b{x}else{y}}"
 DATA = 'let mut x=String::from("x"); let mut y=String::from("yy");'
+VIEW = "fn view<T>(v:&[T])->&[T]{v} "
 CASES = {
+    "slice_inference": """
+        fn read(_:u8, a:&[u16])->u16 { a[0] }
+        fn main() {
+            let a=&[65535,2];
+            let b=vec![65535,3];
+            println!("{} {}",read(1,a),read(2,&b));
+        }
+    """,
+    "slice_last_use": VIEW + """
+        fn main() {
+            let mut v=vec![1,2];
+            let x=view(&v);
+            let y=view(x);
+            println!("{}", y[0]);
+            v.push(3);
+            println!("{}", v[2]);
+        }
+    """,
+    "slice_temporary": VIEW + """
+        fn main() {
+            let x:&[i32]=&vec![2,3];
+            println!("{} {}",x[0],view(&vec![4,5])[1]);
+        }
+    """,
+    "slice_return": """
+        fn as_slice(v:&Vec<i32>)->&[i32] { v }
+        fn main() {
+            let v=vec![1,2];
+            let s=as_slice(&v);
+            println!("{}",s[1]);
+        }
+    """,
     "borrowed_tuple_temporary": """
         struct Pair(i32, String);
         fn make() -> Pair { println!("make"); Pair(3, String::from("four")) }
@@ -177,6 +210,18 @@ BAD_DECL = {
 }
 INVALID = {name: code+" fn main(){}" for name, code in BAD_DECL.items()}
 INVALID.update({
+    "slice_method_temporary": 'fn main(){let x=vec![1,2].as_slice();println!("{}",x[0]);}',
+    "slice_method_owner": 'fn main(){let mut v=vec![1,2];let x=v.as_slice();v.push(3);println!("{}",x[0]);}',
+    "slice_parenthesized_temporary": VIEW + 'fn main(){let x=view((&vec![1,2]));println!("{}",x[0]);}',
+    "slice_temporary_escape": VIEW + 'fn main(){let x=view(&vec![1,2]);println!("{}",x[0]);}',
+    "slice_through_call": VIEW + 'fn main(){let mut v=vec![1];let a=view(&v);v.push(2);println!("{}",a[0]);}',
+    "slice_drop": VIEW + 'fn main(){let v=vec![1];let a=view(&v);drop(v);println!("{}",a[0]);}',
+    "slice_local_escape": VIEW + "fn f<'a>()->&'a [i32]{let v=vec![1];view(&v)} fn main(){}",
+    "slice_type_conflict": "fn read(_: &[u16]){} fn main(){let v=vec![1u32];read(&v);}",
+    "box_mutation": """
+        fn keep(x:&usize)->&usize { x }
+        fn main(){let mut p:Box<_> = Box::new(3);let x=keep(&*p);*p=4;println!("{}",x);}
+    """,
     "mapper_borrow_escape": """
         fn main(){
             let f = |ref x: String| x.as_str();

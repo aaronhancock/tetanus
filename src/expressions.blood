@@ -192,8 +192,20 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str) -> Expr fails { Di
         } else { left = p.overload(left, op, right)? }
     }
     p.nesting -= 1
+    if shared_slice(hint) && left.ty.starts_with("&Vec<") { return left.vector_slice() }
     if hint.starts_with("Box<#Callable") && hint != left.ty { return p.coerce_callable(left, hint, p.tokens[p.pos])? }
     left
+}
+
+fn Expr.temporary_vector(v: Expr) -> bool {
+    !v.named_place && !v.borrowed_place && !v.indexed && !is_ref(v.ty)
+}
+
+// Obtain the slice without moving the allocation. Keep the original
+// borrow roots even when the generated view expression has a new name.
+fn Expr.vector_slice(v: Expr) -> Expr {
+    Expr { code: "(${v.code}).view_of()", ty: "&[${element(pointee(v.ty))}]",
+           roots: borrow_roots(v), field_loans: v.field_loans.clone(), temporary_storage: v.temporary_storage.clone() }
 }
 
 fn number(t: lex.Token, hint: str, negative: bool) -> Expr fails { Diagnostic } {
@@ -329,9 +341,13 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
         if exclusive && mutable_slice(hint) && element(v.ty) != "" && element(v.ty) == element(pointee(hint)) {
             return Expr { code: v.code.clone(), ty: hint.clone(), temporary_storage: if temporary { v.ty.clone() } else { "" } }
         }
+        // A direct let can extend a temporary vector's lifetime. A call
+        // borrowing that temporary can only use it through this statement.
+        let storage = if !exclusive && v.ty.starts_with("Vec<") && v.temporary_vector() { v.ty.clone() } else { "" }
         if !exclusive && hint.starts_with("&") && !hint.starts_with("&mut ") {
             let result = p.deref_coercion(v, hint, t)?
             if tracked_reference(result.ty) {
+                result.temporary_storage = storage.clone()
                 result.roots = if v.literal_num != "" { ["#static"] } else { borrow_roots(v) }
             }
             return result
@@ -343,7 +359,7 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
         }
         let ty = "&${v.ty}"
         if tracked_reference(ty) {
-            return Expr { code: v.code.clone(), ty, field_loans: v.field_loans.clone(), roots: if v.literal_num != "" { ["#static"] } else { borrow_roots(v) } }
+            return Expr { code: v.code.clone(), ty, temporary_storage: storage, field_loans: v.field_loans.clone(), roots: if v.literal_num != "" { ["#static"] } else { borrow_roots(v) } }
         }
         return expr(v.code, ty)
     }
@@ -384,7 +400,7 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
         if v.ty.starts_with("#Rc<") { return p.cell_deref(v, t)? }
         if v.ty.starts_with("Box<") {
             return Expr { code: "(${v.code}).view()", ty: type_args(v.ty)[0].clone(), writable: v.writable,
-                          box_place: v.code.clone(), roots: borrow_roots(v) }
+                          box_place: v.code.clone(), named_place: v.named_place, roots: borrow_roots(v) }
         }
         if !is_ref(v.ty) && p.project_deref(v, t)? is .Some(inner) { return inner }
         if v.ty == "&&str" && p.owner == "&str" && p.regions.owner_args.contains("'static") &&

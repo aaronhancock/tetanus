@@ -263,7 +263,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         let args = type_args(ty)
         let writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
         if ty.starts_with("(") && i < args.len() {
-            return Expr { code: "${recv.code}.$i", ty: args[i].clone(), writable, box_setup: recv.box_setup.clone(), projected_slot: recv.box_field("$i") }
+            return Expr { code: "${recv.code}.$i", ty: args[i].clone(), writable, named_place: recv.named_place, box_setup: recv.box_setup.clone(), projected_slot: recv.box_field("$i") }
         }
         if p.record(ty) is .Some(r) && p.records[r].tuple && i < p.records[r].fields.len() {
             p.records[r].fields[i].visible(at)?
@@ -271,7 +271,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
             let code = "${recv.code}.f_$i"
             if shared_slice(f.ty) { code = "$code.view_of()" }
             let roots: Vec<str> = if f.lifetime == "'static" { ["#static"] } else { borrow_roots(recv) }
-            return Expr { code, ty: p.concrete_type(f.ty, p.records[r].types_for(ty), at)?, writable, roots,
+            return Expr { code, ty: p.concrete_type(f.ty, p.records[r].types_for(ty), at)?, writable, roots, named_place: recv.named_place,
                           box_setup: recv.box_setup.clone(), projected_slot: recv.box_field("f_$i") }
         }
         fail error_at(at, "invalid tuple field")
@@ -378,7 +378,9 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         p.expect(")")?
         let elem = element(ty)
         let out = "&[$elem]"
-        return expr("(${recv.code}).view_of()", out)
+        let roots = borrow_roots(recv)
+        if recv.temporary_vector() { roots.push("#statement") }
+        return Expr { code: "(${recv.code}).view_of()", ty: out, roots }
     }
     if name == "into" && hint == "PathBuf" && string_type(ty) {
         p.expect("(")?
@@ -468,7 +470,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
                                       entry_setup: "let temp_${p.pos} = ($code)", entry_slot: slot }
                     }
                     let access = if shared_slice(f.ty) { "$code.f_$field.view_of()" } else { "$code.f_$field" }
-                    return Expr { code: access, ty: p.concrete_type(f.ty, p.records[i].types_for(ty), at)?, writable, roots,
+                    return Expr { code: access, ty: p.concrete_type(f.ty, p.records[i].types_for(ty), at)?, writable, roots, named_place: recv.named_place,
                                   box_setup: recv.box_setup.clone(), projected_slot: recv.box_field("f_$field"),
                                   borrowed_place: recv.borrowed_place || p.destructors.contains(type_name(ty)) }
                 }

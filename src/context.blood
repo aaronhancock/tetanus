@@ -122,8 +122,10 @@ fn Parser.next_context(mut p: Parser, name: str) -> str {
                     }
                 }
             }
+            let boxed = p.at("Box") && prev == "*" && i >= 3 && p.tokens[i-2].text == "&"
+            let vector = p.at("vec") && prev == "&"
             let borrowed = prev == "&" && (p.tokens[p.pos].kind == "num" || p.tokens[p.pos].kind == "float")
-            let start = if borrowed { i-1 } else { i }
+            let start = if boxed { i-2 } else if borrowed || vector { i-1 } else { i }
             let before = p.tokens[start-1].text
             if borrowed && before == ":" && i >= 5 && p.tokens[i-4].text == "{" &&
                 p.record(p.tokens[i-5].text) is .Some(r) {
@@ -178,6 +180,14 @@ fn Parser.next_context(mut p: Parser, name: str) -> str {
                 }
                 if j > 0 && p.tokens[j].text == "(" {
                     let param = p.call_context(j, slot, false)
+                    // Constrain the stored element, preserving the owning
+                    // container even when the call only receives a view.
+                    if boxed && tracked_reference(param) && numeric_type(pointee(param)) {
+                        return "Box<${pointee(param)}>"
+                    }
+                    if vector && shared_slice(param) && numeric_type(element(pointee(param))) {
+                        return "Vec<${element(pointee(param))}>"
+                    }
                     if !borrowed && param != "" { return param }
                     if borrowed && is_ref(param) && numeric_type(pointee(param)) { return pointee(param) }
                 }
