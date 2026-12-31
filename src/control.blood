@@ -319,15 +319,15 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
     }
     let cleanup = parameter && p.needs_drop(item)?
     let owned = !copy_scalar(item) && item != "&str" && !scalar_reference(item)
-    if owned && item != "String" {
+    let record_item = p.record(item)
+    if record_item is .Some(r) {
+        if !p.records[r].union_members.is_empty() || (!parameter && p.needs_drop(item)?) {
+            fail p.error("unsupported array pattern element")
+        }
+    } else if owned && item != "String" {
         if dynamic || is_ref(subject.ty) || !p.at("[") { fail p.error("expected a fixed owned array") }
         for part in parts {
-            if part == "String" || copy_scalar(part) { continue }
-            let .Some(r) = p.record(part) else { fail p.error("unsupported array pattern element") }
-            if !parameter || tuple { fail p.error("unsupported array pattern element") }
-            for field in p.records[r].fields {
-                if !copy_scalar(field.ty) { fail p.error("array parameter requires scalar record fields") }
-            }
+            if part != "String" && !copy_scalar(part) { fail p.error("unsupported array pattern element") }
         }
     }
     if !ty.starts_with("[") {
@@ -348,9 +348,35 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
     let fields: Vec<Binding> = []
     let rest = false
     let ranges: Vec<ScalarRange> = []
-    let tuples: Vec<(u64, Vec<Binding>)> = []
+    let components: Vec<(u64, Vec<Binding>)> = []
     p.expect("[")?
     while !p.eat("]") {
+        if record_item is .Some(r) && p.at(p.records[r].name) && p.tokens[p.pos+1].text == "{" {
+            let at = p.tokens[p.pos].clone()
+            let record = p.records[r].clone()
+            if record.tuple || cleanup { fail p.error("expected a named record pattern") }
+            let bindings = p.field_names(true)?
+            if p.tokens[p.pos-2].text != ".." && bindings.len() != record.fields.len() {
+                fail error_at(at, "incomplete struct pattern")
+            }
+            for j in 0..bindings.len() {
+                let b = bindings[j].clone()
+                let field = for f in record.fields { if f.name == b.code { break f.clone() } }
+                    else { fail error_at(at, "unknown field") }
+                field.visible(at)?
+                if b.writable || (borrowed && subject.ty.starts_with("&mut ") && b.ty == "") {
+                    fail error_at(at, "mutable record field patterns in arrays are unsupported")
+                }
+                if borrowed && p.edition2024 && b.ty == "&" { fail error_at(at, "binding modifier requires an explicit reference pattern") }
+                bindings[j].ref_pattern = b.ty == "&" || borrowed
+                bindings[j].ty = p.concrete_type(field.ty, record.types_for(item), at)?
+                bindings[j].code = field.code.clone()
+            }
+            components.push((fields.len(), move bindings))
+            fields.push(Binding { name: "_", code: "", ty: "record" })
+            if !p.eat(",") { p.expect("]")?; break }
+            continue
+        }
         if tuple && p.eat("(") {
             let bindings: Vec<Binding> = []
             for j in 0..parts.len() {
@@ -369,7 +395,7 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
             }
             if parts.len() == 1 { p.expect(",")? } else { let _ = p.eat(",") }
             p.expect(")")?
-            tuples.push((fields.len(), move bindings))
+            components.push((fields.len(), move bindings))
             fields.push(Binding { name: "_", code: "", ty: "tuple" })
             if !p.eat(",") { p.expect("]")?; break }
             continue
@@ -379,7 +405,7 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
         let by_ref = p.eat("ref")
         let writable = p.eat("mut")
         let inferred_mut = borrowed && subject.ty.starts_with("&mut ") && !by_ref && !writable
-        if by_ref && writable && ((owned && item != "String") || (!subject.writable && !subject.ty.starts_with("&mut ")) ||
+        if by_ref && writable && ((owned && item != "String" && record_item.is_none()) || (!subject.writable && !subject.ty.starts_with("&mut ")) ||
             !subject.named_place || subject.ty.starts_with("&[") || p.tokens[base_pos].text != "[") {
             fail p.error("ref mut requires a writable array or slice place")
         }
@@ -439,19 +465,29 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
         let loan = ArrayLoan { owner: subject.code.clone(), minimum: n, lo: first,
             hi: if spread { first+n-width } else { first+1 }, suffix, spread,
             flexible: dynamic && rest, exclusive: f.ref_pattern && f.writable }
-        if (!owned || item == "String") && (f.name != "_" || f.code != "") {
+        let moving = owned && !f.ref_pattern && f.name != "_" && !p.copy_capture(item)
+        if f.name != "_" || f.code != "" || f.ty == "record" {
             for j in 0..base {
                 if p.locals[j].loan_end < p.pos { continue }
                 let .Some(old) = p.locals[j].array_loan else { continue }
-                if old.owner != loan.owner || (!loan.exclusive && !old.exclusive) { continue }
+                if old.owner != loan.owner || (!moving && !loan.exclusive && !old.exclusive) { continue }
                 if !old.before(loan) && !loan.before(old) { fail p.error("overlapping array pattern borrows") }
             }
         }
-        if f.ty == "tuple" {
-            for group in tuples {
+        if f.ty == "tuple" || f.ty == "record" {
+            for group in components {
                 if group.0 != i { continue }
                 for j in 0..group.1.len() {
                     let b = group.1[j]
+                    if f.ty == "record" {
+                        if b.name == "_" { continue }
+                        if !b.ref_pattern && !p.copy_capture(b.ty) { fail p.error("cannot move a field from an array element") }
+                        p.array_access(subject, first, first+1, std.u64.MAX, false)?
+                        let part = if b.ref_pattern { "&${b.ty}" } else { b.ty.clone() }
+                        binds.push(p.array_bind(base, subject, b, part, "$value.${b.code}", nested)?)
+                        if b.ref_pattern { p.locals[p.locals.len()-1].array_loan = .Some(loan.clone()) }
+                        continue
+                    }
                     if b.code != "" {
                         p.array_access(subject, first, first+1, j, false)?
                         checks.push("$value.$j == ${b.code}")
@@ -469,9 +505,8 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
         }
         if owned && (f.name != "_" || f.code != "") {
             let last = if f.ty == ".." { first+n-width } else { first+1 }
-            let taking = !f.ref_pattern && !p.copy_capture(item) && f.name != "_"
-            p.array_access(subject, first, last, std.u64.MAX, taking)?
-            if taking { value.push(".clone()") }
+            p.array_access(subject, first, last, std.u64.MAX, moving)?
+            if moving { value.push(".clone()") }
         }
         if f.ty == ".." {
             suffix = true
@@ -526,11 +561,11 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
                 let call = p.drop_call(item, code, p.tokens[base_pos])?
                 binds.push("let live_$code = true; defer { if live_$code { $call } }; ")
             }
-            if (!owned || item == "String") && f.ref_pattern { p.locals[p.locals.len()-1].array_loan = .Some(loan) }
+            if f.ref_pattern { p.locals[p.locals.len()-1].array_loan = .Some(loan) }
         }
     }
     let result = ArrayPattern { condition: std.text.join(checks, " && "), binds, width, rest, literals }
-    if p.tokens[base_pos].deny_patterns && tuples.is_empty() {
+    if p.tokens[base_pos].deny_patterns && components.is_empty() {
         let shape = SliceShape { width: n, rest: dynamic && rest }
         let right = false
         let j = 0u64

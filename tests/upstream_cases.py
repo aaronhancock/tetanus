@@ -103,6 +103,17 @@ SLICE_FIELD = ("struct Window<'a>{data:&'a mut [i32]} "
                "fn bad(){let mut a=[1,2];let w=Window{data:&mut a};")
 
 INVALID = {
+    "record_array_loan": (
+        "struct U;fn bad(){let arr=[U,U];let [ref a,..]=arr;let [b,..]=arr;drop(a);}",
+        "overlapping array pattern borrows"),
+    "record_array_missing": (
+        "struct Point{x:i32,y:i32}fn bad(){let xs=[Point{x:1,y:2}];let [Point{x}]=xs;}",
+        "incomplete struct pattern"),
+    "tuple_rest_moved": (
+        "struct U;fn bad(){let tup=(U,U);let (a,..)=tup;let (b,..)=tup;}", "use of moved field"),
+    "tuple_rest_loan": (
+        "struct U;fn bad(){let tup=(U,U);let (ref a,..)=tup;let (b,..)=tup;drop(a);}",
+        "cannot move a borrowed tuple field"),
     "array_capture_once": (
         'fn bad(){let x=[String::from("a"),String::from("b")];let f=||{let [a,b @ ..]=x;};f();f();}',
         "closure has already been consumed"),
@@ -644,6 +655,35 @@ def run(driver, work):
             println!("{}", out.len());
         }
     """
+    runtime["record_array_pattern"] = """
+struct Point { x: i32, y: i32 }
+fn ends(xs: &[Point]) -> i32 {
+    match xs {
+        [Point { x, .. }, .., Point { y, .. }] => *x + *y,
+        _ => 0,
+    }
+}
+fn main() {
+    let mut a = [Point{x:1,y:2}, Point{x:3,y:4}, Point{x:5,y:6}];
+    println!("{}", ends(&a));
+    let [ref mut left, mid, ref right] = a;
+    left.x += mid.x;
+    println!("{} {}", left.x, right.y);
+    let [first, _, last] = a;
+    println!("{} {}", first.x, last.y);
+}
+"""
+    runtime["tuple_rest_move"] = """
+fn main() {
+    let mut t = (String::from("a"), String::from("b"), String::from("c"));
+    let (ref x, y, ..) = t;
+    let (_, _, ref mut z) = t;
+    z.push_str("!");
+    println!("{} {} {}", x, y, z);
+    let (a, ..) = t;
+    println!("{} {}", a, t.2);
+}
+"""
     runtime["array_capture_swap"] = """
 fn rotate(x: &mut [String]) {
     let mut f = || {

@@ -340,7 +340,7 @@ fn Parser.borrowed_pattern(mut p: Parser, r: u64) -> str fails { Diagnostic } {
     std.text.join(out, "; ")
 }
 
-fn Parser.field_names(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
+fn Parser.field_names(mut p: Parser, allow_rest: bool = false) -> Vec<Binding> fails { Diagnostic } {
     let at = p.take()?
     let tuple_struct = p.record(at.text) is .Some(i) && p.records[i].tuple
     if tuple_struct { p.expect("(")? }
@@ -350,6 +350,7 @@ fn Parser.field_names(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
     let bindings: Vec<Binding> = []
     let names: Vec<str> = []
     while !p.eat(close) {
+        if allow_rest && p.eat("..") { p.expect(close)?; break }
         let by_ref = !positional && p.eat("ref")
         let writable = !positional && p.eat("mut")
         let key = if positional { "${bindings.len()}" } else { p.ident()? }
@@ -484,16 +485,69 @@ fn Parser.variant_fields(mut p: Parser, variant: Binding, mut loans: Vec<Variant
     setup
 }
 
+// Inspect a flat tuple pattern before the general tuple lowering can
+// consume an entire local, including fields ignored by the pattern.
+fn Parser.partial_tuple(p: Parser) -> bool {
+    let i = p.pos+1
+    let ignored = false
+    while i < p.tokens.len() && p.tokens[i].text != ")" {
+        let t = p.tokens[i]
+        if t.text == "_" || t.text == ".." { ignored = true }
+        else if t.text != "," && (t.kind != "id" || t.text == "true" || t.text == "false") { return false }
+        if t.text == ".." && p.tokens[i+1].text != ")" { return false }
+        i += 1
+    }
+    if !ignored || i+3 >= p.tokens.len() || p.tokens[i+1].text != "=" || p.tokens[i+3].text != ";" { return false }
+    let name = p.tokens[i+2].text
+    let j = p.locals.len()
+    while j > 0 {
+        j -= 1
+        let b = p.locals[j]
+        if b.name == name { return b.ty.starts_with("(") && !b.deferred_drop && !p.copy_capture(b.ty) && !b.ty.contains("&") }
+    }
+    false
+}
+
 fn Parser.field_bindings(mut p: Parser, subject: Option<Expr> = .None) -> str fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
     let positional = at.text == "("
-    let bindings = p.field_names()?
+    let bindings = p.field_names(true)?
+    let rest = p.tokens[p.pos-2].text == ".."
+    let local = std.u64.MAX
     let source = if subject is .Some(value) {
         p.expect("=>")?
         value.clone()
     } else {
         p.expect("=")?
-        let value = p.expression(0, "")?
+        if positional && p.tokens[p.pos+1].text == ";" {
+            let i = p.locals.len()
+            while i > 0 {
+                i -= 1
+                if p.locals[i].name != p.peek() { continue }
+                if p.locals[i].ty.starts_with("(") && !p.locals[i].deferred_drop { local = i }
+                break
+            }
+        }
+        let value = if local != std.u64.MAX {
+            let token = p.take()?
+            let owner = p.locals[local].clone()
+            let types = type_args(owner.ty)
+            // Validate every projection before introducing shadowing names.
+            for i in 0..bindings.len() {
+                if bindings[i].name == "_" || i >= types.len() { continue }
+                let place = p.local_access(token.text, token, true, [], ".f_$i")?
+                if bindings[i].ty == "&" {
+                    if bindings[i].writable && !place.writable { fail error_at(token, "immutable binding or borrowed tuple field") }
+                } else if !p.copy_capture(types[i]) {
+                    if place.borrowed_place || (owner.writable && !place.writable) { fail error_at(token, "cannot move a borrowed tuple field") }
+                    for loan in p.locals {
+                        if loan.pattern_owner == "${owner.code}.f_$i" && loan.loan_end >= p.pos { fail error_at(token, "cannot move a borrowed tuple field") }
+                    }
+                    p.locals[local].moved_fields.push(".f_$i")
+                }
+            }
+            Expr { code: owner.code.clone(), ty: owner.ty.clone(), writable: owner.writable, named_place: true, roots: owner.roots.clone() }
+        } else { p.expression(0, "")? }
         p.expect(";")?
         value
     }
@@ -512,7 +566,7 @@ fn Parser.field_bindings(mut p: Parser, subject: Option<Expr> = .None) -> str fa
         let mapping = p.records[index].types_for(source.ty)
         for i in 0..fields.len() { fields[i].ty = p.concrete_type(fields[i].ty, mapping, at)? }
     }
-    if fields.len() != bindings.len() { fail error_at(at, "wrong field count") }
+    if fields.len() < bindings.len() || (!rest && fields.len() != bindings.len()) { fail error_at(at, "wrong field count") }
     let out: Vec<str> = []
     let owner = source.code.clone()
     if !source.named_place && !source.writable {
