@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 571/987 valid standalone programs (+42 since 0.22), rejected 1,311/1,311 invalid ones and matched 363/572 valid run-pass programs (+20). The [reviewed list](../tests/upstream-runtime.csv) includes 313 nonempty and 50 empty entry points. All earlier compile agreements and runtime matches held. The remaining 416 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 573/987 valid standalone programs (+44 since 0.22), rejected 1,311/1,311 invalid ones and matched 363/572 valid run-pass programs (+20). The [reviewed list](../tests/upstream-runtime.csv) includes 313 nonempty and 50 empty entry points. All earlier compile agreements and runtime matches held. The remaining 414 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+
+[`Iterator::for_each`](../tests/iterator_cases.py) now works with ranges, common adapter chains, stored iterators and selected functions returning `impl Iterator`. The callback can update borrowed variables or keep its own moved state between calls. Two additional upstream closure programs pass compilation checks. Local execution tests compare the remaining items after `next()` and check that empty ranges skip the callback.
 
 Trait methods and generic argument bounds can now determine the integer type in nested `Some` expressions and `vec!` lists. Two additional upstream programs match at runtime, including recursive trait dispatch through `Option`. Unwrapping a borrowed `Option` or `Result` copies the value when Rust permits it. The [borrow checks](../tests/borrow_cases.py) also verify rejection of a move out of a shared `Option<String>`.
 

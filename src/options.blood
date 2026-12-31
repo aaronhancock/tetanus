@@ -87,6 +87,19 @@ fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fa
         p.expect(")")?
         code = if value.ty.starts_with("&RefCell<") { "((${value.code}).clone())" } else { "(${stored_value(value)})" }
     }
+    // An identity cast can resolve the absent variant of a constructor.
+    // Check the payload independently so a cast cannot convert its type.
+    if args.contains("") && sequence_at(p.tokens, p.pos, ["as", family.clone(), "<"]) {
+        p.pos += 2
+        let target = p.type_list()?
+        if target.len() != args.len() { fail error_at(at, "wrong number of type arguments for $family") }
+        for i in 0..args.len() {
+            if target[i] == "_" { continue }
+            p.validate_type(target[i])?
+            if args[i] == "" { args[i] = target[i].clone() }
+            else { require_type(at, target[i], args[i])? }
+        }
+    }
     if args.contains("") { fail error_at(at, "$name needs a $family type annotation") }
     let ty = "$family<${std.text.join(args, ", ")}>"
     let types: Vec<str> = []

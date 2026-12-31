@@ -11,6 +11,40 @@ from textwrap import dedent
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAMS = {
+    "for_each_remaining": """
+        fn values() -> impl Iterator<Item=i32> { (1..4).map(|x| x*2) }
+        fn main() {
+            let mut it = values();
+            println!("{:?}", it.next());
+            it.for_each(|x| println!("{}", x));
+            let mut r = 1..4;
+            println!("{:?}", r.next());
+            r.for_each(|x| println!("{}", x));
+            let mut items = vec![];
+            (0..3).for_each(|x| match Ok(x) as Result<_, ()> {
+                Ok(n) => items.push(n),
+                Err(()) => (),
+            });
+            println!("{:?}", items);
+        }
+    """,
+    "for_each_captures": """
+        fn report(n: i32) { println!("{}", n); }
+        fn main() {
+            let mut total = 0;
+            (1..5).map(|x| x * 2).for_each(|x| total += x);
+            println!("{}", total);
+            (1..4).for_each(move |x| { total += x; println!("{}", total); });
+            println!("{}", total);
+            let numbers = vec![2, 3, 4];
+            let update = |n: &i32| total += *n;
+            numbers.iter().for_each(update);
+            println!("{}", total);
+            let range = 1..4;
+            range.for_each(report);
+            (1..1).for_each(|_| panic!());
+        }
+    """,
     "empty_and_boxed_iterator": """
         fn empty() -> impl Iterator<Item = [(); { |x: u32| x; 4 }]> {
             std::iter::empty()
@@ -282,6 +316,12 @@ fn main() {
 }
 
 REJECTED = {
+    "for_each_cast_payload": "fn main(){(0..3).for_each(|x|{let _ = Ok(x) as Result<bool, ()>;});}",
+    "for_each_consumed": "fn main(){let mut r=0..2; r.for_each(|_|{}); r.next();}",
+    "for_each_result": "fn main(){ (1..3).for_each(|x| x + 1); }",
+    "for_each_move": "fn main(){let s=String::new(); (0..3).for_each(move |_| drop(s));}",
+    "for_each_source": "fn main(){let mut v=vec![1]; v.iter().for_each(|x| v.push(*x));}",
+    "for_each_immutable": "fn main(){let n=0; (1..3).for_each(|x| n+=x);}",
     "unsafe_length_call": """
         fn f()->[(); { ||{bad()}; 2 }] { [();2] }
         unsafe fn bad() {}
@@ -430,6 +470,12 @@ fn main() {
 
 
 DIAGNOSTICS = {
+    "for_each_cast_payload": b"expected bool, found i32",
+    "for_each_consumed": b"use of moved value",
+    "for_each_result": b"expected (), found i32",
+    "for_each_move": b"reusable callback cannot move a captured value",
+    "for_each_source": b"cannot mutate the iterator source",
+    "for_each_immutable": b"assignment requires a mutable binding",
     "string_wrong_collection": b"expected Vec<i32>, found Vec<String>",
     "string_capture_move": b"cannot move a captured String",
     "string_borrow_move": b"cannot move a String through a borrowed closure pattern",
