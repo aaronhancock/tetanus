@@ -13,7 +13,7 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 723/987 valid standalone programs (+194 since 0.22), rejected 1,311/1,311 invalid ones and matched 472/572 valid run-pass programs (+129). The [reviewed list](../tests/upstream-runtime.csv) includes 419 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 264 valid programs failed translation or validation. The [performance rerun](#performance-at-719-valid-programs) covers the earlier compiler at 719 valid programs.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 723/987 valid standalone programs (+194 since 0.22), rejected 1,311/1,311 invalid ones and matched 472/572 valid run-pass programs (+129). The [reviewed list](../tests/upstream-runtime.csv) includes 419 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 264 valid programs failed translation or validation. The [performance rerun](#performance-at-723-valid-programs) covers this compiler.
 
 The upstream `for-loop-while/label_break_value.rs` program now matches Rust at runtime. Labeled blocks accept values from explicit breaks and normal fallthrough. A scalar match guard can exit an enclosing block or run the next arm after a failed guard. [Control-flow tests](../tests/iterator_cases.py) cover these paths, invalid jump targets and borrows escaping the block. Returning exclusive references through a labeled break remains unsupported.
 
@@ -116,6 +116,39 @@ Generic structs can store associated types such as `T::Item` and `<T as Source>:
 All five standalone `impl-trait/in-ctfe` cases now compile. These are compile checks. Three [local runtime comparisons](../tests/upstream_cases.py) exercise associated constants, array lengths, enum discriminants, promoted integer expressions, function pointer result layouts and exhaustive matches. Constant evaluation supports single-expression scalar calls with checked `usize` arithmetic. General control flow and arbitrary Rust constant functions remain open.
 
 [Local tests](../tests/upstream_cases.py) check that discarded closures constrain types without executing, including an empty vector whose element type comes from a closure. They also cover capture conflicts, moves in loops and invariant lifetimes in opaque cell results. Discarding closures that own non-Copy captures still requires destructor support.
+
+## Performance at 723 valid programs
+
+Compiler `37af2c3` took 0.8881× the fresh build time of 0.6 and 2.2746× the fresh build time of rustc. Compared with Rust, fresh builds used 1.989× the CPU time and 1.432× the peak memory. The five checked-release workloads ran on the same Apple Silicon host with alternating Rust and Tetanus runs. Recheck the seven targets with `python3 benchmarks/targets.py benchmarks/37af2c3-results --require-complete`.
+
+All performance thresholds passed.
+
+Ratios use Tetanus as the numerator. Smaller values are better. A dash means there is no threshold for that statistic. Use the unrounded measurements for pass or fail.
+
+| Workload | Fresh / 0.6 | Fresh / Rust | Build RSS / 0.6 | Run / Rust | Run CPU / Rust | Run RSS / Rust | Binary / Rust |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| functions | 0.9245× | 2.6936× | 0.9392× | 0.9944× | 0.9842× | 0.9600× | 0.3451× |
+| collatz | 0.9165× | 2.4409× | 0.9356× | 1.0133× | 1.0132× | 0.9400× | 0.3451× |
+| recursion | 0.8969× | 2.6949× | 0.9350× | 0.7984× | 0.7970× | 0.9400× | 0.3452× |
+| sieve | 0.8497× | 2.1324× | 0.9009× | 0.9961× | 0.9963× | 0.9947× | 0.3455× |
+| strings | 0.8555× | 1.6115× | 0.9075× | 0.3777× | 0.3713× | 0.9515× | 0.3817× |
+| Geometric mean | 0.8881× | 2.2746× | 0.9235× | 0.7874× | 0.7828× | 0.9570× | 0.3522× |
+| Mean limit | 0.9000× | 2.5000× | — | 1.0000× | 1.0000× | — | — |
+| Per-case limit | — | 3.0000× | 1.1000× | 1.1000× | — | 1.1000× | 1.0000× |
+
+The original 0.6 driver re-prepared its installation store. All query records matched the archived store. The installation identity, preparation process ID and scratch paths differ. The 0.6 comparisons use twelve rounds of the [interleaved control](../benchmarks/37af2c3-results/seed-control.json), with each release using its own verified installation store. The Rust comparisons use the [main experiment](../benchmarks/37af2c3-results/samples.json). Each fresh project starts without any project data. Both experiments run and check each binary. Peak RSS is the median of the observed per-invocation peaks.
+
+### Variation
+
+Times are median milliseconds with inclusive 25th–75th percentiles in parentheses. Each cold build has an empty XDG cache (four samples per side). Fresh builds share a warmed toolchain cache (eight). Native runs include launch time (24). The OS page cache is uncontrolled.
+
+| Workload | Cold Rust | Cold Tetanus | Fresh Rust | Fresh Tetanus | Run Rust | Run Tetanus |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| functions | 63.14 (62.52–111.73) | 401.99 (397.76–451.92) | 60.65 (60.23–60.92) | 163.38 (162.23–166.02) | 1.25 (1.21–1.28) | 1.24 (1.21–1.26) |
+| collatz | 63.82 (63.25–78.57) | 400.10 (391.02–409.93) | 65.48 (62.37–67.11) | 159.82 (158.60–162.23) | 72.79 (72.59–72.94) | 73.76 (73.43–73.89) |
+| recursion | 60.10 (59.70–60.59) | 394.36 (390.94–648.77) | 59.48 (58.93–60.51) | 160.30 (159.06–163.96) | 87.43 (86.33–89.27) | 69.80 (69.13–71.04) |
+| sieve | 70.56 (69.81–88.73) | 391.66 (386.45–399.49) | 68.53 (68.37–69.34) | 146.13 (140.34–149.93) | 36.49 (35.54–36.94) | 36.35 (35.71–37.03) |
+| strings | 98.76 (96.91–111.67) | 400.55 (395.73–406.44) | 94.51 (93.45–95.01) | 152.31 (149.38–156.98) | 36.14 (35.71–36.81) | 13.65 (13.47–13.85) |
 
 ## Performance at 719 valid programs
 
