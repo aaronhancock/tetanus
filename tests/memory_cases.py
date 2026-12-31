@@ -18,6 +18,35 @@ fn make() -> Counter { println!("made"); Counter { n: 0 } }
 """
 
 POSITIVE = {
+    "zeroed_values": """
+use std::mem::zeroed as zero;
+fn main() {
+    let pair = unsafe { zero::<(i32, bool)>() };
+    let bytes: [u8; 4] = unsafe { std::mem::zeroed() };
+    unsafe {
+        let n: u16 = zero();
+        println!("{} {} {:?} {}", pair.0, pair.1, bytes, n);
+    }
+    for _ in 0..3 { unsafe { std::mem::zeroed() } }
+}
+""",
+    "unit_array_length": """
+fn main() {
+    let mut calls = 0;
+    let n = [{ calls += 1; }; usize::MAX].len();
+    let empty = [{ calls += 1; }; 0].is_empty();
+    println!("{} {} {}", calls, n, empty);
+}
+""",
+    "infer_pointer_item": """
+fn accept(_: *const ()) { println!("accepted"); }
+fn main() {
+    let n = 7;
+    accept(&n as *const _ as *const ());
+    let p = &n as *const _;
+    println!("{}", unsafe { *p });
+}
+""",
     "mutable_receiver": COUNTER + """
 fn main() {
     println!("{}", make().inc().inc().get());
@@ -221,6 +250,11 @@ fn main() {
 }
 
 INVALID = {
+    "zeroed_safe": "let _ = std::mem::zeroed::<i32>();",
+    "zeroed_unknown": "unsafe { std::mem::zeroed(); }",
+    "inferred_mut_pointer": "let n=1; let _ = &n as *mut _ as *const ();",
+    "inferred_read_safe": "let n=1; let p=&n as *const _; let _ = *p;",
+    "invalid_unit_cast": "fn accept(_: *const ()) {} fn main(){ let n=1; accept(&n as *const ()); }",
     "temporary_receiver": COUNTER + "fn main() { let a = make().inc(); a.inc(); }",
     "immutable_receiver": COUNTER + "fn main() { let c = make(); c.inc(); }",
     "receiver_conflict": COUNTER + "fn main() { let mut c = make(); let a = c.inc(); c.inc(); a.inc(); }",

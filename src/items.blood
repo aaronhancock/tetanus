@@ -691,7 +691,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
         let name = p.ident()?
         if (part == "iter" && (name == "repeat" || name == "once")) || (part == "hint" && name == "unreachable_unchecked") ||
             (part == "cmp" && (name == "min" || name == "max")) ||
-            (part == "mem" && (name == "swap" || name == "drop" || name == "size_of" ||
+            (part == "mem" && (name == "swap" || name == "drop" || name == "zeroed" || name == "size_of" ||
                 name == "size_of_val" || name == "align_of" || name == "align_of_val")) {
             let local = if p.eat("as") { p.ident()? } else { name.clone() }
             p.imported.push(Binding { name: local, ty: "#StandardFn", code: name })
@@ -820,7 +820,7 @@ fn Parser.swap_call(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
     expr("std.mem.swap(mut ${a.code}, mut ${b.code})", "()")
 }
 
-fn Parser.memory_operation(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+fn Parser.memory_operation(mut p: Parser, at: lex.Token, hint: str, statement: bool) -> Expr fails { Diagnostic } {
     p.expect("::")?
     if at.text == "std" || at.text == "core" {
         if p.eat("cmp") { return p.cmp_call(at)? }
@@ -836,7 +836,7 @@ fn Parser.memory_operation(mut p: Parser, at: lex.Token, hint: str) -> Expr fail
     let name = p.ident()?
     if name == "MaybeUninit" { p.expect("::")?; return p.uninit_value(at, hint, true)? }
     if name == "uninitialized" { return p.uninit_value(at, hint, false)? }
-    p.memory_function(at, name)?
+    p.memory_function(at, name, hint, statement)?
 }
 
 // Rust Layout keeps the requested size. Only its rounded size must fit
@@ -878,7 +878,22 @@ fn Parser.layout_query(mut p: Parser, at: lex.Token, name: str) -> u64 fails { D
     fail error_at(at, "expected size_of or align_of")
 }
 
-fn Parser.memory_function(mut p: Parser, at: lex.Token, name: str) -> Expr fails { Diagnostic } {
+fn Parser.memory_function(mut p: Parser, at: lex.Token, name: str, hint: str = "", statement: bool = false) -> Expr fails { Diagnostic } {
+    if name == "zeroed" {
+        if p.unsafe_depth == 0 { fail error_at(at, "mem::zeroed requires unsafe") }
+        let ty = hint.clone()
+        let explicit = false
+        if p.eat("::") {
+            let args = p.type_list()?
+            if args.len() != 1 { fail error_at(at, "zeroed expects one type argument") }
+            if args[0] != "_" { ty = args[0].clone(); explicit = true }
+        }
+        p.expect("(")?
+        p.expect(")")?
+        if ty == "" || ty == "_" || (!explicit && statement && p.at(";")) { fail error_at(at, "zeroed needs a type annotation") }
+        p.validate_type(ty)?
+        return expr(p.zero_storage(ty, at, 0)?, ty)
+    }
     if name == "drop" { return p.drop_value()? }
     if name == "swap" { return p.swap_call(at)? }
     if name == "size_of" || name == "align_of" {

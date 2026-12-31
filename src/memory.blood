@@ -7,6 +7,11 @@ fn integer_pointer(ty: str) -> bool {
 }
 
 fn pointer_cast(v: Expr, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    if (v.ty.starts_with("#RawConst<") || v.ty.starts_with("#RawMut<")) && ty == "#Const<()>" {
+        // The shared pointer ABI passes a view of the pointee. Erasing
+        // to unit needs no load and exposes no numeric address.
+        return expr("()", ty)
+    }
     if backed_ptr(v.ty) || place_ptr(v.ty) {
         if !ty.starts_with("#Const<") && !ty.starts_with("#AddrMut<") {
             fail error_at(at, "backed pointers cannot be converted to integer addresses")
@@ -308,6 +313,25 @@ fn tt_split_span(r: TtSpan, mid: u64) -> (TtSpan, TtSpan) {
     }
     out.push(pointer_support(code))
     out
+}
+
+// Only construct types with a known all-zero representation. In particular,
+// Default on user types can have effects and need not produce zero bits.
+fn Parser.zero_storage(p: Parser, ty: str, at: lex.Token, depth: u64) -> str fails { Diagnostic } {
+    if depth > 32 { fail error_at(at, "nested zero storage limit reached") }
+    if integer.valid(ty) || is_float(ty) || ty == "bool" || ty == "char" || ty == "()" {
+        return p.entry_default(ty, at)?.code
+    }
+    if ty.starts_with("(") {
+        let fields: Vec<str> = []
+        for field in type_args(ty) { fields.push(p.zero_storage(field, at, depth+1)?) }
+        return compound("", fields)
+    }
+    if ty.starts_with("[") && !slice_type(ty) && array_extent(ty) != "0" && p.copy_capture(element(ty)) {
+        let value = p.zero_storage(element(ty), at, depth+1)?
+        return "[$value; ${array_extent(ty)}]"
+    }
+    p.empty_storage(ty, at, depth)?
 }
 
 // Only materialize uninitialized storage when the type has a unique,

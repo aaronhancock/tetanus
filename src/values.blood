@@ -37,8 +37,19 @@ fn Parser.collection(mut p: Parser, at: lex.Token, hint: str, dynamic: bool) -> 
                 p.expect("]")?
                 return Expr { code: "Vec.filled<${blood_type(item)}>(${count.code}, ${value.code})", ty: "Vec<$item>", roots }
             }
-            let n = p.array_length()?
+            let n = if item == "()" { p.integer_constant("usize")? } else { p.array_length()? }
             p.expect("]")?
+            // A unit array occupies no storage even at usize::MAX. Its
+            // initializer must still run once before observing the length.
+            if item == "()" {
+                for method in ["len", "is_empty"] {
+                    if !sequence_at(p.tokens, p.pos, [".", method.clone(), "(", ")"]) { continue }
+                    p.pos += 4
+                    if method == "len" { return expr("({ let _ = ${value.code}; ${n}u64 })", "usize") }
+                    return expr("({ let _ = ${value.code}; ${n}u64 == 0u64 })", "bool")
+                }
+                if n > 65536 { fail error_at(at, "unit array too large to materialize") }
+            }
             // The operand is evaluated once, even for an empty array.
             // Only two or more elements require a Copy operand.
             if is_ref(item) && !references { fail error_at(at, "collections of references are unsupported") }

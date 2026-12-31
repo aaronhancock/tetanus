@@ -90,7 +90,7 @@ fn binary(lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
 fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = false) -> Expr fails { Diagnostic } {
     if p.nesting >= 96 { fail p.error("expression nesting limit reached") }
     p.nesting += 1
-    let left = p.prefix(hint)?
+    let left = p.prefix(hint, statement)?
     let compared = false
     while true {
         if p.at("(") && left.ty.starts_with("#FnItem") {
@@ -171,6 +171,7 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
                 if left.ty != ty { left = p.borrow_object(left, ty, op)? }
                 continue
             }
+            if is_ref(left.ty) && ty == "#AddrConst<_>" { ty = "#Const<${pointee(left.ty)}>" }
             if integer_pointer(left.ty) || ty.starts_with("#Const<") || integer_pointer(ty) {
                 if ty == "#Const<[u8]>" || ty == "#Const<[#MaybeUninit<u8>]>" {
                     // Only a slice supplies both the backing bytes and their length.
@@ -184,7 +185,8 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
                     continue
                 }
                 if is_ref(left.ty) && (ty.starts_with("#Const<") || ty.starts_with("#AddrMut<")) {
-                    let target = type_args(ty)[0]
+                    let target = type_args(ty)[0].clone()
+                    if target == "_" { target = pointee(left.ty) }
                     require_type(op, target, pointee(left.ty))?
                     let mut_ptr = ty.starts_with("#AddrMut<")
                     if mut_ptr && !left.ty.starts_with("&mut ") { fail error_at(op, "mutable pointer requires a mutable reference") }
@@ -246,7 +248,7 @@ fn number(t: lex.Token, hint: str, negative: bool) -> Expr fails { Diagnostic } 
            literal_num: if negative { "" } else { t.text.clone() } }
 }
 
-fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
+fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr fails { Diagnostic } {
     let hint = expected.clone()
     if (hint == "" || hint == "()" || hint == "_") && !p.trait_impls.is_empty() && (p.at("(") || p.at("Some") || p.at("vec") || p.record(p.peek()).is_some()) {
         let inferred = p.integer_container(p.pos, "")
@@ -355,6 +357,7 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
         if !exclusive && hint.starts_with("#Const<") {
             let item = type_args(hint)[0]
             let value = p.expression(11, item)?
+            if p.at("as") { return Expr { code: value.code.clone(), ty: "&${value.ty}", roots: borrow_roots(value) } }
             require_type(t, item, value.ty)?
             return expr(value.code, hint)
         }
@@ -656,7 +659,7 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
                 if b.code == "once" { return p.once_item(t, hint)? }
                 if b.code == "repeat" { return p.repeat_items(t, hint)? }
                 if b.code == "unreachable_unchecked" { return p.unreachable_hint(t, hint)? }
-                return p.memory_function(t, b.code.clone())?
+                return p.memory_function(t, b.code.clone(), hint, statement)?
             }
             let owner = lex.Token { kind: "id", line: t.line, col: t.col, text: b.code.clone() }
             return p.variant_value(owner, Binding { name: name.clone(), code: "V_$name", ty: b.ty.clone() })?
@@ -733,7 +736,7 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
             p.pos += 2
             return p.ptr_free_call(hint)?
         }
-        if name == "std" || name == "core" || name == "mem" { return p.memory_operation(t, hint)? }
+        if name == "std" || name == "core" || name == "mem" { return p.memory_operation(t, hint, statement)? }
         for alias in p.aliases {
             if alias.name == name && alias.ty == "#NonNull<T>" { return p.non_null(hint)? }
             if alias.name == name && integer.valid(alias.ty) {
