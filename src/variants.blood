@@ -275,7 +275,12 @@ fn Parser.variant(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagn
         for field in fields {
             if !values.is_empty() { p.expect(",")? }
             let expected = substitute(field, params)
-            let value = p.expression(0, expected)?
+            if expected.starts_with("#Return<") {
+                for i in 0..params.len() {
+                    if params[i].name == field { params[i].ty = "" }
+                }
+            }
+            let value = p.expression(0, if expected.starts_with("#Return<") { "" } else { expected })?
             infer(mut params, field, value.ty, at)?
             require_type(at, substitute(field, params), value.ty)?
             p.variant_loan(member, values.len(), value, at)?
@@ -291,7 +296,7 @@ fn Parser.variant(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagn
         if param.ty == "" { fail error_at(at, "cannot infer enum parameter '${param.name}'") }
     }
     let ty = compound(e.name, [param.ty.clone() for param in params])
-    p.validate_type(ty)?
+    if !ty.contains("#Return<") { p.validate_type(ty)? }
     Expr { code: "({ let variant: ${blood_type(ty)} = .${member.code}$payload; variant })", ty, roots }
 }
 

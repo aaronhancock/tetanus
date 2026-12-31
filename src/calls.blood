@@ -608,6 +608,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     if !types.is_empty() { p.resolve_bounds(mut types, at)? }
     let target = if f.item_target != std.u64.MAX { f.item_target }
         else if types.is_empty() { index } else { p.specialize(f, types, at)? }
+    if p.defining_function != .Some(target) { p.resolve_nested_at(target)? }
     if item != std.u64.MAX { p.fix_function_item(item, target, at)? }
     let suffix = if f.io { "?" } else { "" }
     if p.functions[target].result.starts_with("&mut ") {
@@ -636,7 +637,10 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     }
     if p.defining_function is .Some(id) && id == target { hidden = "" }
     else if p.functions[target].nested_return != "" {
-        result = hide_payloads(p.functions[target].nested_return, result, "$target")
+        // Nested return inference uses a separate parser copy. Instances
+        // must have the same opaque identity in either parser.
+        let identity = std.enc.hex_32(std.hash.blake3(p.functions[target].name))
+        result = hide_payloads(p.functions[target].nested_return, result, identity)
     }
     if hidden != "" {
         // The caller sees the declaration identity and promised bound.

@@ -80,6 +80,15 @@ fn Parser.infer_bounds(p: Parser, mut params: Vec<Binding>, at: lex.Token,
                 continue
             }
             let candidate = ""
+            if params[i].ty.starts_with("#Hidden") {
+                for promised in type_args(params[i].ty)[1].split("+") {
+                    if type_name(promised) != type_name(bound) { continue }
+                    if candidate != "" { candidate = ""; break }
+                    candidate = promised.clone()
+                }
+                if candidate != "" { infer(mut params, bound, candidate, at)? }
+                continue
+            }
             for j in 0..p.trait_impls.len() {
                 let entry = p.trait_impls[j]
                 if type_name(entry.name) != type_name(bound) { continue }
@@ -343,6 +352,7 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
             }
         }
     }
+    if ty.starts_with("#Hidden") && p.bound_includes(ty, type_args(ty)[1], bound) { return true }
     if ty.starts_with("#Opaque<") {
         for promised in type_args(ty) {
             if p.bound_includes(ty, promised, bound) { return true }

@@ -10,6 +10,27 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Test each distinction without specializing the unused generic bodies.
 PAIRS = {
+    "nominal_opaque_identity": (
+        "struct Wrap<T>(T); fn make()->Wrap<impl Sized>{Wrap(42)} "
+        "fn accept<T>(_:T,_:T){} fn use_value(){accept(make().0,make().0);}",
+        "struct Wrap<T>(T); fn make()->Wrap<impl Sized>{Wrap(42)} "
+        "fn use_value(){let _:i32=make().0;}",
+        "expected i32",
+    ),
+    "nominal_opaque_branch_agreement": (
+        "enum Either<L,R>{Left(L),Right(R)} "
+        "fn make(b:bool)->Either<impl Copy,impl Copy>{"
+        "if b {Either::Left(1)} else {Either::Right(true)}}",
+        "enum Either<L,R>{Left(L),Right(R)} "
+        "fn make(b:bool,c:bool)->Either<impl Copy,impl Copy>{"
+        "if b {Either::Left(1)} else if c {Either::Left(true)} else {Either::Right(2)}}",
+        "expected i32, found bool",
+    ),
+    "nominal_opaque_bound": (
+        "struct Wrap<T>(T); fn make()->Wrap<impl Copy>{return Wrap(42);}",
+        "struct Wrap<T>(T); fn make()->Wrap<impl Copy>{return Wrap(String::new());}",
+        "does not implement",
+    ),
     "ranked_outlives": (
         "trait Outlives<'a>:'a {} impl<'a,T:'a> Outlives<'a> for T {} "
         "fn make()->impl for<'a> Outlives<'a>{()}",
@@ -323,6 +344,24 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "nominal_opaque_generic_enum": """
+use std::ops::Add;
+trait Take<T> { fn take(self) -> T; }
+struct Value<T>(T);
+impl<T> Take<T> for Value<T> { fn take(self) -> T { self.0 } }
+enum Either<L,R> { Left(L), Right(R) }
+impl<L,R> Either<L,R> {
+    fn converge<T>(self) -> T where L:Take<T>, R:Take<T> {
+        match self { Either::Left(x)=>x.take(), Either::Right(x)=>x.take() }
+    }
+}
+fn wrap(a:u32,left:bool) -> Either<impl Take<u32>, impl Take<u32>> {pick(a,2u32,left)}
+fn pick<A:Add<B>, B>(a:A,b:B,left:bool)
+    -> Either<impl Take<<A as Add<B>>::Output>, impl Take<<A as Add<B>>::Output>> {
+    if left { Either::Left(Value(a+b)) } else { Either::Right(Value(a+b)) }
+}
+fn main(){println!("{} {}", wrap(40,true).converge(), wrap(7,false).converge());}
+    """,
     "ranked_outlives_dispatch": """
 trait Outlives<'a>: 'a {fn value(&self)->i32;}
 impl<'a, T: 'a> Outlives<'a> for T {fn value(&self)->i32 {42}}

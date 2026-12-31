@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 892/987 standalone programs that passed rustc metadata checks (+363 since 0.22), rejected 1,311/1,311 invalid ones and matched 544/572 valid run-pass programs (+201). The [reviewed list](../tests/upstream-runtime.csv) includes 484 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 95 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 893/987 standalone programs that passed rustc metadata checks (+364 since 0.22), rejected 1,311/1,311 invalid ones and matched 544/572 valid run-pass programs (+201). The [reviewed list](../tests/upstream-runtime.csv) includes 484 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 94 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 95 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 94 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Upstream trait issue 58344 now passes. Tetanus can infer opaque payloads in the arms of a generic enum and preserve each slot's declared trait bounds through specialization and forwarding calls. The [opaque type tests](../tests/opaque_cases.py) run both enum arms and check that callers cannot name an opaque payload's concrete type. Payloads with borrowed data and general validation of unused generic bodies remain incomplete.
 
 The upstream `borrowck/alias-liveness/higher-ranked` case now builds. A trait can require `Self: 'a`, and a higher-ranked bound over that trait requires an implementation that works for every bound lifetime. Tetanus currently proves these erased obligations for static owners and rejects implementations restricted to one lifetime. The [opaque type tests](../tests/opaque_cases.py) exercise trait dispatch, a static consumer, and rejection of borrowed opaque results. [Region tests](../tests/regions_cases.py) cover object lifetime bounds and a subset of direct generic calls with an invariant input. General lifetime inference remains incomplete.
 
@@ -814,9 +816,9 @@ These results cover the current compiler. The runtime denominator includes valid
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 55/60 | 133/133 | 30/32 | 5 |
 | regions | 81/88 | 104/104 | 59/63 | 7 |
-| traits | 194/210 | 189/189 | 134/140 | 16 |
+| traits | 195/210 | 189/189 | 134/140 | 15 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 892/987 | 1311/1311 | 544/572 | 95 |
+| Total | 893/987 | 1311/1311 | 544/572 | 94 |
 
 ## Language changes in 0.22
 

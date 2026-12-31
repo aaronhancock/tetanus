@@ -302,10 +302,13 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
     if p.eat("!") { return "!" }
     if p.eat("impl") {
         let output = p.trait_output
+        let nominal = p.nominal_opaque
         p.trait_output = false
-        let bound = p.opaque_type(output)?
+        p.nominal_opaque = false
+        let bound = p.opaque_type(output || nominal)?
         p.trait_output = output
-        if output { return compound("#Return", bound.split("+")) }
+        p.nominal_opaque = nominal
+        if output || (nominal && !callable_type(bound)) { return compound("#Return", bound.split("+")) }
         if p.nested_argument == "" || bound.starts_with("#Sequence<") { return bound }
         if p.nested_bound != "" { fail p.error("multiple anonymous types in one parameter are unsupported") }
         p.nested_bound = bound

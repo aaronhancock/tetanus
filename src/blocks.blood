@@ -980,7 +980,11 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
         } else if p.eat("return") {
             let value = if p.at(";") || p.at("}") { expr("", "()") }
                 else if p.result.starts_with("#FnPtr<") && p.choice_value(p.result.clone(), ";")? is .Some(callback) { callback.clone() }
-                else { p.expression(0, p.result.clone())? }
+                else {
+                    let return_hint = if p.result.contains("#Return<") && !option_type(p.result) &&
+                        p.enum_index(type_name(p.result)).is_none() { "" } else { p.result.clone() }
+                    p.expression(0, return_hint)?
+                }
             if p.result.starts_with("&dyn ") && is_ref(value.ty) {
                 p.check_upcast_regions(value, p.result, p.regions.output_args, at)?
                 if value.ty != p.result { value = p.borrow_object(value, p.result.clone(), at)? }
@@ -990,7 +994,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
             }
             if shared_slice(p.result) && mutable_slice(value.ty) { value = value.shared_view() }
             p.check_move(value, at)?
-            if option_type(p.result) && p.result.contains("#Return<") {
+            if p.result.contains("#Return<") && !p.result.starts_with("[") {
                 p.result = merge_payloads(p.result, value.ty, at)?
             } else { require_type(at, p.result, value.ty)? }
             if tracked_reference(value.ty) { value.roots = borrow_roots(value) }
@@ -1352,7 +1356,7 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             let branches = "if ${cond.code} { tt_vec((${yes.code})) } else { tt_vec((${other.code})) }"
             return Expr { code: branches, ty: hint.clone(), block_like: true, roots: ["#static"] }
         }
-        if option_type(hint) && hint.contains("#Return<") {
+        if hint.contains("#Return<") && !hint.starts_with("[") {
             ty = merge_payloads(yes.ty, other.ty, at)?
         } else {
             if yes.ty != "!" { require_type(at, yes.ty, other.ty)? }

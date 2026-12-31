@@ -934,12 +934,14 @@ fn Parser.opaque_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> 
         }
     }
     if interface == "" { return .None }
-    let index = p.resolve_method(parts[0], interface, at.text, at)?
+    let concrete = parts[0].clone()
+    while concrete.starts_with("#Hidden") { concrete = type_args(concrete)[0].clone() }
+    let index = p.resolve_method(concrete, interface, at.text, at)?
     if !is_ref(p.functions[index].params[0].ty) { p.check_move(recv, at)? }
     let inner = recv.clone()
-    inner.ty = if recv.ty.starts_with("&mut ") { "&mut ${parts[0]}" }
-        else if is_ref(recv.ty) { "&${parts[0]}" } else { parts[0].clone() }
-    let result = p.invoke_interface(index, at, .Some(inner), hint, parts[0], interface)?
+    inner.ty = if recv.ty.starts_with("&mut ") { "&mut $concrete" }
+        else if is_ref(recv.ty) { "&$concrete" } else { concrete.clone() }
+    let result = p.invoke_interface(index, at, .Some(inner), hint, concrete, interface)?
     if returns_self { result.ty = ty.clone() }
     .Some(result)
 }

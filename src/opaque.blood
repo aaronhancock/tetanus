@@ -556,11 +556,14 @@ priv fn Parser.region_free_result(p: Parser, ty: str) -> bool {
         return p.region_free_result(type_args(ty)[0])
     }
     if ty.starts_with("#FnItem") || stored_fn(ty) { return true }
+    if ty.starts_with("#Hidden") { return p.region_free_result(type_args(ty)[0]) }
     if ty == "" || ty == "!" || ty.starts_with("&") || ty.starts_with("#") { return false }
     if copy_scalar(ty) || ty == "String" { return true }
     if ty.starts_with("[") { return !slice_type(ty) && p.region_free_result(element(ty)) }
     if p.record(ty) is .Some(n) {
         if !p.records[n].lifetimes.is_empty() { return false }
+    } else if p.enum_index(type_name(ty)) is .Some(n) {
+        if !p.enums[n].lifetimes.is_empty() { return false }
     } else if !ty.starts_with("(") && !ty.starts_with("Box<") && !ty.starts_with("Vec<") &&
         !ty.starts_with("Option<") && !ty.starts_with("Result<") { return false }
     for t in type_args(ty) { if !p.region_free_result(t) { return false } }
@@ -572,14 +575,20 @@ priv fn Parser.region_free_result(p: Parser, ty: str) -> bool {
 fn merge_payloads(left: str, right: str, at: lex.Token) -> str fails { Diagnostic } {
     if right == "!" { return left.clone() }
     if left == "!" { return right.clone() }
-    if !option_type(left) || type_name(left) != type_name(right) {
-        fail error_at(at, "incompatible opaque result constructors")
+    if left == right { return left.clone() }
+    if !left.contains("#Return<") && !right.contains("#Return<") {
+        require_type(at, left, right)?
+        return left.clone()
     }
+    if left.starts_with("#Return<") { return right.clone() }
+    if right.starts_with("#Return<") { return left.clone() }
     let args = type_args(left)
     let other = type_args(right)
+    if args.is_empty() || args.len() != other.len() || type_name(left) != type_name(right) {
+        fail error_at(at, "incompatible opaque result constructors")
+    }
     for i in 0..args.len() {
-        if args[i].starts_with("#Return<") { args[i] = other[i].clone() }
-        else if !other[i].starts_with("#Return<") { require_type(at, args[i], other[i])? }
+        args[i] = merge_payloads(args[i], other[i], at)?
     }
     compound(type_name(left), args)
 }
@@ -657,6 +666,48 @@ priv fn Parser.check_overcaptures(p: Parser, f: Function) fails { Diagnostic } {
     }
 }
 
+fn Parser.resolve_nested_at(mut p: Parser, index: u64) fails { Diagnostic } {
+    if !p.functions[index].result.contains("#Return<") || p.functions[index].result.starts_with("#Return<") { return }
+    let f = p.functions[index].clone()
+    let at = p.tokens[f.start]
+    if f.nested_return != "" { fail error_at(at, "recursive nested opaque result requires concrete payload types") }
+    f.result = p.concrete_type(f.result, f.supplied, at)?
+    p.functions[index].nested_return = f.result.clone()
+    let ty = p.infer_nested_return(f, index)?
+    p.functions[index].result = ty
+}
+
+priv fn Parser.infer_nested_return(p: Parser, f: Function, index: u64) -> str fails { Diagnostic } {
+    let at = p.tokens[f.start]
+    let array = f.result.contains("[#Return<")
+    if array && slice_type(f.result) { fail error_at(at, "expected a sized array") }
+    let probe = p.clone()
+    probe.pos = f.start
+    probe.locals = f.params.clone()
+    probe.regions = f.regions.clone()
+    probe.owner = f.owner.clone()
+    probe.result = f.result.clone()
+    probe.defining_function = .Some(index)
+    probe.substitutions = f.supplied.clone()
+    probe.unsafe_depth = if f.unsafe_fn { 1 } else { 0 }
+    let hint = if option_type(f.result) || p.enum_index(type_name(f.result)).is_some() { f.result.clone() } else { "" }
+    let body = probe.block(hint)?
+    let ty = if !array { merge_payloads(probe.result, body.ty, at)? }
+        else if body.ty == "!" { probe.result.clone() } else { body.ty.clone() }
+    // Typed None fixes the hidden type without retaining a slice borrow.
+    let absent = false
+    if ty.starts_with("Option<#SliceIter<") && option_variant(p.tokens[f.start+1].text) {
+        probe.restore_tokens(p.split_tokens.len())
+        probe.pos = f.start+1
+        let variant = probe.take()?
+        let path = probe.variant_path(variant)?
+        absent = path.name == "None" && probe.pos == f.end-1
+    }
+    if !absent && !p.region_free_result(ty) { fail error_at(at, "expected an owned opaque payload") }
+    p.check_return_contract(f, f.result, ty)?
+    ty
+}
+
 fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
     for i in 0..p.functions.len() {
         let f = p.functions[i]
@@ -664,35 +715,8 @@ fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
             if arg.anonymous != "" { p.check_anonymous(f, arg)? }
         }
         if boxed_signature(f.result).is_some() && !f.generic.is_empty() { p.boxed_opaque(f)? }
-        let array = f.result.contains("[#Return<")
-        if array && slice_type(f.result) { fail error_at(p.tokens[f.start], "expected a sized array") }
-        if (array || option_type(f.result)) && f.result.contains("#Return<") {
-            // Infer the payload in isolation. The ordinary body pass then
-            // checks all conversions and moves with the resolved signature.
-            let probe = p.clone()
-            probe.pos = f.start
-            probe.locals = f.params.clone()
-            probe.regions = f.regions.clone()
-            probe.owner = f.owner.clone()
-            probe.result = f.result.clone()
-            probe.defining_function = .Some(i)
-            let body = probe.block(if array { "" } else { f.result.clone() })?
-            let ty = if !array { merge_payloads(probe.result, body.ty, p.tokens[f.start])? }
-                else if body.ty == "!" { probe.result.clone() } else { body.ty.clone() }
-            // A typed None fixes the hidden iterator type without returning
-            // any slice borrow. Other branches still need a region proof.
-            let absent = false
-            if ty.starts_with("Option<#SliceIter<") && option_variant(p.tokens[f.start+1].text) {
-                probe.restore_tokens(p.split_tokens.len())
-                probe.pos = f.start+1
-                let at = probe.take()?
-                let path = probe.variant_path(at)?
-                absent = path.name == "None" && probe.pos == f.end-1
-            }
-            if !absent && !p.region_free_result(ty) { fail error_at(p.tokens[f.start], "expected an owned opaque payload") }
-            p.check_return_contract(f, f.result, ty)?
-            p.functions[i].nested_return = f.result.clone()
-            p.functions[i].result = ty
+        if f.result.contains("#Return<") && !f.result.starts_with("#Return<") {
+            if f.generic.is_empty() { p.resolve_nested_at(i)? }
             continue
         }
         if !f.opaque_result {
@@ -780,7 +804,10 @@ fn Parser.check_return_contract(p: Parser, f: Function, expected: str, actual: s
             return
         }
         if !sized_type(actual) { fail error_at(at, "expected a sized return type") }
-        for bound in type_args(expected) { p.hidden_bound(f, actual, bound)? }
+        for bound in type_args(expected) {
+            let required = p.concrete_type(bound, f.supplied, at)?
+            p.hidden_bound(f, actual, required)?
+        }
         return
     }
     if expected == actual { return }
