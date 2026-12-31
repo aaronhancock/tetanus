@@ -1176,6 +1176,8 @@ fn Parser.record_pattern(mut p: Parser, index: u64) -> str fails { Diagnostic } 
     let at = p.take()?
     let record = p.records[index].clone()
     let close = if record.tuple { ")" } else { "}" }
+    let arrays: Vec<(u64, u64)> = []
+    let args: Vec<str> = ["_" for _ in record.generic]
     p.expect(if record.tuple { "(" } else { "{" })?
     let fields: Vec<Binding> = []
     let names: Vec<str> = []
@@ -1186,7 +1188,22 @@ fn Parser.record_pattern(mut p: Parser, index: u64) -> str fails { Diagnostic } 
         let label = if record.tuple { "${fields.len()}" } else { p.ident()? }
         let key = record.union_field(label, at)?
         if names.contains(key) { fail error_at(at, "duplicate field '$key'") }
-        let name = if record.tuple || p.eat(":") { p.ident()? } else { label.clone() }
+        let explicit = record.tuple || p.eat(":")
+        let name = label.clone()
+        if explicit && p.at("[") {
+            if writable { fail p.error("mut requires a binding name") }
+            let start = p.pos
+            let width = p.scan_array_pattern()?
+            arrays.push((fields.len(), start))
+            if width != std.u64.MAX {
+                for field in record.fields {
+                    if field.name != key { continue }
+                    for j in 0..record.generic.len() {
+                        if field.ty == record.generic[j].name { args[j] = "[_; $width]" }
+                    }
+                }
+            }
+        } else if explicit { name = p.ident()? }
         if !record.union_members.is_empty() && p.unsafe_depth == 0 && name != "_" {
             fail error_at(at, "binding a union field requires unsafe")
         }
@@ -1204,14 +1221,32 @@ fn Parser.record_pattern(mut p: Parser, index: u64) -> str fails { Diagnostic } 
     if !record.union_members.is_empty() && rest { fail error_at(at, "union patterns require one field") }
     if !rest && fields.len() != record.fields.len() { fail error_at(at, "incomplete struct pattern") }
     p.expect("=")?
-    let value = p.expression(0, record.name)?
+    let hint = if arrays.is_empty() || args.is_empty() { record.name.clone() } else { compound(record.name, args) }
+    let value = p.expression(0, hint)?
     require_type(at, record.name, type_name(value.ty))?
     let subst = record.types_for(value.ty)
     p.expect(";")?
     let bindings: Vec<str> = []
-    for f in fields {
-        let target = if f.name == "_" { "_" } else { p.bind(f.name, p.concrete_type(f.ty, subst, at)?, f.writable) }
+    let base = p.locals.len()
+    for i in 0..fields.len() {
+        let f = fields[i]
+        let start = for a in arrays { if a.0 == i { break a.1 } } else { std.u64.MAX }
+        let target = if start != std.u64.MAX {
+            let tmp = "array_$start"
+            let ty = p.concrete_type(f.ty, subst, at)?
+            let resume = p.pos
+            p.pos = start
+            let pat = p.array_pattern(expr(tmp, ty), tmp, .Nested)?
+            if pat.condition != "" { fail p.error("refutable array pattern in struct binding") }
+            p.pos = resume
+            tmp
+        } else if f.name == "_" { "_" } else { p.bind(f.name, p.concrete_type(f.ty, subst, at)?, f.writable) }
         bindings.push("${f.code}: $target")
+    }
+    for i in base..p.locals.len() {
+        for j in base..i {
+            if p.locals[i].name == p.locals[j].name { fail error_at(at, "duplicate struct binding") }
+        }
     }
     if rest { bindings.push("..") }
     "let Rs_${record.name} { ${std.text.join(bindings, ", ")} } = ${value.code}"

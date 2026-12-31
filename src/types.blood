@@ -190,15 +190,15 @@ fn Parser.default_type(p: Parser, ty: str) -> str {
     ty.clone()
 }
 
-fn Parser.read_type(mut p: Parser) -> str fails { Diagnostic } {
+fn Parser.read_type(mut p: Parser, width: u64 = std.u64.MAX) -> str fails { Diagnostic } {
     if p.nesting >= 96 { fail p.error("type nesting limit reached") }
     p.nesting += 1
-    let ty = p.type_inner()?
+    let ty = p.type_inner(width)?
     p.nesting -= 1
     ty
 }
 
-fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
+fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
     if p.tokens[p.pos].kind == "api" {
         let at = p.take()?
         return p.api_type(at)?
@@ -238,9 +238,9 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
         if args.len() != 1 { fail p.error("expected a single pointee type") }
         return "#NonNull<${args[0]}>"
     }
-    let width = p.phantom_path(p.peek(), p.pos+1)
-    if width > 0 {
-        p.pos += width+1
+    let path_width = p.phantom_path(p.peek(), p.pos+1)
+    if path_width > 0 {
+        p.pos += path_width+1
         let args = p.type_list()?
         if args.len() != 1 { fail p.error("PhantomData needs one type argument") }
         return compound("#PhantomData", args)
@@ -312,7 +312,7 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
         if p.tokens[p.pos].kind == "lifetime" { let _ = p.take()? }
         let exclusive = p.eat("mut")
         if !exclusive && p.eat("str") { return "&str" }
-        let base = p.read_type()?
+        let base = p.read_type(width)?
         if base == "#Error" && !exclusive { return base }
         return if exclusive { "&mut $base" } else { "&$base" }
     }
@@ -327,7 +327,7 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
                 return "[$base; ${arg.name}]"
             }
         }
-        let n = p.array_length()?
+        let n = if width != std.u64.MAX && p.eat("_") { width } else { p.array_length()? }
         p.expect("]")?
         return "[$base; $n]"
     }

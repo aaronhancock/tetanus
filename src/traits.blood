@@ -759,6 +759,13 @@ fn Parser.qualified_call(mut p: Parser, at: lex.Token, hint: str) -> Expr fails 
         let c = p.constants[idx]
         return Expr { code: c.code.clone(), ty: c.ty.clone(), roots: ["#static"] }
     }
+    if interface.starts_with("Into<") && name == "into" && type_args(interface).len() == 1 {
+        p.expect("(")?
+        let value = p.expression(0, owner)?
+        p.finish_args()?
+        require_type(at, owner, value.ty)?
+        return p.convert_value(value, type_args(interface)[0], name, at)?
+    }
     let index = p.resolve_method(owner, interface, name, at)?
     p.invoke_interface(index, at, .None, hint, owner, interface)?
 }

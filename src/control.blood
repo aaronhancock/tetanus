@@ -517,8 +517,7 @@ fn Parser.array_match(mut p: Parser, subject: Expr, hint: str) -> Expr fails { D
     Expr { code: "$out })", ty, block_like: true, roots }
 }
 
-fn Parser.array_let(mut p: Parser) -> str fails { Diagnostic } {
-    let begin = p.pos
+fn Parser.scan_array_pattern(mut p: Parser) -> u64 fails { Diagnostic } {
     let width = 0u64
     let rest = false
     while !p.at("]") {
@@ -527,12 +526,21 @@ fn Parser.array_let(mut p: Parser) -> str fails { Diagnostic } {
         if token.text == ".." { rest = true }
     }
     p.expect("]")?
+    if rest { std.u64.MAX } else { width }
+}
+
+fn Parser.array_let(mut p: Parser) -> str fails { Diagnostic } {
+    let begin = p.pos
+    let width = p.scan_array_pattern()?
     let after = p.pos
-    let annotation = if p.eat(":") { p.read_type()? } else { "" }
+    let annotation = if p.eat(":") { p.read_type(width)? } else { "" }
     p.expect("=")?
     let at = p.tokens[p.pos].clone()
     let hint = annotation.clone()
-    if hint == "" && !rest && p.tokens[begin].text == "[" { hint = "[_; $width]" }
+    if hint == "" && width != std.u64.MAX {
+        if p.tokens[begin].text == "[" { hint = "[_; $width]" }
+        if p.tokens[begin].text == "&" { hint = "&[_; $width]" }
+    }
     let subject = if p.tokens[begin].text == "[" { p.array_subject(hint, false)? } else { p.expression(0, hint)? }
     require_type(at, annotation, subject.ty)?
     if shared_slice(annotation) { subject.ty = annotation.clone() }

@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 733/987 valid standalone programs (+204 since 0.22), rejected 1,311/1,311 invalid ones and matched 482/572 valid run-pass programs (+139). The [reviewed list](../tests/upstream-runtime.csv) includes 427 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 254 valid programs failed translation or validation. The [performance rerun](#performance-at-730-valid-programs) covers the earlier compiler at 730 valid programs. The current revision emitted byte-identical Blood for all five workloads. Compile times were not remeasured.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 735/987 valid standalone programs (+206 since 0.22), rejected 1,311/1,311 invalid ones and matched 482/572 valid run-pass programs (+139). The [reviewed list](../tests/upstream-runtime.csv) includes 427 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 252 valid programs failed translation or validation. The [performance rerun](#performance-at-730-valid-programs) covers the earlier compiler at 730 valid programs. The current revision emitted byte-identical Blood for all five workloads. Compile times were not remeasured.
+
+The upstream `slice-patterns-nested` and `slice-array-infer` checks now pass. Fixed-width patterns can constrain array conversions inside a generic struct constructor and supply the missing length in `[T; _]` or `&[T; _]`. Nested struct bindings cover fixed arrays of scalar copies. [Runtime and rejection tests](../tests/upstream_cases.py) cover distinct owned and borrowed results, explicit `Into` selection, duplicate names, incorrect lengths and refutable patterns.
 
 The upstream `pattern-match-arc-move` program now matches Rust at runtime. Tetanus tracks an `Arc` moved through an option, a pattern binding and a by-value function argument. Borrowed patterns leave the option available. [Regression tests](../tests/upstream_cases.py) check reference counts across extraction, callbacks and scope exits, and reject reuse of moved handles.
 
@@ -342,11 +344,11 @@ These results cover the current compiler. The runtime denominator includes valid
 | match | 22/28 | 40/40 | 20/22 | 6 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 26/27 | 2/2 | 26/27 | 1 |
-| pattern | 32/60 | 133/133 | 27/32 | 28 |
+| pattern | 34/60 | 133/133 | 27/32 | 26 |
 | regions | 70/88 | 104/104 | 49/63 | 18 |
 | traits | 172/210 | 189/189 | 124/140 | 38 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 733/987 | 1311/1311 | 482/572 | 254 |
+| Total | 735/987 | 1311/1311 | 482/572 | 252 |
 
 ## Language changes in 0.22
 

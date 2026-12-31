@@ -60,6 +60,15 @@ VALID = {
     "field_static": SLOT + "fn set<'r>(mut s:Slot<'r>, x:&'static i32){s.value=x;}",
 }
 INVALID = {
+    "nested_duplicate": (
+        "struct Pair([i32; 2], i32); fn test() { let Pair([a,b],a) = Pair([1,2],3); }",
+        "duplicate struct binding"),
+    "nested_wrong_length": (
+        "struct Pair([i32; 2], i32); fn test() { let Pair([a,b,c],x) = Pair([1,2],3); }",
+        "wrong number of array elements"),
+    "nested_refutable": (
+        "struct Pair([i32; 2], i32); fn test() { let Pair([a,0],x) = Pair([1,2],3); }",
+        "refutable array pattern"),
     "arc_option_reuse": (
         "use std::sync::Arc; fn test(){let x=Arc::new(3); let o=Some(x); "
         "match o{Some(z)=>drop(z),None=>{}} drop(o);}", "use after drop"),
@@ -463,6 +472,28 @@ fn main() {
             let a=Some(4);
             let b:Result<i32,i32>=Ok(4);
             println!("{} {} {}",a==Some(4),a!=None,b!=Err(4));
+        }
+    """
+    runtime["array_into"] = """
+        struct Source;
+        impl Into<[usize; 2]> for Source { fn into(self) -> [usize; 2] { [3, 7] } }
+        impl Into<&'static [usize; 2]> for Source { fn into(self) -> &'static [usize; 2] { &[5, 9] } }
+        struct Pair<T>(T);
+        fn main() {
+            let Pair([a, b]) = Pair(Source.into());
+            let [x,y]: [usize; _] = Source.into();
+            assert_eq!(x+y, 10);
+            let &[c, d] = Source.into();
+            let [e, f]: &[usize; _] = Source.into();
+            let [g, h] = <Source as Into<&'static [usize; 2]>>::into(Source);
+            println!("{} {} {} {} {} {} {} {}", a, b, c, d, *e, *f, *g, *h);
+        }
+    """
+    runtime["record_array"] = """
+        struct Data { a: [i32; 3], b: i32 }
+        fn main() {
+            let Data { a: [a, .., c], b } = Data { a: [4, 5, 6], b: 1 };
+            println!("{} {} {}", a, b, c);
         }
     """
     runtime["arc_patterns"] = """

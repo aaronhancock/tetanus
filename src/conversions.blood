@@ -282,11 +282,12 @@ fn Parser.convert_into(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> E
                       slice_span: span, slice_parent: recv.code.clone(), roots: borrow_roots(recv) }
     }
     // A refutable let-else pattern cannot constrain an ambiguous Into result.
-    if target.starts_with("[_; ") && at.text == "into" && !p.at("else") {
+    if pointee(target).starts_with("[_; ") && at.text == "into" && !p.at("else") {
         let found = ""
         for c in p.conversions {
             if c.source != recv.ty || (c.method != "from" && c.method != "into") { continue }
-            if !c.target.starts_with("[") || !c.target.ends_with(target[2..]) { continue }
+            if is_ref(c.target) != is_ref(target) || !pointee(c.target).starts_with("[") ||
+                !c.target.ends_with(pointee(target)[2..]) { continue }
             if found != "" { fail error_at(at, "ambiguous array conversion") }
             found = c.target.clone()
         }

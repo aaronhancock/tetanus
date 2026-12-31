@@ -282,6 +282,12 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
             (p.tokens[p.pos+1].text == close || p.tokens[p.pos+1].text == ",") {
             p.closure_marker(id, p.take()?)?
         } else { p.expression(0, field_hint)? }
+        // A destructuring pattern provides a length, leaving the element type open.
+        if field_hint.starts_with("[_; ") {
+            for j in 0..params.len() {
+                if params[j].name == pattern { params[j].ty = "" }
+            }
+        }
         infer(mut params, pattern, value.ty, key)?
         require_type(key, p.concrete_type(pattern, params, key)?, value.ty)?
         if !record.lifetimes.is_empty() { p.check_field_regions(field, value, key)? }
