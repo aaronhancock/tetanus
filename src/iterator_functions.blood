@@ -466,7 +466,7 @@ struct IterPattern { name: str, deref: bool, writable: bool }
 
 // Consume a stored iterator from its current cursor. Moving the iterator
 // transfers ownership of an into_iter() source but keeps iter()'s shared view.
-fn Parser.stored_iter_loop(mut p: Parser, pattern: IterPattern, first: Expr, at: lex.Token) -> str fails { Diagnostic } {
+fn Parser.stored_iter_loop(mut p: Parser, pattern: IterPattern, first: Expr, at: lex.Token, base: u64) -> str fails { Diagnostic } {
     let deref = pattern.deref
     let source = type_args(first.ty)[0]
     let adapted = first.ty.starts_with("#AdaptedLoop<")
@@ -475,7 +475,6 @@ fn Parser.stored_iter_loop(mut p: Parser, pattern: IterPattern, first: Expr, at:
         else if borrowed { pointee(source) } else { source.clone() }
     if deref && !borrowed { fail error_at(at, "reference pattern requires borrowed iterator items") }
     if deref && !copy_scalar(item) && item != "&str" { fail error_at(at, "cannot copy a borrowed iterator item") }
-    let base = p.locals.len()
     let var = p.bind(pattern.name, if borrowed && !deref { "&$item" } else { item.clone() }, pattern.writable)
     let state = "stored_${p.pos}"
     let _ = p.consume_sequence(first)

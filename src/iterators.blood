@@ -63,7 +63,7 @@ fn Parser.resume_iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { 
         return p.reverse_range(recv.code, type_args(recv.ty)[0], hint)?
     }
     let consuming = match p.peek() {
-        "map" | "flat_map" | "filter" | "filter_map" | "take_while" | "copied" | "cloned" |
+        "inspect" | "map" | "flat_map" | "filter" | "filter_map" | "take_while" | "copied" | "cloned" |
         "sum" | "product" | "fold" | "count" | "collect" | "partition" | "for_each" => true,
         _ => false,
     }
@@ -88,7 +88,7 @@ fn Parser.resume_iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { 
         return lowered
     }
     if recv.ty.starts_with("#Sequence<") && (p.at("for_each") || p.at("fold") || p.at("count") ||
-        p.at("map") || p.at("flat_map") || p.at("filter") || p.at("sum") || p.at("copied")) {
+        p.at("inspect") || p.at("map") || p.at("flat_map") || p.at("filter") || p.at("sum") || p.at("copied")) {
         let _ = p.consume_sequence(recv)
         let state = "remaining_${p.pos}"
         let item = type_args(recv.ty)[0]
@@ -357,6 +357,9 @@ priv fn Parser.iter_closure(mut p: Parser, parameter: str, code: str, expected: 
                 if !owned && b.flat_parameter {
                     fail error_at(t, "returned iterator borrows a flat_map argument. Use a move closure")
                 }
+                // A borrowed adapter environment remains live until the
+                // chain is consumed, including while constructing inspect.
+                if !owned && !p.reservations.contains(b.code) { p.reservations.push(b.code.clone()) }
                 if owned && !p.copy_capture(b.ty) {
                     fail error_at(t, "iterator move closure requires Copy captures")
                 }
@@ -396,7 +399,7 @@ priv fn Parser.iter_closure(mut p: Parser, parameter: str, code: str, expected: 
 
 // A for_each or fold callback owns its environment for the whole traversal.
 // Only the item binding and callback body execute on each iteration.
-priv fn Parser.each_callback(mut p: Parser, ty: str, value: str, source: str, accumulator: Option<Expr> = .None) -> Expr fails { Diagnostic } {
+priv fn Parser.each_callback(mut p: Parser, ty: str, value: str, source: str, accumulator: Option<Expr> = .None, observe: bool = false) -> Expr fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
     let setup = ""
     let index = p.closures.len()
@@ -428,6 +431,9 @@ priv fn Parser.each_callback(mut p: Parser, ty: str, value: str, source: str, ac
     if c.params.len() != slot+1 { fail error_at(at, "incorrect iterator callback arity") }
     for loan in c.loans {
         if loan.exclusive && loan.owner == source { fail error_at(at, "cannot mutate the iterator source") }
+        if loan.exclusive && p.reservations.contains(loan.owner) {
+            fail error_at(at, "cannot mutate a borrowed iterator capture")
+        }
     }
     p.reusable_captures(c)?
     let locals = c.captures.clone()
@@ -451,6 +457,10 @@ priv fn Parser.each_callback(mut p: Parser, ty: str, value: str, source: str, ac
     let body = p.inline_closure(index, move locals, move code, at, expected)?
     require_type(at, expected, body.ty)?
     if !c.copyable { p.closures[index].taken = true }
+    // Keep the borrow live while checking later adapters and the consumer.
+    if observe && !c.loans.is_empty() {
+        p.locals.push(Binding { name: "_", code: "", ty: "#closure$index", loan_end: std.u64.MAX })
+    }
     body.entry_setup = setup
     body
 }
@@ -497,7 +507,7 @@ fn Parser.join_iterator_tail(mut p: Parser) {
     let source = p.tokens[name+2]
     if source.kind != "id" { return }
     let adapter = p.tokens[name+4].text
-    if adapter != "filter" && adapter != "flat_map" && adapter != "map" && adapter != "filter_map" && adapter != "take_while" { return }
+    if adapter != "inspect" && adapter != "filter" && adapter != "flat_map" && adapter != "map" && adapter != "filter_map" && adapter != "take_while" { return }
     let .Ok(v) = try p.local(source.text, source) else { return }
     if !v.ty.starts_with("#Iter<") && !v.ty.starts_with("#Range<") { return }
     let end = p.outer_token(name+4, p.tokens.len(), ";")
@@ -531,6 +541,9 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
     let pad = "${p.indent()}    "
     let inner = "$pad    "
     let steps = ""
+    let inspecting = false
+    let loan_base = p.locals.len()
+    let reserved = p.reservations.len()
     let close_loops = ""
     let exit_loop = "break"
     let init = ""
@@ -548,6 +561,7 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
             break
         }
         if p.at("}") && hint.starts_with("#Sequence<") {
+            if inspecting { fail p.error("consume inspect before returning the iterator") }
             if source == "" { fail p.error("cannot materialize a returned open-ended range") }
             let item = type_args(hint)[0]
             require_type(p.tokens[start], item, ty)?
@@ -580,7 +594,9 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
             let discarded = if source == "" { cursor.clone() }
                 else if !range.bounds.is_empty() { range.bounds.clone() }
                 else { "$mode$source" }
-            return expr("({ let _ = $discarded })", "#Adapter<$ty>")
+            p.reservations.truncate(reserved)
+            p.locals.truncate(loan_base)
+            return expr("({ let _ = $discarded; ${setup}() })", "#Adapter<$ty>")
         }
         if !p.eat(".") { fail p.error("expected a terminal iterator method such as .count()") }
         let method = p.take()?
@@ -611,11 +627,15 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
             steps.push("$inner$result = ${body.code}\n")
             break
         }
-        if name == "for_each" {
+        if name == "for_each" || name == "inspect" {
             p.expect("(")?
-            let body = p.each_callback(ty, value, source)?
+            let observing = name == "inspect"
+            let param = if observing { "&$ty" } else { ty.clone() }
+            let body = p.each_callback(param, value, source, .None, observing)?
             if body.entry_setup != "" { setup.push("$pad${body.entry_setup}\n") }
             steps.push("$inner${body.code}\n")
+            // inspect borrows the current item and passes it on unchanged.
+            if observing { inspecting = true; continue }
             output = "()"
             init = "()"
             break
@@ -728,7 +748,7 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
             init = ".None"
             if name == "position" {
                 output = "Option<usize>"
-                setup = "${pad}let index_$input = 0u64\n"
+                setup.push("${pad}let index_$input = 0u64\n")
                 steps.push("${inner}if ${body.code} { $result = .Some(index_$input); $exit_loop }\n")
                 steps.push("${inner}index_$input += 1u64\n")
             } else {
@@ -796,7 +816,7 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
                 let tag = "state_$input"
                 if ty.starts_with("Option<") {
                     output = "Option<$storage>"
-                    setup = "${pad}let $tag = true\n"
+                    setup.push("${pad}let $tag = true\n")
                     steps.push("${inner}let .Some(collected) = move $value else { $tag = false; $exit_loop }\n")
                     steps.push("$inner$result.push(move collected)\n")
                     finish = "if $tag { Option.Some<$vec>(move $result) } else { Option.None<$vec> }"
@@ -804,7 +824,7 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
                     if request[1] != "_" { require_type(method, request[1], payload[1])? }
                     let err = blood_type(payload[1])
                     output = "Result<$storage, ${payload[1]}>"
-                    setup = "${pad}let $tag: Option<$err> = .None\n"
+                    setup.push("${pad}let $tag: Option<$err> = .None\n")
                     steps.push("${inner}match move $value { .Ok(v) => $result.push(move v), ")
                     steps.push(".Err(e) => { $tag = .Some(move e); $exit_loop } }\n")
                     finish = "match move $tag { .Some(e) => Result.Err<$vec, $err>(move e), .None => Result.Ok<$vec, $err>(move $result) }"
@@ -846,7 +866,9 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
     p.iter_append(start, source)?
     if storage.is_empty() { storage = output.clone() }
     let for_loop = output.starts_with("#AdaptedLoop<")
-    let out = if for_loop { "" } else { "({\n$prelude${pad}let $result: ${blood_type(storage)} = $init\n$setup" }
+    p.reservations.truncate(reserved)
+    if !for_loop { p.locals.truncate(loan_base) }
+    let out = if for_loop { setup.clone() } else { "({\n$prelude${pad}let $result: ${blood_type(storage)} = $init\n$setup" }
     // Blood needs an owned place for consuming iteration, even for vec![...].
     if consume {
         out.push("${pad}let owned_$input = move $sequence\n")

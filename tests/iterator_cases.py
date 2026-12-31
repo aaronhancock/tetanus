@@ -11,6 +11,37 @@ from textwrap import dedent
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAMS = {
+    "inspect_lazy": """
+        fn source() -> Option<i32> { println!("source"); Some(7) }
+        fn main() {
+            let unused = source().into_iter().inspect(|_| println!("never"));
+            let mut seen = 0;
+            let first = (1..5).inspect(|n| seen += *n).filter(|n| *n > 2).next();
+            println!("{:?} {}", first, seen);
+        }
+    """,
+    "inspect_remaining": """
+        fn main() {
+            let values = vec![2, 3, 4];
+            let mut it = values.into_iter();
+            it.next();
+            let mut seen = 0;
+            let sum = it.inspect(|&x| seen += x).map(|x| x * 2).sum::<i32>();
+            println!("{} {}", seen, sum);
+            for x in (1..4).inspect(|_| seen += 1) {
+                println!("{}", x);
+                if x == 2 { break; }
+            }
+            println!("{}", seen);
+        }
+    """,
+    "inspect_shared": """
+        fn main() {
+            let values = vec![2, 3, 4];
+            let found = values.iter().inspect(|x| println!("{}", **x)).copied().find(|x| *x == 3);
+            println!("{:?} {:?}", found, values);
+        }
+    """,
     "forward_shared_items": """
         fn values<'a>(data: &'a [usize]) -> impl Iterator<Item=usize> + 'a {
             data.iter().map(|x| x).map(|x| *x)
@@ -665,6 +696,13 @@ fn main() {
 }
 
 REJECTED = {
+    "inspect_result": "fn main(){ (1..4).inspect(|x| *x).count(); }",
+    "inspect_parameter": "fn main(){ (1..4).inspect(|x: i32| {}).count(); }",
+    "inspect_alias": "fn main(){ let mut v=vec![1,2]; v.iter().inspect(|_|v.push(2)).count(); }",
+    "inspect_then_map": "fn main(){ let mut n=0; (1..4).inspect(|_|n+=1).map(|_|n).count(); }",
+    "map_then_inspect": "fn main(){ let mut n=0; (1..4).map(|_|n).inspect(|_|n+=1).count(); }",
+    "inspect_twice": "fn main(){ let mut n=0; (1..4).inspect(|_|n+=1).inspect(|_|n+=2).count(); }",
+    "inspect_loop": "fn main(){ let mut n=0; for x in (1..4).inspect(|_|n+=1){let y=n;} }",
     "flat_map_borrow": """
         fn main(){let _=(1..4).flat_map(|x| (0..4).map(|y| x+y)).next();}
     """,

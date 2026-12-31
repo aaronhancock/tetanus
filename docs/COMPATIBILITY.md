@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 748/987 standalone programs that passed rustc metadata checks (+219 since 0.22), rejected 1,311/1,311 invalid ones and matched 487/572 valid run-pass programs (+144). The [reviewed list](../tests/upstream-runtime.csv) includes 432 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 239 programs failed translation or validation. The [performance rerun](#performance-at-748-valid-programs) covers this revision.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 749/987 standalone programs that passed rustc metadata checks (+220 since 0.22), rejected 1,311/1,311 invalid ones and matched 488/572 valid run-pass programs (+145). The [reviewed list](../tests/upstream-runtime.csv) includes 433 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 238 programs failed translation or validation. The [performance rerun](#performance-at-748-valid-programs) covers the 748-program compiler. This revision emits identical Blood for all five workloads. Timings were not rerun.
 
-Four of the 239 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 238 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The upstream `closure-upvar-trait-caching` program now passes. It creates an unused `inspect` adapter over an optional value. [Iterator tests](../tests/iterator_cases.py) check that constructing the adapter evaluates its source once, that its callback runs only for requested items and that overlapping mutable captures are rejected. Supported uses include direct chains, partially consumed inputs and for loops. Returning a lazy `inspect` adapter and arbitrary storage of the adapter for later use remain unsupported.
 
 Three additional upstream pattern checks pass. A scalar range can use a trait constant declared as `Self` when the subject determines its type. A qualified constant from a generic implementation can be used when the scalar literal is independent of the type parameter. Destructuring a shared reference to a Copy tuple now gives each simple binding a shared reference, including when the field is already a reference. These are compile checks. [Local comparisons](../tests/upstream_cases.py) exercise the code at runtime and check invalid bounds, descending ranges and escaping tuple borrows.
 
@@ -364,7 +366,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | array-slice-vec | 40/46 | 17/17 | 38/43 | 6 |
 | async-await | 70/94 | 132/132 | 8/12 | 24 |
 | borrowck | 46/73 | 261/261 | 30/45 | 27 |
-| closures | 60/91 | 80/80 | 46/57 | 31 |
+| closures | 61/91 | 80/80 | 47/57 | 30 |
 | for-loop-while | 46/51 | 14/14 | 45/50 | 5 |
 | generics | 33/36 | 35/35 | 32/33 | 3 |
 | impl-trait | 72/116 | 150/150 | 14/19 | 44 |
@@ -376,7 +378,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 70/88 | 104/104 | 49/63 | 18 |
 | traits | 175/210 | 189/189 | 126/140 | 35 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 748/987 | 1311/1311 | 487/572 | 239 |
+| Total | 749/987 | 1311/1311 | 488/572 | 238 |
 
 ## Language changes in 0.22
 
