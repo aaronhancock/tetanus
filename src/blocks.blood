@@ -142,6 +142,16 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         p.expect(";")?
         return "let _ = ()"
     }
+    // Write-only scalar locals can be assigned inside a loop that never
+    // runs. The initial storage value is unobservable on every path.
+    if p.at(";") && writable && !by_ref && (integer.valid(hint) || is_float(hint) || hint == "bool") &&
+        !p.later_use(name, true) {
+        for c in p.constants { if c.name == name { fail p.error("expected a new local binding") } }
+        let init = p.entry_default(hint, p.tokens[p.pos])?
+        p.pos += 1
+        let slot = p.bind(name, hint, true)
+        return "let $slot = ${init.code}"
+    }
     let delayed = !by_ref && name != "_" && p.eat(";")
     if delayed {
         for c in p.constants { if c.name == name { fail p.error("expected a new local binding") } }
@@ -477,13 +487,13 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         }
         return "let $code: view ${p.storage_type(value.ty)?} = ${value.code}"
     }
-    if (p.record(value.ty).is_some() || value.ty.starts_with("#Hidden")) && p.copy_capture(value.ty) {
+    if (p.record(value.ty).is_some() || value.ty.starts_with("#Hidden") || (value.named_place && option_type(value.ty))) && p.copy_capture(value.ty) {
         return "let $code: ${p.storage_type(value.ty)?} = (${value.code}).clone()"
     }
     "let $code: ${p.storage_type(value.ty)?} = ${stored_value(value)}"
 }
 
-priv fn Parser.later_use(p: Parser, name: str) -> bool {
+priv fn Parser.later_use(p: Parser, name: str, reads_only: bool = false) -> bool {
     let depth = 0u64
     for i in p.pos..p.tokens.len() {
         let t = p.tokens[i]
@@ -492,6 +502,8 @@ priv fn Parser.later_use(p: Parser, name: str) -> bool {
             depth -= 1
         }
         if t.text == "{" { depth += 1 }
+        if reads_only && t.text == name && i+1 < p.tokens.len() && p.tokens[i+1].text == "=" &&
+            i > 0 && (p.tokens[i-1].text == "{" || p.tokens[i-1].text == ";") { continue }
         if t.text == name || (t.kind == "str" && t.text.contains("{$name")) { return true }
     }
     false
@@ -725,27 +737,21 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             ty = "!"
             if !p.at("}") { p.expect(";")? }
         } else if p.at("break") || p.at("continue") {
-            if p.loops == 0 { fail p.error("'${at.text}' outside a loop") }
-            let kind = p.take()?
-            if p.tokens[p.pos].kind == "lifetime" {
-                out.push(p.label_jump(kind)?)
-            } else { out.push(kind.text) }
-            if kind.text == "break" && !p.breaks.is_empty() {
-                let index = p.breaks.len() - 1
-                let expected = p.break_hint()
-                let v = if p.at(";") || p.at("}") { expr("", "()") }
-                    else { p.expression(0, expected)? }
-                require_type(kind, expected, v.ty)?
-                p.breaks[index] = v.ty.clone()
-                if v.code != "" { out.push(" ${v.code}") }
-            }
+            out.push(p.loop_jump()?)
             ty = "!"
             if !p.at("}") { p.expect(";")? }
-        } else if p.at("loop") && hint != "()" && p.loop_tail() {
-            let value = p.loop_value(hint)?
-            out.push(value.code)
-            ty = value.ty.clone()
-        } else if at.kind == "lifetime" || p.at("while") || p.at("for") || p.at("loop") {
+        } else if p.at("loop") || (at.kind == "lifetime" && sequence_at(p.tokens, p.pos+1, [":", "loop"])) {
+            let after = p.after_loop()
+            if after == ";" {
+                let value = p.loop_value("")?
+                out.push("let _ = ${value.code}")
+                p.expect(";")?
+            } else if hint != "()" && after == "}" {
+                let value = p.loop_value(hint)?
+                out.push(value.code)
+                ty = value.ty.clone()
+            } else { out.push(p.labelled_loop()?) }
+        } else if at.kind == "lifetime" || p.at("while") || p.at("for") {
             out.push(p.labelled_loop()?)
         } else {
             let value = if hint.starts_with("#FnPtr<") && p.choice_value(hint, "}")? is .Some(callback) { callback.clone() }
@@ -908,6 +914,10 @@ fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {
             (p.tokens[lo+1].text == ".." || p.tokens[lo+1].text == "..=") {
             range_hint = p.integer_context(name)
         }
+        if sequence_at(p.tokens, p.pos, ["Vec", "::", "new", "(", ")"]) {
+            let item = p.integer_context(name)
+            if item != "" { range_hint = "Vec<$item>" }
+        }
         let first = p.expression(0, range_hint)?
         if p.at("..") && p.tokens[p.pos+1].text == "{" { return p.open_range_loop(name, first, first_token)? }
         if first.ty == "#TcpIncoming" { return p.incoming_loop(IterPattern { name, writable, deref }, first, start)? }
@@ -975,7 +985,7 @@ fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {
         }
     }
     p.loops += 1
-    p.breaks.push("()")
+    p.breaks.push(if start.text == "loop" { "()" } else { "#statement" })
     let body = p.loop_body()?
     p.breaks.truncate(p.breaks.len()-1)
     p.loops -= 1
@@ -1018,20 +1028,33 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     Expr { code, ty, block_like: true, roots }
 }
 
-priv fn Parser.loop_tail(p: Parser) -> bool {
-    let end = p.outer_token(p.pos+2, p.tokens.len(), "}")
-    end+1 < p.tokens.len() && p.tokens[end+1].text == "}"
+priv fn Parser.after_loop(p: Parser) -> str {
+    let start = if p.at("loop") { p.pos+2 } else { p.pos+4 }
+    let end = p.outer_token(start, p.tokens.len(), "}")
+    if end+1 < p.tokens.len() { p.tokens[end+1].text.clone() } else { "" }
 }
 
 // The first break fixes the loop type. Until then the context only
 // supplies a hint, since a loop with no exits coerces to any type.
-fn Parser.break_hint(p: Parser) -> str {
-    let expected = p.breaks[p.breaks.len()-1]
-    if expected.starts_with("?") { expected[1..].clone() } else { expected.clone() }
+fn Parser.break_hint_at(p: Parser, index: u64) -> str {
+    let expected = p.breaks[index]
+    if expected == "#statement" { "()" } else if expected.starts_with("?") { expected[1..].clone() } else { expected.clone() }
 }
 
 fn Parser.loop_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
+    let labels = p.labels.len()
+    let setup = ""
+    if p.tokens[p.pos].kind == "lifetime" {
+        let label = p.take()?
+        p.expect(":")?
+        let code = "jump_${p.pos}"
+        p.labels.push(Binding { name: label.text.clone(), code: code.clone(), ty: "${p.loops + 1}" })
+        setup = "let $code = 0u8; "
+    }
     let at = p.take()?
+    let index = p.breaks.len()
+    let routed = !p.labels.is_empty()
+    if routed { p.value_loops.push(index) }
     p.loops += 1
     p.breaks.push("?$hint")
     let body = p.loop_body()?
@@ -1041,10 +1064,23 @@ fn Parser.loop_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         fail error_at(at, "every poll path must return Ready or Pending")
     }
     let result = p.breaks.pop() ?? ""
+    p.labels.truncate(labels)
+    if routed { p.value_loops.truncate(p.value_loops.len()-1) }
+    let forward = p.forward_jumps()
     if result.starts_with("?") {
         // Blood needs an explicit result even when the end is unreachable.
         let ty = if hint == "" || hint == "_" { "!" } else { hint.clone() }
-        return Expr { code: "({ while true ${body.code}; tt_abort<${blood_type(ty)}>() })", ty, block_like: true }
+        return Expr { code: "({ ${setup}while true ${body.code}$forward; tt_abort<${blood_type(ty)}>() })", ty, block_like: true }
+    }
+    // An outer jump exits this Blood loop without supplying a local
+    // result. Forward it before reading the value of an ordinary break.
+    if routed {
+        let finish = "()"
+        if result != "()" {
+            setup.push("let loop_result_$index: Option<${blood_type(result)}> = .None; ")
+            finish = "let .Some(answer) = move loop_result_$index else { assert false }; answer"
+        }
+        return Expr { code: "({ ${setup}while true ${body.code}$forward; $finish })", ty: result, block_like: true }
     }
     Expr { code: "loop ${body.code}", ty: result, block_like: true }
 }

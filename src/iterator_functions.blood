@@ -129,6 +129,20 @@ fn Parser.integer_context(p: Parser, name: str) -> str {
                 }
             }
             if !linked.contains(t.text) { continue }
+            if i >= 3 {
+                let op = if p.tokens[i-1].text == "&" { i-2 } else { i-1 }
+                if assignment(p.tokens[op].text) && p.tokens[op].text != "=" && !p.tokens[op].text.contains(">>") &&
+                    !p.tokens[op].text.contains("<<") && p.tokens[op-1].text != name &&
+                    (p.tokens[i+1].text == ";" || p.tokens[i+1].text == "}") {
+                    let n = p.locals.len()
+                    while n > 0 {
+                        n -= 1
+                        if p.locals[n].name != p.tokens[op-1].text { continue }
+                        if integer.valid(p.locals[n].ty) { return p.locals[n].ty.clone() }
+                        break
+                    }
+                }
+            }
             if i >= 2 && p.tokens[i-1].text == "[" && p.tokens[i-2].kind == "id" {
                 // A direct index or arithmetic expression without a cast
                 // constrains the loop variable to usize for slices.
@@ -284,7 +298,7 @@ fn Parser.stored_range(mut p: Parser, first: Expr, at: lex.Token) -> Expr fails 
 
 fn Parser.iter_body(mut p: Parser, start: lex.Token, base: u64, roots: Vec<str> = []) -> str fails { Diagnostic } {
     p.loops += 1
-    p.breaks.push("()")
+    p.breaks.push("#statement")
     let mark = p.reservations.len()
     for root in roots { p.reservations.push(root.clone()) }
     let body = p.block("()")?

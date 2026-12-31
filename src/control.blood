@@ -15,6 +15,12 @@ fn Parser.labelled_loop(mut p: Parser) -> str fails { Diagnostic } {
     }
     out.push(p.loop_statement()?)
     p.labels.truncate(n)
+    out.push(p.forward_jumps())
+    out
+}
+
+fn Parser.forward_jumps(p: Parser) -> str {
+    let out = ""
     for label in p.labels {
         let code = label.code
         if label.ty == "${p.loops}" {
@@ -25,18 +31,48 @@ fn Parser.labelled_loop(mut p: Parser) -> str fails { Diagnostic } {
     out
 }
 
-fn Parser.label_jump(mut p: Parser, kind: lex.Token) -> str fails { Diagnostic } {
+fn Parser.label_jump(mut p: Parser, kind: lex.Token) -> (str, u64) fails { Diagnostic } {
     let token = p.take()?
     let i = p.labels.len()
     while i > 0 {
         i -= 1
         let label = p.labels[i]
         if label.name != token.text { continue }
-        if label.ty == "${p.loops}" { return kind.text.clone() }
+        let depth = std.num.parse_u64(label.ty) ?? 0
+        if depth == 0 || depth > p.loops { fail error_at(token, "invalid jump target") }
+        let target = p.breaks.len() - 1 - (p.loops - depth)
+        if depth == p.loops { return (kind.text.clone(), target) }
         let flag: u8 = if kind.text == "continue" { 2 } else { 1 }
-        return "${label.code} = ${flag}u8; break"
+        return ("${label.code} = ${flag}u8; break", target)
     }
     fail error_at(token, "undeclared loop label")
+}
+
+fn Parser.loop_jump(mut p: Parser) -> str fails { Diagnostic } {
+    let at = p.tokens[p.pos].clone()
+    let out = ""
+    if p.loops == 0 { fail p.error("'${at.text}' outside a loop") }
+    let kind = p.take()?
+    let (jump, index) = if p.tokens[p.pos].kind == "lifetime" { p.label_jump(kind)? }
+        else { (kind.text.clone(), p.breaks.len()-1) }
+    if kind.text == "break" {
+        let expected = p.break_hint_at(index)
+        let bare = p.at(";") || p.at("}") || p.at(",")
+        if !bare && p.breaks[index] == "#statement" { fail error_at(kind, "cannot break with a value from for or while") }
+        let v = if bare { expr("", "()") }
+            else { p.expression(0, expected)? }
+        require_type(kind, expected, v.ty)?
+        if p.breaks[index] != "#statement" { p.breaks[index] = v.ty.clone() }
+        if p.value_loops.contains(index) && v.ty != "()" {
+            let payload = if v.named_place && p.copy_capture(v.ty) { "(${v.code}).clone()" } else { stored_value(v) }
+            out.push("loop_result_$index = .Some($payload); $jump")
+        } else {
+            if v.code != "" && v.ty == "()" { out.push("${v.code}; ") }
+            out.push(jump)
+            if v.code != "" && v.ty != "()" { out.push(" ${v.code}") }
+        }
+    } else { out.push(jump) }
+    out
 }
 
 // Half-open bounds at the minimum matching length. A suffix moves both

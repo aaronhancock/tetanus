@@ -169,6 +169,42 @@ PROGRAMS = {
             println!("{}", *take());
         }
     """,
+    "outer_value_jumps": """
+        fn select(input: Option<i32>) -> i32 {
+            'out: loop {
+                let mut v = input;
+                while let Some(n) = v.take() { break 'out n; }
+                break 9;
+            }
+        }
+        fn main() {
+            let mut n = 0;
+            'outer: loop {
+                n += 1;
+                let x: i32 = loop {
+                    match n {
+                        1 => continue 'outer,
+                        2 => break 8,
+                        _ => break 'outer,
+                    }
+                };
+                println!("{}", x);
+            }
+            let s = 'answer: loop { loop { break 'answer String::from("ok"); } };
+            println!("{} {} {} {}", s, n, select(Some(5)), select(None));
+            loop { break 3; };
+        }
+    """,
+    "loop_write_only": """
+        fn main() {
+            let mut x: i32;
+            let mut n = 0;
+            while n < 3 { x = { n += 1; n }; }
+            let mut total = 0u64;
+            for item in Vec::new() { total += &item; }
+            println!("{} {}", n, total);
+        }
+    """,
     "nested_loop_result": """
         fn answer() -> u8 { loop { break 7; } }
         fn main() {
@@ -645,6 +681,13 @@ REJECTED = {
             take();
         }
     """,
+    "wrong_outer_type": "fn main(){let x:u32='a:loop{loop{break 'a false;}};}",
+    "missing_local_value": "fn main(){'a:loop{let x:i32=loop{break;};break;}}",
+    "break_unit_while": "fn main(){while true {break ();}}",
+    "break_unit_outer_for": "fn main(){'a:for i in 0..2{loop{break 'a ();}}}",
+    "uninitialized_loop_read": 'fn main(){let mut x:i32;while false{x=2;}println!("{}",x);}',
+    "uninitialized_loop_update": "fn main(){let mut x:i32;while false{x+=2;}}",
+    "wrong_loop_assignment": "fn main(){let mut x:i32;while false{x=false;}}",
     "bad_loop_result": "fn f() -> i32 { loop { break; } } fn main() {}",
     "break_argument_outside_loop": "fn f(_: i32) {} fn main() { f(break); }",
     "reuse_map_iterator": """

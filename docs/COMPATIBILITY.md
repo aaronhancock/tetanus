@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 716/987 valid standalone programs (+187 since 0.22), rejected 1,311/1,311 invalid ones and matched 466/572 valid run-pass programs (+123). The [reviewed list](../tests/upstream-runtime.csv) includes 413 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 271 valid programs failed translation or validation. The [performance rerun](#performance-at-709-valid-programs) covers the earlier compiler at 709 valid programs.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 719/987 valid standalone programs (+190 since 0.22), rejected 1,311/1,311 invalid ones and matched 469/572 valid run-pass programs (+126). The [reviewed list](../tests/upstream-runtime.csv) includes 416 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 268 valid programs failed translation or validation. The [performance rerun](#performance-at-709-valid-programs) covers the earlier compiler at 709 valid programs.
+
+Three more upstream programs match Rust at runtime. These cover jumps out of nested loop expressions, integer inference for an empty vector used in a for loop and writes to a scalar in a loop that may never execute. [Loop tests](../tests/iterator_cases.py) exercise labeled values, jumps from match arms, repeated copies of an option and rejection of potentially uninitialized reads. Labeled blocks and general path-sensitive initialization remain incomplete.
 
 Two additional upstream compile checks pass for a borrowed field returned through `std::iter::once` and a vector iterator returned through `Option::map_or`. The [iterator tests](../tests/iterator_cases.py) compare single evaluation, cursor exhaustion, explicit drop, borrowed items and empty or populated `Option` and `Result` iterators with rustc. Returned opaque iterators retain their loans until consumed or dropped. The new stored iterators support scalar items and shared scalar references. Arbitrary adapter chains and general non-Copy items remain incomplete.
 
@@ -233,7 +235,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | async-await | 66/94 | 132/132 | 7/12 | 28 |
 | borrowck | 45/73 | 261/261 | 29/45 | 28 |
 | closures | 57/91 | 80/80 | 43/57 | 34 |
-| for-loop-while | 42/51 | 14/14 | 41/50 | 9 |
+| for-loop-while | 45/51 | 14/14 | 44/50 | 6 |
 | generics | 33/36 | 35/35 | 32/33 | 3 |
 | impl-trait | 69/116 | 150/150 | 13/19 | 47 |
 | lifetimes | 24/40 | 100/100 | 5/8 | 16 |
@@ -244,7 +246,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 64/88 | 104/104 | 43/63 | 24 |
 | traits | 170/210 | 189/189 | 122/140 | 40 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 716/987 | 1311/1311 | 466/572 | 271 |
+| Total | 719/987 | 1311/1311 | 469/572 | 268 |
 
 ## Language changes in 0.22
 

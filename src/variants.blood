@@ -356,7 +356,9 @@ fn Parser.while_let(mut p: Parser, at: lex.Token) -> str fails { Diagnostic } {
     let base = p.locals.len()
     let (cond, prelude, setup) = p.let_guard()?
     p.loops += 1
-    let body = p.block("()")?
+    p.breaks.push("#statement")
+    let body = p.loop_body()?
+    p.breaks.truncate(p.breaks.len()-1)
     p.loops -= 1
     p.locals.truncate(base)
     require_type(at, "()", body.ty)?
@@ -379,8 +381,9 @@ fn Parser.match_arm(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         return expr("return ${p.take_deferred(value)}", "!")
     }
     if p.at("break") || p.at("continue") {
-        if p.loops == 0 { fail p.error("loop control outside a loop") }
-        return expr(p.take()?.text, "!")
+        let jump = p.loop_jump()?
+        if jump.contains(";") { return expr("({ $jump })", "!") }
+        return expr(jump, "!")
     }
     let lhs = p.expression(0, hint)?
     if assignment(p.peek()) { return expr("({ ${p.assign(lhs)?} })", "()") }
