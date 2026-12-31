@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 629/987 valid standalone programs (+100 since 0.22), rejected 1,311/1,311 invalid ones and matched 400/572 valid run-pass programs (+57). The [reviewed list](../tests/upstream-runtime.csv) includes 349 nonempty and 51 empty entry points. All earlier compile agreements and runtime matches held. The remaining 358 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 634/987 valid standalone programs (+105 since 0.22), rejected 1,311/1,311 invalid ones and matched 404/572 valid run-pass programs (+61). The [reviewed list](../tests/upstream-runtime.csv) includes 352 nonempty and 52 empty entry points. All earlier compile agreements and runtime matches held. The remaining 353 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+
+Five more upstream cases compile. Four match at runtime, including a generic vector mapping method, two programs that map over `None` and one with an empty entry point. The fifth checks a record with an optional borrowed field. [Lifetime tests](../tests/lifetime_cases.py) exercise `Some` with scalar references, `|&x|` copies and `|&ref x|` reborrows. They check the loan after mapping and reject invalid returns and escapes through captured variables. General closure lifetime inference and borrowed payloads beyond the supported types remain open.
 
 One additional upstream program runs with `impl IntoIterator<Item = impl Display>` across seven array and vector inputs. [Opaque type tests](../tests/opaque_cases.py) cover multiple item bounds, integer ranges, borrowed array iterators and the distinction between a promoted literal and a local array for `Item = &'static i32`. Nested opaque item bounds with explicit lifetimes remain unsupported.
 

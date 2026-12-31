@@ -194,13 +194,27 @@ fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, param
     }
     for i in 0..params.len() {
         let b = params[i]
-        let lifetime = if b.ty.starts_with("&") { "#input$i" } else { "" }
+        let lifetime = if b.ty.starts_with("&") || b.ty.starts_with("Option<&") { "#input$i" } else { "" }
         if b.lifetime != "" { lifetime = b.lifetime.clone() }
         r.inputs.push((b.code.clone(), lifetime))
     }
     if arrow+1 < p.pos && p.tokens[arrow].text == "->" {
         r.output_args = p.type_lifetimes(arrow+1)
         r.returns_self = p.tokens[arrow+1].text == "Self"
+        if result.starts_with("Option<&") && is_ref(type_args(result)[0]) && tracked_reference(type_args(result)[0]) {
+            if sequence_at(p.tokens, arrow+1, ["Option", "<", "&"]) && explicit_lifetime(p.tokens[arrow+4]) {
+                r.output = p.tokens[arrow+4].text.clone()
+            } else {
+                for input in r.inputs {
+                    if input.1 == "" { continue }
+                    if r.output != "" { fail p.error("ambiguous lifetime for borrowed Option result") }
+                    r.output = input.1.clone()
+                    if !params.is_empty() && params[0].name == "self" && is_ref(params[0].ty) { break }
+                }
+                if r.output == "" { fail p.error("missing lifetime for borrowed Option result") }
+            }
+            r.output_args = [r.output.clone()]
+        }
         if result.starts_with("Result<") && type_args(result).len() == 2 && type_args(result)[1] == "&str" {
             // Find the explicit region of a direct borrowed error. Ignore
             // commas inside the success type and the later where clause.

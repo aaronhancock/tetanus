@@ -11,6 +11,27 @@ LONG = "fn choose<'a>(x:&'a str,y:&'a str,b:bool)->&'a str{if b{x}else{y}}"
 DATA = 'let mut x=String::from("x"); let mut y=String::from("yy");'
 VIEW = "fn view<T>(v:&[T])->&[T]{v} "
 CASES = {
+    "mapped_reborrow": """
+        fn keep<'a>(x: Option<&'a i32>) -> Option<&'a i32> {
+            x.map(|&ref n: &'a i32| -> &'a i32 { n })
+        }
+        fn main() {
+            let mut a = 11;
+            let v = keep(Some(&a));
+            println!("{}", *v.unwrap());
+            a = 12;
+            println!("{}", Some(&a).map(|&n| n + 2).unwrap());
+            println!("{}", keep(None).is_none());
+        }
+    """,
+    "closure_reborrow": """
+        fn main() {
+            let x = 5;
+            let borrow = |&ref a| a;
+            let copy = |&a: &i32| a;
+            println!("{} {}", *borrow(&x), copy(&x));
+        }
+    """,
     "nested_reborrow": """
         fn read<'a, 'b>(x: &'a &'b mut isize) -> &'a isize {
             let y = &*x;
@@ -222,6 +243,46 @@ BAD_DECL = {
 }
 INVALID = {name: code+" fn main(){}" for name, code in BAD_DECL.items()}
 INVALID.update({
+    "mapped_mutation": """
+        fn main() {
+            let mut a = 7;
+            let b = Some(&a);
+            let view = b.map(|&ref n| n);
+            a = 9;
+            println!("{}", *view.unwrap());
+        }
+    """,
+    "mapped_local_return": """
+        fn bad() -> Option<&'static i32> {
+            let a = 1;
+            Some(&a).map(|&ref x| x)
+        }
+        fn main() {}
+    """,
+    "map_static_input": """
+        fn main() {
+            let a = 7;
+            let _ = Some(&a).map(|&ref n: &'static i32| *n);
+        }
+    """,
+    "mapped_bound_escape": """
+        fn apply<F: FnOnce(&i32)>(f: F) { let n = 1; f(&n); }
+        fn main() {
+            let mut saved: Option<&i32> = None;
+            apply(|p| saved = Some(p));
+        }
+    """,
+    "closure_typed_lifetime": "fn main() { let f = |&ref x: &i32| x; let v = 1; let _ = f(&v); }",
+    "closure_pattern_type": "fn main() { let f = |&ref x| *x; let _ = f(7); }",
+    "closure_loan": """
+        fn main() {
+            let mut x = 5;
+            let f = |&ref a| a;
+            let y = f(&x);
+            x = 6;
+            println!("{}", *y);
+        }
+    """,
     "slice_method_temporary": 'fn main(){let x=vec![1,2].as_slice();println!("{}",x[0]);}',
     "slice_method_owner": 'fn main(){let mut v=vec![1,2];let x=v.as_slice();v.push(3);println!("{}",x[0]);}',
     "slice_parenthesized_temporary": VIEW + 'fn main(){let x=view((&vec![1,2]));println!("{}",x[0]);}',

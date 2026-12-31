@@ -67,13 +67,18 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
     if !p.eat("||") {
         p.expect("|")?
         while !p.eat("|") {
+            let deref_pattern = p.eat("&")
             let by_ref = p.eat("ref")
             let mutable = !by_ref && p.eat("mut")
             let arg = p.ident()?
             if by_ref && arg == "_" { fail p.error("expected a named ref binding") }
-            let ty = if p.eat(":") { p.read_type()? } else { "" }
+            let typed = p.eat(":")
+            let lifetime = if typed && deref_pattern && p.at("&") {
+                if explicit_lifetime(p.tokens[p.pos+1]) { p.tokens[p.pos+1].text.clone() } else { "#late" }
+            } else { "" }
+            let ty = if typed { p.read_type()? } else { "" }
             for b in params { if b.name == arg && arg != "_" { fail p.error("duplicate closure argument") } }
-            params.push(Binding { name: arg, code: "closure_${p.closures.len()}_${params.len()}", ty, writable: mutable, ref_pattern: by_ref })
+            params.push(Binding { name: arg, code: "closure_${p.closures.len()}_${params.len()}", ty, writable: mutable, ref_pattern: by_ref, deref_pattern, lifetime })
             if !p.eat(",") { p.expect("|")?; break }
         }
     }
@@ -293,6 +298,12 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
                 }
             }
         }
+        if param.deref_pattern && param.ref_pattern {
+            param.roots = borrow_roots(v)
+            if param.lifetime != "" && param.lifetime != "#late" {
+                p.regions.require(v, param.lifetime, at)?
+            }
+        }
         param.ty = v.ty.clone()
         p.closures[index].params[i].ty = v.ty.clone()
         // A ref pattern borrows the callee's parameter, not the caller's
@@ -319,6 +330,19 @@ fn Parser.inline_closure(mut p: Parser, index: u64, move locals: Vec<Binding>, m
     // sees &T, so argument inference and the Fn signature still use T.
     let borrowed_arguments: Vec<str> = []
     for i in f.captures.len()..locals.len() {
+        if locals[i].deref_pattern {
+            let input = locals[i].ty
+            if !tracked_reference(input) { fail error_at(at, "closure pattern expects a shared reference") }
+            if f.stored && locals[i].ref_pattern && locals[i].lifetime == "#late" {
+                borrowed_arguments.push(locals[i].code.clone())
+                locals[i].roots = [locals[i].code.clone()]
+            }
+            if !locals[i].ref_pattern {
+                if !p.copy_capture(pointee(input)) { fail error_at(at, "cannot move out of a borrowed closure argument") }
+                locals[i].ty = pointee(input)
+            }
+            continue
+        }
         if !locals[i].ref_pattern { continue }
         borrowed_arguments.push(locals[i].code.clone())
         locals[i].ty = "&${locals[i].ty}"
@@ -359,7 +383,7 @@ fn Parser.inline_closure(mut p: Parser, index: u64, move locals: Vec<Binding>, m
     p.locals = move saved
     p.pos = resume
     code.push("${value.code} })")
-    expr(code, value.ty)
+    Expr { code, ty: value.ty.clone(), roots: value.roots.clone() }
 }
 
 // Check an unused closure using its definition-site locals and parameter

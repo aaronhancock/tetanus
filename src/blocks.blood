@@ -293,6 +293,12 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     }
     let code = p.bind(name, value.ty, writable)
     p.locals[p.locals.len()-1].field_borrows = value.field_borrows.clone()
+    if hint.starts_with("Option<&") && sequence_at(p.tokens, type_start, ["Option", "<", "&"]) &&
+        explicit_lifetime(p.tokens[type_start+3]) {
+        let label = p.tokens[type_start+3].text
+        p.regions.require(value, label, at)?
+        p.locals[p.locals.len()-1].lifetime = label.clone()
+    }
     if hint.starts_with("&dyn ") {
         let labels = p.type_lifetimes(type_start)
         p.locals[p.locals.len()-1].type_lifetimes = labels
@@ -430,6 +436,24 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     }
     if op.text != "=" && integer.valid(lhs.ty) { require_type(op, lhs.ty, pointee(rhs.ty))? }
     else { require_type(op, lhs.ty, rhs.ty)? }
+    if lhs.ty.starts_with("Option<&") && !rhs.roots.is_empty() {
+        for c in p.closures {
+            for b in c.params {
+                if !rhs.roots.contains(b.code) { continue }
+                for outer in c.captures {
+                    if lhs.code == outer.code { fail error_at(op, "borrowed data escapes the closure") }
+                }
+            }
+        }
+        for i in 0..p.locals.len() {
+            if p.locals[i].code != lhs.code { continue }
+            p.regions.require(rhs, p.locals[i].lifetime, op)?
+            add_roots(mut p.locals[i].roots, rhs)
+            let last = p.last_local_use(p.locals[i].name)
+            p.locals[i].loan_end = last
+            break
+        }
+    }
     if tracked_reference(lhs.ty) {
         if rhs.roots.contains("#statement") || rhs.temporary_storage.starts_with("Vec<") {
             fail error_at(op, "temporary vector dropped while borrowed")
@@ -643,7 +667,7 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                     if p.edition2024 && roots.contains("#temporary") {
                         fail error_at(at, "temporary value dropped while borrowed")
                     }
-                } else if p.record(value.ty).is_some() || value.ty == "Vec<&str>" || value.ty.starts_with("Box<") {
+                } else if p.record(value.ty).is_some() || value.ty.starts_with("Option<&") || value.ty == "Vec<&str>" || value.ty.starts_with("Box<") {
                     roots = value.roots.clone()
                 }
                 returns_span = value.ty.starts_with("&mut [") && value.slice_span != ""
