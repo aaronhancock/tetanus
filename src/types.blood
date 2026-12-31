@@ -590,7 +590,7 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                       box_setup: v.box_setup.clone(), projected_slot: v.projected_slot.clone(),
                       temporary_callable: v.temporary_callable, roots: v.roots.clone(), named_place: v.named_place,
                       temporary_storage: v.temporary_storage.clone(),
-                      tuple_places: v.tuple_places.clone(), field_loans: v.field_loans.clone(),
+                      tuple_places: v.tuple_places.clone(), tuple_roots: v.tuple_roots.clone(), field_loans: v.field_loans.clone(),
                       entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone(),
                       cell_guard: v.cell_guard.clone(), cell_owned: v.cell_owned,
                       static_slot: v.static_slot.clone(), slice_origin: v.slice_origin.clone(), slice_span: v.slice_span.clone() }
@@ -607,6 +607,7 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     }
     let loans: Vec<CaptureLoan> = []
     if is_ref(v.ty) && v.field_loans.len() == 1 { loans.push(v.field_loans[0].clone()) }
+    let tuple_roots: Vec<Vec<str>> = [v.roots.clone()]
     let values: Vec<str> = [p.by_value(v)]
     let types: Vec<str> = [v.ty.clone()]
     p.expect(",")?
@@ -629,11 +630,12 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             }
             loans.push(loan.clone())
         }
+        tuple_roots.push(next.roots.clone())
         values.push(p.by_value(next))
         types.push(next.ty.clone())
         if !p.eat(",") { p.expect(")")?; break }
     }
-    Expr { code: compound("", values), ty: compound("", types), tuple_places: values, field_loans: loans }
+    Expr { code: compound("", values), ty: compound("", types), tuple_places: values, tuple_roots, field_loans: loans }
 }
 
 fn Parser.tuple_let(mut p: Parser, borrowed: bool = false) -> str fails { Diagnostic } {
@@ -704,7 +706,14 @@ fn Parser.tuple_let(mut p: Parser, borrowed: bool = false) -> str fails { Diagno
             let slot = p.locals.len()-1
             p.locals[slot].roots = borrow_roots(value)
             p.locals[slot].loan_end = p.last_local_use(names[i])
-        } else { output.push(p.bind(names[i], types[i], writes[i])) }
+        } else {
+            output.push(p.bind(names[i], types[i], writes[i]))
+            if tracked_reference(types[i]) && i < value.tuple_roots.len() && !value.tuple_roots[i].is_empty() {
+                let slot = p.locals.len()-1
+                p.locals[slot].roots = value.tuple_roots[i].clone()
+                p.locals[slot].loan_end = p.last_local_use(names[i])
+            }
+        }
     }
     let source = if p.copy_capture(value.ty) { "(${value.code}).clone()" } else { stored_value(value) }
     let binding = "let ${compound("", output)} = $source"

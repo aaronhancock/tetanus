@@ -720,6 +720,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
     let moved: Vec<str> = []
     let restore = subject.ty.starts_with("Option<") && subject.named_place && subject.writable && !p.copy_capture(subject.ty)
     let roots: Vec<str> = []
+    let tuple_roots: Vec<Vec<str>> = []
     let exhaustive = false
     let prefix = ""
     let suffix = ""
@@ -929,6 +930,13 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
             p.reservations.truncate(mark)
             if tracked_reference(arm.ty) { fail error_at(at, "cannot return a mutable pattern loan") }
         } else if copies != "" { arm.code = "{ $copies${arm.code} }" }
+        // Each returned tuple component can refer to a different owner.
+        for i in 0..arm.tuple_roots.len() {
+            if i == tuple_roots.len() { tuple_roots.push([]) }
+            for root in arm.tuple_roots[i] {
+                if !tuple_roots[i].contains(root) { tuple_roots[i].push(root.clone()) }
+            }
+        }
         if tracked_reference(arm.ty) {
             add_roots(mut roots, arm)
             if arm.code.ends_with(".view()") && p.enum_index(pointee(arm.ty)) is .Some(e) && p.enums[e].recursive_borrow {
@@ -966,6 +974,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         }
     }
     p.depth -= 1
+    if consume && subject.indexed { p.check_move(subject, p.tokens[start])? }
     let mode = if consume && !is_ref(subject.ty) { "move " } else { "" }
     for place in moved { p.transfer_local(place) }
     if saved_subject {
@@ -987,7 +996,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
     } else if restore && consume { subject.code.push(".take()") }
     code = "match $mode(${subject.code}) {\n$code$guard_ends${p.indent()}}"
     if prefix != "" { code = "({ $prefix$code$suffix })" }
-    Expr { code, ty, block_like: true, roots }
+    Expr { code, ty, block_like: true, roots, tuple_roots }
 }
 
 

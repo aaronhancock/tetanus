@@ -342,7 +342,9 @@ fn Parser.borrowed_pattern(mut p: Parser, r: u64) -> str fails { Diagnostic } {
 
 fn Parser.field_names(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
     let at = p.take()?
-    let positional = at.text == "("
+    let tuple_struct = p.record(at.text) is .Some(i) && p.records[i].tuple
+    if tuple_struct { p.expect("(")? }
+    let positional = at.text == "(" || tuple_struct
     let close = if positional { ")" } else { "}" }
     if !positional { p.expect("{")? }
     let bindings: Vec<Binding> = []
@@ -507,20 +509,28 @@ fn Parser.field_bindings(mut p: Parser, subject: Option<Expr> = .None) -> str fa
         let .Some(index) = p.record(source.ty) else { fail error_at(at, "unknown record") }
         if !p.records[index].union_members.is_empty() { fail error_at(at, "borrowing union pattern fields is unsupported") }
         fields = p.records[index].fields.clone()
+        let mapping = p.records[index].types_for(source.ty)
+        for i in 0..fields.len() { fields[i].ty = p.concrete_type(fields[i].ty, mapping, at)? }
     }
     if fields.len() != bindings.len() { fail error_at(at, "wrong field count") }
     let out: Vec<str> = []
+    let owner = source.code.clone()
+    if !source.named_place && !source.writable {
+        owner = "pattern_${p.pos}"
+        out.push("let $owner = ${source.code}")
+    }
     for b in bindings {
         let field = for f in fields { if f.name == b.code { break f.clone() } } else { fail error_at(at, "unknown field") }
         field.visible(at)?
         if b.name == "_" { continue }
-        let place = "${source.code}.${field.code}"
+        let place = "$owner.${field.code}"
         if b.ty == "&" {
             if b.writable && !source.writable { fail error_at(at, "immutable binding") }
             let mode = if b.writable { "&mut " } else { "&" }
             let last = p.last_local_use(b.name)
             let path = "${source.code}.f_${field.name}"
-            p.locals.push(Binding { name: b.name.clone(), code: place, ty: "$mode${field.ty}", pattern_owner: path, loan_end: last })
+            p.locals.push(Binding { name: b.name.clone(), code: place, ty: "$mode${field.ty}",
+                pattern_owner: if source.indexed { "" } else { path }, roots: source.roots.clone(), loan_end: last })
         } else {
             let target = p.bind(b.name, field.ty, b.writable)
             out.push("let $target = ${stored_value(expr(place, field.ty))}")

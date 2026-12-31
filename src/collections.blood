@@ -249,12 +249,16 @@ priv fn Parser.hash_key(mut p: Parser, at: lex.Token, key: str) -> str fails { D
 
 fn Parser.hash_index(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
     let args = type_args(pointee(recv.ty))
-    if args.len() != 2 || (!copy_scalar(args[1]) && args[1] != "&str") {
+    let record = args.len() == 2 && p.record(args[1]) is .Some(i) &&
+        (for f in p.records[i].fields { if !copy_scalar(f.ty) { break false } } else { true })
+    if args.len() != 2 || (!record && !copy_scalar(args[1]) && args[1] != "&str") {
         fail error_at(at, "map indexing requires a copyable value")
     }
     let key = p.hash_key(at, args[0])?
     p.expect("]")?
-    expr("({ let .Some(v) = (${recv.code}).lookup($key) else { assert false }; v })", args[1])
+    let code = "({ let .Some(v) = (${recv.code}).lookup($key) else { assert false }; v })"
+    if record { return Expr { code, ty: args[1].clone(), indexed: true, roots: borrow_roots(recv) } }
+    expr(code, args[1])
 }
 
 fn Parser.hash_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {

@@ -421,6 +421,19 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     if cell_type(value.ty) { value.code = p.move_handle(value)? }
     if split_result(value.ty) { fail error_at(at, "bind a split result with a tuple pattern") }
     if value.ty.starts_with("&mut [") && value.slice_span != "" { return p.bind_slice(value, name, at)? }
+    if value.branch_borrow is .Some(choice) {
+        // Save the decision once. Both owners stay reserved until the
+        // final use, including a reborrow or a closure capturing the loan.
+        let index = p.locals.len()
+        let slot = "selected_$index"
+        let flag = "choose_$index"
+        let last = p.last_local_use(name)
+        p.locals.push(Binding { name, code: slot.clone(), ty: value.ty.clone(),
+            roots: [choice.1.clone(), choice.2.clone()], loan_end: std.u64.MAX })
+        let merge = "if $flag { ${choice.1} = $slot } else { ${choice.2} = $slot }"
+        loans.push(VariantLoan { binding: index, last, start: p.pos, merge, guard: "live_$slot" })
+        return "let $flag = ${choice.0}; let $slot = if $flag { ${choice.1} } else { ${choice.2} }"
+    }
     if value.ty.starts_with("&mut ") { return p.exclusive_binding(name, value, at, writable)? }
     if writable && value.ty.starts_with("#RawConst<") { scalar_pointer(mut value, "", at)? }
     if value.ty.starts_with("#RawMut<") || value.ty.starts_with("#RawConst<") {
@@ -798,6 +811,8 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false) -> Expr fa
     let imports = p.imported.len()
     let aliases = p.aliases.len()
     let source = ""
+    let begin = p.pos
+    let exclusive_root = ""
     let returns_span = false
     let moved_place = ""
     let roots: Vec<str> = []
@@ -962,6 +977,10 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false) -> Expr fa
                 p.check_move(value, at)?
                 if p.depth == 1 { p.require_record(value, at)? }
                 if ty != "!" || labeled { ty = value.ty.clone() }
+                if p.pos == begin+3 && sequence_at(p.tokens, begin, ["&", "mut"]) &&
+                    value.ty.starts_with("&mut ") && copy_scalar(pointee(value.ty)) && value.temporary_storage == "" {
+                    exclusive_root = value.exclusive_root.clone()
+                }
                 source = value.slice_origin.clone()
                 if !p.copy_capture(value.ty) && !is_ref(value.ty) {
                     for i in 0..base {
@@ -1048,7 +1067,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false) -> Expr fa
         return Expr { code: "tt_view($source, ($out))", ty, slice_origin: source,
                       slice_span: "($out)", block_like: true }
     }
-    Expr { code: out, ty, block_like: true, slice_origin: source, roots, moved_place }
+    Expr { code: out, ty, block_like: true, slice_origin: source, roots, moved_place, exclusive_root }
 }
 
 fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {
@@ -1242,6 +1261,10 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             ty = if yes.ty == "!" { other.ty.clone() } else { yes.ty.clone() }
         }
         if tracked_reference(ty) { add_roots(mut roots, yes); add_roots(mut roots, other) }
+        if yes.exclusive_root != "" && other.exclusive_root != "" && ty.starts_with("&mut ") {
+            return Expr { code: "$code else ${other.code}", ty, block_like: true,
+                branch_borrow: .Some((cond.code.clone(), yes.exclusive_root.clone(), other.exclusive_root.clone())) }
+        }
         code.push(" else ${other.code}")
     } else {
         require_type(at, "()", yes.ty)?

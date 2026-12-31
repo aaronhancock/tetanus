@@ -13,9 +13,13 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 840/987 standalone programs that passed rustc metadata checks (+311 since 0.22), rejected 1,311/1,311 invalid ones and matched 528/572 valid run-pass programs (+185). The [reviewed list](../tests/upstream-runtime.csv) includes 469 nonempty and 59 empty entry points. All earlier compile agreements and runtime matches held. The remaining 147 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 842/987 standalone programs that passed rustc metadata checks (+313 since 0.22), rejected 1,311/1,311 invalid ones and matched 530/572 valid run-pass programs (+187). The [reviewed list](../tests/upstream-runtime.csv) includes 471 nonempty and 59 empty entry points. All earlier compile agreements and runtime matches held. The remaining 145 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 147 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 145 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+A local can borrow one of two mutable scalars through `if` with a direct borrow in each arm. Tetanus evaluates the condition once, reserves both owners and writes changes back to the selected one. Passing the reference to an inferred by-value type parameter consumes it.
+
+Tuple struct patterns can borrow fields from indexed `HashMap` records with scalar fields. Tetanus evaluates the lookup once and preserves the map borrow when a match arm returns the field references in a tuple.
 
 Boxed callbacks support elided input lifetimes inside record fields and can return a shared reference directly or through `Option`. Tetanus checks the source argument of the returned borrow and enforces static inputs. Record lifetimes used by the callback signature remain invariant across moves, separate from the lifetime of the box. Signatures that return a reference tied to a record lifetime parameter or inside `Result` have declaration support only. Both additional upstream region programs have empty entry points. Separate runtime tests exercise callbacks with borrowed results and field access.
 
@@ -717,7 +721,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 43/46 | 17/17 | 40/43 | 3 |
 | async-await | 77/94 | 132/132 | 9/12 | 17 |
-| borrowck | 55/73 | 261/261 | 35/45 | 18 |
+| borrowck | 57/73 | 261/261 | 37/45 | 16 |
 | closures | 75/91 | 80/80 | 53/57 | 16 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 35/36 | 35/35 | 33/33 | 1 |
@@ -730,7 +734,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 78/88 | 104/104 | 56/63 | 10 |
 | traits | 188/210 | 189/189 | 133/140 | 22 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 840/987 | 1311/1311 | 528/572 | 147 |
+| Total | 842/987 | 1311/1311 | 530/572 | 145 |
 
 ## Language changes in 0.22
 

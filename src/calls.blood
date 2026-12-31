@@ -491,6 +491,18 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             require_type(at, ty, value.ty)?
         }
         p.check_move(value, at)?
+        // An unconstrained by-value parameter consumes an exclusive
+        // reference. A known &mut parameter instead creates a reborrow.
+        if unresolved && value.named_place && value.ty.starts_with("&mut ") &&
+            (for param in types { if param.name == pattern { break true } } else { false }) {
+            for j in 0..p.locals.len() {
+                if p.locals[j].name == first.text && p.locals[j].code == value.code && p.locals[j].ty == value.ty {
+                    p.locals[j].ty = "#dropped"
+                    p.locals[j].loan_end = 0
+                    break
+                }
+            }
+        }
         if f.params[i].name.starts_with("#array:") && ty.starts_with("[") && value.named_place {
             let taken = p.take_deferred(value)
             if taken != value.code { p.transfer_local(value.code); value.code = taken }

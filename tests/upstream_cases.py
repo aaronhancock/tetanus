@@ -78,6 +78,28 @@ DROP_PAIR = ("struct Tag(i32); impl Drop for Tag {fn drop(&mut self){}} struct P
              "fn f(){let pair=Pair(Tag(1),Tag(2));let c=||{let t=pair.1;};c();")
 
 INVALID = {
+    "branch_read": (
+        "fn f(c:bool){let mut a=0;let mut b=1;let p=if c{&mut a}else{&mut b};let v=a;*p+=2;}",
+        "while exclusively borrowed"),
+    "branch_write": (
+        "fn f(c:bool){let mut a=0;let mut b=1;let p=if c{&mut a}else{&mut b};b=4;*p+=2;}",
+        "while exclusively borrowed"),
+    "branch_move": (
+        "fn take<T>(_:T){} fn f(c:bool){let mut a=0;let mut b=1;"
+        "let p=if c{&mut a}else{&mut b};take(p);*p+=2;}", "use after drop"),
+    "indexed_record_move": (
+        "use std::collections::HashMap;struct Pair(i32,i32);"
+        "fn f(){let mut m=HashMap::new();m.insert(1,Pair(2,3));let x=m[&1];}",
+        "cannot move a non-Copy element"),
+    "indexed_record_loan": (
+        "use std::collections::HashMap;struct Pair(i32,i32);"
+        "fn f(){let mut m=HashMap::new();m.insert(1,Pair(2,3));let Pair(ref a,ref b)=m[&1];"
+        "m.insert(2,Pair(3,4));let x=*a;}", "requires a mutable binding"),
+    "indexed_match_loan": (
+        "use std::collections::HashMap;struct Pair(i32,i32);"
+        "fn f(){let mut m=HashMap::new();m.insert(1,Pair(2,3));"
+        "let (x,y)=match m[&1]{Pair(ref a,ref b)=>(a,b)};m.insert(1,Pair(4,5));let n=*y;}",
+        "requires a mutable binding"),
     "boxed_invariant_shorter": (
         "struct P<'a>{f:Box<dyn FnOnce(&'a isize)+'static>}"
         "fn convert<'b>(x:P<'static>)->P<'b>{let y=x;y}", "invariant field lifetime"),
@@ -497,6 +519,33 @@ def run(driver, work):
             let mut put = |v: &'static i32| { out.push(v); };
             put(&3);
             println!("{}", out.len());
+        }
+    """
+    runtime["branch_loan"] = """
+        fn pick(count:&mut i32)->bool{*count+=1;*count==1}
+        fn add(p:&mut i32){*p+=2;}
+        fn calc(first:bool)->(i32,i32,i32){
+            let mut a=3;let mut b=6;let mut count=0;
+            let p=if pick(&mut count){&mut a}else{&mut b};
+            add(p);
+            *p+=1;
+            loop{let q=if first{&mut a}else{&mut b}; *q+=10;break;}
+            (a,b,count)
+        }
+        fn main(){println!("{:?} {:?}",calc(true),calc(false));}
+    """
+    runtime["indexed_record"] = """
+        use std::collections::HashMap;
+        struct Pair(i32,i32);
+        fn key(n:&mut i32)->i32{*n+=1;1}
+        fn main(){
+            let mut m=HashMap::new();m.insert(1,Pair(2,3));
+            let mut n=0;
+            let Pair(ref a,ref b)=m[&key(&mut n)];
+            println!("{} {} {}",*a,*b,n);
+            let (x,y)=match m[&key(&mut n)] { Pair(ref x,ref y)=>(x,y) };
+            println!("{} {} {}",*x,*y,n);
+            m.insert(1,Pair(4,5));
         }
     """
     runtime["boxed_borrow"] = """
