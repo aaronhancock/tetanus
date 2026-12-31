@@ -82,7 +82,7 @@ priv fn Parser.first_write(mut p: Parser, name: str, hint: str, depth: u64) -> E
     value
 }
 
-fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>) -> str fails { Diagnostic } {
+fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable: bool = false) -> str fails { Diagnostic } {
     if p.at("") { fail p.error("incomplete let statement") }
     let kind = p.tokens[p.pos].kind
     if kind == "num" || kind == "char" || kind == "byte" || p.at("-") || p.at("..=") || p.limit_type(p.pos) != "" {
@@ -109,7 +109,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>) -> str fails
         return p.field_bindings()?
     }
     if p.whole_binding() || p.at("(") || option_variant(p.peek()) || p.record(p.peek()).is_some() || p.tokens[p.pos+1].text == "::" {
-        if p.pattern_binding() is .Some(eq) { return p.let_pattern(eq)? }
+        if p.pattern_binding() is .Some(eq) { return p.let_pattern(eq, unreachable)? }
     }
     if p.at("(") { return p.tuple_let()? }
     if p.record(p.peek()) is .Some(i) && (p.tokens[p.pos+1].text == "{" || p.tokens[p.pos+1].text == "(") {
@@ -376,8 +376,8 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>) -> str fails
     }
     if !delayed && p.eat("else") {
         // An identifier pattern is irrefutable. The else arm must still typecheck and diverge.
-        let unreachable = p.block("!")?
-        if unreachable.ty != "!" { fail error_at(at, "let-else branch must diverge") }
+        let fallback = p.block("!")?
+        if fallback.ty != "!" { fail error_at(at, "let-else branch must diverge") }
     }
     if !delayed { p.expect(";")? }
     if value.cell_guard != "" && is_ref(value.ty) {
@@ -848,7 +848,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false) -> Expr fa
             }
             let before = p.locals.len()
             let prior = loans.len()
-            out.push(p.let_statement(mut loans)?)
+            out.push(p.let_statement(mut loans, ty == "!")?)
             for n in prior..loans.len() { declarations.push((loans[n].binding, out.len())) }
             for j in before..p.locals.len() {
                 if p.locals[j].ty == "Vec<_>" && out.ends_with(" = Vec.new()") {

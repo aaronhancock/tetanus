@@ -328,17 +328,17 @@ fn Parser.check_usefulness(p: Parser, ty: str, start: u64, base: u64, mut seen: 
     }
 }
 
-fn Parser.match_pattern(mut p: Parser, expected: str, mut checks: Vec<str>, whole: str = "") -> str fails { Diagnostic } {
+fn Parser.match_pattern(mut p: Parser, expected: str, mut checks: Vec<str>, whole: str = "", unreachable: bool = false) -> str fails { Diagnostic } {
     if p.nesting >= 96 { fail p.error("pattern nesting limit reached") }
     p.nesting += 1
     let base = p.locals.len()
     let initial = checks.len()
     let _ = p.eat("|")
-    let code = p.pattern_inner(expected, mut checks, whole)?
+    let code = p.pattern_inner(expected, mut checks, whole, unreachable)?
     while p.eat("|") {
         let previous = p.locals[base..].to_vec()
         p.locals.truncate(base)
-        let alternate = p.pattern_inner(expected, mut checks, whole)?
+        let alternate = p.pattern_inner(expected, mut checks, whole, unreachable)?
         if checks.len() != initial {
             fail p.error("combine ranges inside a binding such as n @ (1..=3 | 5..=8)")
         }
@@ -346,7 +346,7 @@ fn Parser.match_pattern(mut p: Parser, expected: str, mut checks: Vec<str>, whol
         for i in 0..previous.len() {
             let next = p.locals[base+i]
             if previous[i].name != next.name || previous[i].ty != next.ty ||
-                previous[i].writable != next.writable || previous[i].ref_pattern != next.ref_pattern ||
+                previous[i].subpattern != next.subpattern || previous[i].writable != next.writable || previous[i].ref_pattern != next.ref_pattern ||
                 (previous[i].code == whole) != (next.code == whole) {
                 fail p.error("or-pattern bindings must have the same names, order and types")
             }
@@ -362,7 +362,7 @@ fn Parser.whole_binding(p: Parser) -> bool {
     start+1 < p.tokens.len() && p.tokens[start].kind == "id" && p.tokens[start+1].text == "@"
 }
 
-priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>, whole: str) -> str fails { Diagnostic } {
+priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>, whole: str, unreachable: bool = false) -> str fails { Diagnostic } {
     if expected.starts_with("#EnumLink<") {
         if p.eat("_") { return "_" }
         let name = p.ident()?
@@ -386,24 +386,50 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>,
     }
     // Blood binds only the fields of a structural pattern. Keep the whole
     // subject in a separate local, shared by all alternatives of this arm.
-    if whole != "" && binding && !copy_scalar(expected) && !is_ref(expected) {
+    if binding && !copy_scalar(expected) && !is_ref(expected) {
+        let nested = whole == ""
+        let key = if nested { "part_${p.pos}" } else { whole.clone() }
         let by_ref = p.eat("ref")
         let writable = !by_ref && p.eat("mut")
         let name = p.ident()?
         if name == "_" { fail p.error("expected a binding") }
         p.expect("@")?
         let ty = if by_ref { "&$expected" } else { expected.clone() }
-        p.locals.push(Binding { name, code: whole.clone(), ty, writable, ref_pattern: by_ref })
+        p.locals.push(Binding { name, code: key.clone(), ty, writable, ref_pattern: by_ref })
         let first = p.locals.len()
-        let inner = p.pattern_inner(expected, mut checks, "")?
+        let inner_checks: Vec<str> = []
+        if p.nesting >= 96 { fail p.error("pattern nesting limit reached") }
+        p.nesting += 1
+        let inner = p.pattern_inner(expected, mut inner_checks, "")?
+        p.nesting -= 1
         for i in first..p.locals.len() {
             let field = p.locals[i]
-            if !p.copy_capture(field.ty) { fail p.error("cannot move both a value and its field") }
+            // A diverging predecessor leaves no live move paths. The
+            // shape and field types have still been checked above.
+            if !unreachable && !p.copy_capture(field.ty) { fail p.error("cannot move both a value and its field") }
             if field.ref_pattern && !by_ref && !p.copy_capture(expected) {
                 fail p.error("cannot borrow a field while moving its owner")
             }
         }
-        return inner
+        // A nested @ owns the variant payload. Destructure its Copy
+        // fields only after the enclosing pattern succeeds.
+        if nested {
+            if p.locals.len() == first {
+                // A literal or variant filter can fail. Test it before
+                // entering the arm, without evaluating the payload twice.
+                if inner != "_" {
+                    let guard = if inner_checks.is_empty() { "" } else { " if ${std.text.join(inner_checks, " && ")}" }
+                    checks.push("(match $key { $inner$guard => true, _ => false })")
+                }
+                inner_checks.clear()
+                p.locals[first-1].subpattern = "_"
+            } else {
+                if !inner_checks.is_empty() { fail p.error("nested binding requires an irrefutable subpattern") }
+                p.locals[first-1].subpattern = inner.clone()
+            }
+        }
+        for check in inner_checks { checks.push(check.clone()) }
+        return if nested { key } else { inner }
     }
     if p.eat("_") { return "_" }
     if p.eat("ref") {
@@ -726,7 +752,7 @@ priv fn Parser.or_let(mut p: Parser, value: Expr, eq: u64, fallback: str) -> str
     "${setup}let $dest = match ${compound("", parts)} { ${std.text.join(arms, ", ")} }"
 }
 
-fn Parser.let_pattern(mut p: Parser, eq: u64) -> str fails { Diagnostic } {
+fn Parser.let_pattern(mut p: Parser, eq: u64, unreachable: bool) -> str fails { Diagnostic } {
     let start = p.pos
     p.pos = eq + 1
     let value = p.expression(0, "")?
@@ -766,7 +792,7 @@ fn Parser.let_pattern(mut p: Parser, eq: u64) -> str fails { Diagnostic } {
     let checks: Vec<str> = []
     let base = p.locals.len()
     let whole = "whole_$start"
-    let pattern = p.match_pattern(value.ty, mut checks, whole)?
+    let pattern = p.match_pattern(value.ty, mut checks, whole, unreachable)?
     let setup = ""
     let input = value.code.clone()
     for i in base..p.locals.len() {
@@ -798,7 +824,12 @@ fn Parser.let_pattern(mut p: Parser, eq: u64) -> str fails { Diagnostic } {
     if !checks.is_empty() || p.pos != eq { fail p.error("unsupported let pattern") }
     p.pos = resume
     if fallback != "" { fallback = " else $fallback" }
-    "${setup}let $pattern = $input$fallback"
+    let code = "${setup}let $pattern = $input$fallback"
+    for i in base..p.locals.len() {
+        let b = p.locals[i]
+        if b.subpattern != "" { code.push("; let ${b.subpattern} = ${b.code}") }
+    }
+    code
 }
 
 fn Parser.field_pattern(mut p: Parser, ty: str, r: u64, mut checks: Vec<str>) -> str fails { Diagnostic } {

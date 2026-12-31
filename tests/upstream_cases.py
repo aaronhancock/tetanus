@@ -75,6 +75,15 @@ DROP_PAIR = ("struct Tag(i32); impl Drop for Tag {fn drop(&mut self){}} struct P
              "fn f(){let pair=Pair(Tag(1),Tag(2));let c=||{let t=pair.1;};c();")
 
 INVALID = {
+    "matches_guard": ("fn f(){let _=matches!(Some(3),Some(n) if n);}", "expected bool"),
+    "matches_leak": ("fn f(){let _=matches!(Some(2),Some(t));let a=t;}", "unknown binding"),
+    "matches_tail": ("fn f(){let _=matches!(1,1,2);}", "unexpected tokens after matches!"),
+    "reachable_moves": ("struct S;fn f(){let a @ (b,c)=(S,S);}", "cannot move both"),
+    "dead_bad_field": ("struct S{a:i32} fn f(){return; let x @ S{b}=S{a:1};}", "unknown pattern field"),
+    "part_twice": ("struct S{n:i32} fn f(){let p=Some(S{n:1});if let Some(x @ S{n})=p{} let a=p;}", "use after drop"),
+    "part_conflict": ("struct T(String);fn f(p:Option<T>){if let Some(x @ T(s))=p{}}", "cannot move both"),
+    "duplicate_part": ("struct T(i32);fn f(p:Option<T>){if let Some(x @ T(x))=p{}}", "duplicate pattern binding"),
+    "bad_stmt": ("macro_rules! ignore { ($s:stmt)=>{}; } ignore!{let n=}", "no matching arm"),
     "length_const_capture": ("fn f(_: [(); {let n=2usize; const { n }}]){}", "expected a constant array length"),
     "length_type_capture": ("fn f(_: [(); {let n=2usize; std::mem::size_of::<[u8;n]>()}]){}", "expected a constant array length"),
     "length_bad_ref": ("fn f(_: [(); {let n=3usize;let r:&u32=&n;*r as usize}]){}", "expected &u32"),
@@ -401,6 +410,44 @@ fn main() {
 
 def run(driver, work):
     runtime = {"drop_order": DROP, "inference": INFERENCE, "boxed": BOXED}
+    runtime["matches_scope"] = """
+        fn main() {
+            let mut n = 0;
+            let hit = matches!({ n+=1; Some(n) }, Some(x) if x==1,);
+            let miss = matches!(Some(2), None);
+            println!("{} {} {} {}", n, hit, miss, matches!(3, 1 | 3,));
+            let owned = Some(String::from("value"));
+            println!("{} {}", matches!(owned, Some(_)), owned.unwrap());
+            { macro_rules! matches { ($v:expr) => { $v+1 }; } println!("{}", matches!(3)); }
+        }
+    """
+    runtime["nested_filter"] = """
+        struct P { n:i32 }
+        fn check(n:i32) -> i32 {
+            let p = Some(P{n});
+            if let Some(x @ P{n:2}) = p { x.n } else { 10 }
+        }
+        fn main() { println!("{} {}", check(2), check(3)); }
+    """
+    runtime["nested_copy"] = """
+        #[derive(Copy, Clone)] struct C { v:i32 }
+        struct Pair { c:C, n:i32 }
+        fn main() {
+            let p = Some(Pair { c:C{v:4}, n:3 });
+            if let Some(whole @ Pair { c:mut field @ C{v}, .. }) = p {
+                field.v = 20;
+                println!("{} {} {}", whole.c.v, field.v, v);
+            }
+            match (Pair { c:C{v:1}, n:5 }) {
+                mut z @ Pair { n, .. } => { z.n = 7; println!("{} {}", z.n, n); }
+            }
+        }
+    """
+    runtime["statement_forward"] = """
+        macro_rules! choose { ($pat:pat) => {1}; ($s:stmt) => {2}; }
+        macro_rules! relay { ($s:stmt) => {choose!($s)}; }
+        fn main() { println!("{} {}", relay!(let n=2), relay!(3)); }
+    """
     runtime["pattern_attribute"] = """
         struct Point { #[deprecated] x:i32, y:i32 }
         fn main() {

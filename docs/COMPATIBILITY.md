@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 827/987 standalone programs that passed rustc metadata checks (+298 since 0.22), rejected 1,311/1,311 invalid ones and matched 524/572 valid run-pass programs (+181). The [reviewed list](../tests/upstream-runtime.csv) includes 467 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 160 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 830/987 standalone programs that passed rustc metadata checks (+301 since 0.22), rejected 1,311/1,311 invalid ones and matched 525/572 valid run-pass programs (+182). The [reviewed list](../tests/upstream-runtime.csv) includes 468 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 157 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 160 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 157 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The `matches!` macro evaluates its subject once and uses the ordinary match compiler for guards and alternatives. An `@` binding can keep the whole record or enum while copying fields, including nested record bindings inside `Some`. Complex refutable subpatterns and guards on mutable whole bindings remain incomplete. Forwarded `stmt` macro fragments retain their statement identity for simple bindings and literal or identifier expressions.
 
 Array lengths can use immutable scalar locals, shared references to them and concrete local structs in layout queries. The evaluator checks noncapturing closure bodies without calling them when discarded or matched by a single irrefutable binding. Named struct patterns accept field lint attributes. Tetanus does not yet reproduce rustc's lint diagnostics for those fields.
 
@@ -714,11 +716,11 @@ These results cover the current compiler. The runtime denominator includes valid
 | match | 23/28 | 40/40 | 21/22 | 5 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
-| pattern | 44/60 | 133/133 | 27/32 | 16 |
+| pattern | 47/60 | 133/133 | 28/32 | 13 |
 | regions | 76/88 | 104/104 | 54/63 | 12 |
 | traits | 188/210 | 189/189 | 133/140 | 22 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 827/987 | 1311/1311 | 524/572 | 160 |
+| Total | 830/987 | 1311/1311 | 525/572 | 157 |
 
 ## Language changes in 0.22
 
