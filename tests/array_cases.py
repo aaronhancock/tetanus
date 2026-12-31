@@ -56,6 +56,35 @@ PATTERN_ERRORS = {
 }
 
 RUNTIME = {
+    "parameter_static_text": """
+        fn show<T: 'static + std::fmt::Display>(value: T) { println!("{}", value); }
+        fn main() {
+            let [word] = ["literal"];
+            show(word);
+        }
+    """,
+    "parameter_drop_order": """
+        struct Item { id: u8 }
+        impl Drop for Item {
+            fn drop(&mut self) { println!("drop {}", self.id); }
+        }
+        fn pick([a, b, c]: [Item; 3], first: bool) -> Item {
+            match first { true => a, false => c }
+        }
+        fn take([item]: [Item; 1]) -> Item { item }
+        fn main() {
+            let input = [Item { id: 1 }, Item { id: 2 }, Item { id: 3 }];
+            let result = pick(input, false);
+            let other = pick([Item { id: 4 }, Item { id: 5 }, Item { id: 6 }], true);
+            let last = take([Item { id: 7 }]);
+            println!("kept {} {} {}", result.id, other.id, last.id);
+        }
+    """,
+    "parameter_borrows": """
+        fn add([left, right]: &[i32; 2]) -> i32 { *left + *right }
+        fn parts([a, tail @ ..]: [i32; 3]) -> i32 { a + add(&tail) }
+        fn main() { println!("{}", parts([1, 2, 3])); }
+    """,
     "slice_constants": r"""
         const RAW: &[u8] = b"a\xFF";
         const ALIAS: &[u8] = RAW;
@@ -303,6 +332,19 @@ def main():
         exercise(driver, work, "array_pattern_on_slice",
                  'const A:&[u8;1]=b"a";fn f(x:&[u8]){match x{A=>(),_=>()}}fn main(){}',
                  "expected &[u8], found &[u8; 1]")
+        exercise(driver, work, "array_element_lifetime",
+                 "fn keep<T: 'static>(_:T){} fn main(){let text=String::new();let [x]=[&*text];keep(x);}",
+                 "does not live long enough")
+        exercise(driver, work, "parameter_duplicate",
+                 "fn f([x]:[u8;1], x:u8){} fn main(){}", "duplicate parameter binding")
+        exercise(driver, work, "parameter_refutable",
+                 "fn f([0,x]:[u8;2]){} fn main(){}", "refutable array parameter")
+        exercise(driver, work, "unused_parameter_arity",
+                 "fn f<T>([x]:[T;2]){} fn main(){}", "wrong number of array elements")
+        exercise(driver, work, "parameter_width",
+                 "fn f<const N:usize>([x,..]:[i32;N]){} fn main(){f([1,2]);}", "without a fixed length")
+        exercise(driver, work, "parameter_generic_move",
+                 "fn f<T>(&[x]:&[T;1]){} fn main(){f(&[2]);}", "cannot move a non-Copy")
         exercise(driver, work, "unknown_width",
                  "fn f<const N:usize>(a:[u8;N]){let [head,..]=a;} fn main(){}", "without a fixed length")
         exercise(driver, work, "width_mismatch",
@@ -314,7 +356,7 @@ def main():
             exercise(driver, work, name, source, reason)
         for name, source in RUNTIME.items():
             exercise(driver, work, name, source, execute=True)
-    print(f"Arrays and patterns matched Rust on {len(VALID)} valid, {2 * len(INVALID) + 16 + len(PATTERN_ERRORS)} invalid "
+    print(f"Arrays and patterns matched Rust on {len(VALID)} valid, {2 * len(INVALID) + 22 + len(PATTERN_ERRORS)} invalid "
           f"and {len(RUNTIME)} executions")
 
 

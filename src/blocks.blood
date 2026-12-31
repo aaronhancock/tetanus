@@ -353,6 +353,9 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
             return "let $code: Option<${p.storage_type(value.ty)?}> = .Some(move ${value.code}); defer { $clean }"
         }
         let call = p.drop_call(value.ty, code, at)?
+        p.locals[p.locals.len()-1].deferred_drop = true
+        let taken = p.take_deferred(value)
+        if taken != value.code { p.transfer_local(value.code); value.code = taken }
         if !value.roots.is_empty() {
             let i = p.locals.len()-1
             let writeback = p.drop_borrow(value, code, at)?
@@ -625,6 +628,7 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             if tracked_reference(value.ty) { value.roots = borrow_roots(value) }
             p.regions.require_record(value, at)?
             p.regions.require(value, p.regions.output, at)?
+            if value.named_place { value.code = p.take_deferred(value) }
             out.push("return")
             if p.result.starts_with("&mut ") && value.ty != "!" {
                 out.push(" ${p.return_span(value, at)?}")
@@ -704,6 +708,7 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                 } else if p.record(value.ty).is_some() || value.ty.starts_with("Option<&") || value.ty == "Vec<&str>" || value.ty.starts_with("[&str;") || value.ty.starts_with("Box<") {
                     roots = value.roots.clone()
                 }
+                if value.named_place && p.depth == 1 { value.code = p.take_deferred(value) }
                 returns_span = value.ty.starts_with("&mut [") && value.slice_span != ""
                 if p.depth == 1 && p.result.starts_with("&mut ") && value.ty != "!" {
                     returns_span = false

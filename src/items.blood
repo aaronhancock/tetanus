@@ -448,7 +448,20 @@ fn Parser.params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
             if explicit_lifetime(t) { lifetime = t.text.clone() }
         }
         let writable = p.eat("mut")
-        if !writable && p.eat("(") {
+        if !writable && p.at("[") {
+            if borrow && lifetime != "" { fail p.error("unexpected lifetime in array pattern") }
+            let start = if borrow { p.pos-1 } else { p.pos }
+            let end = p.outer_token(p.pos+1, p.tokens.len(), "]")
+            if end == p.tokens.len() { fail p.error("unclosed array parameter pattern") }
+            p.pos = end+1
+            p.expect(":")?
+            let labels = p.type_lifetimes(p.pos)
+            let ty = p.read_type()?
+            if !pointee(ty).starts_with("[") { fail p.error("expected an array or slice parameter") }
+            if is_ref(ty) && !labels.is_empty() { lifetime = labels[0].clone() }
+            params.push(Binding { name: "#array:$start", pattern_index: start, ty, lifetime,
+                type_lifetimes: labels, code: "v${params.len()}_array" })
+        } else if !writable && p.eat("(") {
             let names: Vec<str> = []
             while !p.eat(")") {
                 let name = p.ident()?

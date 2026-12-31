@@ -81,6 +81,22 @@ fn Parser.needs_drop(p: Parser, ty: str) -> bool fails { Diagnostic } {
     p.has_destructor(ty, mut seen)?
 }
 
+// Blood keeps the original slot accessible to defer. Transfer the Rust
+// cleanup obligation only along the branch that moves a plain record.
+fn Parser.take_deferred(p: Parser, value: Expr) -> str {
+    if !value.named_place || p.destructors.is_empty() { return value.code.clone() }
+    for b in p.locals {
+        if !b.deferred_drop || b.code != value.code { continue }
+        let ty = if value.ty.starts_with("[") { element(value.ty) } else { value.ty.clone() }
+        let .Some(i) = p.record(ty) else { break }
+        for field in p.records[i].fields {
+            if !copy_scalar(field.ty) { return value.code.clone() }
+        }
+        return "({ live_${b.code} = false; ${b.code}.clone() })"
+    }
+    value.code.clone()
+}
+
 fn Parser.drop_call(mut p: Parser, ty: str, code: str, at: lex.Token) -> str fails { Diagnostic } {
     p.drop_tree(ty, code, at, 0)?
 }

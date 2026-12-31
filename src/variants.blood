@@ -365,7 +365,7 @@ fn Parser.match_arm(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         require_type(at, p.result, value.ty)?
         if tracked_reference(value.ty) { value.roots = borrow_roots(value) }
         p.regions.require(value, p.regions.output, at)?
-        return expr("return ${value.code}", "!")
+        return expr("return ${p.take_deferred(value)}", "!")
     }
     if p.at("break") || p.at("continue") {
         if p.loops == 0 { fail p.error("loop control outside a loop") }
@@ -457,6 +457,7 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let code = ""
     let ty = "!"
     let consume = false
+    let moved: Vec<str> = []
     let restore = subject.ty.starts_with("Option<") && subject.named_place && subject.writable && !p.copy_capture(subject.ty)
     let roots: Vec<str> = []
     let exhaustive = false
@@ -582,6 +583,13 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         }
         let expected_arm = if ty != "!" { ty } else if choice != "" { choice } else { hint }
         let arm = if p.choice_value(expected_arm, "}")? is .Some(v) { v.clone() } else { p.match_arm(expected_arm)? }
+        if arm.named_place {
+            let taken = p.take_deferred(arm)
+            if taken != arm.code {
+                moved.push(arm.code.clone())
+                arm.code = taken
+            }
+        }
         if copies != "" { arm.code = "{ $copies${arm.code} }" }
         if tracked_reference(arm.ty) { add_roots(mut roots, arm) }
         if ty == "!" { ty = arm.ty.clone() }
@@ -607,6 +615,7 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     }
     p.depth -= 1
     let mode = if consume && !is_ref(subject.ty) { "move " } else { "" }
+    for place in moved { p.transfer_local(place) }
     if restore && consume { subject.code.push(".take()") }
     code = "match $mode(${subject.code}) {\n$code${p.indent()}}"
     if prefix != "" { code = "({ $prefix$code$suffix })" }

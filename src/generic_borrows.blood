@@ -39,6 +39,13 @@ priv fn Parser.slice_moves(p: Parser, f: Function, src: u64, limit: u64,
     let deref = p.tokens[src].text == "*"
     let index = if deref { src+1 } else { src }
     if index+1 != limit { return }
+    let ty = for arg in f.params {
+        if arg.name == p.tokens[index].text { break arg.ty.clone() }
+    } else { return }
+    p.slice_bindings(f, ty, begin, end, deref)?
+}
+
+priv fn Parser.slice_bindings(p: Parser, f: Function, ty: str, begin: u64, end: u64, deref: bool) fails { Diagnostic } {
     let i = begin
     let explicit = p.tokens[i].text == "&"
     if explicit {
@@ -46,9 +53,6 @@ priv fn Parser.slice_moves(p: Parser, f: Function, src: u64, limit: u64,
         if i < end && p.tokens[i].text == "mut" { i += 1 }
     }
     if i >= end || p.tokens[i].text != "[" || p.tokens[end-1].text != "]" { return }
-    let ty = for arg in f.params {
-        if arg.name == p.tokens[index].text { break arg.ty.clone() }
-    } else { return }
     let array = pointee(ty)
     if !array.starts_with("[") { return }
     if !slice_type(array) {
@@ -59,19 +63,28 @@ priv fn Parser.slice_moves(p: Parser, f: Function, src: u64, limit: u64,
             }
         }
     }
-    if !is_ref(ty) { return }
-    let item = element(array)
-    if p.prove_bound(item, "Copy", f.generic, []) { return }
+    let borrowed = is_ref(ty) && !p.prove_bound(element(array), "Copy", f.generic, [])
+    let count = 0u64
+    let rest = false
     i += 1
     while i < end-1 {
         let next = p.outer_token(i, end-1, ",")
+        if next > i && p.tokens[next-1].text == ".." {
+            if rest { fail error_at(p.tokens[i], "duplicate rest pattern") }
+            rest = true
+        } else { count += 1 }
         let mutable = p.tokens[i].text == "mut"
         let name = if mutable { i+1 } else { i }
-        if (explicit || deref || mutable) && name < next && p.tokens[name].kind == "id" &&
+        if borrowed && (explicit || deref || mutable) && name < next && p.tokens[name].kind == "id" &&
             p.tokens[name].text != "_" && (name+1 == next || p.tokens[name+1].text == "@") {
             fail error_at(p.tokens[name], "cannot move a non-Copy element from a borrowed slice")
         }
         i = next+1
+    }
+    if !slice_type(array) {
+        let n = std.num.parse_u64(array_extent(array)) ?? std.u64.MAX
+        if n == std.u64.MAX { return }
+        if count > n || (!rest && count != n) { fail error_at(p.tokens[begin], "wrong number of array elements") }
     }
 }
 
@@ -226,6 +239,10 @@ fn Parser.check_generic_borrows(p: Parser, f: Function) fails { Diagnostic } {
     let slices = false
     for arg in f.params {
         if pointee(arg.ty).starts_with("[") { slices = true }
+        if arg.name.starts_with("#array:") {
+            let end = p.outer_token(arg.pattern_index, f.start, ":")
+            p.slice_bindings(f, arg.ty, arg.pattern_index, end, false)?
+        }
         let generic = false
         for param in f.generic {
             if param.name == arg.ty {

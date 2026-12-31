@@ -82,7 +82,7 @@ priv fn Parser.array_bind(mut p: Parser, base: u64, subject: Expr,
         if p.locals[j].name == field.name { fail p.error("duplicate array binding") }
     }
     let name = p.bind(field.name, ty, field.writable)
-    if is_ref(ty) {
+    if is_ref(ty) || ty == "&str" || ty.starts_with("[&str;") {
         let i = p.locals.len()-1
         p.locals[i].roots = borrow_roots(subject)
         let end = p.last_local_use(field.name)
@@ -153,7 +153,7 @@ fn Parser.array_constant(p: Parser) -> Option<Binding> {
     .None
 }
 
-fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str) -> ArrayPattern fails { Diagnostic } {
+fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, parameter: bool = false) -> ArrayPattern fails { Diagnostic } {
     if p.eat("_") { return ArrayPattern {} }
     // Byte strings coerce to slices in patterns. Named constants must
     // match the scrutinee type exactly, including a fixed array length.
@@ -175,11 +175,17 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str) -> ArrayPattern 
     let tuple = item.starts_with("(") && item != "()"
     let parts: Vec<str> = [item.clone()]
     if tuple { parts = type_args(item) }
-    let owned = !copy_scalar(item)
+    let cleanup = parameter && p.needs_drop(item)?
+    let owned = !copy_scalar(item) && item != "&str"
     if owned {
         if dynamic || is_ref(subject.ty) || !p.at("[") { fail p.error("expected a fixed owned array") }
         for part in parts {
-            if part != "String" && !copy_scalar(part) { fail p.error("unsupported array pattern element") }
+            if part == "String" || copy_scalar(part) { continue }
+            let .Some(r) = p.record(part) else { fail p.error("unsupported array pattern element") }
+            if !parameter || tuple { fail p.error("unsupported array pattern element") }
+            for field in p.records[r].fields {
+                if !copy_scalar(field.ty) { fail p.error("array parameter requires scalar record fields") }
+            }
         }
     }
     if !ty.starts_with("[") || subject.ty.starts_with("&mut ") {
@@ -263,6 +269,9 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str) -> ArrayPattern 
     let literals = false
     for i in 0..fields.len() {
         let f = fields[i]
+        if cleanup && (f.name == "_" || f.ref_pattern || f.ty == "..") {
+            fail p.error("destructible array parameters require owned bindings for every element")
+        }
         let index = if suffix { "($tmp.len() - ${fields.len()-i}u64)" } else { "${i}u64" }
         let value = "$tmp[$index]"
         let field_ty = item.clone()
@@ -313,7 +322,7 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str) -> ArrayPattern 
                 field_ty = "[$item; $count]"
                 // Copy fixed-size subarrays without generating a literal per element.
                 if count == 0 { value = "({ let empty: ${blood_type(field_ty)} = []; empty })" }
-                else if owned {
+                else if owned || item == "&str" {
                     let items = ["$tmp[${first+j}u64].clone()" for j in 0..count]
                     value = "[${std.text.join(items, ", ")}]"
                 }
@@ -342,6 +351,13 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str) -> ArrayPattern 
         } else {
             if f.ref_pattern { field_ty = "&$field_ty" }
             binds.push(p.array_bind(base, subject, f, field_ty, value)?)
+            if cleanup {
+                let j = p.locals.len()-1
+                let code = p.locals[j].code.clone()
+                p.locals[j].deferred_drop = true
+                let call = p.drop_call(item, code, p.tokens[base_pos])?
+                binds.push("let live_$code = true; defer { if live_$code { $call } }; ")
+            }
             if !owned && f.ref_pattern { p.locals[p.locals.len()-1].array_loan = .Some(loan) }
         }
     }

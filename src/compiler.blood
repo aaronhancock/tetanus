@@ -30,6 +30,7 @@ struct Binding {
     roots: Vec<str> = [],
     field_borrows: Vec<(u64, str)> = [],
     loan_end: u64 = 0,
+    deferred_drop: bool = false,
     drop_writeback: str = "",
     dropped_ty: str = "",
     drop_depth: u64 = 0,
@@ -692,7 +693,24 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
         if arg.const_usize { p.locals.push(Binding { name: arg.name.clone(), ty: "usize", code: "${arg.ty}u64" }) }
     }
     p.record_regions()
+    let prelude = ""
     for arg in sig.params {
+        if arg.name.starts_with("#array:") {
+            let resume = p.pos
+            let base = p.locals.len()
+            p.pos = arg.pattern_index
+            let subject = Expr { code: arg.code.clone(), ty: arg.ty.clone(), named_place: true }
+            let pattern = p.array_pattern(subject, arg.code, true)?
+            if !p.at(":") || pattern.condition != "" { fail p.error("refutable array parameter pattern") }
+            for i in base..p.locals.len() {
+                for j in 0..base {
+                    if p.locals[i].name == p.locals[j].name { fail p.error("duplicate parameter binding") }
+                }
+            }
+            prelude.push(pattern.binds)
+            p.pos = resume
+            continue
+        }
         if !arg.name.starts_with("#tuple:") { continue }
         // The unit pattern binds no names. Splitting an empty payload
         // would produce one empty name for a tuple with zero fields.
@@ -713,7 +731,6 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     if pointer_wrapper(sig) { return p.validate_pointer_wrapper(sig)? }
     let args: Vec<str> = []
     if p.cell_mode && sig.name != "main" { args.push("heap: TtHeap") }
-    let lengths = ""
     for b in sig.params {
         p.validate_type(b.ty)?
         let mode = mode_for(b.ty)
@@ -722,7 +739,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
         let ty = pointee(b.ty)
         if b.ty.starts_with("&mut [") && !slice_type(ty) {
             args.push("mut ${b.code}: [${blood_type(element(ty))}]")
-            lengths.push("assert ${b.code}.len() == ${array_extent(ty)}u64; ")
+            prelude.push("assert ${b.code}.len() == ${array_extent(ty)}u64; ")
         } else { args.push("$mode${b.code}: ${p.storage_type(b.ty)?}") }
     }
     let fallible = sig.name == "main" && sig.result != "()"
@@ -751,7 +768,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     else if services != "" { out.push(" needs { ${services[2..services.len()]} }") }
     let mark = p.split_tokens.len()
     let body = p.block(sig.result)?
-    if lengths != "" { body.code = "{ $lengths${body.code} }" }
+    if prelude != "" { body.code = "{ $prelude${body.code} }" }
     if p.cell_mode { body.code = p.cell_body(sig, body.code)? }
     if p.services.contains("std.sys.Net") { body.code = p.socket_guards(sig.params, body.code) }
     if body.code.contains("tt_background.push_linear(") {

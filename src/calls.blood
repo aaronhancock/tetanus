@@ -315,7 +315,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if (expected.starts_with("Box<dyn ") || boxed_signature(expected).is_some()) && f.params[i].type_lifetimes.contains("'static") {
             p.regions.require(value, "'static", at)?
         }
-        if is_ref(value.ty) && (f.params[i].static_bound || !lifetimes.is_empty()) {
+        if (value.ty.starts_with("&") || value.ty.starts_with("[&str;")) && (f.params[i].static_bound || !lifetimes.is_empty()) {
             let arg = value.clone()
             arg.roots = borrow_roots(value)
             if f.params[i].static_bound { p.regions.require(arg, "'static", at)? }
@@ -359,6 +359,10 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             require_type(at, ty, value.ty)?
         }
         p.check_move(value, at)?
+        if f.params[i].name.starts_with("#array:") && ty.starts_with("[") && value.named_place {
+            let taken = p.take_deferred(value)
+            if taken != value.code { p.transfer_local(value.code); value.code = taken }
+        }
         if ty == "TcpStream" { p.transfer_local(value.code) }
         if (split_result(f.result) && mutable_slice(ty)) || (mutable_slice(f.result) &&
             ty.starts_with("&mut [") && f.regions.outlives(f.regions.inputs[i].1, f.regions.output)) {
