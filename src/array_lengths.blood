@@ -274,7 +274,39 @@ priv fn Parser.length_atom(mut p: Parser, hint: str, depth: u64) -> LengthOperan
     }
     if t.text == "(" || t.text == "{" || t.text == "const" {
         if t.text == "const" { p.expect("{")? }
+        let mark = p.constants.len()
         if t.text != "(" {
+            // Collect the whole item scope before evaluation. A constant
+            // can refer to a later item but cannot capture a function input.
+            while p.at("const") && p.tokens[p.pos+1].kind == "id" {
+                p.pos += 1
+                let name = p.ident()?
+                for i in mark..p.constants.len() {
+                    if name != "_" && p.constants[i].name == name { fail p.error("duplicate local constant") }
+                }
+                p.expect(":")?
+                let ty = p.read_type()?
+                if !integer.valid(ty) { fail p.error("expected an integer constant") }
+                p.expect("=")?
+                p.constants.push(Binding { name, ty, code: "", const_start: p.pos })
+                let end = p.outer_token(p.pos, p.tokens.len(), ";")
+                if end == p.tokens.len() { fail p.error("missing constant terminator") }
+                p.pos = end+1
+            }
+            if p.constants.len() > mark {
+                let resume = p.pos
+                let saved = move p.const_arguments
+                p.const_arguments = []
+                for i in mark..p.constants.len() {
+                    p.pos = p.constants[i].const_start
+                    let ty = p.constants[i].ty.clone()
+                    let value = p.length_expr(4, ty, depth+1)?
+                    require_type(t, ty, value.ty)?
+                    p.expect(";")?
+                }
+                p.const_arguments = move saved
+                p.pos = resume
+            }
             // Creating and discarding a closure does not call it. Check its
             // body in the definition context, then discard the compiler slot.
             while p.at("|") || p.at("||") || (p.at("unsafe") && p.tokens[p.pos+1].text == "{") {
@@ -291,7 +323,11 @@ priv fn Parser.length_atom(mut p: Parser, hint: str, depth: u64) -> LengthOperan
                 if unsafe_block { p.expect("}")?; p.unsafe_depth -= 1; p.expect(";")? }
             }
         }
-        let part = p.length_expr(4, hint, depth+1)?
+        // An unparenthesized block in statement position ends at its
+        // closing brace. A following binary operator cannot extend it.
+        let part = if t.text != "(" && p.at("{") { p.length_expr(11, hint, depth+1)? }
+            else { p.length_expr(4, hint, depth+1)? }
+        p.constants.truncate(mark)
         p.expect(if t.text == "(" { ")" } else { "}" })?
         return part
     }
@@ -391,8 +427,11 @@ priv fn Parser.length_atom(mut p: Parser, hint: str, depth: u64) -> LengthOperan
             ty = "usize"
         }
     } else {
-        for c in p.constants {
-            if c.name == name { index = c.const_start; ty = c.ty.clone(); break }
+        let i = p.constants.len()
+        while i > 0 {
+            i -= 1
+            let c = p.constants[i]
+            if c.name == name && name != "_" { index = c.const_start; ty = c.ty.clone(); break }
         }
     }
     if index != 0 {

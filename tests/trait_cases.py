@@ -70,7 +70,27 @@ impl Derived for i32 { type Key = i32; }
 fn main() { let _x: Box<dyn Derived<Key=i32, Item=i32>> = Box::new(2i32); }
 """
 
+SHARED_UPCAST = """
+use std::rc::Rc;
+trait Base { fn n(&self) -> i32; }
+trait Sub: Base { fn plus(&self) -> i32 { self.n()+1 } }
+impl Base for i32 { fn n(&self) -> i32 { *self } }
+impl Sub for i32 {}
+fn main(){
+    let v = Rc::new(7);
+    let sub: Rc<dyn Sub> = v.clone();
+    let b: Rc<dyn Base> = sub;
+    println!("{} {}", b.n(), Rc::strong_count(&v));
+    drop(b);
+    println!("{}", Rc::strong_count(&v));
+}
+"""
+
 VALID = {
+    "shared_upcast": SHARED_UPCAST,
+    "atomic_upcast": SHARED_UPCAST.replace("std::rc::Rc", "std::sync::Arc").replace("Rc", "Arc"),
+    "shared_cast": SHARED_UPCAST.replace("let b: Rc<dyn Base> = sub;", "let b = sub as Rc<dyn Base>;"),
+    "shared_clone": SHARED_UPCAST.replace("let b: Rc<dyn Base> = sub;", "let b = Rc::clone(&sub);"),
     "borrow_projected": """
 use std::borrow::Borrow;
 trait A { type B; }
@@ -837,6 +857,10 @@ fn main() {
 }
 
 INVALID = {
+    "shared_missing_impl": SHARED_UPCAST.replace("impl Sub for i32 {}", ""),
+    "shared_moved": SHARED_UPCAST.replace("b.n()", "sub.n()"),
+    "shared_hidden_method": SHARED_UPCAST.replace("b.n()", "b.plus()"),
+    "shared_downcast": SHARED_UPCAST.replace("drop(b);", "let bad: Rc<dyn Sub> = b;"),
     "unimported_borrow": "fn value() -> impl Borrow<i32> { 1 } fn main() {}",
     "wrong_borrow_projection": """
 trait A { type B; }

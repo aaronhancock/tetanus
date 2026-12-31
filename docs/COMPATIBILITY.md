@@ -13,11 +13,15 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 763/987 standalone programs that passed rustc metadata checks (+234 since 0.22), rejected 1,311/1,311 invalid ones and matched 498/572 valid run-pass programs (+155). The [reviewed list](../tests/upstream-runtime.csv) includes 442 nonempty and 56 empty entry points. All earlier compile agreements and runtime matches held. The remaining 224 programs failed translation or validation. The [performance rerun](#performance-at-748-valid-programs) covers the 748-program compiler. This revision emits identical Blood for all five workloads. Timings were not rerun.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 765/987 standalone programs that passed rustc metadata checks (+236 since 0.22), rejected 1,311/1,311 invalid ones and matched 500/572 valid run-pass programs (+157). The [reviewed list](../tests/upstream-runtime.csv) includes 444 nonempty and 56 empty entry points. All earlier compile agreements and runtime matches held. The remaining 222 programs failed translation or validation. The [performance rerun](#performance-at-765-valid-programs) covers this revision.
 
-Four of the 224 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 222 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
 
-Two more upstream programs match Rust at runtime. Closures can mutate a value through nested mutable references, and a struct update can replace an exclusively borrowed field while reading its unborrowed siblings. [Borrow tests](../tests/collections_cases.py) check the resulting values and reject conflicting reads and writes. A third program passes checking for raw reborrows of scalar pointers created from literals. [Pointer tests](../tests/pointer_cases.py) exercise a promoted literal and reject unsafe access outside an unsafe block. Retargeting exclusive aliases and general pointer provenance remain unsupported.
+Two more programs match Rust at runtime. Immutable local `Rc` and `Arc` handles to supported scalars can now coerce to trait objects and upcast to a supertrait without changing the allocation or strong count. [Trait tests](../tests/trait_cases.py) check dispatch, cloning, dropping, moved handles and invalid downcasts. Reassignment and arbitrary shared payloads remain open.
+
+Tetanus can infer a unique `Into` destination from opaque return bounds, including generic arrays. [Opaque result tests](../tests/opaque_cases.py) check inference and ambiguity. [Array tests](../tests/array_cases.py) cover block-local integer constants, forward references, shadowing, duplicate definitions and cycles.
+
+Closures can mutate a value through nested mutable references, and a struct update can replace an exclusively borrowed field while reading its unborrowed siblings. [Borrow tests](../tests/collections_cases.py) check the resulting values and reject conflicting reads and writes. A third program passes checking for raw reborrows of scalar pointers created from literals. [Pointer tests](../tests/pointer_cases.py) exercise a promoted literal and reject unsafe access outside an unsafe block. Retargeting exclusive aliases and general pointer provenance remain unsupported.
 
 All 65 standalone loop inputs now agree with rustc at check time, and all 50 valid run-pass programs in that topic match at runtime. The two new executions cover labeled and nested `while let` loops over a priority queue and destruction of boxed temporaries in `if` and `while` tests. Tetanus uses Blood’s native `std.BinaryHeap` for supported integers up to 64 bits, booleans, characters and strings. [Collection tests](../tests/collections_cases.py) cover duplicate priorities, sorted extraction, loans from `peek` and drop order. Custom ordering implementations and general temporary lifetime analysis remain incomplete.
 
@@ -160,6 +164,51 @@ Generic structs can store associated types such as `T::Item` and `<T as Source>:
 All five standalone `impl-trait/in-ctfe` cases now compile. These are compile checks. Three [local runtime comparisons](../tests/upstream_cases.py) exercise associated constants, array lengths, enum discriminants, promoted integer expressions, function pointer result layouts and exhaustive matches. Constant evaluation supports single-expression scalar calls with checked `usize` arithmetic. General control flow and arbitrary Rust constant functions remain open.
 
 [Local tests](../tests/upstream_cases.py) check that discarded closures constrain types without executing, including an empty vector whose element type comes from a closure. They also cover capture conflicts, moves in loops and invariant lifetimes in opaque cell results. Discarding closures that own non-Copy captures still requires destructor support.
+
+## Performance at 765 valid programs
+
+All five workloads produced the same Blood source as the 748-program compiler. Fresh builds used 1.944× the CPU time and 1.432× the peak memory of rustc by geometric mean. Preparing Blood’s empty-project store at installation reduced fresh build time by 26.4% compared with disabling it. Recheck with `python3 benchmarks/targets.py benchmarks/765-results --require-complete`.
+
+All performance thresholds passed.
+
+Ratios use Tetanus as the numerator. Smaller values are better. A dash means there is no threshold for that statistic. Use the unrounded measurements for pass or fail.
+
+| Workload | Fresh / 0.6 | Fresh / Rust | Build RSS / 0.6 | Run / Rust | Run CPU / Rust | Run RSS / Rust | Binary / Rust |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| functions | 0.9156× | 2.6072× | 0.9414× | 0.9917× | 0.9916× | 0.9600× | 0.3451× |
+| collatz | 0.9216× | 2.4497× | 0.9360× | 1.0123× | 1.0105× | 0.9400× | 0.3451× |
+| recursion | 0.8823× | 2.6267× | 0.9352× | 0.8006× | 0.7989× | 0.9400× | 0.3452× |
+| sieve | 0.8584× | 2.1482× | 0.8976× | 0.9831× | 0.9828× | 0.9947× | 0.3455× |
+| strings | 0.8879× | 1.6900× | 0.9066× | 0.3864× | 0.3785× | 0.9515× | 0.3817× |
+| Geometric mean | 0.8929× | 2.2748× | 0.9232× | 0.7888× | 0.7848× | 0.9570× | 0.3522× |
+| Mean limit | 0.9000× | 2.5000× | — | 1.0000× | 1.0000× | — | — |
+| Per-case limit | — | 3.0000× | 1.1000× | 1.1000× | — | 1.1000× | 1.0000× |
+
+The original 0.6 driver re-prepared its installation store. All query records matched the archived store. The installation identity, preparation process ID and scratch paths differ. The 0.6 comparisons use twelve rounds of the [interleaved control](../benchmarks/765-results/seed-control.json), with each release using its own verified installation store. The Rust comparisons use the [main experiment](../benchmarks/765-results/samples.json). Each fresh project starts without any project data. Both experiments run and check each binary. Peak RSS is the median of the observed per-invocation peaks.
+
+### Variation
+
+Times are median milliseconds with inclusive 25th–75th percentiles in parentheses. Each cold build has an empty XDG cache (four samples per side). Fresh builds share a warmed toolchain cache (eight). Native runs include launch time (24). The OS page cache is uncontrolled.
+
+| Workload | Cold Rust | Cold Tetanus | Fresh Rust | Fresh Tetanus | Run Rust | Run Tetanus |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| functions | 61.32 (60.76–61.75) | 401.31 (395.83–406.35) | 60.15 (58.66–60.83) | 156.82 (156.19–157.35) | 1.17 (1.15–1.21) | 1.16 (1.13–1.27) |
+| collatz | 60.69 (60.25–61.19) | 374.30 (372.59–379.31) | 64.32 (61.76–65.13) | 157.56 (157.00–162.23) | 72.09 (71.02–72.86) | 72.98 (72.18–73.57) |
+| recursion | 61.20 (60.21–63.46) | 406.44 (399.88–411.81) | 57.87 (57.03–60.89) | 152.00 (151.80–153.43) | 85.87 (85.24–89.46) | 68.75 (68.01–69.98) |
+| sieve | 67.50 (66.96–68.60) | 380.82 (377.63–388.75) | 67.64 (66.34–70.76) | 145.30 (144.76–151.22) | 34.31 (33.86–34.54) | 33.73 (33.49–33.97) |
+| strings | 95.66 (95.22–96.95) | 401.78 (388.28–415.54) | 93.45 (93.04–98.52) | 157.93 (155.13–163.94) | 36.28 (35.92–37.63) | 14.02 (13.81–14.37) |
+
+### CPU, memory and size
+
+Each pair shows Rust first and Tetanus second. CPU time is median user plus system time. Memory is median peak RSS. Sizes are unstripped.
+
+| Workload | Build CPU (ms) | Build RSS (MiB) | Run CPU (ms) | Run RSS (MiB) | Binary (KiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| functions | 103.14 / 219.72 | 85.86 / 131.59 | 0.84 / 0.83 | 1.56 / 1.50 | 431.1 / 148.8 |
+| collatz | 102.68 / 215.25 | 89.68 / 128.52 | 71.57 / 72.32 | 1.56 / 1.47 | 431.0 / 148.7 |
+| recursion | 102.80 / 212.65 | 85.44 / 128.12 | 85.37 / 68.20 | 1.56 / 1.47 | 430.8 / 148.7 |
+| sieve | 114.51 / 211.79 | 95.23 / 127.42 | 33.67 / 33.09 | 17.58 / 17.48 | 430.8 / 148.8 |
+| strings | 140.39 / 228.18 | 100.22 / 136.96 | 35.84 / 13.57 | 1.61 / 1.53 | 432.1 / 164.9 |
 
 ## Performance at 748 valid programs
 
@@ -329,7 +378,7 @@ The reference is stable Rust with rustc 1.94.1 and Cargo on Apple Silicon macOS.
 | Generics and constraints | Partial | Specialization, selected defaults, associated types, const parameters and where clauses. General inference and coherence remain open. |
 | [Trait resolution](../tests/resolution_cases.py) | Partial | Selected blanket implementations, defaults, supertraits, indexing, binary and compound assignment operators, and associated type inference. Some valid implementations fail to resolve. |
 | [Opaque types](../tests/opaque_cases.py) | Partial | Selected `impl Trait` bounds, nested iterator arguments, nested results and precise captures. General hidden type and lifetime solving remain open. |
-| Dynamic dispatch | Partial | Selected shared and mutable methods on borrowed and boxed trait objects, shared methods through `Deref` wrappers, upcasts through multiple supertraits, formatting and equality. Arbitrary trait object combinations remain open. |
+| Dynamic dispatch | Partial | Selected shared and mutable methods on borrowed and boxed trait objects, shared methods through `Deref` wrappers and local `Rc` or `Arc` handles to scalars, upcasts through multiple supertraits, formatting and equality. Arbitrary trait object combinations remain open. |
 | [Closures](../tests/boxed_cases.py) | Partial | Local, moving and boxed callbacks, selected function pointer arrays and matches, and selected `FnMut` and `FnOnce` forms. Boxed captures need supported owned types. |
 | [Declarative macros and configuration](../tests/cfg_cases.py) | Partial | Token trees, scoped rules, first matching arm, selected repetitions, patterns, `cfg` and built-ins. Cargo supports selected exported rules, reexports, `$crate` and `local_inner_macros`. Full hygiene and arbitrary macro expansion remain open. |
 | [Procedural macros](../tests/build_inputs.py) | External | Trusted Cargo plus cargo-expand can expand a selected target. The resulting Rust still has to translate. |
@@ -381,16 +430,16 @@ These results cover the current compiler. The runtime denominator includes valid
 | closures | 62/91 | 80/80 | 48/57 | 29 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 33/36 | 35/35 | 32/33 | 3 |
-| impl-trait | 73/116 | 150/150 | 15/19 | 43 |
+| impl-trait | 74/116 | 150/150 | 16/19 | 42 |
 | lifetimes | 24/40 | 100/100 | 5/8 | 16 |
 | match | 22/28 | 40/40 | 20/22 | 6 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 37/60 | 133/133 | 27/32 | 23 |
 | regions | 70/88 | 104/104 | 49/63 | 18 |
-| traits | 178/210 | 189/189 | 127/140 | 32 |
+| traits | 179/210 | 189/189 | 128/140 | 31 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 763/987 | 1311/1311 | 498/572 | 224 |
+| Total | 765/987 | 1311/1311 | 500/572 | 222 |
 
 ## Language changes in 0.22
 

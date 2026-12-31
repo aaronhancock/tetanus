@@ -296,6 +296,9 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     if reborrow && !tracked_reference(value.ty) { fail error_at(at, "expected a shared reference") }
     if delayed { p.locals.truncate(p.locals.len()-1) }
     p.initializer = previous
+    if shared_object(hint) && shared_handle(value.ty) && hint != value.ty {
+        value = p.shared_object_cast(value, hint, at)?
+    }
     if hint.starts_with("Box<dyn ") && value.ty.starts_with("Box<") && !inferred_type(hint, value.ty) {
         p.check_move(value, at)?
         let item = expr("(${value.code}).into_inner()", type_args(value.ty)[0])
@@ -482,10 +485,17 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         if release != "" { return "let $code: ${p.storage_type(value.ty)?} = ${stored_value(value)}; let live_$code = true; defer { if live_$code { $release } }" }
     }
     if arc_owner(value.ty) && value.named_place { p.transfer_local(value.code) }
-    let cleanup = if value.ty.starts_with("Arc<") { "" } else { p.shared_cleanup(value.ty) }
-    if cleanup == "" { cleanup = os_cleanup(value.ty) }
-    if cleanup != "" {
-        return "let $code: ${p.storage_type(value.ty)?} = ${stored_value(value)}; defer $cleanup(move $code)"
+    if shared_object(value.ty) {
+        if writable || value.dynamic_case >= p.object_cases.len() { fail error_at(at, "shared trait object needs a fixed local representation") }
+        p.locals[p.locals.len()-1].dynamic_case = value.dynamic_case
+        return "let $code = ${stored_value(value)}"
+    }
+    if !arc_owner(value.ty) {
+        let cleanup = p.shared_cleanup(value.ty)
+        if cleanup == "" { cleanup = os_cleanup(value.ty) }
+        if cleanup != "" {
+            return "let $code: ${p.storage_type(value.ty)?} = ${stored_value(value)}; defer $cleanup(move $code)"
+        }
     }
     if value.ty.starts_with("#MapCursor<") {
         if value.named_place { p.transfer_local(value.code) }
@@ -748,7 +758,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false) -> Expr fa
                 } else if p.locals[j].ty.starts_with("Option<Arc<") {
                     p.locals[j].deferred_drop = true
                     declarations.push((j, out.len()))
-                } else if p.locals[j].ty.starts_with("#closure") || oneshot(p.locals[j].ty) || p.locals[j].ty == "TcpStream" || p.locals[j].ty.starts_with("Sender<") || p.locals[j].ty.starts_with("Receiver<") || p.locals[j].ty.starts_with("Arc<") {
+                } else if p.locals[j].ty.starts_with("#closure") || oneshot(p.locals[j].ty) || p.locals[j].ty == "TcpStream" || p.locals[j].ty.starts_with("Sender<") || p.locals[j].ty.starts_with("Receiver<") || arc_owner(p.locals[j].ty) {
                     declarations.push((j, out.len()))
                 }
             }

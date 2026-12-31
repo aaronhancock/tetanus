@@ -326,6 +326,9 @@ fn Parser.os_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr
     let mutable = recv.writable || recv.ty.starts_with("&mut ")
     let name = at.text
     let code = recv.code
+    if shared_object(ty) && name != "clone" {
+        return p.dynamic_call(p.shared_object_read(recv, at)?, at)?
+    }
     if cell_type(ty) { return p.cell_member(recv, at, hint)? }
     if ty == "Output" {
         if name == "status" { return expr("($code).status", "ExitStatus") }

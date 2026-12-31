@@ -43,7 +43,16 @@ fn Parser.concurrent_call(mut p: Parser, at: lex.Token, base: str, name: str, hi
             return expr("std.sync.Shared.new(${stored_value(value)})", "$base<${value.ty}>")
         }
         if value.ty.starts_with("&$base<") {
-            if name == "clone" { return expr("(${value.code}).share()", pointee(value.ty)) }
+            if name == "clone" {
+                let result = expr("(${value.code}).share()", pointee(value.ty))
+                if shared_object(hint) { require_type(at, hint, result.ty)? }
+                if shared_object(result.ty) {
+                    for b in p.locals {
+                        if b.code == value.code { result.dynamic_case = b.dynamic_case; break }
+                    }
+                }
+                return result
+            }
             if name == "strong_count" { return expr("(${value.code}).strong_count()", "usize") }
         }
     }
@@ -82,7 +91,7 @@ fn Parser.concurrent_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str)
             return expr("(($code).with({ v => v.clone() }) == ($other).with({ v => v.clone() }))", "bool")
         }
         p.expect(")")?
-        if at.text == "clone" { return expr("($code).share()", ty) }
+        if at.text == "clone" { return Expr { code: "($code).share()", ty: ty.clone(), dynamic_case: recv.dynamic_case } }
         if at.text == "len" && string_type(type_args(ty)[0]) {
             return expr("($code).with({ v => v.len() })", "usize")
         }

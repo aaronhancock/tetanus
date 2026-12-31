@@ -10,6 +10,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Test each distinction without specializing the unused generic bodies.
 PAIRS = {
+    "opaque_into_inference": (
+        "fn f()->impl Into<i32>{1i32} fn g(){let v=f().into();}",
+        "fn f()->impl Into<i32>+Into<i64>{1i32} fn g(){let v=f().into();}",
+        "ambiguous opaque conversion",
+    ),
     "payload_bound": (
         "#[derive(Debug)] struct A; fn f()->Option<impl std::fmt::Debug>{Some(A)}",
         "struct A; fn f()->Option<impl std::fmt::Debug>{Some(A)}",
@@ -265,6 +270,11 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "generic_array_into": """
+        fn pair<T>(a:T,b:T)->impl Into<[T;2]>{[a,b]}
+        fn bytes()->impl Into<[u8;2]>{[0,255]}
+        fn main(){println!("{:?} {:?}",pair(3,5).into(),bytes().into());}
+    """,
     "nested_iterator": """
         fn take(x: &mut Option<Vec<i32>>) -> Option<impl Iterator<Item=i32>> {
             x.take().map_or(None, |v| Some(v.into_iter()))

@@ -604,7 +604,9 @@ fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
             // shortened to any lifetime required by its defining use.
             if f.params.is_empty() && scalar_reference(ty) { out_region = "'static" }
         }
-        if ty == "" && f.generic.is_empty() {
+        let array_target = if f.result.starts_with("Into<[") && !f.result.contains("+") &&
+            p.tokens[f.start+1].text == "[" { type_args(f.result)[0].clone() } else { "" }
+        if ty == "" && (f.generic.is_empty() || array_target != "") {
             // Let the normal expression checker unify branches and resolve
             // local names. Keep speculative moves and instances private.
             let probe = p.clone()
@@ -613,8 +615,10 @@ fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
             probe.regions = f.regions.clone()
             probe.owner = f.owner.clone()
             probe.result = ""
-            if (try probe.block("")) is .Ok(body) {
-                if p.region_free_result(body.ty) { ty = body.ty.clone() }
+            // Array literals can infer their element width from the
+            // reflexive Into implementation. Still verify the hidden type.
+            if (try probe.block(array_target)) is .Ok(body) {
+                if p.region_free_result(body.ty) || (array_target == body.ty && !array_target.contains("&")) { ty = body.ty.clone() }
                 else if tracked_reference(body.ty) && body.roots.len() == 1 && body.roots[0] == "#static" {
                     ty = body.ty.clone()
                     out_region = "'static"

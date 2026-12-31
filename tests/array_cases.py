@@ -9,12 +9,17 @@ from opaque_cases import ROOT, exercise
 
 # Each expression is evaluated in both type and repeat positions.
 VALID = [
+    "{const N: usize=M+1; const M: usize=2; N}",
+    "{const N: usize=1; ({const N: usize=2; N})+N}",
     "2 + 3 * 4", "(8 - 1) / 2", "14 % 4", "0b101 ^ 0x2", "(1 << 4u32) | 1",
     "0o20 >> 2", "{ 3 + 2 }", "const { 4 + 1 }", "true as usize", r"'\n' as usize",
     "4u8 as usize", "usize::MAX - usize::MAX", "!usize::MAX", "usize::BITS as usize", "u16::BITS as usize",
     "(usize::MAX << 2) & 15", "0usize", "1_2usize",
 ]
 INVALID = {
+    "{const N: usize=1; const N: usize=2; N}": "duplicate local constant",
+    "{const N: usize=true; N}": "expected usize",
+    "{const N: usize=N; N}": "array length expression is too complex",
     "1u64": "expected usize",
     "true": "expected usize",
     "1 + 2i32": "expected usize",

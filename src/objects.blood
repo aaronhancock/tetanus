@@ -317,6 +317,42 @@ fn Parser.box_roots(p: Parser, value: Expr) -> Vec<str> {
     roots
 }
 
+// Keep a shared scalar in its original allocation. The local carries the
+// dispatch case. Only cloning adds a strong reference. Upcasts move it.
+fn shared_object(ty: str) -> bool {
+    ty.starts_with("Rc<dyn ") || ty.starts_with("Arc<dyn ")
+}
+
+fn Parser.shared_object_cast(mut p: Parser, value: Expr, target: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    if type_name(target) != type_name(value.ty) { fail error_at(at, "cannot change shared pointer kind") }
+    let inner = type_args(value.ty)[0]
+    let name = type_args(target)[0][4..]
+    let path = p.checked_object_path(inner, name, at)?
+    let concrete = inner.clone()
+    if inner.starts_with("dyn ") {
+        if value.dynamic_case >= p.object_cases.len() { fail error_at(at, "unknown shared object representation") }
+        let (source, _) = object_bounds(inner[4..].clone())
+        if source != path && !p.supports_bound(inner, path) { fail error_at(at, "'$path' is not a supertrait of '$source'") }
+        concrete = p.object_cases[value.dynamic_case].1.clone()
+    } else if !copy_scalar(inner) || !p.supports_bound(inner, path) {
+        fail error_at(at, "expected a scalar implementing '$name'")
+    }
+    let result = value.clone()
+    result.ty = target.clone()
+    result.dynamic_case = p.object_case(path, concrete)
+    result
+}
+
+fn Parser.shared_object_read(p: Parser, value: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    if value.dynamic_case >= p.object_cases.len() { fail error_at(at, "unknown shared object representation") }
+    let inner = type_args(pointee(value.ty))[0]
+    let code = "(${value.code}).with({ v => v.clone() })"
+    if !value.named_place && !value.borrowed_place {
+        code = "({ let h = move ${value.code}; defer h.release(); h.with({ v => v.clone() }) })"
+    }
+    Expr { code: "${blood_type(inner)}.Case${value.dynamic_case}($code)", ty: inner.clone(), borrowed_place: true }
+}
+
 fn Parser.box_object(mut p: Parser, value: Expr, inner: str, at: lex.Token) -> Expr fails { Diagnostic } {
     let object = p.object_value(value, inner[4..inner.len()], at)?
     let roots = p.box_roots(value)
