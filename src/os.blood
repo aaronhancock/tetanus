@@ -360,6 +360,11 @@ fn Parser.os_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr
         return expr("std.bytes.of_str($code)", "&[u8]")
     }
     if option_type(ty) && name == "expect" {
+        if arc_owner(ty) {
+            if is_ref(recv.ty) { fail error_at(at, "cannot move out of a borrowed enum") }
+            p.check_move(recv, at)?
+            if recv.named_place { p.transfer_local(recv.code) }
+        }
         let message = p.arg_code("&str")?
         p.finish_args()?
         let variant = if ty.starts_with("Option<") { "Some" } else { "Ok" }

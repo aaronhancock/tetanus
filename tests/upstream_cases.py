@@ -60,6 +60,15 @@ VALID = {
     "field_static": SLOT + "fn set<'r>(mut s:Slot<'r>, x:&'static i32){s.value=x;}",
 }
 INVALID = {
+    "arc_option_reuse": (
+        "use std::sync::Arc; fn test(){let x=Arc::new(3); let o=Some(x); "
+        "match o{Some(z)=>drop(z),None=>{}} drop(o);}", "use after drop"),
+    "arc_option_borrow": (
+        "use std::sync::Arc; fn test(){let x=Arc::new(3); let r=&*x; let o=Some(x); "
+        "assert_eq!(*r,3);}", "cannot move"),
+    "arc_pattern_reuse": (
+        "use std::sync::Arc; fn take(a:Arc<i32>){} fn test(){let o=Some(Arc::new(3)); "
+        "if let Some(a)=o {take(a); take(a);}}", "use after drop"),
     "move_borrowed_arc": (
         "use std::sync::Arc; fn test(){let x=Arc::new(3); let r=&*x; let f=move||*x; assert_eq!(*r,f());}",
         "cannot move"),
@@ -454,6 +463,68 @@ fn main() {
             let a=Some(4);
             let b:Result<i32,i32>=Ok(4);
             println!("{} {} {}",a==Some(4),a!=None,b!=Err(4));
+        }
+    """
+    runtime["arc_patterns"] = """
+        use std::sync::Arc;
+        fn dispose(_: Arc<i32>) {}
+        fn pass(x: Arc<i32>) -> Arc<i32> { x }
+        fn main() {
+            let x = Arc::new(4);
+            let o = Some(x.clone());
+            match o { Some(ref z) => assert_eq!(**z,4), None => panic!() }
+            match o { Some(_) => (), None => panic!() }
+            assert_eq!(Arc::strong_count(&x),2);
+            match o { Some(z) => dispose(z), None => panic!() }
+            assert_eq!(Arc::strong_count(&x),1);
+            let o = Some(pass(x.clone()));
+            if let Some(z) = o { assert_eq!(*z,4); }
+            assert_eq!(Arc::strong_count(&x),1);
+            let o = Some(x.clone());
+            let y = o.unwrap();
+            drop(y);
+            assert_eq!(Arc::strong_count(&x),1);
+            { let unused = Some(x.clone()); }
+            assert_eq!(Arc::strong_count(&x),1);
+        }
+    """
+    runtime["arc_extraction"] = """
+        use std::sync::Arc;
+        fn borrowed(o: Option<Arc<i32>>) {
+            match &o { Some(a) => assert_eq!(**a,3), None => () }
+        }
+        fn check(x: &Arc<i32>) {
+            let o = Some(x.clone());
+            let Some(ref z) = o else { return };
+            assert_eq!(**z,3);
+            drop(o);
+        }
+        fn main(){
+            let x = Arc::new(3);
+            check(&x);
+            borrowed(Some(x.clone()));
+            let mut o = Some(x.clone());
+            while let Some(a) = o.take() { assert_eq!(*a,3); }
+            assert_eq!(Arc::strong_count(&x),1);
+            let o = Some(x.clone());
+            let Some(a) = o else { return };
+            drop(a);
+            let o = Some(x.clone());
+            let f = move || drop(o);
+            f();
+            assert_eq!(Arc::strong_count(&x),1);
+        }
+    """
+    runtime["arc_print_drop"] = """
+        use std::sync::Arc;
+        fn show(){ println!("ready"); }
+        fn main(){
+            let x = Arc::new(3);
+            let r = &*x;
+            show();
+            println!("{}", r);
+            eprintln!("{}", r);
+            drop(x);
         }
     """
     runtime["shared_capture"] = """

@@ -358,12 +358,26 @@ priv fn Parser.let_guard(mut p: Parser) -> (str, str, str) fails { Diagnostic } 
     if !is_ref(ty) && !mutable {
         for i in base..p.locals.len() {
             let bound = p.locals[i].ty
-            if bound == "String" || bound.starts_with("Vec<") { transfer = true }
+            if bound == "String" || bound.starts_with("Vec<") || arc_owner(bound) { transfer = true }
         }
+    }
+    if transfer && arc_owner(ty) {
+        p.check_move(subject, p.tokens[begin])?
+        if subject.named_place { p.transfer_local(subject.code) }
     }
     let result = if transfer { "move (${subject.code}) is $pattern" } else { "(${subject.code}) is $pattern" }
     for condition in checks { result.push(" && $condition") }
     (result, prelude, "")
+}
+
+// Both if-let and while-let own a by-value payload only for the
+// successful block. Install cleanup after lowering any explicit moves.
+priv fn Parser.pattern_cleanup(p: Parser, base: u64) -> str {
+    let cleanup = ""
+    for j in base..p.locals.len() {
+        if arc_owner(p.locals[j].ty) { cleanup.push("defer ${p.release_handle(p.locals[j])}; ") }
+    }
+    cleanup
 }
 
 fn Parser.if_let(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
@@ -371,6 +385,7 @@ fn Parser.if_let(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let base = p.locals.len()
     let (cond, prelude, setup) = p.let_guard()?
     let yes = p.block(hint)?
+    prelude.push(p.pattern_cleanup(base))
     p.locals.truncate(base)
     let code = "if $cond {$prelude${yes.code[1..]}"
     let ty = "()"
@@ -395,6 +410,7 @@ fn Parser.while_let(mut p: Parser, at: lex.Token) -> str fails { Diagnostic } {
     p.loops += 1
     p.breaks.push("#statement")
     let body = p.loop_body()?
+    prelude.push(p.pattern_cleanup(base))
     p.breaks.truncate(p.breaks.len()-1)
     p.loops -= 1
     p.locals.truncate(base)
@@ -695,6 +711,14 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                 arm.code = taken
             }
         }
+        if subject.ty.starts_with("Option<Arc<") {
+            for j in base..p.locals.len() {
+                let b = p.locals[j]
+                if !b.ty.starts_with("Arc<") || b.ref_pattern { continue }
+                if arm.named_place && arm.code == b.code { arm.code = stored_value(arm) }
+                else { copies.push("defer ${p.release_handle(b)}; ") }
+            }
+        }
         if copies != "" { arm.code = "{ $copies${arm.code} }" }
         if tracked_reference(arm.ty) {
             add_roots(mut roots, arm)
@@ -737,7 +761,17 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         prefix.push("let $whole = $init; ")
         subject.code = whole
     }
-    if restore && consume { subject.code.push(".take()") }
+    if consume && subject.ty.starts_with("Option<Arc<") {
+        p.check_move(subject, p.tokens[start])?
+        if subject.named_place { p.transfer_local(subject.code) }
+    } else if !consume && (subject.named_place || is_ref(subject.ty)) &&
+        pointee(subject.ty).starts_with("Option<Arc<") && subject.code != "true" {
+        // Matching a linear Blood value consumes it even without move.
+        // A Rust wildcard or ref binding only inspects the discriminant.
+        let view = "borrowed_$start"
+        prefix.push("let $view: view ${blood_type(pointee(subject.ty))} = ${subject.code}; ")
+        subject.code = view
+    } else if restore && consume { subject.code.push(".take()") }
     code = "match $mode(${subject.code}) {\n$code$guard_ends${p.indent()}}"
     if prefix != "" { code = "({ $prefix$code$suffix })" }
     Expr { code, ty, block_like: true, roots }

@@ -812,6 +812,12 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     let mark = p.split_tokens.len()
     let body = if sig.closure_body == "" { p.block(sig.result)? }
         else { expr("{ ${sig.closure_body} }", sig.result) }
+    // A by-value argument is owned until its body moves or drops it.
+    for i in 0..sig.params.len() {
+        if arc_owner(sig.params[i].ty) && p.locals[i].ty != "#dropped" {
+            prelude.push("defer ${p.release_handle(sig.params[i])}; ")
+        }
+    }
     if prelude != "" { body.code = "{ $prelude${body.code} }" }
     if p.cell_mode { body.code = p.cell_body(sig, body.code)? }
     if p.services.contains("std.sys.Net") { body.code = p.socket_guards(sig.params, body.code) }

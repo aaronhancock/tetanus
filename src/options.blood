@@ -96,6 +96,10 @@ fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fa
             roots = borrow_roots(value)
         } else if is_ref(value.ty) && !value.ty.starts_with("&RefCell<") { fail error_at(at, "borrowed payloads are unsupported") }
         if name == "Err" && value.ty == "&str" { roots = borrow_roots(value) }
+        if name == "Some" && value.ty.starts_with("Arc<") {
+            p.check_move(value, at)?
+            if value.named_place { p.transfer_local(value.code) }
+        }
         args[index] = value.ty.clone()
         let _ = p.eat(",")
         p.expect(")")?
@@ -471,6 +475,7 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token, expected: str 
     if name != "take" && name != "get_or_insert" && name != "get_or_insert_with" {
         if is_ref(recv.ty) && !p.copy_capture(ty) { fail error_at(at, "cannot move out of a borrowed enum") }
         p.check_move(recv, at)?
+        if arc_owner(ty) && recv.named_place { p.transfer_local(recv.code) }
     }
     if name == "transpose" {
         p.expect(")")?

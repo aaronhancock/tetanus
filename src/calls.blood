@@ -459,7 +459,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             let taken = p.take_deferred(value)
             if taken != value.code { p.transfer_local(value.code); value.code = taken }
         }
-        if ty == "TcpStream" { p.transfer_local(value.code) }
+        if ty == "TcpStream" || arc_owner(ty) { p.transfer_local(value.code) }
         if (split_result(f.result) && mutable_slice(ty)) || (mutable_slice(f.result) &&
             ty.starts_with("&mut [") && f.regions.outlives(f.regions.inputs[i].1, f.regions.output)) {
             if value.slice_span != "" {
@@ -536,9 +536,9 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     let live_thread = if f.io && p.box_io {
         for b in p.locals { if b.ty.starts_with("JoinHandle<") { break true } } else { false }
     } else { false }
-    if f.io && (p.handle_record(result) || live_thread) {
-        // An I/O failure during construction cannot unwind past a live linear
-        // thread or channel. Follow Rust's infallible constructor boundary.
+    if f.io && (p.handle_record(result) || live_thread || p.live_arc()) {
+        // Keep an I/O failure from unwinding past a live linear handle.
+        // Explicit Rust Result errors still travel as ordinary values.
         return expr("($code(${std.text.join(args, ", ")}) catch { _ => tt_abort<${blood_type(result)}>() })", result)
     }
     if result.starts_with("&mut ") {

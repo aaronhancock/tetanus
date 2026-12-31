@@ -55,7 +55,26 @@ priv fn Parser.channel_payload(mut p: Parser, at: u64, start: u64, depth: u64) -
     value.ty
 }
 
+fn arc_owner(ty: str) -> bool {
+    ty.starts_with("Arc<") || ty.starts_with("Option<Arc<")
+}
+
+fn Parser.live_arc(p: Parser) -> bool {
+    for b in p.locals {
+        if arc_owner(b.ty) { return true }
+        if !b.ty.starts_with("#closure") { continue }
+        let id = std.num.parse_u64(b.ty[8..]) ?? std.u64.MAX
+        if id >= p.closures.len() || p.closures[id].taken { continue }
+        for capture in p.closures[id].captures { if capture.owned_arc { return true } }
+    }
+    false
+}
+
 fn Parser.release_handle(p: Parser, local: Binding) -> str {
+    if local.ty.starts_with("Option<Arc<") {
+        let payload = Binding { name: "_", code: "handle", ty: type_args(local.ty)[0].clone() }
+        return "{ if move ${local.code} is .Some(handle) { ${p.release_handle(payload)} } }"
+    }
     if local.ty == "TcpStream" { return "std.sys.Net.close_quiet(move ${local.code})" }
     if shared_receiver(local.ty) { return "${local.code}.release_mutex_with({ move q => q.release() })" }
     if local.ty.starts_with("Arc<") {
@@ -69,11 +88,18 @@ fn Parser.release_handle(p: Parser, local: Binding) -> str {
 fn Parser.drop_handle(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
     for i in 0..p.locals.len() {
         if p.locals[i].code != value.code { continue }
-        let release = p.release_handle(p.locals[i])
+        let owner = p.locals[i].clone()
+        // Empty the local slot on an explicit drop. Its scope guard
+        // still owns the original option on earlier return paths.
+        if owner.ty.starts_with("Option<Arc<") && owner.deferred_drop && !owner.owned_arc {
+            p.locals[i].dropped_ty = owner.ty.clone()
+            owner.code.push(".take()")
+        }
+        let release = p.release_handle(owner)
         p.locals[i].ty = "#dropped"
         return expr(release, "()")
     }
-    if value.ty.starts_with("Arc<") && !value.named_place && !value.borrowed_place {
+    if arc_owner(value.ty) && !value.named_place && !value.borrowed_place {
         let temp = Binding { name: "_", code: "handle", ty: value.ty.clone() }
         return expr("({ let handle = move ${value.code}; ${p.release_handle(temp)} })", "()")
     }

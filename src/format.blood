@@ -464,13 +464,15 @@ fn Parser.format_macro(mut p: Parser, name: str, at: lex.Token) -> Expr fails { 
         return expr("$dest.push($value)", if propagate { "()" } else { "FmtResult" })
     }
     match name {
-        "print" | "println" => {
-            if p.services.contains("Threads") {
-                return expr("(std.sys.Stdio.write_out($value) catch { _ => { assert false } })", "()")
+        "print" | "println" | "eprint" | "eprintln" => {
+            let write = if name.starts_with("e") { "write_err_bytes" } else { "write_out" }
+            // Rust's print macros panic on a failed write. Returning an
+            // I/O error here could skip a later transfer of a linear handle.
+            if p.services.contains("Threads") || p.live_arc() {
+                return expr("(std.sys.Stdio.$write($value) catch { _ => { assert false } })", "()")
             }
-            expr("std.sys.Stdio.write_out($value)?", "()")
+            expr("std.sys.Stdio.$write($value)?", "()")
         },
-        "eprint" | "eprintln" => expr("std.sys.Stdio.write_err_bytes($value)?", "()"),
         "format" => expr(value, "String"),
         _ => fail error_at(at, "unsupported macro '$name!'"),
     }

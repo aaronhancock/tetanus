@@ -475,7 +475,7 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         let release = p.cell_release(value.ty, code, 0)?
         if release != "" { return "let $code: ${p.storage_type(value.ty)?} = ${stored_value(value)}; let live_$code = true; defer { if live_$code { $release } }" }
     }
-    if value.ty.starts_with("Arc<") && value.named_place { p.transfer_local(value.code) }
+    if arc_owner(value.ty) && value.named_place { p.transfer_local(value.code) }
     let cleanup = if value.ty.starts_with("Arc<") { "" } else { p.shared_cleanup(value.ty) }
     if cleanup == "" { cleanup = os_cleanup(value.ty) }
     if cleanup != "" {
@@ -664,8 +664,11 @@ priv fn Parser.finish_declarations(p: Parser, code: str, declarations: Vec<(u64,
     let out = ""
     let prev = 0u64
     for (index, pos) in declarations {
-        let local = p.locals[index]
-        if local.ty == "#dropped" { continue }
+        let local = p.locals[index].clone()
+        if local.ty == "#dropped" {
+            if !local.dropped_ty.starts_with("Option<Arc<") { continue }
+            local.ty = local.dropped_ty.clone()
+        }
         out.push(code[prev..pos])
         if local.ty.starts_with("#closure") {
             let id = std.num.parse_u64(local.ty[8..]) ?? std.u64.MAX
@@ -733,6 +736,9 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false) -> Expr fa
             for j in before..p.locals.len() {
                 if p.locals[j].ty == "Vec<_>" && out.ends_with(" = Vec.new()") {
                     declarations.push((j, out.len()-2))
+                } else if p.locals[j].ty.starts_with("Option<Arc<") {
+                    p.locals[j].deferred_drop = true
+                    declarations.push((j, out.len()))
                 } else if p.locals[j].ty.starts_with("#closure") || oneshot(p.locals[j].ty) || p.locals[j].ty == "TcpStream" || p.locals[j].ty.starts_with("Sender<") || p.locals[j].ty.starts_with("Receiver<") || p.locals[j].ty.starts_with("Arc<") {
                     declarations.push((j, out.len()))
                 }
@@ -759,6 +765,10 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false) -> Expr fa
             p.regions.require_record(value, at)?
             p.regions.require(value, p.regions.output, at)?
             if value.named_place { value.code = p.take_deferred(value) }
+            if arc_owner(value.ty) && value.named_place {
+                p.transfer_local(value.code)
+                value.code = stored_value(value)
+            }
             out.push("return")
             if p.result.starts_with("&mut ") && value.ty != "!" {
                 out.push(" ${p.return_span(value, at)?}")
@@ -842,6 +852,10 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false) -> Expr fa
                     roots = value.roots.clone()
                 }
                 if value.named_place && p.depth == 1 { value.code = p.take_deferred(value) }
+                if arc_owner(value.ty) && value.named_place {
+                    p.transfer_local(value.code)
+                    value.code = stored_value(value)
+                }
                 returns_span = value.ty.starts_with("&mut [") && value.slice_span != ""
                 if p.depth == 1 && p.result.starts_with("&mut ") && value.ty != "!" {
                     returns_span = false

@@ -194,7 +194,7 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
         let bound = b.clone()
         // A drop of an outer handle consumes that capture even without
         // a move keyword. Other captures can still borrow their owners.
-        let drop_arc = b.ty.starts_with("Arc<") && p.function("drop").is_none() && (for j in start..end {
+        let drop_arc = arc_owner(b.ty) && p.function("drop").is_none() && (for j in start..end {
             if sequence_at(p.tokens, j, ["let", b.name.clone()]) ||
                 sequence_at(p.tokens, j, ["let", "mut", b.name.clone()]) { break false }
             if sequence_at(p.tokens, j, ["drop", "(", b.name.clone(), ")"]) { break true }
@@ -269,7 +269,7 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
             let value = if is_ref(b.ty) && !b.ty.starts_with("&mut ") { b.code.clone() }
                 else { stored_value(expr(b.code, b.ty)) }
             declarations.push("let $code = $value")
-            if b.ty.starts_with("Arc<") {
+            if arc_owner(b.ty) {
                 let at = p.tokens[start].clone()
                 p.check_move(p.local(b.name, at)?, at)?
                 bound.owned_arc = true
@@ -591,7 +591,7 @@ fn Parser.inline_closure(mut p: Parser, index: u64, move locals: Vec<Binding>, m
     } else { false })
     if consumed { p.closures[index].taken = true }
     for i in 0..f.captures.len() {
-        if f.captures[i].owned_arc && (f.once || consumed) && p.locals[i].ty.starts_with("Arc<") {
+        if f.captures[i].owned_arc && (f.once || consumed) && arc_owner(p.locals[i].ty) {
             code.push("defer ${p.release_handle(p.locals[i])}; ")
         }
         if f.captures[i].ty == "Vec<_>" && p.locals[i].ty.starts_with("Vec<") {

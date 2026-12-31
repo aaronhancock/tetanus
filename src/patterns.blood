@@ -404,6 +404,12 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>,
         if path.name != "None" {
             let index = if path.name == "Err" { 1u64 } else { 0u64 }
             payload = type_args(ty)[index].clone()
+            if is_ref(expected) && payload.starts_with("Arc<") {
+                if p.edition2024 && sequence_at(p.tokens, p.pos, ["(", "ref"]) {
+                    fail error_at(at, "explicit ref in an implicitly borrowed pattern")
+                }
+                if !sequence_at(p.tokens, p.pos, ["(", "ref"]) { payload = "&$payload" }
+            }
         }
     } else if p.at("::") {
         require_type(at, type_name(ty), at.text)?
@@ -526,6 +532,20 @@ fn Parser.let_pattern(mut p: Parser, eq: u64) -> str fails { Diagnostic } {
         }
         for j in base..i {
             if p.locals[j].name == p.locals[i].name { fail p.error("duplicate pattern binding") }
+        }
+    }
+    if pointee(value.ty).starts_with("Option<Arc<") && input == value.code {
+        let take = for i in base..p.locals.len() {
+            if arc_owner(p.locals[i].ty) { break true }
+        } else { false }
+        if take {
+            p.check_move(value, p.tokens[start])?
+            if value.named_place { p.transfer_local(value.code) }
+            input = stored_value(value)
+        } else {
+            let view = "borrowed_$start"
+            setup.push("let $view: view ${blood_type(pointee(value.ty))} = $input; ")
+            input = view
         }
     }
     if !checks.is_empty() || p.pos != eq { fail p.error("unsupported let pattern") }

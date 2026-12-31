@@ -13,11 +13,13 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 732/987 valid standalone programs (+203 since 0.22), rejected 1,311/1,311 invalid ones and matched 481/572 valid run-pass programs (+138). The [reviewed list](../tests/upstream-runtime.csv) includes 426 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 255 valid programs failed translation or validation. The [performance rerun](#performance-at-730-valid-programs) covers the preceding compiler. The current revision emitted byte-identical Blood for all five workloads. Compile times were not remeasured.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 733/987 valid standalone programs (+204 since 0.22), rejected 1,311/1,311 invalid ones and matched 482/572 valid run-pass programs (+139). The [reviewed list](../tests/upstream-runtime.csv) includes 427 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 254 valid programs failed translation or validation. The [performance rerun](#performance-at-730-valid-programs) covers the earlier compiler at 730 valid programs. The current revision emitted byte-identical Blood for all five workloads. Compile times were not remeasured.
+
+The upstream `pattern-match-arc-move` program now matches Rust at runtime. Tetanus tracks an `Arc` moved through an option, a pattern binding and a by-value function argument. Borrowed patterns leave the option available. [Regression tests](../tests/upstream_cases.py) check reference counts across extraction, callbacks and scope exits, and reject reuse of moved handles.
+
+The earlier print-before-drop probe now matches Rust on stdout and stderr. When a shared handle is live, the generated code traps on a failed print or unhandled I/O failure. Rust `Result` values remain available to the caller. Panic diagnostics, unwinding, and cleanup across arbitrary branches still need verification.
 
 Two additional closure programs now match Rust at runtime. Tetanus can read scalar values through `Arc`, transfer a handle to a closure and release it on explicit drop or at scope exit. Locally inferred boxed closures use the existing specialized call path. [Regression tests](../tests/upstream_cases.py) compare strong counts after repeated calls, an unused callback and a thread join. They also check moves and shared borrows.
-
-A separate valid probe still fails Blood's resource checks when a fallible print intervenes before an explicit drop, as in `let x = Arc::new(3); let r = &*x; println!("{}", r); drop(x);`. This probe is outside the upstream counts. Full cleanup on early exits and general boxed closure escape remain open.
 
 Generic struct fields can now hold noncapturing closures. Calls in the defining function preserve the closure's identity and signature through destructuring and copying. Upstream issue 22864 now matches Rust at runtime. [Local tests](../tests/upstream_cases.py) exercise direct field calls, callback arguments, type inference, conflicting calls and unused bodies. Captured environments in generic fields and calls across function boundaries still need work.
 
@@ -340,11 +342,11 @@ These results cover the current compiler. The runtime denominator includes valid
 | match | 22/28 | 40/40 | 20/22 | 6 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 26/27 | 2/2 | 26/27 | 1 |
-| pattern | 31/60 | 133/133 | 26/32 | 29 |
+| pattern | 32/60 | 133/133 | 27/32 | 28 |
 | regions | 70/88 | 104/104 | 49/63 | 18 |
 | traits | 172/210 | 189/189 | 124/140 | 38 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 732/987 | 1311/1311 | 481/572 | 255 |
+| Total | 733/987 | 1311/1311 | 482/572 | 254 |
 
 ## Language changes in 0.22
 

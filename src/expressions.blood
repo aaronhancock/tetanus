@@ -479,7 +479,7 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
         if v.ty.starts_with("#Rc<") { return p.cell_deref(v, t)? }
         if shared_handle(v.ty) && copy_scalar(type_args(v.ty)[0]) {
             let item = type_args(v.ty)[0]
-            let read = if v.named_place { "(${v.code}).with({ value => value.clone() })" }
+            let read = if v.named_place || v.borrowed_place || v.indexed { "(${v.code}).with({ value => value.clone() })" }
                 else { "({ let handle = move ${v.code}; defer handle.release(); handle.with({ value => value.clone() }) })" }
             return Expr { code: read, ty: item.clone(), roots: borrow_roots(v), borrowed_place: true }
         }
