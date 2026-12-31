@@ -123,6 +123,7 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
                 let bounds: Vec<str> = []
                 let relaxed_size = false
                 let lifetime_bounds: Vec<str> = []
+                let callback_bounds: Vec<(str, str)> = []
                 while true {
                     if p.eat("?") {
                         if relaxed_size { fail p.error("duplicate relaxed Sized bound") }
@@ -132,11 +133,18 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
                         let t = p.take()?
                         if t.text != "'static" && !lifetimes.contains(t.text) { fail error_at(t, "undeclared associated lifetime") }
                         lifetime_bounds.push(t.text.clone())
-                    } else { bounds.push(p.bound_name()?) }
+                    } else {
+                        let start = p.pos
+                        let bound = p.bound_name()?
+                        if callable_type(bound) && p.callback_output_region(start, lifetimes) is .Some(slot) {
+                            callback_bounds.push((bound.clone(), "$slot"))
+                        }
+                        bounds.push(bound)
+                    }
                     if !p.eat("+") || p.at(";") { break }
                 }
                 requirements.push(Binding { name: "Self::$member", code: std.text.join(bounds, "+"),
-                    ty: "", relaxed_size, type_lifetimes: lifetime_bounds })
+                    ty: "", relaxed_size, type_lifetimes: lifetime_bounds, callback_bounds })
             }
             associated.push(member)
             p.expect(";")?

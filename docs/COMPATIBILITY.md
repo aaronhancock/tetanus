@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 737/987 standalone programs that passed rustc metadata checks (+208 since 0.22), rejected 1,311/1,311 invalid ones and matched 483/572 valid run-pass programs (+140). The [reviewed list](../tests/upstream-runtime.csv) includes 428 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 250 programs failed translation or validation. The [performance rerun](#performance-at-737-valid-programs) covers this compiler.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 739/987 standalone programs that passed rustc metadata checks (+210 since 0.22), rejected 1,311/1,311 invalid ones and matched 484/572 valid run-pass programs (+141). The [reviewed list](../tests/upstream-runtime.csv) includes 429 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 248 programs failed translation or validation. The [performance rerun](#performance-at-737-valid-programs) covers the previous compiler. All five workloads still emit byte-identical Blood. Timings were not rerun for this revision.
 
-Four of the 250 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 248 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The upstream `issue-51446` check and `check-trait-object-bounds-2-ok` execution now pass. Generic wrappers can return records containing a noncapturing closure or function item behind a call trait. Tetanus checks the declared callback signature before specialization and tracks which higher-ranked trait lifetime supplies a function pointer result. [Trait tests](../tests/trait_cases.py) exercise returned callbacks, associated type projections on trait objects and invalid bounds. Captured environments in generic fields and arbitrary higher-ranked projections remain unsupported.
 
 The upstream iterator cases `issue-49556` and `issue-49685` now pass, including execution of the latter. Shared scalar references can pass through identity maps. Tetanus lowers `flat_map` over scalar arrays, vectors, options, integer ranges and supported iterators. [Regression tests](../tests/iterator_cases.py) cover early termination, unused callbacks, nested maps and invalid captures. Arbitrary borrowed outputs and non-Copy move captures remain unsupported.
 
@@ -352,9 +354,9 @@ These results cover the current compiler. The runtime denominator includes valid
 | numbers-arithmetic | 26/27 | 2/2 | 26/27 | 1 |
 | pattern | 34/60 | 133/133 | 27/32 | 26 |
 | regions | 70/88 | 104/104 | 49/63 | 18 |
-| traits | 172/210 | 189/189 | 124/140 | 38 |
+| traits | 174/210 | 189/189 | 125/140 | 36 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 737/987 | 1311/1311 | 483/572 | 250 |
+| Total | 739/987 | 1311/1311 | 484/572 | 248 |
 
 ## Language changes in 0.22
 

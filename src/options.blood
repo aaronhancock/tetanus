@@ -296,6 +296,9 @@ fn Parser.callback(mut p: Parser, parameter: str, hint: str, inline: bool) -> Ca
         }
         return Callback { arg, body, required_region: if input_region != "" { input_region.clone() } else { output_region.clone() } }
     }
+    if parameter.starts_with("#FnPtrBound") && is_ref(body.ty) && borrow_roots(body) == [arg.clone()] {
+        return Callback { arg, body }
+    }
     if (is_ref(body.ty) && !(inline && body.ty == hint)) || (body.ty == "!" && hint == "") { fail error_at(at, "closure must yield a value") }
     if !unpack.is_empty() { body.code = "({ let $unpack = move $arg; ${body.code} })" }
     Callback { arg, body, required_region: input_region }
@@ -340,7 +343,7 @@ priv fn Parser.closure_method(mut p: Parser, recv: Expr, at: lex.Token, types: V
     let param = if cb.arg.is_empty() { "" } else { "move ${cb.arg}" }
     let mapped = expr("(${recv.code}).$name({ $param => ${cb.body.code} })", output)
     if is_ref(ty) && tracked_reference(ty) {
-        if name != "map" || !tracked_reference(parameter) { fail error_at(at, "unsupported borrowed callback result") }
+        if name != "map" || (!tracked_reference(parameter) && !parameter.starts_with("#FnPtrBound")) { fail error_at(at, "unsupported borrowed callback result") }
         mapped.roots = borrow_roots(recv)
     }
     if cb.required_region != "" {

@@ -42,7 +42,32 @@ impl Read for u8 { fn read(&self) -> i32 { *self as i32 + 1 } }
 """
 IDENTITY = "fn id<T>(x: T) -> T { x }\n"
 
+CALLBACK_RECORD = """
+struct Holder<T, F: Fn(T) -> T> { item: T, call: F }
+fn wrap<T, F: Fn(T) -> T>(item: T, call: F) -> Holder<T, impl Fn(T) -> T> {
+    Holder { item, call }
+}
+"""
+
+BOUND_RESULT = """
+trait X<'a> { type F: FnOnce(&i32) -> &'a i32; }
+fn apply<T: for<'a> X<'a> + ?Sized>() { None::<T::F>.map(|f| f(&0)); }
+"""
+
 VALID = {
+    "returned_callback": CALLBACK_RECORD + """
+        fn inc(n: i32) -> i32 { n + 1 }
+        fn main() {
+            let h = wrap(4, |n| n + 3);
+            let k = wrap(4, inc);
+            println!("{} {}", (h.call)(h.item), (k.call)(k.item));
+        }
+    """,
+    "dyn_projection": """
+        trait Pair { type Part; }
+        fn pass<T: Pair + ?Sized>(x: T::Part) -> T::Part { x }
+        fn main() { println!("{}", pass::<dyn Pair<Part=i32>>(7)); }
+    """,
     "generic_reference_clone": """
         trait Read<T> { fn read(&self) -> T; }
         struct Holder<A>(A);
@@ -734,6 +759,21 @@ fn main() {
 }
 
 INVALID = {
+    "callback_strengthening": CALLBACK_RECORD.replace("wrap<T, F: Fn(", "wrap<T, F: FnOnce(")
+        + "fn main() { let _ = wrap(4, |n| n + 3); }",
+    "wrong_returned_callback": CALLBACK_RECORD
+        + "fn main() { let _ = wrap(4, |_| true); }",
+    "static_pointer_result": BOUND_RESULT
+        + "fn main(){ apply::<dyn for<'x> X<'x, F=fn(&i32)->&'static i32>>(); }",
+    "elided_pointer_result": BOUND_RESULT
+        + "fn main(){ apply::<dyn for<'x> X<'x, F=fn(&i32)->&i32>>(); }",
+    "wrong_pointer_argument": BOUND_RESULT
+        + "fn main(){ apply::<dyn for<'x> X<'x, F=fn(&u32)->&'x i32>>(); }",
+    "unconstrained_projection": """
+        trait Pair { type Part; }
+        fn test<T: Pair + ?Sized>() { let a: T::Part = 3; }
+        fn main() { test::<dyn Pair<Part=i32>>(); }
+    """,
     "concrete_clone_reference": "fn main() { let n: &i32 = (&1i32).clone(); }",
     "generic_clone_value": """
         struct Holder<A>(A);

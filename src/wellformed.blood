@@ -43,7 +43,7 @@ fn Parser.application_bounds(p: Parser, base: str, args: Vec<str>, generic: Vec<
                 if bound == "Sized" || p.bound_includes(owner, std.text.join(type_args(owner), "+"), bound) { continue }
                 fail p.error("unsatisfied bound '$owner: $bound' in '$base'")
             }
-            if p.trait_index(type_name(owner)).is_some() || owner == "Send" || owner == "Sync" {
+            if callable_type(owner) || p.trait_index(type_name(owner)).is_some() || owner == "Send" || owner == "Sync" {
                 if p.bound_includes(owner, owner, bound) { continue }
             }
             if !p.prove_bound(owner, bound, env, []) {
@@ -324,6 +324,23 @@ priv fn Parser.check_generic_arguments(p: Parser, f: Function) fails { Diagnosti
         let t = p.tokens[i]
         if t.text == "let" {
             if !p.traits.is_empty() { p.projected_moves(f, i)? }
+            // A concrete instantiation cannot justify assigning a literal
+            // to an unconstrained associated type in the generic body.
+            let name = if p.tokens[i+1].text == "mut" { i+2 } else { i+1 }
+            if name+7 < f.end && p.tokens[name+1].text == ":" && p.tokens[name+3].text == "::" &&
+                p.tokens[name+5].text == "=" && p.tokens[name+7].text == ";" {
+                let literal = p.tokens[name+6]
+                if literal.kind == "num" || literal.kind == "str" || literal.kind == "float" ||
+                    literal.kind == "char" || literal.text == "true" || literal.text == "false" {
+                    for arg in f.generic {
+                        if arg.name != p.tokens[name+2].text { continue }
+                        let key = p.tokens[name+4].text
+                        if !arg.code.contains("#Assoc$key<") {
+                            fail error_at(literal, "literal requires an associated type equality")
+                        }
+                    }
+                }
+            }
             shadowed.push(p.tokens[i+1].text.clone())
             continue
         }

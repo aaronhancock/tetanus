@@ -1275,6 +1275,29 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
     for arg in types { if arg.name != bound.name { p.check_bounds(arg, at)? } }
     p.constrain_callback(call, p.concrete_type(bound.code, types, at)?, at)?
     let result = p.concrete_type(f.result, types, at)?
+    // Infer the concrete callback from the returned record. Its declared
+    // impl Fn bound constrains the signature, not the closure identity.
+    let declared = type_args(result)
+    let infer_fields = false
+    if p.record(result).is_some() {
+        let args = declared.clone()
+        for i in 0..args.len() {
+            if !callable_type(args[i]) { continue }
+            infer_fields = true
+            args[i] = "_"
+        }
+        if infer_fields {
+            result = compound(type_name(result), args)
+            if p.closures[call].target != std.u64.MAX {
+                for j in 0..params.len() {
+                    if params[j].ty == "#closure$call" {
+                        params[j].ty = "#FnItem${p.closures[call].target}"
+                        params[j].code = "()"
+                    }
+                }
+            }
+        }
+    }
     let resume = p.pos
     let locals = p.locals.clone()
     let substitutions = p.substitutions.clone()
@@ -1293,6 +1316,24 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
     } else { p.block(result)? }
     p.restore_tokens(mark)
     require_type(at, result, body.ty)?
+    if infer_fields && body.ty != "!" {
+        let actual = type_args(body.ty)
+        for i in 0..declared.len() {
+            if !callable_type(declared[i]) { continue }
+            let field = actual[i]
+            let forwarded = if p.field_closure_id(field) is .Some(id) { id == call }
+                else { field == "#FnItem${p.closures[call].target}" }
+            if forwarded && !p.bound_includes(field, bound.code, type_args(f.result)[i]) {
+                fail error_at(at, "callback parameter does not guarantee the returned call trait")
+            }
+            if p.field_closure_id(field) is .Some(id) {
+                p.constrain_callback(id, declared[i], at)?
+                if !forwarded { p.check_unused_closure(id, false)? }
+            }
+            if !p.prove_bound(field, declared[i], [], []) { fail error_at(at, "returned callback has the wrong signature") }
+        }
+        result = body.ty.clone()
+    }
     // A by-value wrapper also destroys its environment if it never
     // calls the callback or only borrows it through Fn or FnMut.
     if !p.closures[call].taken { code.push(p.capture_cleanup(p.closures[call])) }
@@ -1386,6 +1427,10 @@ test "callbacks check argument types, result types and FnOnce consumption" {
 // slot gets the same parameter types. Any unsafe item makes the call unsafe.
 fn stored_fn(ty: str) -> bool {
     ty.starts_with("#StoredFn<") || ty.starts_with("#UnsafeFn<")
+}
+
+fn indirect_callable(ty: str) -> bool {
+    stored_fn(ty) || ty.starts_with("#FnPtr<") || ty.starts_with("#FnPtrBound")
 }
 
 fn Parser.storable_signature(p: Parser, signature: str) -> bool fails { Diagnostic } {
@@ -1533,5 +1578,7 @@ fn Parser.call_stored(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
     }
     if !args.is_empty() { let _ = p.eat(",") }
     p.expect(")")?
-    expr("({ let invoke = ${value.code}; invoke(${std.text.join(args, ", ")}) })", signature[signature.len()-1])
+    let result = expr("({ let invoke = ${value.code}; invoke(${std.text.join(args, ", ")}) })", signature[signature.len()-1])
+    if ty.starts_with("#FnPtrBound") { result.roots = borrow_roots(value) }
+    result
 }

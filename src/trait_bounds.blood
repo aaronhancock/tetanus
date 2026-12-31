@@ -185,6 +185,8 @@ fn Parser.bound_includes(p: Parser, owner: str, given: str, need: str) -> bool {
         seen.push(step.clone())
         let (plain, _) = trait_parts(step)
         if step == need || p.trait_path(owner, plain) == p.trait_path(owner, need) { return true }
+        if plain.starts_with("Fn<") { work.push(compound("FnMut", type_args(plain))) }
+        if plain.starts_with("FnMut<") { work.push(compound("FnOnce", type_args(plain))) }
         if plain.starts_with("IndexMut<") && p.trait_index("IndexMut").is_none() {
             work.push(compound("Index", type_args(step)))
         }
@@ -563,13 +565,27 @@ fn Parser.validate_impls(p: Parser) fails { Diagnostic } {
     }
 }
 
+// Link a direct shared callback result to its trait lifetime parameter.
+// A binder can be renamed without changing the parameter position.
+fn Parser.callback_output_region(p: Parser, start: u64, regions: Vec<str>) -> Option<u64> {
+    if regions.is_empty() { return .None }
+    for i in start..p.pos {
+        if !sequence_at(p.tokens, i, ["->", "&"]) { continue }
+        for j in 0..regions.len() {
+            if p.tokens[i+2].text == regions[j] { return .Some(j) }
+        }
+    }
+    .None
+}
+
 // Parse the equality only in a bound. A type argument list in an ordinary
 // type (e.g. Vec<Item = i32>) must not accept an associated-type binding.
-fn Parser.associated_bound(mut p: Parser) -> str fails { Diagnostic } {
+fn Parser.associated_bound(mut p: Parser, binders: Vec<str> = []) -> str fails { Diagnostic } {
     let name = p.ident()?
     p.expect("<")?
     let args: Vec<str> = []
     let aliases: Vec<str> = []
+    let regions: Vec<str> = []
     while !p.peek().starts_with(">") {
         if p.tokens[p.pos].kind == "id" && p.tokens[p.pos+1].text == "=" {
             let key = p.ident()?
@@ -587,6 +603,10 @@ fn Parser.associated_bound(mut p: Parser) -> str fails { Diagnostic } {
             let nested = p.at("impl")
             let start = p.pos
             let ty = p.read_type()?
+            // Retain the trait lifetime slot through higher-ranked substitution.
+            if type_name(ty) == "#FnPtrFixed" && p.callback_output_region(start, regions) is .Some(slot) {
+                if binders.contains(regions[slot]) { ty = compound("#FnPtrBound$slot", type_args(ty)) }
+            }
             // A nested impl Trait constrains the associated
             // type without equating it to the spelling of the trait.
             if nested {
@@ -604,7 +624,7 @@ fn Parser.associated_bound(mut p: Parser) -> str fails { Diagnostic } {
             } else { args.push("#Assoc$key<$ty>") }
         } else {
             if !aliases.is_empty() { fail p.error("type arguments must precede associated-type bindings") }
-            if p.tokens[p.pos].kind == "lifetime" { let _ = p.take()? }
+            if p.tokens[p.pos].kind == "lifetime" { regions.push(p.take()?.text.clone()) }
             else { args.push(p.read_type()?) }
         }
         if !p.eat(",") { break }
@@ -689,6 +709,21 @@ priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, ar
         if is_ref(ty) { return pointee(ty) }
     }
     let value = ""
+    if ty.starts_with("dyn ") {
+        let (path, _) = object_bounds(ty[4..].clone())
+        let (principal, fields) = trait_parts(path)
+        let visible = wanted == principal
+        if wanted == "" {
+            for arg in args {
+                if arg.name == owner && p.bound_includes(ty, substitute(arg.code, args), principal) { visible = true }
+            }
+        }
+        if visible {
+            for field in fields {
+                if field.name == "Self::$key" { value = field.ty.clone() }
+            }
+        }
+    }
     for i in 0..p.trait_impls.len() {
         let entry = p.trait_impls[i]
         let .Some(map) = p.match_impl(i, ty, wanted, [], []) else { continue }

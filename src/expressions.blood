@@ -93,11 +93,20 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
     let left = p.prefix(hint)?
     let compared = false
     while true {
+        if p.at("(") && left.ty.starts_with("#FnItem") {
+            let index = std.num.parse_u64(left.ty[7..]) ?? std.u64.MAX
+            let at = p.tokens[p.pos].clone()
+            if index >= p.functions.len() { fail error_at(at, "unknown function item") }
+            let called = p.invoke(index, at, .None, hint)?
+            called.code = "({ let _ = ${left.code}; ${called.code} })"
+            left = move called
+            continue
+        }
         if p.at("(") && pointee(left.ty).starts_with("#FieldFn") {
             left = p.call_field_closure(left, hint)?
             continue
         }
-        if p.at("(") && (stored_fn(pointee(left.ty)) || pointee(left.ty).starts_with("#FnPtr<")) { left = p.call_stored(left)?; continue }
+        if p.at("(") && indirect_callable(pointee(left.ty)) { left = p.call_stored(left)?; continue }
         if p.at("(") && boxed_signature(pointee(left.ty)) is .Some(index) {
             left = p.call_boxed(left, index)?
             continue
@@ -525,7 +534,7 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
     if name == "self" {
         let receiver = p.local("self", t)?
         let ty = pointee(receiver.ty)
-        if p.at("(") && (stored_fn(ty) || ty.starts_with("#FnPtr<")) { return p.call_stored(receiver)? }
+        if p.at("(") && indirect_callable(ty) { return p.call_stored(receiver)? }
         if p.at("(") && ty.starts_with("#FnItem") {
             let index = std.num.parse_u64(ty[7..]) ?? std.u64.MAX
             if index >= p.functions.len() { fail error_at(t, "unknown function item") }
@@ -612,7 +621,7 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
                 return p.invoke(index, t, .None, hint)?
             }
             if pointee(p.locals[i].ty).starts_with("#FieldFn") { return p.local(name, t)? }
-            if stored_fn(pointee(p.locals[i].ty)) || pointee(p.locals[i].ty).starts_with("#FnPtr<") { return p.local(name, t)? }
+            if indirect_callable(pointee(p.locals[i].ty)) { return p.local(name, t)? }
             break
         }
     }

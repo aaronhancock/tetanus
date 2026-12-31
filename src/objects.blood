@@ -38,7 +38,7 @@ fn Parser.standard_bound_path(mut p: Parser) fails { Diagnostic } {
 }
 
 // Order and repetitions of auto traits do not change object identity.
-fn Parser.object_type(mut p: Parser) -> str fails { Diagnostic } {
+fn Parser.object_type(mut p: Parser, binders: Vec<str> = []) -> str fails { Diagnostic } {
     let markers: Vec<str> = []
     let path = ""
     let lifetime = false
@@ -64,7 +64,7 @@ fn Parser.object_type(mut p: Parser) -> str fails { Diagnostic } {
                 path = name.clone()
                 if p.at("<") {
                     p.pos -= 1
-                    path = p.object_path(p.associated_bound()?)
+                    path = p.object_path(p.associated_bound(binders)?)
                     if type_args(path).is_empty() { path = name.clone() }
                 }
             }
@@ -153,6 +153,12 @@ fn Parser.object_context(p: Parser, path: str, env: Vec<Binding>, require_impl: 
                 for raw in requirement.code.split("+") {
                     if raw == "" { continue }
                     let bound = substitute(raw, context)
+                    if value.starts_with("#FnPtrBound") && callable_type(bound) {
+                        let matches = for cb in requirement.callback_bounds {
+                            if cb.0 == raw && type_name(value) == "#FnPtrBound${cb.1}" { break true }
+                        } else { false }
+                        if matches && compound(type_name(bound), type_args(value)) == bound { continue }
+                    }
                     if !p.prove_bound(value, bound, env, []) {
                         fail p.error("associated type '$member' does not satisfy '$bound'")
                     }
