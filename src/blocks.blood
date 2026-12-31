@@ -410,6 +410,28 @@ fn Parser.block(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     p.block_tail(hint)?
 }
 
+// Defer a release at the declaration, except when the handle has already
+// been transferred or explicitly dropped. Retaining a parent-side clone
+// would keep receivers waiting for an extra producer that never sends.
+priv fn Parser.finish_declarations(p: Parser, code: str, declarations: Vec<(u64, u64)>) -> str {
+    let out = ""
+    let prev = 0u64
+    for (index, pos) in declarations {
+        let local = p.locals[index]
+        if local.ty == "#dropped" { continue }
+        out.push(code[prev..pos])
+        if local.ty.starts_with("Vec<") {
+            // An unused closure can determine the type without emitting a push.
+            out.push("<${blood_type(element(local.ty))}>")
+        } else {
+            out.push("; defer ${p.release_handle(local)}")
+        }
+        prev = pos
+    }
+    out.push(code[prev..code.len()])
+    out
+}
+
 fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     if p.depth >= 96 { fail p.error("block nesting limit reached") }
     let base = p.locals.len()
@@ -419,7 +441,7 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let returns_span = false
     let moved_place = ""
     let roots: Vec<str> = []
-    let handles: Vec<(u64, u64)> = []
+    let declarations: Vec<(u64, u64)> = []
     p.depth += 1
     let pad = p.indent()
     let out = "{\n"
@@ -446,10 +468,14 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             let before = p.locals.len()
             out.push(p.let_statement()?)
             for j in before..p.locals.len() {
-                if oneshot(p.locals[j].ty) || p.locals[j].ty == "TcpStream" || p.locals[j].ty.starts_with("Sender<") || p.locals[j].ty.starts_with("Receiver<") || p.locals[j].ty.starts_with("Arc<") {
-                    handles.push((j, out.len()))
+                if p.locals[j].ty == "Vec<_>" && out.ends_with(" = Vec.new()") {
+                    declarations.push((j, out.len()-2))
+                } else if oneshot(p.locals[j].ty) || p.locals[j].ty == "TcpStream" || p.locals[j].ty.starts_with("Sender<") || p.locals[j].ty.starts_with("Receiver<") || p.locals[j].ty.starts_with("Arc<") {
+                    declarations.push((j, out.len()))
                 }
             }
+        } else if p.at("|") || p.at("||") || p.at("move") {
+            p.discard_closure(";")?
         } else if p.eat("return") {
             let value = if p.at(";") || p.at("}") { expr("", "()") }
                 else { p.expression(0, p.result.clone())? }
@@ -568,7 +594,7 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         if roots.contains(p.locals[i].code) { fail p.error("borrow escapes a local binding") }
         if p.locals[i].ty == "Vec<_>" || unknown_hash(p.locals[i].ty) { fail p.error("could not infer collection type") }
     }
-    if !handles.is_empty() { out = p.release_handles(out, handles) }
+    if !declarations.is_empty() { out = p.finish_declarations(out, declarations) }
     p.locals.truncate(base)
     p.imported.truncate(imports)
     p.aliases.truncate(aliases)

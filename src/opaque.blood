@@ -377,11 +377,34 @@ priv fn Parser.hidden_atom(p: Parser, f: Function, start: u64, end: u64) -> str 
                 for i in f.start+1..begin {
                     if p.tokens[i].text == "let" && p.tokens[i+1].text == t.text { return "" }
                 }
+                if f.opaque_result && (arg.ty.starts_with("#Cell<") || arg.ty.starts_with("RefCell<")) {
+                    p.check_cell_captures(f, arg, t)?
+                }
                 return "$prefix${arg.ty}"
             }
         }
     }
     ""
+}
+
+// A shorter lifetime in the bounds cannot stand in for an invariant
+// payload. Equal lifetimes can name each other in either direction.
+priv fn Parser.check_cell_captures(p: Parser, f: Function, arg: Binding, at: lex.Token) fails { Diagnostic } {
+    let arrow = p.outer_token(f.regions.signature_start, f.start, "->")
+    if arrow == f.start { return }
+    let end = p.outer_token(arrow+1, f.start, "where")
+    let precise = p.outer_token(arrow+1, end, "use") < end
+    for source in arg.type_lifetimes {
+        let captured = f.regions.outlives(source, "'static")
+        if f.opaque_static && !captured { fail error_at(at, "cell payload must outlive 'static") }
+        if !precise && (at.edition2024 || f.owner != "") { continue }
+        for i in arrow+1..end {
+            let t = p.tokens[i]
+            if t.kind != "lifetime" || t.late != 0 { continue }
+            if f.regions.outlives(source, t.text) && f.regions.outlives(t.text, source) { captured = true }
+        }
+        if !captured { fail error_at(at, "hidden cell type captures an unlisted lifetime") }
+    }
 }
 
 priv fn Parser.check_hidden(p: Parser, f: Function, ty: str) fails { Diagnostic } {

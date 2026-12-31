@@ -460,6 +460,15 @@ fn Parser.params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
             if !anonymous { p.nested_argument = "#Arg${params.len()}" }
             let ty = p.read_type()?
             p.nested_argument = ""
+            if ty.starts_with("#Cell<") || ty.starts_with("RefCell<") {
+                // Retain invariant payload lifetimes through type erasure.
+                for i in head..p.pos {
+                    let token = p.tokens[i]
+                    if token.kind == "lifetime" && token.late == 0 && !type_lifetimes.contains(token.text) {
+                        type_lifetimes.push(token.text.clone())
+                    }
+                }
+            }
             if anonymous {
                 for i in head+1..p.pos {
                     if p.tokens[i].text == "impl" { fail error_at(p.tokens[i], "nested anonymous arguments are unsupported") }
@@ -795,6 +804,12 @@ fn Parser.memory_function(mut p: Parser, at: lex.Token, name: str) -> Expr fails
 
 fn Parser.drop_value(mut p: Parser) -> Expr fails { Diagnostic } {
     p.expect("(")?
+    if p.at("|") || p.at("||") || p.at("move") {
+        p.discard_closure(")")?
+        let _ = p.eat(",")
+        p.expect(")")?
+        return expr("()", "()")
+    }
     let v = p.expression(0, "")?
     p.expect(")")?
     if !p.copy_capture(v.ty) {

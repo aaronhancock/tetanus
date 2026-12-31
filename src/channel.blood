@@ -66,23 +66,6 @@ fn Parser.release_handle(p: Parser, local: Binding) -> str {
     "${local.code}.release()"
 }
 
-// Defer a release at the declaration, except when the handle has already
-// been transferred or explicitly dropped. Retaining a parent-side clone
-// would keep receivers waiting for an extra producer that never sends.
-fn Parser.release_handles(p: Parser, code: str, handles: Vec<(u64, u64)>) -> str {
-    let out = ""
-    let prev = 0u64
-    for (index, pos) in handles {
-        let local = p.locals[index]
-        if local.ty == "#dropped" { continue }
-        out.push(code[prev..pos])
-        out.push("; defer ${p.release_handle(local)}")
-        prev = pos
-    }
-    out.push(code[prev..code.len()])
-    out
-}
-
 fn Parser.drop_sender(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
     for i in 0..p.locals.len() {
         if p.locals[i].code != value.code { continue }

@@ -16,6 +16,11 @@ OUTPUT = ("struct Wrap<T>(T); trait Like{type Output;} "
           "impl<T> Like for Wrap<T>{type Output=T;} trait Family{type Item;} ")
 
 VALID = {
+    "cell_equal_regions": (
+        "use std::cell::Cell; fn hide<'a:'b,'b:'a>(x:Cell<&'a u8>)->impl Sized + 'b {x}"),
+    "discard_cell_parameter": (
+        "struct State<'a>(std::cell::Cell<(&'a u8, &'a u8)>); "
+        "fn consume<T>(_: T) {} fn verify<'a>() { |s: State<'a>| consume(s); }"),
     "copy_update": DROP + "fn copy(g:Guard){let _x=Guard{value:String::new(),..g};}",
     "opaque_wrap": OUTPUT + "fn wrap<T:Family>(x:T::Item)->impl Like<Output=T::Item>{Wrap(x)}",
     "module_mut_ref": ("mod m { pub struct Key(i32); "
@@ -53,6 +58,16 @@ VALID = {
     "field_static": SLOT + "fn set<'r>(mut s:Slot<'r>, x:&'static i32){s.value=x;}",
 }
 INVALID = {
+    "cell_short_region": (
+        "use std::cell::Cell; fn hide<'a:'b,'b>(x:Cell<&'a u8>)->impl Sized + 'b {x}",
+        "unlisted lifetime"),
+    "discard_loop_move": (
+        "struct Token; fn f(mut t:Token) {loop { || { &mut t; t; }; }}",
+        "cannot move a captured value"),
+    "discard_bad_body": ("fn f() { |x: i32| -> bool { x }; }", "expected bool"),
+    "discard_inference": ("fn f() { drop(|x| x); }", "cannot infer closure parameter"),
+    "discard_shared": ("fn f() { let n = 0; || n += 1; }", "writable capture"),
+    "discard_loan": ("fn f() { let mut n = 0; let r = &n; || n += 1; println!(\"{}\", r); }", "writable capture"),
     "move_update": (DROP + "fn take(g:Guard){let _x=Guard{n:1,..g};}", "implementing Drop"),
     "move_field": (DROP + "fn take(g:Guard){let _x=Guard{n:1,value:g.value};}", "cannot move"),
     "opaque_wrap_mismatch": (OUTPUT + "fn wrap<T:Family>()->impl Like<Output=T::Item>{Wrap(())}",
@@ -170,6 +185,18 @@ fn main() {
 
 def run(driver, work):
     runtime = {"drop_order": DROP, "inference": INFERENCE, "boxed": BOXED}
+    runtime["discard_closure"] = """
+        fn main() {
+            let mut values = Vec::new();
+            |x: u8| values.push(x);
+            let mut n = 1;
+            drop(|| { n += 100; });
+            if let text = "unused" { drop(|_: ()| drop(text)); }
+            move || println!("{}", n);
+            n += 2;
+            println!("{} {}", values.len(), n);
+        }
+    """
     runtime["borrowed_drop"] = """
 struct Watch<'a>(&'a i32);
 impl Drop for Watch<'_> {fn drop(&mut self){println!("drop {}", *self.0);}}

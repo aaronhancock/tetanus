@@ -40,6 +40,25 @@ fn Parser.closure_binding(mut p: Parser, name: str, writable: bool) -> str fails
     p.capture_closure(name, writable, ";")?
 }
 
+fn Parser.discard_closure(mut p: Parser, stop: str) fails { Diagnostic } {
+    let base = p.locals.len()
+    let index = p.closures.len()
+    let _ = p.capture_closure("_", false, stop)?
+    p.locals.truncate(base)
+    let c = p.closures[index].clone()
+    if c.owned && !c.copyable { fail p.error("discarding an owned closure requires capture destruction") }
+    if !c.owned { p.reusable_captures(c)? }
+    for b in c.captures {
+        let place = p.local(b.name, p.tokens[c.start])?
+        if !place.writable && !c.owned {
+            for loan in c.loans {
+                if loan.owner == b.code && loan.exclusive { fail p.error("closure requires a writable capture") }
+            }
+        }
+    }
+    p.check_unused_closure(index, true)?
+}
+
 fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -> str fails { Diagnostic } {
     let owned = p.eat("move")
     let params: Vec<Binding> = []
@@ -290,6 +309,16 @@ fn Parser.inline_closure(mut p: Parser, index: u64, move locals: Vec<Binding>, m
     require_type(at, f.result, value.ty)?
     p.closures[index].result = value.ty.clone()
     p.closures[index].used = true
+    // Only type constraints escape a closure body checked at definition.
+    for i in 0..f.captures.len() {
+        if f.captures[i].ty == "Vec<_>" && p.locals[i].ty.starts_with("Vec<") {
+            for j in 0..saved.len() {
+                if saved[j].code == f.captures[i].code && saved[j].ty == "Vec<_>" {
+                    saved[j].ty = p.locals[i].ty.clone()
+                }
+            }
+        }
+    }
     p.locals = move saved
     p.pos = resume
     code.push("${value.code} })")
@@ -331,7 +360,11 @@ priv fn Parser.reusable_captures(p: Parser, c: Closure) fails { Diagnostic } {
             if p.tokens[j].text != b.name { continue }
             let before = p.tokens[j-1].text
             // Initializers resolve the old binding until the let ends.
-            if before == "let" || before == "mut" { shadow = true; continue }
+            if before == "let" || (before == "mut" && j >= 2 && p.tokens[j-2].text == "let") {
+                shadow = true
+                continue
+            }
+            if before == "mut" { continue }
             if before == "|" { break }
             if before == "." || before == "&" { continue }
             let after = j+1
@@ -350,7 +383,7 @@ priv fn Parser.reusable_captures(p: Parser, c: Closure) fails { Diagnostic } {
             let argument = (before == "(" || before == ",") && (next == ")" || next == ",") &&
                 !(j >= 2 && before == "(" && p.tokens[j-2].text == "!")
             let binding = before == "=" && next == ";"
-            let output = (j == c.start || before == "{" || before == ";") && (after == c.end || next == "}")
+            let output = (j == c.start || before == "{" || before == ";") && (after == c.end || next == "}" || next == ";")
             if argument || binding || output { fail error_at(p.tokens[j], "reusable callback cannot move a captured value") }
         }
     }

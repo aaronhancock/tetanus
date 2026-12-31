@@ -11,6 +11,12 @@
 3. **Cargo and libraries.** Compare builds, feature resolution, target selection, tests and runtime outcomes under the same lockfile. Track direct source translation, trusted macro expansion and API-specific lowering separately. A Rust precheck, an external macro expansion or a matching application does not prove independent compilation of its dependencies. Track any required native libraries as well.
 4. **Completion.** Require 100% on applicable valid, invalid and behavior cases, no known in-scope disagreements and no unmeasured in-scope areas. Publish and justify exclusions. Preserve every previous regression suite. A passing sample is evidence only for that sample. Passing all the current checks would still leave work on the full upstream language, Cargo, library and ecosystem suites.
 
+## Progress since 0.22
+
+The closure update passed `make progress`'s comparison on all 2,298 standalone inputs with rustc 1.94.1 on Apple Silicon. It accepted 537/987 valid programs (+8), rejected 1,311/1,311 invalid ones and matched 348/572 valid run-pass programs (+5). No earlier agreement was lost. The [reviewed list](../tests/upstream-runtime.csv) includes 299 nonempty and 49 empty entry points. The remaining 450 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+
+[Local tests](../tests/upstream_cases.py) check that discarded closures constrain types without executing, including an empty vector whose element type comes from a closure. They also cover capture conflicts, moves in loops and invariant lifetimes in opaque cell results. Discarding closures that own non-Copy captures still requires destructor support.
+
 ## Coverage at 0.22
 
 | Corpus | Compile or integration result | Execution and limits |
