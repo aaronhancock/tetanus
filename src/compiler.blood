@@ -32,6 +32,8 @@ struct Binding {
     dropped_ty: str = "",
     drop_depth: u64 = 0,
     ref_pattern: bool = false,
+    // Half-open array ranges, with MAX denoting the entire tuple element.
+    moved_parts: Vec<(u64, u64, u64)> = [],
     pattern_index: u64 = std.u64.MAX,
     pattern_owner: str = "",
     shared_owner: str = "",
@@ -235,11 +237,16 @@ fn Parser.indent(p: Parser) -> str {
 }
 
 fn Parser.local(p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    p.local_access(name, at, false)?
+}
+
+fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool) -> Expr fails { Diagnostic } {
     let i = p.locals.len()
     while i > 0 {
         i -= 1
         let b = p.locals[i]
         if b.name == name && name != "_" {
+            if !projecting && !b.moved_parts.is_empty() { fail error_at(at, "use of partially moved array '$name'") }
             if b.ty == "#uninitialized" { fail error_at(at, "use of uninitialized binding '$name'") }
             if b.ty == "#dropped" || b.ty == "#consumed_receiver" { fail error_at(at, "use after drop") }
             if b.cell_lock { return cell_guard_read(b) }
@@ -384,7 +391,9 @@ fn Parser.signature(mut p: Parser) fails { Diagnostic } {
         if t.text == "{" { balance += 1 }
         if t.text == "}" { balance -= 1 }
         if t.text == "+" { calls.push("add") }
+        // A local function pointer can invoke its initializer indirectly.
         if t.kind == "id" && (p.at("(") || p.at("::") ||
+            (p.at(";") && p.tokens[p.pos-2].text == "=") ||
             ((p.at(")") || p.at(",")) && (p.tokens[p.pos-2].text == "(" || p.tokens[p.pos-2].text == ","))) {
             calls.push(t.text.clone())
         }

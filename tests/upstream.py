@@ -44,7 +44,7 @@ traits/default-method/macro.rs
 """.split())
 
 
-REVIEW_HASH = "50497aefb0e75516e2abd2c57be8446f9705fd9a3c955f4a4b39e16b2961c9b1"
+REVIEW_HASH = "38e58e1a7a643dbdb5ac1db0badcf8fae04c5dfe86ed16e01e8200d969e58366"
 
 
 def reviewed_entries():

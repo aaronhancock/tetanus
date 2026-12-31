@@ -39,7 +39,24 @@ fn Parser.entry_default(p: Parser, ty: str, at: lex.Token) -> Expr fails { Diagn
     if ty == "char" { return expr("0u32", ty) }
     if ty == "bool" { return expr("false", ty) }
     if ty == "String" || ty == "&str" { return expr("\"\"", ty) }
-    if ty == "()" { return expr("()", ty) }
+    if ty == "()" || ty.starts_with("#PhantomData<") { return expr("()", ty) }
+    if ty.starts_with("(") && p.supports_bound(ty, "Default") {
+        let fields: Vec<str> = []
+        for item in type_args(ty) { fields.push(p.entry_default(item, at)?.code.clone()) }
+        return expr(compound("", fields), ty)
+    }
+    if ty.starts_with("[") && !slice_type(ty) && p.supports_bound(ty, "Default") {
+        let count = std.num.parse_u64(array_extent(ty)) ?? std.u64.MAX
+        if count == 0 { return expr("({ let empty: ${blood_type(ty)} = []; empty })", ty) }
+        // Default constructs each element separately, including non-Copy values.
+        let item = p.entry_default(element(ty), at)?
+        if count > 32 || item.code.len() * count > 65536 { fail error_at(at, "array default expansion too large") }
+        let items = [item.code.clone() for _ in 0..count]
+        return expr("[${std.text.join(items, ", ")}]", ty)
+    }
+    if p.record(ty) is .Some(i) && p.records[i].unit && p.records[i].derives.contains("Default") {
+        return expr("${blood_type(ty)} { }", ty)
+    }
     if ty.starts_with("Vec<") {
         if ty == "Vec<_>" { return expr("Vec.new()", ty) }
         return expr("Vec.new<${blood_type(element(ty))}>()", ty)

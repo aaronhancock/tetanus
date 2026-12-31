@@ -236,7 +236,20 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
         }
         if bound == "PartialOrd<$ty>" { return p.prove_bound(ty, "PartialOrd", assumptions, path) }
         if bound == "PartialEq<&str>" && ty == "String" { return true }
-        if bound == "Default" && (copy_scalar(ty) || ty == "String" || ty.starts_with("Option<") || ty.starts_with("Vec<")) { return true }
+        if bound == "Default" {
+            if is_ref(ty) { return ty == "&str" }
+            if copy_scalar(ty) || ty == "String" || option_type(ty) || ty.starts_with("Vec<") { return true }
+            if ty.starts_with("[") && !slice_type(ty) {
+                let length = std.num.parse_u64(array_extent(ty)) ?? std.u64.MAX
+                return length == 0 || (length <= 32 && p.prove_bound(element(ty), bound, assumptions, path))
+            }
+            if ty.starts_with("(") {
+                let fields = type_args(ty)
+                if fields.len() > 12 { return false }
+                for field in fields { if !p.prove_bound(field, bound, assumptions, path) { return false } }
+                return true
+            }
+        }
         if type_name(bound) == "Iterator" && ty.starts_with("#SliceIter<") {
             return bound == "Iterator" || bound == "Iterator<#AssocItem<${type_args(ty)[0]}>>"
         }

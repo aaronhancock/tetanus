@@ -93,6 +93,16 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     let type_start = p.pos+1
     let hint = if p.eat(":") { p.read_type()? } else { "" }
     if hint != "" { p.check_type_regions(p.regions, type_start, p.pos)? }
+    if hint.starts_with("#FnPtr<") && !by_ref {
+        // The normalized signature erases lifetime binders. Coercing a
+        // nested reference here could silently change invariant regions.
+        for arg in type_args(hint) {
+            if pointee(arg).contains("&") { fail p.error("nested pointer lifetimes require variance checking") }
+            p.validate_type(arg)?
+        }
+        p.expect("=")?
+        return p.pointer_binding(name, hint, writable)?
+    }
     if hint != "" && !hint.contains("_") { p.validate_type(hint)? }
     // A typed, never accessed local needs no storage or initialization.
     // Keep used locals on the definite-initialization path.

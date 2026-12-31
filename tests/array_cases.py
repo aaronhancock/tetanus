@@ -43,6 +43,28 @@ PATTERN_ERRORS = {
 }
 
 RUNTIME = {
+    "disjoint_moves": """
+        fn main() {
+            let a = [(String::from("a"), String::from("b")), (String::from("c"), String::from("d"))];
+            let [(x, _), ..] = a;
+            let [(_, y), rest @ ..] = a;
+            println!("{} {} {}", x, y, rest[0].1);
+            let b = [String::from("e"), String::from("f"), String::from("g")];
+            match b { [first, ..] => println!("{}", first) }
+            match b { [_, ref tail @ ..] => println!("{} {}", tail[0], tail[1]) }
+        }
+    """,
+    "aggregate_defaults": """
+        #[derive(Default)] struct Marker;
+        struct NoDefault;
+        fn main() {
+            let empty: [NoDefault; 0] = Default::default();
+            let markers: [Marker; 32] = Default::default();
+            let mut a: [(String, i32); 3] = Default::default();
+            a[0].0.push_str("hello");
+            println!("{} {} {} {} {}", empty.len(), markers.len(), a[0].0, a[1].0.len(), a[2].1);
+        }
+    """,
     "const_parameters": """
         const BASE: usize = 2;
         fn width<T, const N: usize>(a: &[T; N]) -> usize { N }
@@ -162,6 +184,18 @@ def main():
                                ("repeat", "let a = [1; SIZE];")):
                 source = prefix + body.replace("SIZE", size) + "}"
                 exercise(driver, work, f"{kind}_{i}", source, reason)
+        for name, stmt in [
+            ("field", "let [(again,_),..] = a;"),
+            ("range", "let [prefix @ ..,_] = a;"),
+            ("read", "match a { [ref first,..] => {} }"),
+            ("whole", "let b = a;"),
+        ]:
+            source = "fn main(){let a:[(String,String);3]=Default::default(); let [(x,_),..]=a;" + stmt + "}"
+            reason = "partially moved array" if name == "whole" else "moved array element"
+            exercise(driver, work, "overlap_" + name, source, reason)
+        for name, ty in [("length", "[i32;33]"), ("missing", "[NoDefault;2]"), ("ref", "(&i32,i32)")]:
+            exercise(driver, work, "default_" + name,
+                     f"struct NoDefault; fn main(){{let a:{ty}=Default::default();}}", "unsupported associated item")
         exercise(driver, work, "unequal", "fn main(){let a:[u8;1+2]=[1;4];}", "expected [u8; 3]")
         exercise(driver, work, "uninit", "fn main(){let a:[u8;3];let b=a;}", "expected '='")
         exercise(driver, work, "const_index",
@@ -177,7 +211,7 @@ def main():
             exercise(driver, work, name, source, reason)
         for name, source in RUNTIME.items():
             exercise(driver, work, name, source, execute=True)
-    print(f"Arrays and patterns matched Rust on {len(VALID)} valid, {2 * len(INVALID) + 6 + len(PATTERN_ERRORS)} invalid "
+    print(f"Arrays and patterns matched Rust on {len(VALID)} valid, {2 * len(INVALID) + 13 + len(PATTERN_ERRORS)} invalid "
           f"and {len(RUNTIME)} executions")
 
 

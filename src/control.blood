@@ -69,12 +69,60 @@ priv fn Parser.array_bind(mut p: Parser, base: u64, subject: Expr,
     "let $name = $value; "
 }
 
+// Only a direct pattern can access the remaining fields of a partially
+// moved array. All ordinary expression uses still require the entire place.
+fn Parser.array_subject(mut p: Parser, hint: str, matching: bool) -> Expr fails { Diagnostic } {
+    let token = p.tokens[p.pos].clone()
+    if token.kind == "id" && ((!matching && p.tokens[p.pos+1].text == ";") ||
+        (matching && sequence_at(p.tokens, p.pos+1, ["{", "["]))) {
+        let i = p.locals.len()
+        while i > 0 {
+            i -= 1
+            if p.locals[i].name != token.text { continue }
+            if !p.locals[i].moved_parts.is_empty() {
+                p.pos += 1
+                return p.local_access(token.text, token, true)?
+            }
+            break
+        }
+    }
+    p.expression(0, hint)?
+}
+
+priv fn Parser.array_access(mut p: Parser, subject: Expr, start: u64, end: u64, part: u64, taking: bool) fails { Diagnostic } {
+    if start == end { return }
+    if taking && (subject.borrowed_place || is_ref(subject.ty) || p.loops > 0 || p.at("if")) {
+        fail p.error("cannot move an array element from a borrow, loop or guarded pattern")
+    }
+    for i in 0..p.locals.len() {
+        if p.locals[i].code != subject.code { continue }
+        for old in p.locals[i].moved_parts {
+            if start < old.1 && old.0 < end && (part == old.2 || part == std.u64.MAX || old.2 == std.u64.MAX) {
+                fail p.error("use of moved array element")
+            }
+        }
+        if taking { p.locals[i].moved_parts.push((start, end, part)) }
+        return
+    }
+    if taking { fail p.error("moving array elements requires an owned local") }
+}
+
 fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str) -> ArrayPattern fails { Diagnostic } {
     if p.eat("_") { return ArrayPattern {} }
     let ty = pointee(subject.ty)
     let item = element(ty)
     let dynamic = slice_type(ty)
-    if !ty.starts_with("[") || !copy_scalar(item) || subject.ty.starts_with("&mut ") {
+    let tuple = item.starts_with("(") && item != "()"
+    let parts: Vec<str> = [item.clone()]
+    if tuple { parts = type_args(item) }
+    let owned = !copy_scalar(item)
+    if owned {
+        if dynamic || is_ref(subject.ty) || !p.at("[") { fail p.error("expected a fixed owned array") }
+        for part in parts {
+            if part != "String" && !copy_scalar(part) { fail p.error("unsupported array pattern element") }
+        }
+    }
+    if !ty.starts_with("[") || subject.ty.starts_with("&mut ") {
         fail p.error("expected an array or shared slice of scalar elements")
     }
     let base = p.locals.len()
@@ -90,8 +138,26 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str) -> ArrayPattern 
     let borrowed = !explicit && is_ref(subject.ty)
     let fields: Vec<Binding> = []
     let rest = false
+    let tuples: Vec<(u64, Vec<Binding>)> = []
     p.expect("[")?
     while !p.eat("]") {
+        if tuple && p.eat("(") {
+            let bindings: Vec<Binding> = []
+            for j in 0..parts.len() {
+                if j > 0 { p.expect(",")? }
+                let by_ref = p.eat("ref")
+                let writable = p.eat("mut")
+                let name = p.ident()?
+                if (by_ref && writable) || (name == "_" && (by_ref || writable)) { fail p.error("invalid tuple field binding") }
+                bindings.push(Binding { name, writable, ref_pattern: by_ref, code: "", ty: parts[j].clone() })
+            }
+            if parts.len() == 1 { p.expect(",")? } else { let _ = p.eat(",") }
+            p.expect(")")?
+            tuples.push((fields.len(), move bindings))
+            fields.push(Binding { name: "_", code: "", ty: "tuple" })
+            if !p.eat(",") { p.expect("]")?; break }
+            continue
+        }
         let key = "_"
         let value = ""
         let by_ref = p.eat("ref")
@@ -137,6 +203,28 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str) -> ArrayPattern 
         let index = if suffix { "($tmp.len() - ${fields.len()-i}u64)" } else { "${i}u64" }
         let value = "$tmp[$index]"
         let field_ty = item.clone()
+        let first = if suffix { n-(fields.len()-i) } else { i }
+        if f.ty == "tuple" {
+            for group in tuples {
+                if group.0 != i { continue }
+                for j in 0..group.1.len() {
+                    let b = group.1[j]
+                    if b.name == "_" { continue }
+                    let taking = !b.ref_pattern && !copy_scalar(b.ty)
+                    p.array_access(subject, first, first+1, j, taking)?
+                    let part = if b.ref_pattern { "&${b.ty}" } else { b.ty.clone() }
+                    let code = if taking { "$value.$j.clone()" } else { "$value.$j" }
+                    binds.push(p.array_bind(base, subject, b, part, code)?)
+                }
+            }
+            continue
+        }
+        if owned && (f.name != "_" || f.code != "") {
+            let last = if f.ty == ".." { first+n-width } else { first+1 }
+            let taking = !f.ref_pattern && !p.copy_capture(item) && f.name != "_"
+            p.array_access(subject, first, last, std.u64.MAX, taking)?
+            if taking { value.push(".clone()") }
+        }
         if f.ty == ".." {
             suffix = true
             if f.name == "_" { continue }
@@ -150,6 +238,10 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str) -> ArrayPattern 
                 field_ty = "[$item; $count]"
                 // Copy fixed-size subarrays without generating a literal per element.
                 if count == 0 { value = "({ let empty: ${blood_type(field_ty)} = []; empty })" }
+                else if owned {
+                    let items = ["$tmp[${first+j}u64].clone()" for j in 0..count]
+                    value = "[${std.text.join(items, ", ")}]"
+                }
                 else { value = "({ let part = [$value; $count]; for j in 0u64..${count}u64 { part[j] = $tmp[$index + j] }; part })" }
             }
         }
@@ -229,7 +321,7 @@ fn Parser.array_let(mut p: Parser) -> str fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
     let hint = annotation.clone()
     if hint == "" && !rest && p.tokens[begin].text == "[" { hint = "[_; $width]" }
-    let subject = p.expression(0, hint)?
+    let subject = p.array_subject(hint, false)?
     require_type(at, annotation, subject.ty)?
     if shared_slice(annotation) { subject.ty = annotation.clone() }
     let fallback = ""

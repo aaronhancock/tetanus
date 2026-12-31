@@ -142,6 +142,20 @@ fn main() {
             println!("{} {} {}", direct, twice(local, 3), apply(9, |y| y - 1));
         }
     """,
+    "pointer_pipeline": """
+        fn make() -> i32 { 6 }
+        fn show(n: i32) { println!("{}", n); }
+        fn pipe<T>(source: fn() -> T, sink: fn(T)) { sink(source()); }
+        fn compose(f: fn(i32)->i32, g: fn(i32)->i32, x:i32)->i32 { g(f(x)) }
+        fn main() {
+            let source: fn() -> i32 = make;
+            let sink: fn(value: i32) = show;
+            pipe(source, sink);
+            let f: fn(i32)->i32 = |x| x+1;
+            let g: fn(i32)->i32 = |x| x*2;
+            println!("{} {} {}", compose(f,g,4), compose(g,f,4), compose(f,f,4));
+        }
+    """,
     "function_pointer_arguments": """
         fn add(x: i32, y: i32) -> i32 { x + y }
         fn input() -> i32 { println!("input"); 4 }
@@ -339,6 +353,11 @@ fn main() {
         unsafe fn raw(x: i32) -> i32 { x }
         fn main() { let n = (0..3).map(raw).count(); }
     """,
+    "pointer_local_capture": "fn main(){let x=1; let f:fn()->i32=||x;}",
+    "pointer_local_unsafe": "unsafe fn bad(){} fn main(){let f:fn()=bad;}",
+    "pointer_local_output": "fn main(){let f:fn(i32)->bool=|n|n+1;}",
+    "pointer_second_type": "fn f(a:fn(),b:fn(i32)){} fn g(){} fn main(){f(g,g);}",
+    "pointer_second_body": "fn f(a:fn(),b:fn(i32)){b(true);} fn main(){}",
     "pointer_wrong_input": """
         fn g(x: bool) -> i32 { 1 }
         fn f(op: fn(i32) -> i32) -> i32 { op(2) }

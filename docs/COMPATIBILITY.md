@@ -1,6 +1,6 @@
 # How Tetanus measures Rust compatibility
 
-**Tetanus 0.19 supports a subset of stable Rust.** The first reference is rustc 1.94.1, revision `e408947bfd200af42db322daf0fadfe7e26d3bd1`, on `aarch64-apple-darwin`. A result on this host covers only the tested edition, flags, features and target. Rust 2021 is the default for the standalone probes. Other targets and editions need separate measurements.
+**Tetanus 0.20 supports a subset of stable Rust.** The first reference is rustc 1.94.1, revision `e408947bfd200af42db322daf0fadfe7e26d3bd1`, on `aarch64-apple-darwin`. A result on this host covers only the tested edition, flags, features and target. Rust 2021 is the default for the standalone probes. Other targets and editions need separate measurements.
 
 [Capability matrix](#rust-capability-matrix) · [Results by compiler topic](#compiler-cases-by-topic) · [Registry packages](#registry-results) · [Untested suites](#untested-upstream-suites)
 
@@ -11,14 +11,14 @@
 3. **Cargo and libraries.** Compare builds, feature resolution, target selection, tests and runtime outcomes under the same lockfile. Track direct source translation, trusted macro expansion and API-specific lowering separately. A Rust precheck, an external macro expansion or a matching application does not prove independent compilation of its dependencies. Track any required native libraries as well.
 4. **Completion.** Require 100% on applicable valid, invalid and behavior cases, no known in-scope disagreements and no unmeasured in-scope areas. Publish and justify exclusions. Preserve every previous regression suite. A passing sample is evidence only for that sample. Passing all the current checks would still leave work on the full upstream language, Cargo, library and ecosystem suites.
 
-## Coverage at 0.19
+## Coverage at 0.20
 
 | Corpus | Compile or integration result | Execution and limits |
 | --- | --- | --- |
 | [Rust By Example](../tests/COVERAGE.md) | 219/219 valid, 26/26 rejected | 203/219 exercised. The remaining 16 gate out x86-64 assembly here. |
 | [Rust Book](../tests/LANGUAGE.md) | 360/360 valid, 122/122 rejected | 17/17 reviewed comparisons. The other 343 valid listings lack a runtime comparison in this suite. |
-| [Expanded Rust UI](../tests/STANDALONE.md) | 514/987 valid, 1,311/1,311 rejected | 334/572 valid run-pass programs matched. Of these, 285 ran nonempty entry points and 49 tested build, link and startup. The other 238 remain blocked. |
-| [Rust UI sample](../tests/UPSTREAM.md) | 94/150 valid, 142/142 rejected | The small run matches all 16 reviewed cases out of 96 valid run-pass inputs. The expanded run includes the same inputs. |
+| [Expanded Rust UI](../tests/STANDALONE.md) | 520/987 valid, 1,311/1,311 rejected | 336/572 valid run-pass programs matched. Of these, 287 ran nonempty entry points and 49 tested build, link and startup. The other 236 remain blocked. |
+| [Rust UI sample](../tests/UPSTREAM.md) | 96/150 valid, 142/142 rejected | The small run matches all 16 reviewed cases out of 96 valid run-pass inputs. The expanded run includes the same inputs. |
 | [Cargo regressions](../tests/cargo.py) | 82/82 project cases | Selected offline fixtures. The upstream Cargo suite is inventoried separately. |
 | [Registry callers](../tests/registry_cases.py) | 10/10 callers, including 4 using specific API implementations | Each emitted application also builds and runs in a fresh Blood package. Five extra callers each use three different inputs. |
 | Standard library | Targeted operations exercised by the suites above | The upstream library test directories remain unexecuted. Stable public API coverage is unknown. |
@@ -96,10 +96,10 @@ Each fraction uses the matching Rust cases in that topic. The runtime denominato
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 24/46 | 17/17 | 23/43 | 22 |
 | async-await | 55/94 | 132/132 | 5/12 | 39 |
-| borrowck | 25/73 | 261/261 | 18/45 | 48 |
-| closures | 31/91 | 80/80 | 24/57 | 60 |
+| borrowck | 29/73 | 261/261 | 18/45 | 44 |
+| closures | 32/91 | 80/80 | 25/57 | 59 |
 | for-loop-while | 33/51 | 14/14 | 32/50 | 18 |
-| generics | 26/36 | 35/35 | 25/33 | 10 |
+| generics | 27/36 | 35/35 | 26/33 | 9 |
 | impl-trait | 44/116 | 150/150 | 9/19 | 72 |
 | lifetimes | 18/40 | 100/100 | 3/8 | 22 |
 | match | 15/28 | 40/40 | 13/22 | 13 |
@@ -109,7 +109,15 @@ Each fraction uses the matching Rust cases in that topic. The runtime denominato
 | regions | 41/88 | 104/104 | 24/63 | 47 |
 | traits | 140/210 | 189/189 | 102/140 | 70 |
 | unsafe | 11/12 | 21/21 | 6/6 | 1 |
-| Total | 514/987 | 1311/1311 | 334/572 | 473 |
+| Total | 520/987 | 1311/1311 | 336/572 | 467 |
+
+## Language changes in 0.20
+
+The same 2,298 inputs yielded six additional valid translations. Four exercise disjoint moves and borrows. Two more run nonempty programs and compare their output with rustc.
+
+- [Fixed arrays](../tests/array_cases.py) track moves by index range and tuple field in selected `let` and `match` patterns. Moving one string leaves other fields available. Reusing that field or the entire array fails. This support is limited to scalar and string elements and flat tuples of them. General partial moves in loops and guards remain open.
+- `Default` constructs supported arrays of up to 32 elements and tuples of up to 12 fields. Empty arrays require no element constructor.
+- [Function pointers](../tests/iterator_cases.py) can bind known functions and noncapturing closures to typed locals. Wrappers can invoke multiple callbacks with distinct signatures. Each argument is checked separately. Runtime selection of arbitrary targets and general higher-ranked coercions remain open.
 
 ## Language changes in 0.19
 
@@ -218,7 +226,7 @@ With the [pinned archive](../tests/UPSTREAM.md#reproduce) in place, run `make pr
 
 ### Priorities
 
-Of the 473 false rejections, 142 involve traits or `impl Trait`. Eleven of 12 valid unsafe examples pass. Prioritize those gaps and the four source-only dependency failures below. Preserve the [per-case comparisons](../tests/upstream-standalone.csv) while adding coverage beyond the current 15 topics.
+Of the 467 false rejections, 142 involve traits or `impl Trait`. Eleven of 12 valid unsafe examples pass. Prioritize those gaps and the four source-only dependency failures below. Preserve the [per-case comparisons](../tests/upstream-standalone.csv) while adding coverage beyond the current 15 topics.
 
 ### Untested upstream suites
 
@@ -286,6 +294,6 @@ These are project targets for the five pinned checked-release workloads. They ar
 | Native peak RSS relative to Rust | — | 1.10× |
 | Unstripped executable size relative to Rust | — | 1.00× |
 
-Version 0.19 passed all seven performance targets on this host. Fresh compilation took 0.8754× the time of 0.6 and 2.2795× the time of rustc. The slowest individual comparison with rustc was 2.5173×. The 0.6 driver used the same re-prepared store as in the 0.18 study. All query data matched the archive. Installation metadata differed. There was no direct comparison with 0.18.
+Version 0.20 passed six of seven performance targets on this host. Fresh compilation took 0.9100× the time of 0.6, above the 0.90× limit. It took 2.2376× the time of rustc, with a worst ratio of 2.5995×. The 0.6 driver used the same re-prepared store as in the 0.19 study. All query data matched the archive. Installation metadata differed. There was no direct comparison with 0.19.
 
-[Measured targets and variation](../benchmarks/v0.19-results/targets.md) and [experiment details](../benchmarks/V19.md) separate empty tool caches, fresh projects, unchanged builds and edits. `make goals` verifies the performance data and fails on a missed threshold. The comparison requires the measured 0.6 driver and its installation store. The performance check cannot certify language compatibility.
+[Measured targets and variation](../benchmarks/v0.20-results/targets.md) and [experiment details](../benchmarks/V20.md) separate empty tool caches, fresh projects, unchanged builds and edits. `make goals` verifies the performance data and fails on a missed threshold. The comparison requires the measured 0.6 driver and its installation store. The performance check cannot certify language compatibility.
