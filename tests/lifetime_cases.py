@@ -10,6 +10,36 @@ FIRST = "fn first<'a,'b>(x:&'a str,y:&'b str)->&'a str{x}"
 LONG = "fn choose<'a>(x:&'a str,y:&'a str,b:bool)->&'a str{if b{x}else{y}}"
 DATA = 'let mut x=String::from("x"); let mut y=String::from("yy");'
 CASES = {
+    "borrowed_literal_context": """
+        struct Pair<'a> { left: &'a u64 }
+        fn sum(p: &Pair, right: &u64) -> u64 { *p.left + *right }
+        fn main() {
+            let left = 4000000000;
+            let right = 5000000000;
+            let p = Pair { left: &left };
+            println!("{}", sum(&p, &right));
+        }
+    """,
+    "match_string_view": """
+        struct Label { name: String }
+        fn rename(label: &Label) -> &str {
+            match &*label.name { "fn" => "fn_", other => other }
+        }
+        fn main() {
+            let mut label = Label { name: String::from("cat") };
+            println!("{}", rename(&label));
+            label.name = String::from("fn");
+            println!("{}", rename(&label));
+        }
+    """,
+    "reference_wildcards": """
+        fn main() {
+            let s = "hello";
+            let n = match &s { &&_ if false => 1, &"cat" => 2, &&_ => 3 };
+            let m = match s { &_ => 4, "hello" => 5 };
+            println!("{} {}", n, m);
+        }
+    """,
     "only_left": FIRST + "fn main(){" + DATA + """
         let selected=first(&x,&y); y.clear(); println!("{selected}"); x.clear();
     }""",
@@ -98,6 +128,11 @@ CASES = {
 }
 
 BAD_DECL = {
+    "match_string_escape": """
+        fn bad(x: String) -> &'static str { match &*x { "fn" => "fn_", other => other } }
+    """,
+    "shadowed_arm_type": 'fn bad(s: &str) -> i32 { match s { &_ => 1, "cat" => false } }',
+    "wrong_ref_depth": 'fn bad(s: &str) { match s { &&_ => () } }',
     "undeclared_input": "fn f(x:&'a str) {}",
     "duplicate": "fn f<'a,'a>(x:&'a str) {}",
     "duplicate_record": "struct Bad<'r,'s,'r>{a:&'r u8,b:&'s u8}",
@@ -119,6 +154,15 @@ BAD_DECL = {
 }
 INVALID = {name: code+" fn main(){}" for name, code in BAD_DECL.items()}
 INVALID.update({
+    "borrowed_suffix": "fn f(x: &u32) {} fn main(){ let a = 1i32; f(&a); }",
+    "match_string_alias": """
+        fn main() {
+            let mut x = String::from("cat");
+            let alias = match &*x { "fn" => "fn_", other => other };
+            x.clear();
+            println!("{}", alias);
+        }
+    """,
     "borrowing_first": FIRST + "fn main(){" + DATA + 'let v=first(&x,&y); x.clear(); println!("{v}");}',
     "both_sides": LONG + "fn main(){" + DATA + 'let v=choose(&x,&y,true); y.clear(); println!("{v}");}',
     "alias": LONG + "fn main(){" + DATA + 'let v=choose(&x,&y,false); let z=v; x.clear(); println!("{z}");}',

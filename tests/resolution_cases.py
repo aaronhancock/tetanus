@@ -285,6 +285,16 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "numeric_bound_families": """
+        trait Label { fn label(&self) -> &'static str; }
+        impl Label for u32 { fn label(&self) -> &'static str { "integer" } }
+        impl Label for f32 { fn label(&self) -> &'static str { "float" } }
+        fn value<T: Label>(x: T) -> &'static str { x.label() }
+        fn borrowed<T: Label>(x: &T) -> &'static str { x.label() }
+        fn main() {
+            println!("{} {} {} {}", value(2), value(2.5), borrowed(&3), borrowed(&3.25));
+        }
+    """,
     "infer_trait_arguments": """
 struct Wrap<T>(T);
 trait Factory<T,U> { fn make(n:T)->Self; }

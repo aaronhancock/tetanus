@@ -410,6 +410,7 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let ty = "!"
     let consume = false
     let roots: Vec<str> = []
+    let exhaustive = false
     let covered = 0u64
     while !p.eat("}") {
         let checks: Vec<str> = []
@@ -436,6 +437,9 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         for i in base..p.locals.len() {
             if is_ref(subject.ty) && cell_type(p.locals[i].ty) {
                 p.locals[i].ty = "&${p.locals[i].ty}"
+            }
+            if subject.ty == "&str" && p.locals[i].ty == "&str" {
+                p.locals[i].roots = borrow_roots(subject)
             }
             if p.locals[i].ref_pattern {
                 // A tuple of borrowed places still aliases its original
@@ -481,7 +485,10 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             pattern = ".Ok(discard_file)"
             arm.code = "{ std.sys.Fs.close_quiet(move discard_file); ${arm.code} }"
         }
-    code.push("$pad$pattern => ${arm.code},\n")
+        // Rust type-checks arms after an unguarded wildcard and warns.
+        // Blood rejects those arms, so emit only the reachable prefix.
+        if !exhaustive { code.push("$pad$pattern => ${arm.code},\n") }
+        if pattern == "_" { exhaustive = true }
         p.locals.truncate(base)
         if !p.eat(",") && !p.at("}") && !arm.block_like {
             fail p.error("expected ',' between match arms")

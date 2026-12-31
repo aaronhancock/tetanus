@@ -147,7 +147,12 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
             hint = inferred
         } else if p.at("vec") { hint = p.vector_context(name) }
     }
-    if hint == "" && (p.at("None") || at.kind == "num") && p.tokens[p.pos+1].text == ";" {
+    if hint == "" && p.at("&") && p.pos+2 < p.tokens.len() && p.tokens[p.pos+2].text == ";" &&
+        (p.tokens[p.pos+1].kind == "num" || p.tokens[p.pos+1].kind == "float") {
+        let expected = p.next_context(name)
+        if is_ref(expected) && numeric_type(pointee(expected)) { hint = expected }
+    }
+    if hint == "" && (p.at("None") || at.kind == "num" || at.kind == "float") && p.tokens[p.pos+1].text == ";" {
         hint = p.next_context(name)
     }
     if hint == "" && p.trait_index(p.peek()).is_some() && p.tokens[p.pos+1].text == "::" {

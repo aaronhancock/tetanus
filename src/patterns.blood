@@ -162,13 +162,21 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>)
         p.locals[p.locals.len()-1].ref_pattern = true
         return code
     }
-    if p.eat("&") {
+    if p.at("&") || p.at("&&") {
+        let reference = expected.clone()
+        if p.take()?.text == "&&" {
+            if !expected.starts_with("&&") { fail p.error("double reference pattern does not match $expected") }
+            reference = pointee(expected)
+        }
+        // A wildcard can inspect a str behind a reference without moving
+        // the unsized value into a local.
+        if reference == "&str" && p.eat("_") { return "_" }
         let exclusive = p.eat("mut")
-        if !is_ref(expected) || expected.starts_with("&mut ") != exclusive {
+        if !is_ref(reference) || reference.starts_with("&mut ") != exclusive {
             fail p.error("reference pattern does not match $expected")
         }
         let first = p.locals.len()
-        let pattern = p.match_pattern(pointee(expected), mut checks)?
+        let pattern = p.match_pattern(pointee(reference), mut checks)?
         for i in first..p.locals.len() {
             if !p.copy_capture(p.locals[i].ty) { fail p.error("cannot move a non-Copy binding out of a borrowed pattern") }
         }

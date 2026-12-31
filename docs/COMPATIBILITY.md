@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 560/987 valid standalone programs (+31 since 0.22), rejected 1,311/1,311 invalid ones and matched 355/572 valid run-pass programs (+12). The [reviewed list](../tests/upstream-runtime.csv) includes 305 nonempty and 50 empty entry points. All earlier compile agreements and runtime matches held. The remaining 427 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 569/987 valid standalone programs (+40 since 0.22), rejected 1,311/1,311 invalid ones and matched 361/572 valid run-pass programs (+18). The [reviewed list](../tests/upstream-runtime.csv) includes 311 nonempty and 50 empty entry points. All earlier compile agreements and runtime matches held. The remaining 418 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+
+Matching a string slice borrowed from a `String` now preserves the owner through a catch-all binding. [Lifetime tests](../tests/lifetime_cases.py) cover views into fields, mutations during a borrow and attempts to return a view into a dropped value. Numeric literals can take their type from a borrowed argument or field, and [trait selection](../tests/resolution_cases.py) distinguishes integer and floating-point candidates. Six additional upstream programs match at runtime and three more pass compilation checks.
 
 Trait implementations can specify concrete return types for selected declarations such as `impl Display` and `Box<impl Sized>`. The [opaque type tests](../tests/opaque_cases.py) check bounds, wrapper types, generic callers and implementation order. Five additional upstream `impl Trait` cases validate. An additional closure case with `#[expect(dead_code)]` matches Rust at runtime. Tetanus parses simple lint expectations without checking whether each lint fired. General nested opaque type inference and lifetime capture remain incomplete.
 
