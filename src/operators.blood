@@ -160,6 +160,11 @@ fn Parser.custom_operator(mut p: Parser, lhs: Expr, op: lex.Token, rhs: Expr) ->
 
 fn Parser.overload(mut p: Parser, lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
     if !p.trait_impls.is_empty() && p.custom_operator(lhs, op, rhs)? is .Some(v) { return v.clone() }
+    if (op.text == "==" || op.text == "!=") && option_type(pointee(lhs.ty)) {
+        require_type(op, lhs.ty, rhs.ty)?
+        if !p.supports_bound(lhs.ty, "PartialEq") { fail error_at(op, "variant payload requires PartialEq") }
+        return expr("(${lhs.code} ${op.text} ${rhs.code})", "bool")
+    }
     if precedence(op.text) == 3 && p.enum_index(pointee(lhs.ty)) is .Some(i) {
         require_type(op, lhs.ty, rhs.ty)?
         let equality = op.text == "==" || op.text == "!="

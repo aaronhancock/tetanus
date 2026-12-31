@@ -60,6 +60,16 @@ VALID = {
     "field_static": SLOT + "fn set<'r>(mut s:Slot<'r>, x:&'static i32){s.value=x;}",
 }
 INVALID = {
+    "shadow_variant": ("fn f(){match Some(1){None @ _=>{}}}", "cannot shadow variant"),
+    "shadow_constant": ("const K:i32=1; fn f(){match 2{K @ 2=>{},_=>{}}}", "cannot shadow constant"),
+    "move_twice": ("fn f(x:Option<String>){match x{a @ Some(b)=>{},_=>{}}}", "cannot move both"),
+    "borrow_during_move": ("fn f(x:Option<String>){match x{a @ Some(ref b)=>{},_=>{}}}",
+                           "cannot borrow a field"),
+    "duplicate_whole": ("fn f(){match Some(1){a @ Some(a)=>{},_=>{}}}", "duplicate pattern binding"),
+    "missing_whole": ("fn f(){match Some(1){a @ Some(_) | None=>{}}}", "inconsistent or-pattern"),
+    "moved_whole": ("struct A(i32);fn f(x:A){match x{y @ A(a)=>{}} let _n=x.0;}",
+                    "refused"),
+    "option_without_eq": ("struct A;fn f(x:Option<A>)->bool{x==None}", "requires PartialEq"),
     "short_range": ("fn f(x:u8){let 0..=254=x;}", "refutable upper bound"),
     "short_lower": ("fn f(x:i8){let -127..=127=x;}", "refutable lower bound"),
     "reversed_alternative": ("fn f(x:u8){match x{1 | 8..=2=>(),_=>()}}", "empty or reversed"),
@@ -397,6 +407,32 @@ fn main() {
             let u8::MIN..=u8::MAX = 1u8;
             let v = match (0, 255) { (u16::MIN, u8::MAX)=>1, _=>0 };
             println!("{}",v);
+        }
+    """
+    runtime["whole_patterns"] = """
+        struct A(i32);
+        fn main() {
+            let x=A(1);
+            match x { ref y @ A(a) => println!("{}",y.0+a) }
+            println!("{}",x.0);
+            let mut i=0;
+            match {i+=1;Some(i)} {
+                v @ Some(n) if n>0 => println!("{}",v.unwrap()+n),
+                _=>{}
+            }
+            println!("{}",i);
+            let mut pair @ (a,b)=(1,2);
+            pair.0=9;
+            println!("{} {} {}",pair.0,a,b);
+            let item @ Some(n) = Some(3) else {return};
+            println!("{} {}",item.unwrap(),n);
+        }
+    """
+    runtime["variant_equality"] = """
+        fn main() {
+            let a=Some(4);
+            let b:Result<i32,i32>=Ok(4);
+            println!("{} {} {}",a==Some(4),a!=None,b!=Err(4));
         }
     """
     runtime["constant_pattern"] = """

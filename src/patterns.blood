@@ -214,17 +214,17 @@ fn Parser.tuple_pattern(mut p: Parser, ty: str, mut checks: Vec<str>) -> str fai
     compound("", p.tuple_fields(type_args(ty), mut checks)?)
 }
 
-fn Parser.match_pattern(mut p: Parser, expected: str, mut checks: Vec<str>) -> str fails { Diagnostic } {
+fn Parser.match_pattern(mut p: Parser, expected: str, mut checks: Vec<str>, whole: str = "") -> str fails { Diagnostic } {
     if p.nesting >= 96 { fail p.error("pattern nesting limit reached") }
     p.nesting += 1
     let base = p.locals.len()
     let initial = checks.len()
     let _ = p.eat("|")
-    let code = p.pattern_inner(expected, mut checks)?
+    let code = p.pattern_inner(expected, mut checks, whole)?
     while p.eat("|") {
         let previous = p.locals[base..].to_vec()
         p.locals.truncate(base)
-        let alternate = p.pattern_inner(expected, mut checks)?
+        let alternate = p.pattern_inner(expected, mut checks, whole)?
         if checks.len() != initial {
             fail p.error("combine ranges inside a binding such as n @ (1..=3 | 5..=8)")
         }
@@ -232,7 +232,8 @@ fn Parser.match_pattern(mut p: Parser, expected: str, mut checks: Vec<str>) -> s
         for i in 0..previous.len() {
             let next = p.locals[base+i]
             if previous[i].name != next.name || previous[i].ty != next.ty ||
-                previous[i].writable != next.writable {
+                previous[i].writable != next.writable || previous[i].ref_pattern != next.ref_pattern ||
+                (previous[i].code == whole) != (next.code == whole) {
                 fail p.error("or-pattern bindings must have the same names, order and types")
             }
         }
@@ -242,7 +243,46 @@ fn Parser.match_pattern(mut p: Parser, expected: str, mut checks: Vec<str>) -> s
     code
 }
 
-priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>) -> str fails { Diagnostic } {
+fn Parser.whole_binding(p: Parser) -> bool {
+    let start = if p.at("ref") || p.at("mut") { p.pos+1 } else { p.pos }
+    start+1 < p.tokens.len() && p.tokens[start].kind == "id" && p.tokens[start+1].text == "@"
+}
+
+priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>, whole: str) -> str fails { Diagnostic } {
+    let binding = p.whole_binding()
+    if binding {
+        let at = p.tokens[if p.at("ref") || p.at("mut") { p.pos+1 } else { p.pos }]
+        let name = at.text
+        if name == "Some" || name == "None" || name == "Ok" || name == "Err" {
+            fail error_at(at, "binding cannot shadow variant '$name'")
+        }
+        for b in p.imported { if b.name == name { fail error_at(at, "binding cannot shadow variant '$name'") } }
+        for b in p.constants { if b.name == name { fail error_at(at, "binding cannot shadow constant '$name'") } }
+        if p.record(name) is .Some(i) && (p.records[i].tuple || p.records[i].unit) {
+            fail error_at(at, "binding cannot shadow constructor '$name'")
+        }
+    }
+    // Blood binds only the fields of a structural pattern. Keep the whole
+    // subject in a separate local, shared by all alternatives of this arm.
+    if whole != "" && binding && !copy_scalar(expected) && !is_ref(expected) {
+        let by_ref = p.eat("ref")
+        let writable = !by_ref && p.eat("mut")
+        let name = p.ident()?
+        if name == "_" { fail p.error("expected a binding") }
+        p.expect("@")?
+        let ty = if by_ref { "&$expected" } else { expected.clone() }
+        p.locals.push(Binding { name, code: whole.clone(), ty, writable, ref_pattern: by_ref })
+        let first = p.locals.len()
+        let inner = p.pattern_inner(expected, mut checks, "")?
+        for i in first..p.locals.len() {
+            let field = p.locals[i]
+            if !p.copy_capture(field.ty) { fail p.error("cannot move both a value and its field") }
+            if field.ref_pattern && !by_ref && !p.copy_capture(expected) {
+                fail p.error("cannot borrow a field while moving its owner")
+            }
+        }
+        return inner
+    }
     if p.eat("_") { return "_" }
     if p.eat("ref") {
         let name = p.ident()?
@@ -274,7 +314,7 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>)
     if p.at("(") {
         if ty.starts_with("(") { return p.tuple_pattern(ty, mut checks)? }
         p.expect("(")?
-        let inner = p.match_pattern(ty, mut checks)?
+        let inner = p.match_pattern(ty, mut checks, whole)?
         p.expect(")")?
         return inner
     }
@@ -409,7 +449,7 @@ test "range, binding and variant errors are reported before lowering" {
 
 fn Parser.callback_pattern(mut p: Parser, ty: str) -> str fails { Diagnostic } {
     let checks: Vec<str> = []
-    let pattern = p.pattern_inner(ty, mut checks)?
+    let pattern = p.pattern_inner(ty, mut checks, "")?
     if !checks.is_empty() { fail p.error("expected an irrefutable closure parameter") }
     pattern
 }
@@ -425,6 +465,7 @@ fn Parser.pattern_binding(p: Parser) -> Option<u64> {
         if t == "(" || t == "{" { depth += 1 }
         if (t == ")" || t == "}") && depth > 0 { depth -= 1 }
         if t == "=" { if complex { return .Some(i) }; break }
+        if t == "@" { complex = true }
         if t == ".." && (p.at("(") || p.tokens[p.pos+1].text == "(") { complex = true }
         if i > p.pos && (option_variant(t) || (i > p.pos+1 && (t == "{" || t == "("))) { complex = true }
     }
@@ -446,15 +487,25 @@ fn Parser.let_pattern(mut p: Parser, eq: u64) -> str fails { Diagnostic } {
     p.pos = start
     let checks: Vec<str> = []
     let base = p.locals.len()
-    let pattern = p.match_pattern(value.ty, mut checks)?
+    let whole = "whole_$start"
+    let pattern = p.match_pattern(value.ty, mut checks, whole)?
+    let setup = ""
+    let input = value.code.clone()
     for i in base..p.locals.len() {
+        if p.locals[i].code == whole {
+            if p.locals[i].ref_pattern { fail p.error("borrowed whole bindings require a match") }
+            p.check_move(value, p.tokens[start])?
+            let init = if p.copy_capture(value.ty) { "(${value.code}).clone()" } else { stored_value(value) }
+            setup = "let $whole = $init; "
+            input = whole.clone()
+        }
         for j in base..i {
             if p.locals[j].name == p.locals[i].name { fail p.error("duplicate pattern binding") }
         }
     }
     if !checks.is_empty() || p.pos != eq { fail p.error("unsupported let pattern") }
     p.pos = resume
-    "let $pattern = ${value.code}$fallback"
+    "${setup}let $pattern = $input$fallback"
 }
 
 fn Parser.field_pattern(mut p: Parser, ty: str, r: u64, mut checks: Vec<str>) -> str fails { Diagnostic } {

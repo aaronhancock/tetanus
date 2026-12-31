@@ -442,7 +442,7 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             return Expr { code: "({ $setup; ${arm.code} })", ty: arm.ty.clone(), block_like: true, roots: arm.roots.clone() }
         }
     }
-    if !singleton && p.eat("ref") {
+    if !singleton && !p.whole_binding() && p.eat("ref") {
         let exclusive = p.eat("mut")
         if exclusive && !subject.writable { fail p.error("ref mut requires a mutable value") }
         let name = p.ident()?
@@ -475,6 +475,9 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let prefix = ""
     let suffix = ""
     let choice = if stored_fn(hint) { hint.clone() } else { p.choice_hint(true) }
+    let whole = "whole_${p.pos}"
+    let saved_subject = false
+    let move_subject = false
     let covered = 0u64
     while !p.eat("}") {
         let checks: Vec<str> = []
@@ -485,7 +488,7 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         let choices = p.scalar_alternatives(subject.ty, key)?
         let guarded_prefix = !choices.is_empty() && p.at("if") && code == ""
         let pattern = if singleton && !bracket { p.expect("_")?; "_" }
-            else if choices.is_empty() { p.match_pattern(subject.ty, mut checks)? } else { key.clone() }
+            else if choices.is_empty() { p.match_pattern(subject.ty, mut checks, whole)? } else { key.clone() }
         if bracket {
             let _ = p.eat(",")
             p.expect("]")?
@@ -555,7 +558,14 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                 }
             }
             let b = p.locals[i]
-            if !copy_scalar(b.ty) && !b.ty.starts_with("&") { consume = true }
+            if b.code == whole {
+                if b.writable { fail p.error("mutable whole match bindings are unsupported") }
+                if !b.ref_pattern {
+                    p.check_move(subject, p.tokens[start])?
+                    if !p.copy_capture(subject.ty) { move_subject = true }
+                }
+                saved_subject = true
+            } else if !copy_scalar(b.ty) && !b.ty.starts_with("&") { consume = true }
             for j in base..i {
                 if p.locals[j].name == b.name { fail p.error("duplicate pattern binding '${b.name}'") }
             }
@@ -642,6 +652,12 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     p.depth -= 1
     let mode = if consume && !is_ref(subject.ty) { "move " } else { "" }
     for place in moved { p.transfer_local(place) }
+    if saved_subject {
+        if consume { fail p.error("whole binding cannot share a match with a moving field") }
+        let init = if move_subject { stored_value(subject) } else { subject.code.clone() }
+        prefix.push("let $whole = $init; ")
+        subject.code = whole
+    }
     if restore && consume { subject.code.push(".take()") }
     code = "match $mode(${subject.code}) {\n$code${p.indent()}}"
     if prefix != "" { code = "({ $prefix$code$suffix })" }
