@@ -13,9 +13,13 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 835/987 standalone programs that passed rustc metadata checks (+306 since 0.22), rejected 1,311/1,311 invalid ones and matched 525/572 valid run-pass programs (+182). The [reviewed list](../tests/upstream-runtime.csv) includes 468 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 152 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 838/987 standalone programs that passed rustc metadata checks (+309 since 0.22), rejected 1,311/1,311 invalid ones and matched 526/572 valid run-pass programs (+183). The [reviewed list](../tests/upstream-runtime.csv) includes 469 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 149 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 152 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 149 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Shared constants can reference scalar records, fixed arrays of optional values and other shared references. Match arms can use those constants to constrain a diverging expression. A single-element array of Copy options can match a borrowed constant alongside explicit variant patterns.
+
+In Rust 2021 and later, a returned closure that reads through a shared `'static` record field can retain that reference independently of the surrounding record. Tetanus checks direct non-move closure returns in nongeneric free functions even when the function is unused.
 
 Fixed arrays can return opaque elements directly or inside a wrapper. A shared slice annotation can constrain the hidden element type in a recursive call while preserving the fixed length. Shared slice views also work through a single-field wrapper with a `T: ?Sized` field. Comparisons on opaque scalar values require the corresponding public comparison bound.
 
@@ -712,7 +716,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | array-slice-vec | 43/46 | 17/17 | 40/43 | 3 |
 | async-await | 77/94 | 132/132 | 9/12 | 17 |
 | borrowck | 55/73 | 261/261 | 35/45 | 18 |
-| closures | 74/91 | 80/80 | 52/57 | 17 |
+| closures | 75/91 | 80/80 | 53/57 | 16 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 35/36 | 35/35 | 33/33 | 1 |
 | impl-trait | 84/116 | 150/150 | 17/19 | 32 |
@@ -720,11 +724,11 @@ These results cover the current compiler. The runtime denominator includes valid
 | match | 23/28 | 40/40 | 21/22 | 5 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
-| pattern | 47/60 | 133/133 | 28/32 | 13 |
+| pattern | 49/60 | 133/133 | 28/32 | 11 |
 | regions | 76/88 | 104/104 | 54/63 | 12 |
 | traits | 188/210 | 189/189 | 133/140 | 22 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 835/987 | 1311/1311 | 525/572 | 152 |
+| Total | 838/987 | 1311/1311 | 526/572 | 149 |
 
 ## Language changes in 0.22
 

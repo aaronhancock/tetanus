@@ -492,7 +492,7 @@ fn Parser.match_arm(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         if jump.contains(";") { return expr("({ $jump })", "!") }
         return expr(jump, "!")
     }
-    let lhs = p.expression(0, hint)?
+    let lhs = p.expression(0, hint, true)?
     if assignment(p.peek()) { return expr("({ ${p.assign(lhs)?} })", "()") }
     lhs
 }
@@ -640,16 +640,38 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         }
         if p.at("true") || p.at("false") {
             subject.ty = "bool"
-            subject.code = "({ ${subject.code}; tt_uninhabited<bool>() })"
+        } else {
+            // The never type coerces to the type required by the arms.
+            // A named constant fixes even the width of an earlier literal.
+            let end = p.outer_token(p.pos, p.tokens.len(), "}")
+            let arrow = p.outer_token(p.pos, end, "=>")
+            while arrow < end && arrow > p.pos {
+                for b in p.constants {
+                    if b.name == p.tokens[arrow-1].text && !b.immutable_static && !b.writable {
+                        subject.ty = b.ty.clone()
+                        break
+                    }
+                }
+                if subject.ty != "!" { break }
+                arrow = p.outer_token(arrow+1, end, "=>")
+            }
+        }
+        if subject.ty != "!" {
+            subject.code = "({ let _: () = ${subject.code}; tt_uninhabited<${blood_type(subject.ty)}>() })"
         }
     }
     // A fixed one-element enum array can dispatch directly on its element.
     // Keep the array in place and allow only Copy payload bindings.
-    let singleton = p.at("[") && subject.ty.starts_with("[") && subject.ty.ends_with("; 1]") &&
-        p.enum_index(type_name(element(subject.ty))).is_some()
+    let array_ty = subject.ty.clone()
+    let array = pointee(array_ty)
+    let borrowed = array_ty.starts_with("&[")
+    let singleton = (if borrowed { sequence_at(p.tokens, p.pos, ["&", "["]) } else { p.at("[") }) &&
+        array.starts_with("[") && array.ends_with("; 1]") &&
+        ((!borrowed && p.enum_index(type_name(element(array))).is_some()) ||
+         (option_type(element(array)) && p.copy_capture(element(array))))
     if singleton {
         subject.code = "(${subject.code})[0u64]"
-        subject.ty = element(subject.ty)
+        subject.ty = element(array)
     } else if p.starts_array_pattern() || p.tokens[p.pos].kind == "bytes" || p.array_constant().is_some() {
         return p.array_match(subject, hint)?
     }
@@ -711,14 +733,21 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
     while !p.eat("}") {
         let checks: Vec<str> = []
         let start = p.pos
-        let bracket = singleton && p.eat("[")
-        if singleton && !bracket && !p.at("_") { fail p.error("expected an array pattern") }
+        let constant: Option<Binding> = if singleton { p.array_constant() } else { .None }
+        let bracket = singleton && (!borrowed || p.eat("&")) && p.eat("[")
+        if singleton && !bracket && !p.at("_") && constant.is_none() { fail p.error("expected an array pattern") }
         let key = "range_$start"
         let loans = p.variant_loans(subject)?
         let choices: Vec<str> = []
         if loans.is_empty() { choices = p.scalar_alternatives(subject.ty, key)? }
         let guarded_prefix = !choices.is_empty() && p.at("if") && code == ""
-        let pattern = if !loans.is_empty() { "" } else if singleton && !bracket { p.expect("_")?; "_" }
+        let pattern = if constant is .Some(c) {
+            require_type(p.tokens[start], array_ty, c.ty)?
+            if c.immutable_static || c.writable { fail p.error("static variable cannot be used as a pattern") }
+            p.pos += 1
+            checks.push("($key == ${c.code}[0u64])")
+            key.clone()
+        } else if !loans.is_empty() { "" } else if singleton && !bracket { p.expect("_")?; "_" }
             else if choices.is_empty() { p.match_pattern(subject.ty, mut checks, whole)? } else { key.clone() }
         if bracket {
             let _ = p.eat(",")

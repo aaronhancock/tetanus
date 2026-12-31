@@ -200,9 +200,10 @@ priv fn Parser.pattern_captures(mut p: Parser, b: Binding, start: u64, j: u64, e
 // A 2021 move closure can own copies of individual fields even when
 // their parent is non-Copy or has a destructor. A use of the entire
 // receiver still requires the normal whole-value capture.
-priv fn Parser.copy_fields(p: Parser, b: Binding, start: u64, end: u64) -> Vec<(str, str)> fails { Diagnostic } {
-    if is_ref(b.ty) || !b.captured_fields.is_empty() { return [] }
-    let .Some(index) = p.record(b.ty) else { return [] }
+priv fn Parser.copy_fields(p: Parser, b: Binding, start: u64, end: u64, static_only: bool) -> Vec<(str, str)> fails { Diagnostic } {
+    if (is_ref(b.ty) && !static_only) || !b.captured_fields.is_empty() { return [] }
+    let owner = pointee(b.ty)
+    let .Some(index) = p.record(owner) else { return [] }
     let record = p.records[index]
     if !record.union_members.is_empty() { return [] }
     let parts: Vec<(str, str)> = []
@@ -214,14 +215,23 @@ priv fn Parser.copy_fields(p: Parser, b: Binding, start: u64, end: u64) -> Vec<(
         let at = p.tokens[j+2]
         let field = for f in record.fields { if f.name == at.text { break f.clone() } } else { return [] }
         field.visible(at)?
-        let ty = p.concrete_type(field.ty, record.types_for(b.ty), at)?
-        if !copy_scalar(ty) { return [] }
+        let ty = p.concrete_type(field.ty, record.types_for(owner), at)?
+        if static_only {
+            // In edition 2021, capture stops at the shared dereference.
+            // Only the static reference leaves the factory, never its owner.
+            if field.lifetime != "'static" || !is_ref(ty) || ty.starts_with("&mut ") ||
+                j+4 >= end || p.tokens[j+3].text != "." || p.record(pointee(ty)).is_none() { return [] }
+        } else if !copy_scalar(ty) { return [] }
         if !parts.contains((field.name.clone(), ty.clone())) { parts.push((field.name, ty)) }
     }
     parts
 }
 
 fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -> str fails { Diagnostic } {
+    p.capture_environment(name, writable, stop, false)?
+}
+
+priv fn Parser.capture_environment(mut p: Parser, name: str, writable: bool, stop: str, returning: bool) -> str fails { Diagnostic } {
     let groups: Vec<str> = []
     if p.grouped_closure(stop) {
         while p.at("(") || p.at("{") { groups.push(closer(p.take()?.text)) }
@@ -316,8 +326,8 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
             if sequence_at(p.tokens, j, ["drop", "(", b.name.clone(), ")"]) { break true }
         } else { false })
         if drop_arc { once = true }
-        if owned && !whole_capture && name != "#boxed" {
-            let parts = p.copy_fields(b, start, end)?
+        if (owned || returning) && !whole_capture && name != "#boxed" {
+            let parts = p.copy_fields(b, start, end, !owned)?
             if !parts.is_empty() {
                 let values: Vec<str> = []
                 for part in parts {
@@ -425,7 +435,7 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
             }
             bound.code = code
         }
-        if stop == "}" && !owned { fail p.error("returned closures must capture by move") }
+        if (returning || stop == "}") && !owned { fail p.error("returned closures must capture by move") }
         captures.push(move bound)
     }
     for prior in p.locals {
@@ -1667,6 +1677,37 @@ fn Parser.closure_factory(mut p: Parser, index: u64, name: str, writable: bool) 
     "let factory_$closure = $out"
 }
 
+priv fn Parser.returned_closure(mut p: Parser) -> (u64, str) fails { Diagnostic } {
+    let named = p.eat("let")
+    let binding = if named { p.ident()? } else { "_" }
+    if named { p.expect("=")? }
+    if !p.at("move") && !p.at("|") && !p.at("||") { fail p.error("expected a returned closure") }
+    let closure = p.closures.len()
+    let declarations = p.capture_environment(binding, true, if named { ";" } else { "}" }, true)?
+    if named { p.expect(binding)? }
+    p.expect("}")?
+    (closure, declarations)
+}
+
+// Factories are inlined at their call sites. Check direct closure returns
+// independently so a missing call cannot hide an escaping borrow.
+fn Parser.check_factory(p: Parser, f: Function) fails { Diagnostic } {
+    if !f.generic.is_empty() || f.owner != "" { return }
+    let begin = f.start+1
+    let pos = if begin+3 < f.end && p.tokens[begin].text == "let" && p.tokens[begin+2].text == "=" {
+        begin+3
+    } else { begin }
+    if pos >= f.end || (p.tokens[pos].text != "||" && p.tokens[pos].text != "|") { return }
+    let probe = p.clone()
+    probe.pos = begin
+    probe.locals = f.params.clone()
+    probe.regions = f.regions.clone()
+    probe.unsafe_depth = if f.unsafe_fn { 1 } else { 0 }
+    let (id, _) = probe.returned_closure()?
+    probe.constrain_callback(id, f.result, p.tokens[begin])?
+    probe.check_unused_closure(id, type_name(f.result) != "Fn")?
+}
+
 fn Parser.factory_environment(mut p: Parser, f: Function, at: lex.Token) -> (u64, str) fails { Diagnostic } {
     if !f.generic.is_empty() || p.depth > 90 || f.owner != "" { fail error_at(at, "unsupported closure factory") }
     if f.unsafe_fn && p.unsafe_depth == 0 { fail error_at(at, "unsafe function call outside unsafe block") }
@@ -1695,21 +1736,15 @@ fn Parser.factory_environment(mut p: Parser, f: Function, at: lex.Token) -> (u64
     let mark = p.split_tokens.len()
     let loans: Vec<VariantLoan> = []
     while p.at("let") {
-        if p.tokens[p.pos+2].text == "=" && p.tokens[p.pos+3].text == "move" { break }
+        if p.tokens[p.pos+2].text == "=" && (p.tokens[p.pos+3].text == "move" ||
+            p.tokens[p.pos+3].text == "||" || p.tokens[p.pos+3].text == "|") { break }
         p.pos += 1
         out.push(p.let_statement(mut loans)?)
         for loan in loans { out.push(loan.cleanup()) }
         loans.clear()
         out.push("; ")
     }
-    let named = p.eat("let")
-    let binding = if named { p.ident()? } else { "_" }
-    if named { p.expect("=")? }
-    if !p.at("move") { fail p.error("expected a returned move closure") }
-    let closure = p.closures.len()
-    let declarations = p.capture_closure(binding, true, if named { ";" } else { "}" })?
-    if named { p.expect(binding)? }
-    p.expect("}")?
+    let (closure, declarations) = p.returned_closure()?
     p.restore_tokens(mark)
     p.constrain_callback(closure, f.result, at)?
     let kind = type_name(f.result)

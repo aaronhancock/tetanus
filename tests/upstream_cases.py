@@ -75,6 +75,12 @@ DROP_PAIR = ("struct Tag(i32); impl Drop for Tag {fn drop(&mut self){}} struct P
              "fn f(){let pair=Pair(Tag(1),Tag(2));let c=||{let t=pair.1;};c();")
 
 INVALID = {
+    "short_field_capture": (
+        "struct Int(i32); struct Pair<'a>{x:&'a Int} "
+        "fn f(p:&Pair)->impl Fn()->i32+'static {||p.x.0}", "returned closures must capture by move"),
+    "wrong_array_constant": (
+        "const A:&[Option<u16>;1]=&[Some(2)]; fn f(x:&[Option<u8>;1]){"
+        "match x { &[None]=>{}, A=>{}, _=>{} }}", "expected &[Option<u8>; 1]"),
     "opaque_array_bound": (
         "fn make()->[impl Copy;2]{[String::new(),String::new()]}", "does not implement 'Copy'"),
     "opaque_array_identity": (
@@ -464,6 +470,24 @@ def run(driver, work):
             put(&3);
             println!("{}", out.len());
         }
+    """
+    runtime["static_field_capture"] = """
+        struct Int(i32);
+        const I:Int=Int(7);
+        const R:&Int=&I;
+        struct Pair<'a>{x:&'static Int,y:&'a i32}
+        fn f(p:&Pair)->impl Fn()->i32+'static {||p.x.0}
+        fn main(){let n=5;let p=Pair{x:R,y:&n};let read=f(&p);println!("{}",read());}
+    """
+    runtime["ref_constant"] = """
+        const FOO: &&&u32 = &&&42;
+        fn f(x:&&&u32)->u32 {match x { &&&41=>1, FOO=>2, _=>3 }}
+        fn main(){println!("{} {} {}",f(&&&41),f(FOO),f(&&&43));}
+    """
+    runtime["array_constant"] = """
+        const A:&[Option<u8>;1]=&[Some(2)];
+        fn f(x:&[Option<u8>;1])->u8{ match x { &[None]=>{0} A=>{9} &[Some(n)]=>n } }
+        fn main(){println!("{} {} {}",f(&[None]),f(A),f(&[Some(4)]));}
     """
     runtime["opaque_array"] = """
         fn make()->[impl Copy + PartialOrd + std::fmt::Display;2]{[3u8,4u8]}
