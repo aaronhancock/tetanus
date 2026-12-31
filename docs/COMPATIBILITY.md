@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 833/987 standalone programs that passed rustc metadata checks (+304 since 0.22), rejected 1,311/1,311 invalid ones and matched 525/572 valid run-pass programs (+182). The [reviewed list](../tests/upstream-runtime.csv) includes 468 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 154 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 835/987 standalone programs that passed rustc metadata checks (+306 since 0.22), rejected 1,311/1,311 invalid ones and matched 525/572 valid run-pass programs (+182). The [reviewed list](../tests/upstream-runtime.csv) includes 468 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 152 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 154 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 152 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Fixed arrays can return opaque elements directly or inside a wrapper. A shared slice annotation can constrain the hidden element type in a recursive call while preserving the fixed length. Shared slice views also work through a single-field wrapper with a `T: ?Sized` field. Comparisons on opaque scalar values require the corresponding public comparison bound.
 
 Unsafe `std::mem::transmute` and `core::mem::transmute` support equal-width scalar conversions and shared references with the same type. Scalar results behind `impl Trait` use their concrete layout while moves follow the public bounds. Pointer and aggregate reinterpretation remain unsupported. Borrowed iterators over records and boxes support `any`, `all`, `position` and short-circuiting `find` when the result is discarded or tested with `is_some` or `is_none`. Tetanus also checks whether a typed closure parameter escapes through a captured vector.
 
@@ -713,7 +715,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | closures | 74/91 | 80/80 | 52/57 | 17 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 35/36 | 35/35 | 33/33 | 1 |
-| impl-trait | 82/116 | 150/150 | 17/19 | 34 |
+| impl-trait | 84/116 | 150/150 | 17/19 | 32 |
 | lifetimes | 28/40 | 100/100 | 5/8 | 12 |
 | match | 23/28 | 40/40 | 21/22 | 5 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
@@ -722,7 +724,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 76/88 | 104/104 | 54/63 | 12 |
 | traits | 188/210 | 189/189 | 133/140 | 22 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 833/987 | 1311/1311 | 525/572 | 154 |
+| Total | 835/987 | 1311/1311 | 525/572 | 152 |
 
 ## Language changes in 0.22
 

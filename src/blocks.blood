@@ -352,6 +352,9 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     if hint.starts_with("#Const<") && value.ty.starts_with("#AddrConst<") {
         hint = "#AddrConst<${type_args(hint)[0]}>"
     }
+    if hint.starts_with("&") && value.ty.starts_with("&") && hint != value.ty && hint.contains("[") {
+        p.array_borrow(mut value, hint)
+    }
     if shared_slice(hint) && value.ty.starts_with("&[") {
         let item = element(pointee(value.ty))
         if hint == "&[_]" { hint = "&[$item]" }

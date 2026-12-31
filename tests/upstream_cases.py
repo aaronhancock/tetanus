@@ -75,6 +75,14 @@ DROP_PAIR = ("struct Tag(i32); impl Drop for Tag {fn drop(&mut self){}} struct P
              "fn f(){let pair=Pair(Tag(1),Tag(2));let c=||{let t=pair.1;};c();")
 
 INVALID = {
+    "opaque_array_bound": (
+        "fn make()->[impl Copy;2]{[String::new(),String::new()]}", "does not implement 'Copy'"),
+    "opaque_array_identity": (
+        "fn make()->[impl Copy;2]{[3u8,4]} fn f(){let a:[u8;2]=make();}", "expected [u8; 2]"),
+    "opaque_array_length": ("fn make()->[impl Copy;2]{[3u8,4,5]}", "wrong signature"),
+    "opaque_array_private_eq": (
+        "fn make()->[impl Copy;2]{[3u8,4]} fn f(){let a=make();let _=a[0]==a[1];}",
+        "opaque result requires PartialEq"),
     "push_record_escape": (
         "struct T{n:i32} fn f(){let mut out:Vec<&T> = Vec::new();"
         "let mut put=|v:&T|{out.push(v);};let t=T{n:3};put(&t);}", "borrowed data escapes"),
@@ -455,6 +463,20 @@ def run(driver, work):
             let mut put = |v: &'static i32| { out.push(v); };
             put(&3);
             println!("{}", out.len());
+        }
+    """
+    runtime["opaque_array"] = """
+        fn make()->[impl Copy + PartialOrd + std::fmt::Display;2]{[3u8,4u8]}
+        fn main(){let a=make();println!("{} {} {} {}",a.len(),a[1],a[0]!=a[1],a[0]<a[1]);}
+    """
+    runtime["wrapped_array"] = """
+        struct Row<T:?Sized>(T);
+        fn make()->Row<[impl Copy + std::fmt::Display;2]>{Row([3u8,4u8])}
+        fn main(){
+            let a=make();
+            let b=Row([5u8,7]);
+            let view:&Row<[u8]>=&b;
+            println!("{} {} {} {}",a.0.len(),a.0[0],view.0.len(),view.0[1]);
         }
     """
     runtime["opaque_bits"] = """

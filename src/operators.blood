@@ -188,6 +188,16 @@ fn Parser.overload(mut p: Parser, lhs: Expr, op: lex.Token, rhs: Expr) -> Expr f
         if !p.supports_bound(lhs.ty, "PartialEq") { fail error_at(op, "variant payload requires PartialEq") }
         return expr("(${lhs.code} ${op.text} ${rhs.code})", "bool")
     }
+    if precedence(op.text) == 3 && pointee(lhs.ty).starts_with("#Hidden") {
+        let ty = pointee(lhs.ty)
+        let bound = if op.text == "==" || op.text == "!=" { "PartialEq" } else { "PartialOrd" }
+        if !p.supports_bound(ty, bound) { fail error_at(op, "opaque result requires $bound") }
+        require_type(op, lhs.ty, rhs.ty)?
+        let repr = type_args(ty)[0]
+        if scalar_type(repr) || integer.valid(repr) || repr == "bool" {
+            return binary(expr(lhs.code, repr), op, expr(rhs.code, repr))?
+        }
+    }
     if precedence(op.text) == 3 && p.enum_index(pointee(lhs.ty)) is .Some(i) {
         require_type(op, lhs.ty, rhs.ty)?
         let equality = op.text == "==" || op.text == "!="

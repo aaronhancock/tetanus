@@ -541,6 +541,10 @@ fn hide_payloads(contract: str, actual: str, id: str) -> str {
         let bounds = std.text.join(type_args(contract), "+")
         return "#Hidden$id<$actual, $bounds>"
     }
+    if contract.starts_with("[") {
+        let item = hide_payloads(element(contract), element(actual), id)
+        return "[$item; ${array_extent(actual)}]"
+    }
     let slots = type_args(contract)
     let args = type_args(actual)
     for i in 0..slots.len() {
@@ -556,7 +560,9 @@ fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
             if arg.anonymous != "" { p.check_anonymous(f, arg)? }
         }
         if boxed_signature(f.result).is_some() && !f.generic.is_empty() { p.boxed_opaque(f)? }
-        if option_type(f.result) && f.result.contains("#Return<") {
+        let array = f.result.contains("[#Return<")
+        if array && slice_type(f.result) { fail error_at(p.tokens[f.start], "expected a sized array") }
+        if (array || option_type(f.result)) && f.result.contains("#Return<") {
             // Infer the payload in isolation. The ordinary body pass then
             // checks all conversions and moves with the resolved signature.
             let probe = p.clone()
@@ -565,8 +571,10 @@ fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
             probe.regions = f.regions.clone()
             probe.owner = f.owner.clone()
             probe.result = f.result.clone()
-            let body = probe.block(f.result)?
-            let ty = merge_payloads(probe.result, body.ty, p.tokens[f.start])?
+            probe.defining_function = .Some(i)
+            let body = probe.block(if array { "" } else { f.result.clone() })?
+            let ty = if !array { merge_payloads(probe.result, body.ty, p.tokens[f.start])? }
+                else if body.ty == "!" { probe.result.clone() } else { body.ty.clone() }
             if !p.region_free_result(ty) { fail error_at(p.tokens[f.start], "expected an owned opaque payload") }
             p.check_return_contract(f, f.result, ty)?
             p.functions[i].nested_return = f.result.clone()
@@ -671,4 +679,37 @@ fn Parser.check_return_contract(p: Parser, f: Function, expected: str, actual: s
         }
     }
     fail error_at(at, "wrong signature for '${f.source_name}'")
+}
+
+// A shared slice annotation can constrain a recursive opaque array.
+// Preserve the declared extent for the ordinary body check.
+fn Parser.array_borrow(mut p: Parser, mut value: Expr, hint: str) {
+    if hint.starts_with("&mut ") || value.ty.starts_with("&mut ") { return }
+    let source = pointee(value.ty)
+    let target = pointee(hint)
+    let wrapper = ""
+    let field = ""
+    if !source.starts_with("[") {
+        if type_name(source) != type_name(target) { return }
+        let n = p.record(source) ?? return
+        let r = p.records[n]
+        if r.generic.len() != 1 || !r.generic[0].relaxed_size || r.fields.len() != 1 ||
+            r.fields[0].ty != r.generic[0].name || !r.union_members.is_empty() { return }
+        let from = type_args(source)
+        let to = type_args(target)
+        if from.len() != 1 || to.len() != 1 { return }
+        field = r.fields[0].code.clone()
+        wrapper = r.name.clone()
+        source = from[0].clone()
+        target = to[0].clone()
+    }
+    if !source.starts_with("[") || slice_type(source) || !slice_type(target) { return }
+    if element(source).starts_with("#Return<") && p.result == pointee(value.ty) {
+        let fixed = "[${element(target)}; ${array_extent(source)}]"
+        p.result = if wrapper == "" { fixed.clone() } else { compound(wrapper, [fixed]) }
+    } else if element(source) != element(target) { return }
+    if wrapper != "" {
+        value.code = "${blood_type(pointee(hint))} { $field: (${value.code}).$field }"
+    }
+    value.ty = hint.clone()
 }
