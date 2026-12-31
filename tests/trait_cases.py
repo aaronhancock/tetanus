@@ -6,7 +6,34 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
+DYNAMIC_DEREF = """
+use std::ops::Deref;
+trait Read { fn read(&self) -> i32; }
+impl Read for i32 { fn read(&self) -> i32 { *self } }
+struct Wrap { n: i32 }
+impl Deref for Wrap {
+    type Target = dyn Read;
+    fn deref(&self) -> &Self::Target { &self.n }
+}
+"""
+
 VALID = {
+    "dynamic_deref": DYNAMIC_DEREF + """
+fn main() {
+    let mut w = Wrap { n: 42 };
+    let r: &dyn Read = w.deref();
+    println!("{} {} {}", r.read(), w.read(), (&*w).read());
+    w.n = 19;
+    println!("{}", w.read());
+}
+""",
+    "direct_method_first": DYNAMIC_DEREF + """
+impl Wrap { fn read(&self) -> i32 { self.n + 1 } }
+fn main() {
+    let w = Wrap { n: 3 };
+    println!("{} {}", w.read(), w.deref().read());
+}
+""",
     "callback_method": """
 struct Wrap<T>(T);
 trait Apply<T> {
@@ -531,6 +558,26 @@ fn main() {
 }
 
 INVALID = {
+    "unsize_wrapper": DYNAMIC_DEREF + """
+fn main(){ let w = Wrap { n: 4 }; let r: &dyn Read = &w; println!("{}", r.read()); }
+""",
+    "mutate_deref_owner": DYNAMIC_DEREF + """
+fn main(){ let mut w = Wrap { n: 4 }; let r = w.deref(); w.n = 3; println!("{}", r.read()); }
+""",
+    "return_local_in_loop": """
+trait Read { fn read(&self) -> u8; }
+struct View<'a> { n: &'a u8 }
+impl<'a> Read for View<'a> { fn read(&self) -> u8 { *self.n } }
+fn bad<'a>() -> Box<dyn Read + 'a> {
+    loop {
+        let local = 7u8;
+        let v = View { n: &local };
+        return Box::new(v) as Box<dyn Read + 'a>;
+    }
+}
+fn main() {}
+""",
+    "break_needs_value": "fn f()->i32{loop{break;}} fn main(){}",
     "callback_receiver_overlap": """
 struct Wrap(i32);
 impl Wrap { fn apply<F: FnOnce(i32) -> i32>(&self, f: F) -> i32 { f(self.0) } }

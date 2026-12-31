@@ -1,7 +1,8 @@
 namespace tetanus
 
-// A direct field projection uses a Blood view. A slice projection can
-// also compute its range, so keep the implementation as a callable body.
+// A direct field projection uses a Blood view. A slice can compute
+// its range and a trait object can select its concrete payload.
+// Both need a callable body.
 fn Parser.deref_impl(mut p: Parser, owner: str, interface: str) fails { Diagnostic } {
     let mutable = interface == "DerefMut"
     let target = ""
@@ -27,7 +28,7 @@ fn Parser.deref_impl(mut p: Parser, owner: str, interface: str) fails { Diagnost
     p.associated_types.push(Binding { name: "Self::Target", code: "", ty: target.clone() })
     let _ = p.attributes()?
     p.expect("fn")?
-    if slice_type(target) {
+    if slice_type(target) || (!mutable && target.starts_with("dyn ")) {
         let method = if mutable { "deref_mut" } else { "deref" }
         if !p.at(method) { fail p.error("expected $method") }
         let index = p.trait_signature()?
@@ -107,6 +108,9 @@ fn Parser.project_deref(mut p: Parser, v: Expr, at: lex.Token) -> Option<Expr> f
 }
 
 fn Parser.deref_coercion(mut p: Parser, v: Expr, hint: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    // Unsizing to a trait object requires the source itself to implement
+    // the trait. Following Deref here could bypass that obligation.
+    if hint.starts_with("&dyn ") { return expr(v.code, "&${v.ty}") }
     let value = v.clone()
     for _ in 0..32 {
         if "&${value.ty}" == hint { return expr(value.code, hint) }

@@ -568,6 +568,9 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             }
             ty = "!"
             if !p.at("}") { p.expect(";")? }
+        } else if p.at("loop") && hint != "()" && p.diverging_loop() {
+            out.push(p.loop_value("!")?.code)
+            ty = "!"
         } else if at.kind == "lifetime" || p.at("while") || p.at("for") || p.at("loop") {
             out.push(p.labelled_loop()?)
         } else {
@@ -805,6 +808,22 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         require_type(at, "()", yes.ty)?
     }
     Expr { code, ty, block_like: true, roots }
+}
+
+// Without a break a loop can supply any result type, including when
+// it exits via return. Keep nested breaks on the ordinary statement path.
+priv fn Parser.diverging_loop(p: Parser) -> bool {
+    let depth = 0u64
+    for i in p.pos+1..p.tokens.len() {
+        let t = p.tokens[i].text
+        if t == "break" { return false }
+        if t == "{" { depth += 1 }
+        if t == "}" {
+            if depth <= 1 { return depth == 1 }
+            depth -= 1
+        }
+    }
+    false
 }
 
 fn Parser.loop_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {

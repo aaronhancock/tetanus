@@ -429,6 +429,17 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     if (p.at("(") || p.at("::")) && standard_method_name(ty, name) && !(ty == "Vec<_>" && name == "push") {
         return p.standard_method(recv, at, hint)?
     }
+    // Prefer methods on the wrapper. Only project a dynamic target after
+    // exhausting the receiver's own inherent and trait candidates.
+    if p.at("(") && p.record(ty).is_some() {
+        for entry in p.trait_impls {
+            if entry.name != "Deref" || !entry.accepts(ty) || !entry.associated[0].ty.starts_with("dyn ") { continue }
+            let source = Expr { code: recv.code.clone(), ty: ty.clone(), roots: borrow_roots(recv) }
+            if p.project_deref(source, at)? is .Some(target) {
+                return p.dynamic_call(target, at)?
+            }
+        }
+    }
     let code = recv.code
     let writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
     if !p.eat("(") {

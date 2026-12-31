@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 609/987 valid standalone programs (+80 since 0.22), rejected 1,311/1,311 invalid ones and matched 387/572 valid run-pass programs (+44). The [reviewed list](../tests/upstream-runtime.csv) includes 337 nonempty and 50 empty entry points. All earlier compile agreements and runtime matches held. The remaining 378 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 613/987 valid standalone programs (+84 since 0.22), rejected 1,311/1,311 invalid ones and matched 388/572 valid run-pass programs (+45). The [reviewed list](../tests/upstream-runtime.csv) includes 338 nonempty and 50 empty entry points. All earlier compile agreements and runtime matches held. The remaining 374 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+
+Three upstream trait upcasting programs now pass compilation checks. These cases cover `Deref` implementations with a trait object target. Warning parity remains unmeasured. One additional upstream program matches at runtime when a loop returns a boxed trait object borrowing from its input. [Trait tests](../tests/trait_cases.py) compare explicit and implicit dereferencing, method priority, attempted mutation of the borrowed owner, and rejection of a boxed reference to a local. The compiler still treats loops with nested breaks conservatively.
 
 Four more upstream programs match at runtime. They cover signed range conditions, integer limits in tuple patterns, full-domain integer and character bindings, and overlapping patterns with guards. The last program also matches a one-element array of enums with scalar payload bindings. [Paired tests](../tests/upstream_cases.py) check evaluation counts in `if let` and `while let`, guard retries, reversed ranges and incomplete coverage in ordinary `let` bindings. Guards with side effects on range alternatives are supported at the start of a match. Later arms still require a guard Blood accepts as read-only.
 
@@ -82,7 +84,7 @@ The reference is stable Rust with rustc 1.94.1 and Cargo on Apple Silicon macOS.
 | Generics and constraints | Partial | Specialization, selected defaults, associated types, const parameters and where clauses. General inference and coherence remain open. |
 | [Trait resolution](../tests/resolution_cases.py) | Partial | Selected blanket implementations, defaults, supertraits, operators and associated type inference. Some valid implementations fail to resolve. |
 | [Opaque types](../tests/opaque_cases.py) | Partial | Selected `impl Trait` bounds, nested results and precise captures. General hidden type and lifetime solving remain open. |
-| Dynamic dispatch | Partial | Selected borrowed and boxed trait objects, upcasts through multiple supertraits, formatting and equality. Arbitrary trait object combinations remain open. |
+| Dynamic dispatch | Partial | Selected borrowed and boxed trait objects, shared methods through `Deref` wrappers, upcasts through multiple supertraits, formatting and equality. Arbitrary trait object combinations remain open. |
 | [Closures](../tests/boxed_cases.py) | Partial | Local, moving and boxed callbacks including selected `FnMut` and `FnOnce` forms. Boxed captures need supported owned types. |
 | [Declarative macros and configuration](../tests/cfg_cases.py) | Partial | Token trees, scoped rules, first matching arm, selected repetitions, patterns, `cfg` and built-ins. Cargo supports selected exported rules, reexports, `$crate` and `local_inner_macros`. Full hygiene and arbitrary macro expansion remain open. |
 | [Procedural macros](../tests/build_inputs.py) | External | Trusted Cargo plus cargo-expand can expand a selected target. The resulting Rust still has to translate. |
