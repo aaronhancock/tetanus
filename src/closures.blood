@@ -963,7 +963,13 @@ fn Parser.check_pointer_input(p: Parser, signature: str, index: u64, value: Expr
 fn pointer_wrapper(f: Function) -> bool {
     // A generic argument specialized to a pointer is already a runtime
     // value. Only declared pointer parameters need wrapper inlining.
-    for b in f.params { if b.generic_receiver == "" && b.ty.starts_with("#FnPtr") { return true } }
+    for b in f.params {
+        if b.generic_receiver != "" || !b.ty.starts_with("#FnPtr") { continue }
+        // Methods keep their receiver and pass ordinary function pointers
+        // as runtime values. Lifetime-qualified wrappers still need inlining.
+        if f.owner != "" && b.ty.starts_with("#FnPtr<") { continue }
+        return true
+    }
     false
 }
 
@@ -1757,6 +1763,16 @@ fn Parser.choice_hint(p: Parser, arms: bool) -> str {
     }
     if sig == "" { return "" }
     compound(if unsafe_call { "#UnsafeFn" } else { "#StoredFn" }, type_args(sig))
+}
+
+// Function items and noncapturing closures coerce at the argument site.
+// A pointer selected by a match already carries its runtime signature.
+fn Parser.call_argument(mut p: Parser, hint: str, stop: str) -> Expr fails { Diagnostic } {
+    let coerce = hint == "" || hint.starts_with("#FnPtr<")
+    let value = if coerce && p.choice_value(hint, stop)? is .Some(callback) { callback.clone() }
+                else { p.expression(0, hint)? }
+    if value.ty.starts_with("#StoredFn<") { value.ty = compound("#FnPtr", type_args(value.ty)) }
+    value
 }
 
 // Materialize a noncapturing closure as a native Blood function value.

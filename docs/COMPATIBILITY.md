@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 817/987 standalone programs that passed rustc metadata checks (+288 since 0.22), rejected 1,311/1,311 invalid ones and matched 522/572 valid run-pass programs (+179). The [reviewed list](../tests/upstream-runtime.csv) includes 465 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 170 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 818/987 standalone programs that passed rustc metadata checks (+289 since 0.22), rejected 1,311/1,311 invalid ones and matched 523/572 valid run-pass programs (+180). The [reviewed list](../tests/upstream-runtime.csv) includes 466 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 169 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 170 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 169 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Methods can take ordinary function pointers as runtime arguments, including function items, noncapturing closures and pointers selected by a match. A unique `Index` implementation supplies the expected function signature or integer key type for bracket expressions. Lifetime-qualified method pointer parameters and signatures requiring destructor transfers remain limited.
 
 Slice patterns support bounded scalar ranges. For one-byte slices the compiler combines literal byte constants and ranges to check coverage, excluding guarded arms. It checks `deny(unreachable_patterns)` for repeated patterns, simple variant and boolean coverage, slice prefixes and suffixes, and overlapping one-byte patterns that are fully shadowed. General pattern subsumption, multi-element range coverage and nested lint overrides remain incomplete. `deny(non_camel_case_types)` checks ASCII type names, variants and generic type parameters.
 
@@ -710,9 +712,9 @@ These results cover the current compiler. The runtime denominator includes valid
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 43/60 | 133/133 | 27/32 | 17 |
 | regions | 75/88 | 104/104 | 54/63 | 13 |
-| traits | 187/210 | 189/189 | 132/140 | 23 |
+| traits | 188/210 | 189/189 | 133/140 | 22 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 817/987 | 1311/1311 | 522/572 | 170 |
+| Total | 818/987 | 1311/1311 | 523/572 | 169 |
 
 ## Language changes in 0.22
 

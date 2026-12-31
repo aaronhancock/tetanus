@@ -69,7 +69,13 @@ VALID = {
 }
 MOVED = "struct S; impl Drop for S { fn drop(&mut self) {} } fn f(b:bool){ let mut g=S; "
 
+CALLBACK = "struct S; impl S { fn call(&self, f:fn(i32)->i32)->i32 { f(5) } } "
+
 INVALID = {
+    "method_capture": (CALLBACK + "fn f(){ let n=3; S.call(|x|x+n); }", "noncapturing closure"),
+    "method_unsafe": (CALLBACK + "unsafe fn g(x:i32)->i32{x} fn f(){ S.call(g); }", "unsafe pointer"),
+    "method_signature": (CALLBACK + "fn g(x:u32)->u32{x} fn f(){ S.call(g); }", "expected #FnPtr"),
+    "method_shadow": (CALLBACK + "fn g(x:i32)->i32{x} fn f(){ let g=3; S.call(g); }", "expected #FnPtr"),
     "shadowed_suffix": (
         "#![deny(unreachable_patterns)] fn f(s:&[bool]){match s {[..,true] => (),[true] => (),_ => ()}}",
         "unreachable pattern"),
@@ -386,6 +392,43 @@ def run(driver, work):
         fn main() {
             let result = change(note(1), &mut Some(note(2)), note(3));
             println!("{}", result);
+        }
+    """
+    runtime["pointer_method"] = """
+        struct S(i32);
+        fn add(x:i32) -> i32 { x+3 }
+        fn neg(x:i32) -> i32 { -x }
+        impl S {
+            fn eval(&self, f:fn(i32)->i32) -> i32 { f(self.0)+f(1) }
+            fn twice(&self, f:fn(i32)->i32) -> i32 { self.eval(f)+self.eval(f) }
+            fn apply<T>(&self, f:fn(T)->T, x:T) -> T { f(x) }
+            fn update(&mut self, f:fn(i32)->i32) { self.0=f(self.0); }
+        }
+        fn main() {
+            let mut s=S(7);
+            let f:fn(i32)->i32=match s.0 { 7=>add, _=>neg };
+            println!("{} {} {}",s.twice(f),s.eval(|x|x*2),s.apply(add,39));
+            s.update(neg);
+            println!("{}",s.0);
+        }
+    """
+    runtime["pointer_index"] = """
+        use std::ops::Index;
+        struct Slot<T>(T);
+        fn add(x:i32)->i32{x+1}
+        impl<T: Copy> Index<fn(T)->T> for Slot<T> {
+            type Output=T;
+            fn index(&self, f:fn(T)->T)->&T { let _=f(self.0); &self.0 }
+        }
+        struct Number(i32);
+        impl Index<u8> for Number {
+            type Output=i32;
+            fn index(&self, key:u8)->&i32 { assert_eq!(key,42); &self.0 }
+        }
+        fn main(){
+            let s=Slot(17);
+            let n=Number(19);
+            println!("{} {} {}",s[add],s[|x|x*3],n[42]);
         }
     """
     runtime["slice_ranges"] = """

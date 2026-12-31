@@ -792,6 +792,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     if p.cell_mode && sig.name != "main" { args.push("heap: TtHeap") }
     for b in sig.params {
         p.validate_type(b.ty)?
+        if b.ty.starts_with("#FnPtr<") && !p.storable_signature(b.ty)? { fail p.error("unsupported stored function signature") }
         let mode = mode_for(b.ty)
         // A Rust array borrow may point into a larger allocation. Use a
         // Blood view for this parameter and enforce its Rust extent.

@@ -204,9 +204,20 @@ fn Parser.index_impl(mut p: Parser, owner: str, interface: str) fails { Diagnost
 
 fn Parser.index_call(mut p: Parser, v: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
     let start = p.pos
-    let index = p.expression(0, "usize")?
-    p.expect("]")?
     let owner = pointee(v.ty)
+    // Rust coerces a function item only with a known target signature.
+    // With several Index impls, keep the key independent for resolution.
+    let hint = ""
+    for j in 0..p.trait_impls.len() {
+        let entry = p.trait_impls[j]
+        if !entry.name.starts_with("Index<") || !entry.accepts(owner) { continue }
+        if hint != "" { hint = ""; break }
+        let args = p.match_impl(j, owner, "", [], []) ?? []
+        hint = substitute(type_args(entry.name)[0], args)
+    }
+    if !integer.valid(hint) && !hint.starts_with("#FnPtr<") { hint = "usize" }
+    let index = p.call_argument(hint, "]")?
+    p.expect("]")?
     let mutable = assignment(p.peek())
     if mutable && !(if is_ref(v.ty) { v.ty.starts_with("&mut ") } else { v.writable }) {
         fail error_at(at, "cannot index an immutable place mutably")
