@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 883/987 standalone programs that passed rustc metadata checks (+354 since 0.22), rejected 1,311/1,311 invalid ones and matched 544/572 valid run-pass programs (+201). The [reviewed list](../tests/upstream-runtime.csv) includes 484 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 104 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 884/987 standalone programs that passed rustc metadata checks (+355 since 0.22), rejected 1,311/1,311 invalid ones and matched 544/572 valid run-pass programs (+201). The [reviewed list](../tests/upstream-runtime.csv) includes 484 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 103 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 104 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 103 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The upstream `rpit-static` case now passes. A bare nested block can initialize an outer binding with a final assignment of an owned scalar or a scalar represented by an opaque return type. The [opaque type tests](../tests/opaque_cases.py) check destructor order and rejection of a borrow that outlives a local. Initialization across conditional or multiple writes still requires separate analysis.
 
 Rust 2015 and 2018 can omit `dyn` for supported shared and boxed callable types. The boxed callback suite checks equivalent output in both editions and rejection in Rust 2021 and 2024. Nested mutable callable traits and callable objects in some associated bounds remain unsupported.
 
@@ -785,7 +787,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 44/46 | 17/17 | 41/43 | 2 |
 | async-await | 81/94 | 132/132 | 9/12 | 13 |
-| borrowck | 62/73 | 261/261 | 41/45 | 11 |
+| borrowck | 63/73 | 261/261 | 41/45 | 10 |
 | closures | 80/91 | 80/80 | 55/57 | 11 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 35/36 | 35/35 | 33/33 | 1 |
@@ -798,7 +800,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 81/88 | 104/104 | 59/63 | 7 |
 | traits | 194/210 | 189/189 | 134/140 | 16 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 883/987 | 1311/1311 | 544/572 | 104 |
+| Total | 884/987 | 1311/1311 | 544/572 | 103 |
 
 ## Language changes in 0.22
 

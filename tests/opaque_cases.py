@@ -10,6 +10,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Test each distinction without specializing the unused generic bodies.
 PAIRS = {
+    "block_initialization_lifetime": (
+        "fn f(n:&mut i32)->impl Sized + 'static {*n} "
+        "fn run(){let x;{let mut n=4;x=f(&mut n);}drop(x);}",
+        "fn f(n:&mut i32)->impl Sized + '_ {n} "
+        "fn run(){let x;{let mut n=4;x=f(&mut n);}drop(x);}",
+        "delayed initialization requires an owned value",
+    ),
     "typed_none_iterator": (
         "fn f()->Option<impl Iterator>{None::<std::slice::Iter<()>>}",
         "fn f()->Option<impl Iterator>{None::<u8>}",
@@ -282,6 +289,24 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "opaque_block_initialization": """
+        struct Log;
+        impl Drop for Log { fn drop(&mut self) { println!("drop"); } }
+        fn f(n: &mut i32) -> impl std::fmt::Display + 'static {
+            *n += 1;
+            *n
+        }
+        fn main() {
+            let value;
+            {
+                let log = Log;
+                let mut n = 4;
+                value = f(&mut n);
+                // The assignment is the final statement in this block.
+            }
+            println!("{}", value);
+        }
+    """,
     "bare_iterator": """
         fn absent()->Option<impl Iterator>{None::<std::slice::Iter<u8>>}
         fn numbers()->impl Iterator{vec![1,2,3].into_iter()}
