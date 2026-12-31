@@ -217,6 +217,33 @@ RUNTIME = {
             println!("{} {}", a.len(), a[7]);
         }
     """,
+    "repeat_owned": """
+        struct Item { id: i32 }
+        impl Drop for Item {
+            fn drop(&mut self) { println!("drop {}", self.id); }
+        }
+        fn main() {
+            let empty = [Item { id: 1 }; 0];
+            println!("empty {}", empty.len());
+            let _ = [Item { id: 2 }; 1];
+            let x = Item { id: 3 };
+            let one = [x; 1];
+            let _ = one;
+            let boxed = [Box::new(7); 1];
+            println!("{} {}", one[0].id, *boxed[0]);
+        }
+    """,
+    "repeat_compound": """
+        fn main() {
+            let pair = (1, 2);
+            let tuples = [pair; 4];
+            let nested = [[true, false]; 3];
+            let mut text = String::from("hello");
+            let words = [text.as_str(); 3];
+            println!("{} {} {} {}", pair.0, tuples[2].1, nested[1][0], words[2]);
+            text.clear();
+        }
+    """,
     "repeat_once": """
         fn value() -> i32 { println!("evaluated"); 9 }
         fn main() {

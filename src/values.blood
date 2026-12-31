@@ -22,10 +22,10 @@ fn Parser.collection(mut p: Parser, at: lex.Token, hint: str, dynamic: bool) -> 
         } else { values.push(value.code.clone()) }
         if p.eat(";") {
             if values.len() != 1 { fail p.error("expected one value before ';'") }
-            if !copy_scalar(item) && !(item.starts_with("#MaybeUninit<") && p.copy_capture(item)) {
-                fail p.error("only scalar repeats are supported")
-            }
             if dynamic {
+                if !copy_scalar(item) && !(item.starts_with("#MaybeUninit<") && p.copy_capture(item)) {
+                    fail p.error("only scalar vector repeats are supported")
+                }
                 let count = p.expression(0, "usize")?
                 require_type(at, "usize", count.ty)?
                 p.expect("]")?
@@ -33,10 +33,38 @@ fn Parser.collection(mut p: Parser, at: lex.Token, hint: str, dynamic: bool) -> 
             }
             let n = p.array_length()?
             p.expect("]")?
+            // The operand is evaluated once, even for an empty array.
+            // Only two or more elements require a Copy operand.
+            if is_ref(item) { fail error_at(at, "collections of references are unsupported") }
+            let copy = p.copy_capture(item)
+            if n > 1 && !copy { fail error_at(at, "repeated array element must implement Copy") }
+            let operand = if copy { values[0].clone() } else { stored_value(value) }
             if n == 0 {
-                return expr("({ let _ = ${value.code}; let empty: [${blood_type(item)}; 0] = []; empty })", "[$item; 0]")
+                let discard = "let _ = $operand"
+                if p.needs_drop(item)? {
+                    if value.named_place { discard = p.drop_owned(value, at)?.code }
+                    else { discard = "let temp = $operand; ${p.drop_call(item, "temp", at)?}" }
+                } else if !copy && value.named_place { p.transfer_local(value.code) }
+                return expr("({ $discard; let empty: [${blood_type(item)}; 0] = []; empty })", "[$item; 0]")
             }
-            return expr("[${value.code}; $n]", "[$item; $n]")
+            if !copy && value.named_place {
+                if p.needs_drop(item)? && p.record(item) is .Some(i) {
+                    // The original Blood slot remains in scope for its defer.
+                    // Transfer cleanup to the new slot for plain scalar records.
+                    for field in p.records[i].fields {
+                        if !copy_scalar(field.ty) { fail error_at(at, "unsupported move of a nested drop value") }
+                    }
+                    operand = "({ live_${value.code} = false; ${value.code}.clone() })"
+                }
+                p.transfer_local(value.code)
+            }
+            if item == "&str" && n > 1 {
+                // Rust copies string references. Blood stores owned strings.
+                let copies = Vec.filled<str>(n, "text.clone()")
+                return Expr { code: "({ let text = $operand; [${std.text.join(copies, ", ")}] })", ty: "[$item; $n]", roots }
+            }
+            let code = if n == 1 { "[$operand]" } else { "[$operand; $n]" }
+            return Expr { code, ty: "[$item; $n]", roots }
         }
         if !p.eat(",") { p.expect("]")?; break }
     }

@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 647/987 valid standalone programs (+118 since 0.22), rejected 1,311/1,311 invalid ones and matched 415/572 valid run-pass programs (+72). The [reviewed list](../tests/upstream-runtime.csv) includes 362 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 340 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 650/987 valid standalone programs (+121 since 0.22), rejected 1,311/1,311 invalid ones and matched 418/572 valid run-pass programs (+75). The [reviewed list](../tests/upstream-runtime.csv) includes 365 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 337 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+
+Three more upstream programs match at runtime. They exercise a one-element repeat of a boxed value, repeated nested arrays and a first assignment followed by an unconditional loop exit. [Array tests](../tests/array_cases.py) check evaluation and destructor order at lengths zero and one. [Borrow tests](../tests/borrow_cases.py) check moves, temporary strings and initialization across branches. Repeated string slices use owned Blood copies, so generated code grows with the array length. Moving a named record with a destructor into a singleton array currently supports plain scalar fields.
 
 Four more upstream programs match at runtime with borrowed constants, byte strings and guarded slice patterns. [Array tests](../tests/array_cases.py) cover slice aliases, constant indexing, empty byte strings, failed guards and type mismatches between fixed arrays and slices. These checks cover scalar elements. They do not establish address identity or general constant evaluation.
 

@@ -8,6 +8,22 @@ import tempfile
 # Each pair differs in the use of a place, the type of an owner or the
 # lifetime of a loan. Check the reason for rejection on both compilers.
 PAIRS = {
+    "repeat_requires_copy": (
+        "let a=[Box::new(7);COUNT];",
+        "COUNT", "1", "2", "E0277", "must implement Copy"),
+    "empty_repeat_move": (
+        'let x=String::from("text");let a=[x;0];USE',
+        "USE", "", 'println!("{}",x);', "E0382", "use after drop"),
+    "temporary_repeat": (
+        'let x=String::from("text");let a=[OWNER.as_str();2];println!("{}",a[0]);',
+        "OWNER", "x", 'String::from("text")', "E0716", "temporary string"),
+    "repeat_string_loan": (
+        'let mut x=String::from("text");let a=[x.as_str();3];USE',
+        "USE", 'println!("{}",a[1]);x.clear();', 'x.clear();println!("{}",a[1]);',
+        "E0502", "requires a mutable binding"),
+    "loop_initialization": (
+        'let x; loop { if true { x=1; } ELSE break; } println!("{}", x);',
+        "ELSE", "else { x=2; }", "", "E0381", "possibly uninitialized"),
     "record_pattern_field": (
         "struct P{a:i32,b:i32} let mut p=P{a:1,b:2};"
         "match p {P{ref a,..}=>{p.FIELD=3;drop(*a);}}",

@@ -37,6 +37,16 @@ fn Parser.check_move(p: Parser, value: Expr, at: lex.Token) fails { Diagnostic }
 priv fn Parser.first_write(mut p: Parser, name: str, hint: str, depth: u64) -> Expr fails { Diagnostic } {
     if depth >= 64 { fail p.error("initialization nesting limit reached") }
     let at = p.tokens[p.pos].clone()
+    // An unconditional exit immediately after the first write proves
+    // initialization and rules out a second iteration, even for a let.
+    if p.eat("loop") {
+        p.expect("{")?
+        let initial = p.first_write(name, hint, depth+1)?
+        p.expect("break")?
+        let _ = p.eat(";")
+        p.expect("}")?
+        return initial
+    }
     if p.eat("if") {
         let condition = p.expression(0, "bool")?
         require_type(at, "bool", condition.ty)?
@@ -137,7 +147,7 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         p.locals.push(Binding { name: name.clone(), ty: "#uninitialized", code: "" })
     } else { p.expect("=")? }
     let at = p.tokens[p.pos].clone()
-    if delayed && !p.at("if") && !p.at(name) { fail error_at(at, "expected '=' to initialize '$name'") }
+    if delayed && !p.at("if") && !p.at("loop") && !p.at(name) { fail error_at(at, "expected '=' to initialize '$name'") }
     if name == "_" && hint == "" && !by_ref && p.at("(") &&
         (p.tokens[p.pos+1].text == "|" || p.tokens[p.pos+1].text == "||") {
         let end = p.outer_token(p.pos+1, p.tokens.len(), ")")
@@ -276,6 +286,13 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         return value.entry_setup.clone()
     }
     if name == "_" && value.cell_owned { return p.discard_cell(value)? }
+    // Discarding an array temporary destroys its elements at the end
+    // of this statement. A wildcard on an existing place leaves it live.
+    if name == "_" && value.ty.starts_with("[") && !value.named_place && !value.indexed &&
+        !value.borrowed_place && at.text == "[" && p.needs_drop(value.ty)? {
+        let cleanup = p.drop_call(value.ty, "discarded", at)?
+        return "({ let discarded = ${value.code}; $cleanup })"
+    }
     if name == "_" { return "let _ = ${value.code}" }
     if by_ref {
         if writable && !value.writable { fail error_at(at, "expected mutable value") }
@@ -304,12 +321,15 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         p.locals[p.locals.len()-1].type_lifetimes = labels
     }
     if tracked_reference(value.ty) || value.ty == "BufReader<&TcpStream>" || (!value.roots.is_empty() &&
-        (p.record(value.ty).is_some() || option_type(value.ty) || value.ty == "Vec<&str>" || value.ty.starts_with("Box<"))) {
+        (p.record(value.ty).is_some() || option_type(value.ty) || value.ty == "Vec<&str>" || value.ty.starts_with("[&str;") || value.ty.starts_with("Box<"))) {
         // Blood may store a copy of a slice. Keep the Rust owner read-only
         // while a named shared result is still used in this block.
         let owner = if value.shared_owner == "" { value.code.clone() } else { value.shared_owner.clone() }
         let i = p.locals.len()-1
         let last = p.last_local_use(name)
+        if last != 0 && value.roots.contains("#temporary") {
+            fail error_at(at, "temporary string dropped while borrowed")
+        }
         if last != 0 && value.roots.contains("#statement") {
             fail error_at(at, "temporary vector dropped while borrowed")
         }
@@ -681,7 +701,7 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                     if p.edition2024 && roots.contains("#temporary") {
                         fail error_at(at, "temporary value dropped while borrowed")
                     }
-                } else if p.record(value.ty).is_some() || value.ty.starts_with("Option<&") || value.ty == "Vec<&str>" || value.ty.starts_with("Box<") {
+                } else if p.record(value.ty).is_some() || value.ty.starts_with("Option<&") || value.ty == "Vec<&str>" || value.ty.starts_with("[&str;") || value.ty.starts_with("Box<") {
                     roots = value.roots.clone()
                 }
                 returns_span = value.ty.starts_with("&mut [") && value.slice_span != ""
