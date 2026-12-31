@@ -84,6 +84,7 @@ priv struct AsyncPass {
     async_traits: Map<str, u64> = Map.new<str, u64>(),
     sites: Map<u64, u64> = Map.new<u64, u64>(),
     aliases: Map<str, str> = Map.new<str, str>(),
+    discarded_callbacks: Vec<str> = [],
     unused_args: Vec<str> = [],
     send_args: Vec<str> = [],
     send_roots: Vec<u64> = [],
@@ -354,6 +355,24 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
             a.refined_future(i, impl_trait, mut parser)?
         } else { std.u64.MAX }
         let factory = ordinary && (refinement != std.u64.MAX || a.factory(i, last))
+        // A synchronous callback can construct a future on each call.
+        // Erase its result only when every invocation discards it directly.
+        if ordinary && scopes.is_empty() && !factory && i+16 < last &&
+            a.ts[i+2].text == "<" && sequence_at(a.ts, i+4, [">", "("]) {
+            let arg = if a.ts[i+6].text == "mut" { i+7 } else { i+6 }
+            let bound = a.ts[arg+3].text
+            if (bound == "Fn" || bound == "FnMut" || bound == "FnOnce") &&
+                sequence_at(a.ts, arg+1, [":", "impl"]) && sequence_at(a.ts, arg+4, ["(", ")", "->"]) &&
+                a.ts[arg+7].text == a.ts[i+3].text && sequence_at(a.ts, arg+8, [")", "{"]) {
+                let observed = for n in arg+10..a.mates[arg+9] {
+                    if a.ts[n].text == a.ts[i+3].text { break true }
+                    if a.ts[n].text == a.ts[arg].text &&
+                        ((a.ts[n-1].text != "{" && a.ts[n-1].text != ";") ||
+                         !sequence_at(a.ts, n+1, ["(", ")", ";"])) { break true }
+                } else { false }
+                if !observed { a.discarded_callbacks.push(a.ts[i+1].text.clone()) }
+            }
+        }
         // An unnamed, unconstrained argument can be discarded at the
         // call boundary if neither its value nor its type is observable.
         // Keep running the actual function, including any side effects.
@@ -1293,6 +1312,19 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
         let discard = name == "drop" || kind == "discard"
         if name == "drop" { open = i+1 }
         let inside = a.current != std.u64.MAX || a.blocks > 0
+        if a.discarded_callbacks.contains(name) && sequence_at(a.ts, i+1, ["(", "async", "||", "{"]) &&
+            (i == start || (a.ts[i-1].text != "::" && a.ts[i-1].text != ".")) {
+            let after = a.mates[i+4]+1
+            if after == a.mates[i+1] {
+                a.forward(i, i+2)
+                let marker = a.output.len()
+                a.emit(i+2, "||")
+                a.output[marker].kind = "async_callback"
+                a.consume(AsyncValue { kind: "block", start: i+3, open: i+4, end: after, index: 0 }, true)?
+                i = after
+                continue
+            }
+        }
         if a.unused_args.contains(name) && i+1 < end && a.ts[i+1].text == "(" &&
             (i == start || (a.ts[i-1].text != "::" && a.ts[i-1].text != ".")) {
             let close = a.mates[i+1]

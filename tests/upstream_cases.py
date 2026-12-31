@@ -86,6 +86,11 @@ DROP_PAIR = ("struct Tag(i32); impl Drop for Tag {fn drop(&mut self){}} struct P
              "fn f(){let pair=Pair(Tag(1),Tag(2));let c=||{let t=pair.1;};c();")
 
 INVALID = {
+    "unpolled_type": ("fn invoke<T>(f: impl Fn() -> T){f();} fn test(){invoke(async || {let y:u8=true;});}",
+                      "expected u8, found bool"),
+    "unpolled_mut": ("fn invoke<T>(mut f: impl FnMut() -> T){f();} fn test(){let mut y=0;invoke(async || {y+=1;});}",
+                     "async callback lends a mutable capture"),
+    "track_caller_struct": ("#[track_caller] struct Bad;", "track_caller requires a Rust function"),
     "projected_wrong_input": (CALL_SUPER + "fn needs(_: impl Action){} fn f(){needs(|_:u16| {});}",
                               "no matching associated type"),
     "projected_wrong_literal": (CALL_SUPER + "fn needs(f: impl Action){f(1);}",
@@ -570,6 +575,19 @@ def run(driver, work):
             println!("{}", out.len());
         }
     """
+    runtime["unpolled_callback"] = """
+fn invoke<T>(mut callback: impl FnMut() -> T) {
+    println!("before");
+    callback();
+    callback();
+    println!("after");
+}
+#[track_caller]
+fn run(x: &u32) {
+    invoke(async || { println!("{}", *x); });
+}
+fn main() { run(&7); }
+"""
     runtime["projected_callback"] = """
 trait Source<'a> { type Input; }
 impl<F: Fn(u32)> Source<'_> for F { type Input = u32; }

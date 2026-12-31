@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 848/987 standalone programs that passed rustc metadata checks (+319 since 0.22), rejected 1,311/1,311 invalid ones and matched 531/572 valid run-pass programs (+188). The [reviewed list](../tests/upstream-runtime.csv) includes 472 nonempty and 59 empty entry points. All earlier compile agreements and runtime matches held. The remaining 139 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 850/987 standalone programs that passed rustc metadata checks (+321 since 0.22), rejected 1,311/1,311 invalid ones and matched 531/572 valid run-pass programs (+188). The [reviewed list](../tests/upstream-runtime.csv) includes 472 nonempty and 59 empty entry points. All earlier compile agreements and runtime matches held. The remaining 137 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 139 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 137 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+A synchronous function taking a single `impl Fn() -> T`, `FnMut` or `FnOnce` callback can accept a zero-argument `async || { ... }` when each call immediately discards its result and the function does not inspect `T`. The compiler checks the body without polling it and rejects mutable loans from reusable callbacks. This leaves callbacks that store or return the future outside this path. Tetanus also accepts `#[track_caller]` directly before `fn` or `pub fn`. Observing caller locations through `Location::caller` remains unsupported.
 
 Unary callbacks can take an associated type from a trait they implement, including through a higher-ranked supertrait. Tetanus can infer the input from a matching argument or an unambiguous blanket implementation, then checks the callback signature and trait bounds. A generic body cannot pass a literal directly to an unconstrained associated input. Nested projections on the left side of an impl predicate still have gaps. For example, both compilers reject `traits/issue-52893.rs`, but Tetanus stops at `Self` in the predicate before reaching the argument mismatch reported by rustc.
 
@@ -732,7 +734,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | Rust UI topic | Valid accepted | Invalid rejected | Runtime matched | Valid blocked |
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 43/46 | 17/17 | 40/43 | 3 |
-| async-await | 77/94 | 132/132 | 9/12 | 17 |
+| async-await | 79/94 | 132/132 | 9/12 | 15 |
 | borrowck | 58/73 | 261/261 | 38/45 | 15 |
 | closures | 77/91 | 80/80 | 53/57 | 14 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
@@ -746,7 +748,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 78/88 | 104/104 | 56/63 | 10 |
 | traits | 188/210 | 189/189 | 133/140 | 22 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 848/987 | 1311/1311 | 531/572 | 139 |
+| Total | 850/987 | 1311/1311 | 531/572 | 137 |
 
 ## Language changes in 0.22
 

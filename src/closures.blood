@@ -1513,6 +1513,11 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
         literal_once = type_name(bound.code) == "FnOnce" &&
             (p.at("move") || p.at("|") || p.at("||") || p.grouped_closure(")"))
         call = p.callback_argument(pointer, bound.code, ")", mut code)?
+        if token.kind == "async_callback" && type_name(bound.code) != "FnOnce" {
+            for loan in p.closures[call].loans {
+                if loan.exclusive { fail error_at(token, "async callback lends a mutable capture to its future") }
+            }
+        }
         if bound.static_bound {
             let closure = p.closures[call]
             for capture in closure.captures {

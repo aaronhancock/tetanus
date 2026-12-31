@@ -84,6 +84,11 @@ fn Parser.attributes(mut p: Parser, pattern: bool = false) -> Vec<str> fails { D
             p.pos += 2
             let _ = p.eat(",")
             p.expect(")")?
+        } else if name == "track_caller" && !inner {
+            // No observable location until Location::caller is supported.
+            if !sequence_at(p.tokens, p.pos, ["]", "fn"]) && !sequence_at(p.tokens, p.pos, ["]", "pub", "fn"]) {
+                fail p.error("track_caller requires a Rust function")
+            }
         } else if name == "rustfmt" && !inner {
             p.expect("::")?
             p.expect("skip")?
