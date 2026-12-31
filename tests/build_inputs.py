@@ -56,15 +56,16 @@ def exercise(work, driver, expand):
         print(f"ok {manifest.parent.name} including a separate Blood build", flush=True)
 
     # Projection must start only after Cargo has checked the entire dependency.
+    # A u128 array of this length exceeds the fixed scalar storage limit.
     library = package(work, "projected", """
 struct Item<T>(T);
 impl<T: Copy> Item<T> {
     fn get(&self) -> T { self.0 }
-    fn unrelated_method(&self) -> [u8; 65537] { [0; 65537] }
+    fn unrelated_method(&self) -> [u128; 65537] { [0; 65537] }
 }
 mod inner {
     pub fn identity(n: i32) -> i32 { n }
-    pub fn unrelated_nested() -> [u8; 65537] { [0; 65537] }
+    pub fn unrelated_nested() -> [u128; 65537] { [0; 65537] }
 }
 pub use inner::identity as same;
 pub fn compute(n: i32) -> i32 { same(twice(Item(n).get())) + BASE }
@@ -83,7 +84,7 @@ const BASE: i32 = u8::VALUE + u8::EXTRA;
 #[doc(hidden)]
 pub mod math { macro_rules! twice_value { ($x:expr) => { $x + $x } } }
 fn twice(n: i32) -> i32 { twice_value!(n) }
-pub fn unrelated() -> [u8; 65537] { [1; 65537] }
+pub fn unrelated() -> [u128; 65537] { [1; 65537] }
 """, lib=True)
     caller = package(work, "projection", 'fn main() { println!("{}", alias::compute(20)); }',
                      '[dependencies]\nalias={package="projected",path="../projected"}')

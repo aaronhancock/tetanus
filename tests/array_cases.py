@@ -61,6 +61,30 @@ PATTERN_ERRORS = {
 }
 
 RUNTIME = {
+    "wide_pattern": """
+        fn main() {
+            let xs: [u8; 1 << 20] = [42; 1 << 20];
+            let [a, .., b] = xs;
+            println!("{} {} {}", a, b, std::mem::size_of::<[u8; 1 << 20]>());
+        }
+    """,
+    "large_rows": """
+        fn main() {
+            let mut rows: Vec<_> = (0..11).map(|n| [(n % 3) as u8; 70000]).collect();
+            rows.sort();
+            println!("{} {} {} {}", rows.len(), rows[0][1], rows[6][69999], rows[10][0]);
+        }
+    """,
+    "lexicographic_sort": """
+        fn main() {
+            let mut rows = vec![[3i32, 2], [1, 2], [1, -2], [1, 2], [1, 0]];
+            rows.sort_unstable();
+            for i in 0..rows.len() { println!("{} {}", rows[i][0], rows[i][1]); }
+            let mut fixed = [[0u8, 1], [0, 0]];
+            fixed.sort();
+            println!("{}", fixed[0][1]);
+        }
+    """,
     "parameter_static_text": """
         fn show<T: 'static + std::fmt::Display>(value: T) { println!("{}", value); }
         fn main() {
@@ -325,6 +349,9 @@ def main():
         for name, ty in [("length", "[i32;33]"), ("missing", "[NoDefault;2]"), ("ref", "(&i32,i32)")]:
             exercise(driver, work, "default_" + name,
                      f"struct NoDefault; fn main(){{let a:{ty}=Default::default();}}", "unsupported associated item")
+        exercise(driver, work, "unordered_rows",
+                 "fn main(){let mut xs=vec![[0.0f32,1.0f32]];xs.sort();}",
+                 "array sort requires ordered elements")
         exercise(driver, work, "unequal", "fn main(){let a:[u8;1+2]=[1;4];}", "expected [u8; 3]")
         exercise(driver, work, "uninit", "fn main(){let a:[u8;3];let b=a;}", "use of uninitialized binding 'a'")
         exercise(driver, work, "const_index",
@@ -361,7 +388,7 @@ def main():
             exercise(driver, work, name, source, reason)
         for name, source in RUNTIME.items():
             exercise(driver, work, name, source, execute=True)
-    print(f"Arrays and patterns matched Rust on {len(VALID)} valid, {2 * len(INVALID) + 22 + len(PATTERN_ERRORS)} invalid "
+    print(f"Arrays and patterns matched Rust on {len(VALID)} valid, {2 * len(INVALID) + 23 + len(PATTERN_ERRORS)} invalid "
           f"and {len(RUNTIME)} executions")
 
 

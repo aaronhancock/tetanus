@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 801/987 standalone programs that passed rustc metadata checks (+272 since 0.22), rejected 1,311/1,311 invalid ones and matched 515/572 valid run-pass programs (+172). The [reviewed list](../tests/upstream-runtime.csv) includes 458 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 186 programs failed translation or validation. The [performance rerun](#performance-at-800-valid-programs) covers commit `1682ebb`. All five workloads still emit identical Blood source. Timings have not been repeated for this change.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 803/987 standalone programs that passed rustc metadata checks (+274 since 0.22), rejected 1,311/1,311 invalid ones and matched 516/572 valid run-pass programs (+173). The [reviewed list](../tests/upstream-runtime.csv) includes 459 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 184 programs failed translation or validation. The [performance rerun](#performance-at-800-valid-programs) covers commit `1682ebb`. All five workloads still emit identical Blood source. Timings have not been repeated for this change.
 
-Four of the 186 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 184 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The upstream large-array pattern check now passes, and the driftsort regression matches Rust at runtime. The latter checks successful completion when sorting 127 arrays of 125,001 bytes. [Array tests](../tests/array_cases.py) also check lexicographic order, repeated keys, array layout and first and last elements. Tetanus uses Blood's sort with a slice comparator. Fixed arrays of primitive scalars can now hold up to one MiB. The 65,536-element cap remains for aggregate elements and unresolved types. Larger arrays remain a compatibility gap.
 
 The upstream `impl-trait/issues/issue-49579` Fibonacci example now passes checking. Independently built Blood and Rust executables also printed the same ten numbers. This is a check-pass case and does not change the run-pass count. [Iterator tests](../tests/iterator_cases.py) exercise `scan` with owned Copy state, tuple projections, mutable captures, early termination on `None`, and evaluation order. Direct consumers use a single loop. Returned sequences still materialize their items, so timing of evaluation, including overflow, can differ from lazy Rust iterators. The compiler rejects detected effects in returned scans. General lazy storage and resumption after `None` remain open.
 
@@ -620,7 +622,7 @@ These results cover the current compiler. The runtime denominator includes valid
 
 | Rust UI topic | Valid accepted | Invalid rejected | Runtime matched | Valid blocked |
 | --- | ---: | ---: | ---: | ---: |
-| array-slice-vec | 42/46 | 17/17 | 39/43 | 4 |
+| array-slice-vec | 43/46 | 17/17 | 40/43 | 3 |
 | async-await | 77/94 | 132/132 | 9/12 | 17 |
 | borrowck | 54/73 | 261/261 | 34/45 | 19 |
 | closures | 67/91 | 80/80 | 49/57 | 24 |
@@ -631,11 +633,11 @@ These results cover the current compiler. The runtime denominator includes valid
 | match | 22/28 | 40/40 | 20/22 | 6 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
-| pattern | 39/60 | 133/133 | 27/32 | 21 |
+| pattern | 40/60 | 133/133 | 27/32 | 20 |
 | regions | 74/88 | 104/104 | 53/63 | 14 |
 | traits | 186/210 | 189/189 | 132/140 | 24 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 801/987 | 1311/1311 | 515/572 | 186 |
+| Total | 803/987 | 1311/1311 | 516/572 | 184 |
 
 ## Language changes in 0.22
 

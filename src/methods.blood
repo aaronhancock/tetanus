@@ -317,6 +317,13 @@ fn Parser.standard_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -
     if name == "sort" || name == "sort_unstable" || name == "reverse" || name == "dedup" || name == "pop" {
         p.expect(")")?
         if name == "pop" { return Expr { code: "$code.try_pop()", ty: "Option<$item>", roots: recv.roots.clone() } }
+        if (name == "sort" || name == "sort_unstable") && item.starts_with("[") && !slice_type(item) {
+            let inner = element(item)
+            if !integer.valid(inner) && inner != "bool" && inner != "char" { fail error_at(at, "array sort requires ordered elements") }
+            let compare = "{ a, b => std.slice.cmp(a, b) }"
+            if vector { return expr("$code.sort_by($compare)", "()") }
+            return expr("std.slice.sort_by(mut $code, $compare)", "()")
+        }
         if vector { return expr("$code.$name()", "()") }
         if name == "reverse" { return expr("tt_reverse(mut $code)", "()") }
         return expr("std.slice.$name(mut $code)", "()")

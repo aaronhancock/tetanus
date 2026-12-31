@@ -409,7 +409,8 @@ priv fn Parser.iter_closure(mut p: Parser, parameter: str, code: str, expected: 
         // Shared scalar references use a copied value in Blood. Keep the
         // source loan when the adapter forwards its argument unchanged.
         body.roots = [code.clone()]
-    } else if flat == "" && !iter_scalar(body.ty) && !option_type(body.ty) {
+    } else if flat == "" && !iter_scalar(body.ty) && !option_type(body.ty) &&
+        !(body.ty.starts_with("[") && !slice_type(body.ty) && copy_scalar(element(body.ty))) {
         fail error_at(p.tokens[start], "unsupported closure result '${body.ty}'")
     }
     let _ = p.eat(",")

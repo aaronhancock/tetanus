@@ -1091,7 +1091,7 @@ fn Parser.rust_width(p: Parser, ty: str, at: lex.Token, depth: u64) -> u64 fails
     if ty.starts_with("[") && !slice_type(ty) {
         let n = std.num.parse_u64(ty[element(ty).len()+3..ty.len()-1]) ?? std.u64.MAX
         let width = p.rust_width(element(ty), at, depth+1)?
-        if n > 65536 || width > std.u64.MAX / 65536 { fail error_at(at, "array size overflow") }
+        if n != 0 && width > (std.u64.MAX / 2) / n { fail error_at(at, "array size overflow") }
         return width * n
     }
     if p.record(ty) is .Some(i) {
@@ -1116,14 +1116,22 @@ fn Parser.rust_width(p: Parser, ty: str, at: lex.Token, depth: u64) -> u64 fails
         if raw > std.u64.MAX - (alignment-1) { fail error_at(at, "aligned record size overflow") }
         return (raw + alignment-1) / alignment * alignment
     }
+    if scalar_width(ty) is .Some(n) { return n }
     match ty {
-        "u8" | "i8" | "bool" => 1u64,
-        "u16" | "i16" => 2u64,
-        "u32" | "i32" | "char" | "f32" => 4u64,
-        "u64" | "i64" | "isize" | "usize" | "f64" => 8u64,
         "()" => 0u64,
-        "i128" | "u128" | "&str" => 16u64,
+        "&str" => 16u64,
         "String" => 24u64,
         _ => fail error_at(at, "unsupported Rust layout '$ty'"),
+    }
+}
+
+fn scalar_width(ty: str) -> Option<u64> {
+    match ty {
+        "u8" | "i8" | "bool" => .Some(1),
+        "u16" | "i16" => .Some(2),
+        "u32" | "i32" | "char" | "f32" => .Some(4),
+        "u64" | "i64" | "isize" | "usize" | "f64" => .Some(8),
+        "i128" | "u128" => .Some(16),
+        _ => .None,
     }
 }

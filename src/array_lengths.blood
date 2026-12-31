@@ -507,9 +507,17 @@ fn Parser.integer_constant(mut p: Parser, ty: str, prec: u64 = 4) -> u64 fails {
     value.n
 }
 
-fn Parser.array_length(mut p: Parser) -> u64 fails { Diagnostic } {
+// Allow up to one MiB for primitive fixed arrays. Retain the existing
+// element limit for aggregates and types with unknown storage costs.
+fn array_limit(item: str) -> u64 {
+    if scalar_width(item) is .Some(bytes) { return 1048576u64 / bytes }
+    65536
+}
+
+fn Parser.array_length(mut p: Parser, item: str = "") -> u64 fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
     let n = p.integer_constant("usize")?
-    if !p.impl_receiver && n > 65536 { fail error_at(at, "expected an array size between 0 and 65536") }
+    let limit = array_limit(item)
+    if !p.impl_receiver && n > limit { fail error_at(at, "expected an array size between 0 and $limit") }
     n
 }
