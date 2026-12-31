@@ -201,6 +201,7 @@ struct Expr {
     field_loans: Vec<CaptureLoan> = [],
     field_borrows: Vec<(u64, str)> = [],
     borrowed_place: bool = false,
+    field_owner: str = "",
     indexed: bool = false,
     element_index: str = "",
     exclusive_root: str = "",
@@ -343,7 +344,7 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
                 if !p.locals[j].ref_pattern && p.locals[j].loan_end >= p.pos &&
                     (p.locals[j].shared_owner == b.code || p.locals[j].roots.contains(b.code)) &&
                     (p.locals[j].pattern_owner == "" || overlapping_fields(p.locals[j].pattern_owner, "${b.code}${field}")) {
-                    if (p.locals[j].ty.starts_with("&mut ") || p.locals[j].ty.starts_with("[&mut ")) && p.locals[j].roots.contains(b.code) {
+                    if (p.locals[j].ty.starts_with("&mut ") || p.locals[j].ty.starts_with("[&mut ") || p.exclusive_record(p.locals[j].ty)) && p.locals[j].roots.contains(b.code) {
                         fail error_at(at, "cannot use '$name' while exclusively borrowed")
                     }
                     if p.locals[j].drop_writeback != "" {
@@ -396,6 +397,15 @@ fn Parser.bind(mut p: Parser, name: str, ty: str, writable: bool) -> str {
 
 fn Parser.function(p: Parser, name: str) -> Option<u64> {
     p.lookup.lookup(name)
+}
+
+fn Parser.exclusive_record(p: Parser, ty: str) -> bool {
+    let .Some(i) = p.record(ty) else { return false }
+    if p.records[i].tuple { return false }
+    for field in p.records[i].fields {
+        if field.ty.starts_with("&mut ") && !copy_scalar(pointee(field.ty)) { return true }
+    }
+    false
 }
 
 fn Parser.record(p: Parser, name: str) -> Option<u64> {
@@ -597,7 +607,7 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
         let start = p.pos
         let ty = p.field_type(lifetimes, variant)?
         if boxed_signature(ty).is_some() { p.callback_regions(start, lifetimes, mut callback_regions) }
-        if ty.starts_with("&mut ") && !copy_scalar(pointee(ty)) { fail p.error("non-scalar borrowed fields are unsupported") }
+        if ty.starts_with("&mut &") { fail p.error("mutable fields containing references require invariant lifetime checking") }
         fields.push(Binding { name: field.clone(), code: "f_$field", ty, private_scope, lifetime, type_lifetimes })
         if !p.eat(",") { p.expect("}")?; break }
     }

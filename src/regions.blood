@@ -398,6 +398,21 @@ fn Parser.type_lifetimes(p: Parser, start: u64) -> Vec<str> {
 // that lifetime even when the closure is checked without executing it.
 fn Parser.check_field_regions(p: Parser, field: Binding, value: Expr, at: lex.Token) fails { Diagnostic } {
     let required = field.type_lifetimes
+    // A mutable borrow cannot shorten the lifetimes inside its target.
+    // An elided inner input lifetime is independent of the outer loan.
+    if field.ty.starts_with("&mut ") && !required.is_empty() && p.record(pointee(field.ty)).is_some() {
+        for j in 0..p.regions.inputs.len() {
+            let (code, outer) = p.regions.inputs[j]
+            if code != value.code || j >= p.locals.len() { continue }
+            let b = p.locals[j]
+            if b.code != code || !b.ty.starts_with("&mut ") { continue }
+            for i in 0..required.len() {
+                if required[i] == field.lifetime && !p.regions.outlives(outer, input_region(b, i)) {
+                    fail error_at(at, "outer borrow does not cover the invariant record lifetime")
+                }
+            }
+        }
+    }
     if required.len() < 2 { return }
     let .Some(n) = p.record(value.ty) else { return }
     let inner = p.records[n]

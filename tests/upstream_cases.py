@@ -99,6 +99,18 @@ impl<T: Source> Read for Wrapper<T> where for<'a> T::Item<'a>: std::fmt::Debug {
 BORROWED_WRAPPER = "fn wrap(p:&mut impl FnMut()->i32)->impl FnMut()->i32 + '_ { move || p() } "
 
 INVALID = {
+    "clone_exclusive_field": (
+        "#[derive(Clone)] struct Wrap<'a,T>{p:&'a mut T}", "mutable references do not implement Clone"),
+    "invariant_record_field": (
+        "struct Item<'a>{x:&'a str} struct Wrap<'a>{p:&'a mut Item<'a>} "
+        "fn bad<'a>(p:&'a mut Item<'static>)->Wrap<'a>{Wrap{p}}", "invariant record lifetime"),
+    "exclusive_record_read": (
+        "struct Point{x:i32} struct Wrap<'a>{p:&'a mut Point} "
+        "fn bad(){let mut a=Point{x:1};let w=Wrap{p:&mut a};let x=a.x;w.p.x+=x;}",
+        "while exclusively borrowed"),
+    "frozen_record_write": (
+        "struct Point{x:i32} struct Wrap<'a>{p:&'a mut Point} "
+        "fn bad(w:&Wrap){w.p.x+=1;}", "assignment requires a mutable binding"),
     "wrapper_exclusive": (BORROWED_WRAPPER + "fn bad(){let mut cb=||2;let mut w=wrap(&mut cb);cb();w();}",
                           "closure holds an exclusive borrow"),
     "wrapper_temporary": (BORROWED_WRAPPER + "fn bad(){let mut w=wrap(&mut ||2);w();}",
@@ -614,6 +626,19 @@ def run(driver, work):
             println!("{}", out.len());
         }
     """
+    runtime["exclusive_record_write"] = """
+#[derive(Debug)]
+struct Point { x: i32 }
+#[derive(Debug)]
+struct Wrap<'a> { p: &'a mut Point }
+fn main() {
+    let mut a = Point { x: 1 };
+    let w = Wrap { p: &mut a };
+    w.p.x += 4;
+    println!("{:?}", w);
+    println!("{}", a.x);
+}
+"""
     runtime["borrowed_wrapper"] = """
 fn wrap<'a, F: FnMut(i32) -> i32>(cb: &'a mut F, offset: i32) -> impl FnMut(i32) -> i32 + 'a {
     move |n| cb(n) + offset

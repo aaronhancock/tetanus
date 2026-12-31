@@ -699,6 +699,23 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
                         return Expr { code: slot.clone(), ty: p.concrete_type(f.ty, p.records[i].types_for(ty), at)?, writable: true,
                                       entry_setup: "let temp_${p.pos} = ($code)", entry_slot: slot }
                     }
+                    // Only a uniquely identified local owner can receive writes
+                    // through a stored mutable borrow. Shared receivers stay frozen.
+                    if !p.records[i].tuple && f.ty.starts_with("&mut ") && !copy_scalar(pointee(f.ty)) {
+                        let target = p.concrete_type(pointee(f.ty), p.records[i].types_for(ty), at)?
+                        let owner = ""
+                        if !is_ref(recv.ty) && recv.named_place && !recv.borrowed_place && roots.len() == 1 &&
+                            p.records[i].fields.len() == 1 {
+                            for b in p.locals {
+                                if b.code == roots[0] && b.ty == target && b.writable { owner = b.code.clone(); break }
+                            }
+                        }
+                        return Expr { code: "$code.f_$field", ty: "&$target", roots, named_place: true, field_owner: owner }
+                    }
+                    if recv.field_owner != "" && assignment(p.peek()) && copy_scalar(f.ty) {
+                        return Expr { code: "$code.f_$field", ty: f.ty.clone(), writable: true,
+                                      field_owner: "${recv.field_owner}.f_$field" }
+                    }
                     let access = if shared_slice(f.ty) { "$code.f_$field.view_of()" } else { "$code.f_$field" }
                     return Expr { code: access, ty: p.concrete_type(f.ty, p.records[i].types_for(ty), at)?, writable, roots,
                                   clone_reference: p.clone_field(recv, p.records[i], f.ty), named_place: recv.named_place,

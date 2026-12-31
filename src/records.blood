@@ -350,6 +350,12 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
         // A Blood field must own its storage. Keep the Rust borrow roots
         // above even when the physical representation is a private copy.
         let text = if shared_slice(pattern) { "tt_vec(${value.code})" } else { copy_borrow(value) }
+        if pattern.starts_with("&mut ") && !copy_scalar(pointee(pattern)) && !record.tuple {
+            if p.record(pointee(value.ty)).is_none() && !value.ty.starts_with("&mut dyn ") {
+                fail error_at(key, "unsupported mutable field target")
+            }
+            text = "(${value.code}).clone()"
+        }
         if value.ty.starts_with("&dyn ") && value.named_place && value.shared_owner != "" {
             text = "(${value.code}).to_owned()"
         }
