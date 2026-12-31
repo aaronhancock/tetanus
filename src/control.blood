@@ -77,9 +77,15 @@ fn Parser.starts_array_pattern(p: Parser) -> bool {
 }
 
 priv fn Parser.array_bind(mut p: Parser, base: u64, subject: Expr,
-                           field: Binding, ty: str, value: str) -> str fails { Diagnostic } {
+                           field: Binding, ty: str, value: str, nested: bool = false) -> str fails { Diagnostic } {
     for j in base..p.locals.len() {
         if p.locals[j].name == field.name { fail p.error("duplicate array binding") }
+    }
+    if nested {
+        // Guards and arms share the array bound by the enclosing pattern.
+        if field.writable || !copy_scalar(ty) { fail p.error("nested array binding requires a scalar copy") }
+        p.locals.push(Binding { name: field.name.clone(), ty: ty.clone(), code: value.clone() })
+        return ""
     }
     let name = p.bind(field.name, ty, field.writable)
     if is_ref(ty) || ty == "&str" || reference_collection(ty) {
@@ -153,7 +159,12 @@ fn Parser.array_constant(p: Parser) -> Option<Binding> {
     .None
 }
 
-fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, parameter: bool = false) -> ArrayPattern fails { Diagnostic } {
+@derive(Copy)
+enum ArrayContext { Local, Parameter, Nested }
+
+fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayContext = .Local) -> ArrayPattern fails { Diagnostic } {
+    let parameter = context is .Parameter
+    let nested = context is .Nested
     if p.eat("_") { return ArrayPattern {} }
     // Byte strings coerce to slices in patterns. Named constants must
     // match the scrutinee type exactly, including a fixed array length.
@@ -175,6 +186,10 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, parameter: bool 
     let tuple = item.starts_with("(") && item != "()"
     let parts: Vec<str> = [item.clone()]
     if tuple { parts = type_args(item) }
+    if nested {
+        if dynamic || is_ref(subject.ty) { fail p.error("expected a fixed array in nested pattern") }
+        for part in parts { if !copy_scalar(part) { fail p.error("expected scalar array components") } }
+    }
     let cleanup = parameter && p.needs_drop(item)?
     let owned = !copy_scalar(item) && item != "&str" && !scalar_reference(item)
     if owned {
@@ -212,6 +227,12 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, parameter: bool 
             let bindings: Vec<Binding> = []
             for j in 0..parts.len() {
                 if j > 0 { p.expect(",")? }
+                let constant = for c in p.constants { if c.name == p.peek() { break true } } else { false }
+                if constant || p.tokens[p.pos].kind != "id" || p.at("true") || p.at("false") || p.limit_type(p.pos) != "" {
+                    let literal = p.pattern_literal(parts[j])?
+                    bindings.push(Binding { name: "_", code: literal, ty: parts[j].clone() })
+                    continue
+                }
                 let by_ref = p.eat("ref")
                 let writable = p.eat("mut")
                 let name = p.ident()?
@@ -272,7 +293,8 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, parameter: bool 
         if cleanup && (f.name == "_" || f.ref_pattern || f.ty == "..") {
             fail p.error("destructible array parameters require owned bindings for every element")
         }
-        let index = if suffix { "($tmp.len() - ${fields.len()-i}u64)" } else { "${i}u64" }
+        let index = if suffix && !dynamic { "${n-(fields.len()-i)}u64" }
+            else if suffix { "($tmp.len() - ${fields.len()-i}u64)" } else { "${i}u64" }
         let value = "$tmp[$index]"
         let field_ty = item.clone()
         let first = if suffix { n-(fields.len()-i) } else { i }
@@ -293,12 +315,17 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, parameter: bool 
                 if group.0 != i { continue }
                 for j in 0..group.1.len() {
                     let b = group.1[j]
+                    if b.code != "" {
+                        p.array_access(subject, first, first+1, j, false)?
+                        checks.push("$value.$j == ${b.code}")
+                        literals = true
+                    }
                     if b.name == "_" { continue }
                     let taking = !b.ref_pattern && !copy_scalar(b.ty)
                     p.array_access(subject, first, first+1, j, taking)?
                     let part = if b.ref_pattern { "&${b.ty}" } else { b.ty.clone() }
                     let code = if taking { "$value.$j.clone()" } else { "$value.$j" }
-                    binds.push(p.array_bind(base, subject, b, part, code)?)
+                    binds.push(p.array_bind(base, subject, b, part, code, nested)?)
                 }
             }
             continue
@@ -350,7 +377,7 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, parameter: bool 
             p.locals.push(move binding)
         } else {
             if f.ref_pattern { field_ty = "&$field_ty" }
-            binds.push(p.array_bind(base, subject, f, field_ty, value)?)
+            binds.push(p.array_bind(base, subject, f, field_ty, value, nested)?)
             if cleanup {
                 let j = p.locals.len()-1
                 let code = p.locals[j].code.clone()

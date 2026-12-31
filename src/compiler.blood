@@ -725,7 +725,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
             let base = p.locals.len()
             p.pos = arg.pattern_index
             let subject = Expr { code: arg.code.clone(), ty: arg.ty.clone(), named_place: true }
-            let pattern = p.array_pattern(subject, arg.code, true)?
+            let pattern = p.array_pattern(subject, arg.code, .Parameter)?
             if !p.at(":") || pattern.condition != "" { fail p.error("refutable array parameter pattern") }
             for i in base..p.locals.len() {
                 for j in 0..base {
@@ -964,6 +964,10 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         if i == p.functions.len() && (!p.dispatches.is_empty() || !p.upcasts.is_empty()) { p.resolve_dispatches()? }
     }
     if out.contains("Dyn_") || !p.object_cases.is_empty() || !p.upcasts.is_empty() { out.push(p.object_code(out)?) }
+    if out.contains("tt_uninhabited") {
+        out.push("\nfn tt_uninhabited<T>() -> T {\n    let empty: Option<T> = .None\n")
+        out.push("    let .Some(v) = move empty else { assert false }\n    v\n}\n")
+    }
     if !p.boxes.is_empty() { out.push(p.boxed_code()) }
     if out.contains("tt_panic") {
         let extra = if panic_tests { ", std.sys.Process, std.sys.Fs, std.sys.Env" } else { "" }

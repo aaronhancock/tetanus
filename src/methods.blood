@@ -28,7 +28,7 @@ fn standard_method_name(ty: str, name: str) -> bool {
     let vector = ty.starts_with("Vec<")
     if !vector && !ty.starts_with("[") { return false }
     match name {
-        "contains" | "swap" | "sort" | "sort_unstable" | "sort_by_key" | "reverse" | "binary_search" | "binary_search_by_key" |
+        "contains" | "swap" | "sort" | "sort_unstable" | "sort_by_key" | "is_sorted_by_key" | "reverse" | "binary_search" | "binary_search_by_key" |
         "get" | "first" | "last" | "to_vec" => true,
         "push" | "pop" | "remove" | "insert" | "swap_remove" | "reserve" |
         "truncate" | "dedup" | "join" | "extend" | "extend_from_slice" | "append" |
@@ -251,6 +251,17 @@ fn Parser.standard_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -
     if name == "to_vec" {
         p.expect(")")?
         return Expr { code: "tt_vec($code)", ty: "Vec<$item>", roots: recv.roots.clone() }
+    }
+    if name == "is_sorted_by_key" {
+        let mark = p.reservations.len()
+        p.reservations.push(code.clone())
+        let cb = p.callback("&$item", "", true)?
+        p.reservations.truncate(mark)
+        p.finish_args()?
+        if !p.supports_bound(cb.body.ty, "PartialOrd") { fail error_at(at, "expected a partially ordered key") }
+        let key = if cb.body.ty.starts_with("&") { "(${cb.body.code}).clone()" } else { cb.body.code.clone() }
+        let projection = "{ ${cb.arg} => $key }"
+        return expr("tt_is_sorted_by_key($code, $projection, { a, b => a <= b })", "bool")
     }
     if name == "binary_search_by_key" {
         let start = p.pos
@@ -546,6 +557,21 @@ fn tt_vec_split_off<T: std.Clone>(mut v: Vec<T>, i: u64) -> Vec<T> {
     let tail = v[i..].to_vec()
     v.truncate(i)
     tail
+}
+"#)
+    }
+    // Rust projects each visited item once and stops at the first inversion.
+    if code.contains("tt_is_sorted_by_key(") {
+        out.push(r#"
+fn tt_is_sorted_by_key<T, K>(xs: [T], key: |T| -> K, ordered: |K, K| -> bool) -> bool {
+    if xs.len() == 0 { return true }
+    let previous = key(xs[0])
+    for i in 1u64..xs.len() {
+        let next = key(xs[i])
+        if !ordered(previous, next) { return false }
+        previous = move next
+    }
+    true
 }
 "#)
     }

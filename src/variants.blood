@@ -416,6 +416,17 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     }
     let subject = p.array_subject(expected, true)?
     p.expect("{")?
+    // Blood represents a diverging function's return type as unit.
+    // Keep the call and its effects before the unreachable continuation.
+    if subject.ty == "!" {
+        if p.eat("}") {
+            return Expr { code: "({ ${subject.code}; assert false })", ty: "!", block_like: true }
+        }
+        if p.at("true") || p.at("false") {
+            subject.ty = "bool"
+            subject.code = "({ ${subject.code}; tt_uninhabited<bool>() })"
+        }
+    }
     // A fixed one-element enum array can dispatch directly on its element.
     // Keep the array in place and allow only Copy payload bindings.
     let singleton = p.at("[") && subject.ty.starts_with("[") && subject.ty.ends_with("; 1]") &&

@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 702/987 valid standalone programs (+173 since 0.22), rejected 1,311/1,311 invalid ones and matched 459/572 valid run-pass programs (+116). The [reviewed list](../tests/upstream-runtime.csv) includes 406 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 285 valid programs failed translation or validation. The [performance rerun](#performance-at-700-valid-programs) covers the previous compiler at 700 valid programs.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 705/987 valid standalone programs (+176 since 0.22), rejected 1,311/1,311 invalid ones and matched 460/572 valid run-pass programs (+117). The [reviewed list](../tests/upstream-runtime.csv) includes 407 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 282 valid programs failed translation or validation. The [performance rerun](#performance-at-700-valid-programs) covers the compiler at 700 valid programs.
+
+An upstream program matching arrays of pairs inside tuples now agrees with Rust at runtime. Two more pass compilation checks for borrowed string keys in `is_sorted_by_key` and matches on diverging calls. [Collection tests](../tests/collections_cases.py) check guarded array suffixes, floating-point patterns, duplicate names, exhaustiveness, sortedness and projection counts. Nested array bindings currently require fixed arrays and scalar copies. Some reference-returning callbacks and nested or-patterns still fail. Borrowed string keys are copied during comparison.
 
 Two more upstream borrow-checker programs match Rust at runtime. One accumulates integers through a boxed field and the other exercises independent moves and loans of fields in nested boxes. [Collection tests](../tests/collections_cases.py) check the written values, disjoint mutable scalar arguments, reborrows, evaluation order, conflicting loans and reuse of moved references. Blood opens the mutable view at the point of use. Some calls that implicitly reborrow a field and read it in a later argument still fail validation.
 
@@ -219,7 +221,7 @@ These results cover the current compiler. The runtime denominator includes valid
 
 | Rust UI topic | Valid accepted | Invalid rejected | Runtime matched | Valid blocked |
 | --- | ---: | ---: | ---: | ---: |
-| array-slice-vec | 38/46 | 17/17 | 37/43 | 8 |
+| array-slice-vec | 40/46 | 17/17 | 38/43 | 6 |
 | async-await | 65/94 | 132/132 | 7/12 | 29 |
 | borrowck | 45/73 | 261/261 | 29/45 | 28 |
 | closures | 54/91 | 80/80 | 41/57 | 37 |
@@ -230,11 +232,11 @@ These results cover the current compiler. The runtime denominator includes valid
 | match | 22/28 | 40/40 | 20/22 | 6 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 26/27 | 2/2 | 26/27 | 1 |
-| pattern | 30/60 | 133/133 | 26/32 | 30 |
+| pattern | 31/60 | 133/133 | 26/32 | 29 |
 | regions | 64/88 | 104/104 | 43/63 | 24 |
 | traits | 167/210 | 189/189 | 119/140 | 43 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 702/987 | 1311/1311 | 459/572 | 285 |
+| Total | 705/987 | 1311/1311 | 460/572 | 282 |
 
 ## Language changes in 0.22
 

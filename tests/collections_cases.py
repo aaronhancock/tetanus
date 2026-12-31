@@ -245,6 +245,39 @@ fn keep<'a>(s:&'a str)->Vec<&'a str>{vec![s,"x"]}
 fn main(){let s=String::from("in");let v=keep(&s);println!("{} {}",v[0],s);}
 """
 
+sorted_keys = """
+struct Row { name: String }
+fn main() {
+    let rows = &[Row { name: "abc".to_string() }, Row { name: "abd".to_string() }];
+    println!("{}", rows.is_sorted_by_key(|row| row.name.as_str()));
+    let mut calls = 0;
+    let a = [1, 1, 3, 2, 5];
+    let ordered = a.is_sorted_by_key(|v| { calls += 1; *v });
+    println!("{} {}", ordered, calls);
+    let empty: Vec<i32> = Vec::new();
+    assert!(empty.is_sorted_by_key(|v| { calls += 1; *v }));
+    let one = [42];
+    assert!(one.is_sorted_by_key(|v| { calls += 1; *v }));
+    println!("{}", calls);
+    let floats = [1.5, 2.5];
+    println!("{}", floats.is_sorted_by_key(|x| *x));
+}
+"""
+nested_patterns = """
+fn main() {
+    let a = ([(1, true), (2, false)], -0.5f32);
+    match a {
+        ([(2, _), _], _) => panic!(),
+        ([(1, b), (n, false)], -0.5) => println!("{} {}", b, n),
+        _ => panic!(),
+    }
+    let pair = ([1, 2, 3], 2);
+    match pair {
+        ([1, .., last], n) if n < last => println!("{}", last),
+        _ => panic!(),
+    }
+}
+"""
 key_search = """
 fn main() {
     let a = [1, 2, 2, 2, 5];
@@ -319,7 +352,7 @@ fn main() {
 }
 """
 
-ACCEPT = [boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
+ACCEPT = [nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
           reassign, wrappers, sharing, typed, array_keys, large_keys]
 
 REJECT = {
@@ -359,6 +392,11 @@ BAD_WRAPPERS = {
 }
 
 REJECT.update(BAD_WRAPPERS)
+REJECT["nested_array_length"] = "fn main(){match ([1,2],0){([a,b,c],_)=>(),_=>()}}"
+REJECT["nested_array_type"] = "fn main(){match ([1,2],0){([true,_],_)=>(),_=>()}}"
+REJECT["nested_array_duplicate"] = "fn main(){match ([1,2],0){([x,x],_)=>()}}"
+REJECT["nested_array_partial"] = "fn main(){match ([1,2],0){([1,_],_)=>()}}"
+REJECT["sorted_receiver_write"] = "fn main(){let mut v=vec![1,2];v.is_sorted_by_key(|x|{v.push(1);*x});}"
 REJECT["boxed_live_shared"] = """
 struct Pair { x: i32, y: i32 }
 fn main() { let mut p = Box::new(Pair { x: 1, y: 2 }); let r = &p.x; p.x = 3; println!("{}", r); }

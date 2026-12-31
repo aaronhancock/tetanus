@@ -49,7 +49,12 @@ fn Parser.pattern_literal(mut p: Parser, ty: str) -> str fails { Diagnostic } {
         require_type(at, ty, n.ty)?
         return n.code
     }
-    if negative { fail error_at(at, "expected an integer after '-'") }
+    if at.kind == "float" {
+        let n = scalar_literal(at, ty)?
+        require_type(at, ty, n.ty)?
+        return if negative { "-${n.code}" } else { n.code.clone() }
+    }
+    if negative { fail error_at(at, "expected a number after '-'") }
     if at.kind == "char" || at.kind == "byte" {
         let n = scalar_literal(at, ty)?
         require_type(at, ty, n.ty)?
@@ -311,6 +316,18 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>,
         return pattern
     }
     let ty = pointee(expected)
+    if p.at("[") && expected.starts_with("[") {
+        let tmp = "array_${p.pos}"
+        let pat = p.array_pattern(expr(tmp, expected), tmp, .Nested)?
+        if pat.condition != "" { checks.push("(${pat.condition})") }
+        return tmp
+    }
+    if is_float(ty) && (p.tokens[p.pos].kind == "float" || p.at("-")) {
+        let tmp = "float_${p.pos}"
+        let value = p.pattern_literal(ty)?
+        checks.push("$tmp == $value")
+        return tmp
+    }
     if p.at("(") {
         if ty.starts_with("(") { return p.tuple_pattern(ty, mut checks)? }
         p.expect("(")?
