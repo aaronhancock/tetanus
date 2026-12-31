@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 870/987 standalone programs that passed rustc metadata checks (+341 since 0.22), rejected 1,311/1,311 invalid ones and matched 540/572 valid run-pass programs (+197). The [reviewed list](../tests/upstream-runtime.csv) includes 480 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 117 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 871/987 standalone programs that passed rustc metadata checks (+342 since 0.22), rejected 1,311/1,311 invalid ones and matched 540/572 valid run-pass programs (+197). The [reviewed list](../tests/upstream-runtime.csv) includes 480 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 116 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 117 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 116 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+A trait method can return a boxed object of its own trait when a supertrait fixes the associated type. The compiler follows intermediate supertraits and treats an explicit repetition of the inherited type as equivalent to omitting it. Upstream issue 57156 passes checking. The [trait tests](../tests/trait_cases.py) call the method through a box and reject a conflicting output type.
 
 Borrowed slices support enum alternatives with whole-element `@` bindings and shared scalar payloads. The upstream slice example matches at runtime. For pairs of integers whose bounds fit in `i64`, Tetanus checks whether unguarded literal ranges cover every pair. The [regression tests](../tests/upstream_cases.py) exercise all 65,536 `i8` pairs and reject a single uncovered pair. Nested ranges, arbitrary bindings and non-scalar payloads still have gaps.
 
@@ -774,9 +776,9 @@ These results cover the current compiler. The runtime denominator includes valid
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 54/60 | 133/133 | 30/32 | 6 |
 | regions | 79/88 | 104/104 | 57/63 | 9 |
-| traits | 192/210 | 189/189 | 134/140 | 18 |
+| traits | 193/210 | 189/189 | 134/140 | 17 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 870/987 | 1311/1311 | 540/572 | 117 |
+| Total | 871/987 | 1311/1311 | 540/572 | 116 |
 
 ## Language changes in 0.22
 

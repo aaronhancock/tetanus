@@ -68,7 +68,7 @@ fn Parser.object_type(mut p: Parser, binders: Vec<str> = []) -> str fails { Diag
                 path = name.clone()
                 if p.at("<") {
                     p.pos -= 1
-                    path = p.object_path(p.associated_bound(binders)?)
+                    path = p.object_path(p.associated_bound(binders)?)?
                     if type_args(path).is_empty() { path = name.clone() }
                 }
             }
@@ -89,19 +89,15 @@ fn Parser.object_type(mut p: Parser, binders: Vec<str> = []) -> str fails { Diag
 
 // A supertrait can fix an associated type. An explicit repetition
 // of that equality has no effect on object identity or dispatch.
-fn Parser.object_path(p: Parser, path: str) -> str {
+fn Parser.object_path(p: Parser, path: str) -> str fails { Diagnostic } {
     let (plain, aliases) = trait_parts(path)
     if aliases.is_empty() { return path.clone() }
-    let .Some(j) = p.trait_index(type_name(plain)) else { return path.clone() }
-    let context = p.trait_context("Self", plain)
+    let (_, fields) = p.object_fields(plain, false)?
     let args = type_args(plain)
     for b in aliases {
         let implied = false
-        for parent in p.traits[j].parents {
-            let (_, fields) = trait_parts(substitute(parent, context))
-            for field in fields {
-                if field.name == b.name && (field.ty == b.ty || b.ty == "_") { implied = true }
-            }
+        for field in fields {
+            if field.name == b.name && (field.ty == b.ty || b.ty == "_") { implied = true }
         }
         if !implied { args.push("#Assoc${b.name[6..]}<${b.ty}>") }
     }
@@ -111,7 +107,7 @@ fn Parser.object_path(p: Parser, path: str) -> str {
 
 // Collect equalities from every reachable supertrait before checking
 // associated type bounds. A bound on one projection can mention another.
-fn Parser.object_context(p: Parser, path: str, env: Vec<Binding>, require_impl: bool) fails { Diagnostic } {
+priv fn Parser.object_fields(p: Parser, path: str, require_impl: bool) -> (Vec<str>, Vec<Binding>) fails { Diagnostic } {
     let pending: Vec<str> = [path.clone()]
     let seen: Vec<str> = []
     let fields: Vec<Binding> = []
@@ -147,6 +143,11 @@ fn Parser.object_context(p: Parser, path: str, env: Vec<Binding>, require_impl: 
         }
         for parent in p.traits[j].parents { pending.push(substitute(parent, context)) }
     }
+    (seen, fields)
+}
+
+fn Parser.object_context(p: Parser, path: str, env: Vec<Binding>, require_impl: bool) fails { Diagnostic } {
+    let (seen, fields) = p.object_fields(path, require_impl)?
     for next in seen {
         let (plain, _) = trait_parts(next)
         let .Some(j) = p.trait_index(type_name(plain)) else { continue }

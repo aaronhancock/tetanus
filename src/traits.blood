@@ -198,6 +198,11 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
         } else if !lifetimes.contains(t.text) { fail error_at(t, "undeclared lifetime ${t.text}") }
     }
     p.expect("{")?
+    // Recursive object types in method signatures need the same supertrait
+    // equalities as the corresponding types in impls.
+    let index = p.traits.len()
+    p.traits.push(Interface { name: name.clone(), generic: generic.clone(), parents: parents.clone(),
+        lifetimes: lifetimes.clone(), associated: [], requirements: [], methods: [], unsafe_trait })
     let methods: Vec<Requirement> = []
     let associated: Vec<str> = []
     let families: Vec<AssociatedFamily> = []
@@ -352,7 +357,7 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
     p.owner = ""
     for (start, arrow, end, receiver) in signatures { p.check_family_uses(families, start, arrow, end, receiver)? }
     p.check_default_receivers(methods)?
-    p.traits.push(Interface { name, families, generic, static_bound, sized_associated, associated, requirements, constants, lifetimes, parents, parent_lifetimes, methods, unsafe_trait })
+    p.traits[index] = Interface { name, families, generic, static_bound, sized_associated, associated, requirements, constants, lifetimes, parents, parent_lifetimes, methods, unsafe_trait }
 }
 
 priv fn Parser.impl_associated(mut p: Parser, expected: Vec<str>, free: Vec<str>, families: Vec<AssociatedFamily> = [], outer: Vec<str> = []) fails { Diagnostic } {

@@ -98,7 +98,28 @@ impl Read for N {
 }
 """
 
+RECURSIVE_OBJECT = """
+trait Source<T> { type Output; }
+trait Middle<T>: for<'s> Source<&'s T, Output=bool> where T: 'static {}
+trait Read<T>: Middle<T> where T: 'static {
+    fn copy_box(&self) -> Box<dyn Read<T, Output=bool>>;
+    fn value(&self) -> i32;
+}
+impl<'s> Source<&'s ()> for i32 { type Output = bool; }
+impl Middle<()> for i32 {}
+impl Read<()> for i32 {
+    fn copy_box(&self) -> Box<dyn Read<()>> { Box::new(*self) }
+    fn value(&self) -> i32 { *self }
+}
+fn main() {
+    let a = 42i32.copy_box();
+    let b = a.copy_box();
+    println!("{} {}", a.value(), b.value());
+}
+"""
+
 VALID = {
+    "recursive_object": RECURSIVE_OBJECT,
     "shared_box_receiver": """
 trait Read { fn read(self) -> u64; }
 impl Read for &u64 { fn read(self) -> u64 { *self + 1 } }
@@ -904,6 +925,7 @@ fn main() {
 }
 
 INVALID = {
+    "bad_inherited_output": RECURSIVE_OBJECT.replace("Read<()>>", "Read<(), Output=u32>>"),
     "fresh_local_lifetime": """
 trait Source { type Item<'a>; }
 fn inspect<T: Source>(_: &'static T::Item<'_>) {
