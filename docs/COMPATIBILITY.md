@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-The closure update passed `make progress`'s comparison on all 2,298 standalone inputs with rustc 1.94.1 on Apple Silicon. It accepted 537/987 valid programs (+8), rejected 1,311/1,311 invalid ones and matched 348/572 valid run-pass programs (+5). No earlier agreement was lost. The [reviewed list](../tests/upstream-runtime.csv) includes 299 nonempty and 49 empty entry points. The remaining 450 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 542/987 valid standalone programs (+13 since 0.22), rejected 1,311/1,311 invalid ones and matched 348/572 valid run-pass programs (+5). The [reviewed list](../tests/upstream-runtime.csv) includes 299 nonempty and 49 empty entry points. All earlier compile agreements and runtime matches held. The remaining 445 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+
+All five standalone `impl-trait/in-ctfe` cases now compile. These are compile checks. Three [local runtime comparisons](../tests/upstream_cases.py) exercise associated constants, array lengths, enum discriminants, promoted integer expressions, function pointer result layouts and exhaustive matches. Constant evaluation supports single-expression scalar calls with checked `usize` arithmetic. General control flow and arbitrary Rust constant functions remain open.
 
 [Local tests](../tests/upstream_cases.py) check that discarded closures constrain types without executing, including an empty vector whose element type comes from a closure. They also cover capture conflicts, moves in loops and invariant lifetimes in opaque cell results. Discarding closures that own non-Copy captures still requires destructor support.
 

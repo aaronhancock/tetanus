@@ -73,7 +73,12 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
             }
         }
         let tag = 0i64
-        if p.eat("=") {
+        if derives.contains("repr(usize)") && ty != "" { fail p.error("expected a fieldless enum") }
+        if derives.contains("repr(usize)") && p.eat("=") {
+            let n = p.integer_constant("usize")?
+            if n > std.i64.MAX.to_u64() { fail p.error("discriminant exceeds supported range") }
+            tag = n.to_i64()
+        } else if p.eat("=") {
             if ty != "" { fail p.error("explicit tags require fieldless variants") }
             let negative = p.eat("-")
             let token = p.take()?
@@ -368,7 +373,13 @@ fn Parser.match_arm(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
 
 fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     p.expect("match")?
-    let subject = p.array_subject(p.parse_match_hint(hint), true)?
+    let expected = p.parse_match_hint(hint)
+    if p.tokens[p.pos].kind == "num" && p.tokens[p.pos+1].text == "{" {
+        for b in p.constants {
+            if b.name == p.tokens[p.pos+2].text && integer.valid(b.ty) { expected = b.ty.clone(); break }
+        }
+    }
+    let subject = p.array_subject(expected, true)?
     p.expect("{")?
     if p.starts_array_pattern() { return p.array_match(subject, hint)? }
     if p.at("}") { fail p.error("expected at least one match arm") }
@@ -399,9 +410,29 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let ty = "!"
     let consume = false
     let roots: Vec<str> = []
+    let covered = 0u64
     while !p.eat("}") {
         let checks: Vec<str> = []
+        let start = p.pos
         let pattern = p.match_pattern(subject.ty, mut checks)?
+        // Blood sees constant and range patterns as guards. A final open
+        // range is unconditional once earlier arms cover every smaller value.
+        if subject.ty.starts_with("u") && integer.valid(subject.ty) && !integer.wide(subject.ty) && p.at("=>") {
+            let token = p.tokens[start]
+            let n: Option<u64> = .None
+            if token.kind == "num" {
+                let parsed = integer.parse(token.text, subject.ty, false) catch {
+                    integer.Invalid { message } => fail error_at(token, message),
+                }
+                n = .Some(parsed.magnitude)
+            } else if token.kind == "id" {
+                for c in p.constants { if c.name == token.text && !c.immutable_static { n = c.folded; break } }
+            }
+            if n is .Some(lower) {
+                if p.pos == start+1 && lower == covered && lower < std.u64.MAX { covered += 1 }
+                if p.pos == start+2 && p.tokens[start+1].text == ".." && lower <= covered { checks.clear() }
+            }
+        }
         for i in base..p.locals.len() {
             if is_ref(subject.ty) && cell_type(p.locals[i].ty) {
                 p.locals[i].ty = "&${p.locals[i].ty}"

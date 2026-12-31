@@ -28,6 +28,12 @@ fn Parser.attributes(mut p: Parser) -> Vec<str> fails { Diagnostic } {
                 result.push("repr(transparent)")
                 continue
             }
+            if p.eat("usize") {
+                p.expect(")")?
+                p.expect("]")?
+                result.push("repr(usize)")
+                continue
+            }
             if p.eat("C") {
                 result.push("repr(C)")
                 if !p.eat(",") || p.at(")") {
@@ -96,13 +102,19 @@ fn Parser.constant(mut p: Parser, scope: str, interface: str) fails { Diagnostic
     let const_start = p.pos
     let previous = p.const_context
     p.const_context = true
-    let value = p.expression(0, ty)?
+    let folded: Option<u64> = .None
+    let value = if integer.valid(ty) && !integer.wide(ty) && at.kind == "id" && p.tokens[p.pos+1].text == "(" &&
+        p.function(at.text) is .Some(id) && p.functions[id].const_fn {
+        let n = p.integer_constant(ty)?
+        folded = .Some(n)
+        expr("$n${integer.target(ty)}", ty)
+    } else { p.expression(0, ty)? }
     p.const_context = previous
     p.check_move(value, at)?
     require_type(at, ty, value.ty)?
     p.expect(";")?
     let code = if p.owner == "" && item_name != "_" { "C_$name" } else { "AC_${p.constants.len()}_$item_name" }
-    p.constants.push(Binding { name, code: code.clone(), ty, const_start, immutable_static, private_scope: scope.clone(), const_trait: interface.clone() })
+    p.constants.push(Binding { name, code: code.clone(), ty, folded, const_start, immutable_static, private_scope: scope.clone(), const_trait: interface.clone() })
     p.definitions.push("\nconst $code: ${blood_type(value.ty)} = ${value.code}\n")
 }
 

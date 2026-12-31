@@ -14,6 +14,8 @@ DROP = ("struct Guard { value: String, n: i32 } "
         "impl Drop for Guard {fn drop(&mut self){}} ")
 OUTPUT = ("struct Wrap<T>(T); trait Like{type Output;} "
           "impl<T> Like for Wrap<T>{type Output=T;} trait Family{type Item;} ")
+WIDTH = ("trait Width: Copy { const N: usize; } impl Width for u8 { const N: usize = 5; } "
+         "const fn width<T: Width>(_: T) -> usize { <T as Width>::N } ")
 
 VALID = {
     "cell_equal_regions": (
@@ -58,6 +60,17 @@ VALID = {
     "field_static": SLOT + "fn set<'r>(mut s:Slot<'r>, x:&'static i32){s.value=x;}",
 }
 INVALID = {
+    "opaque_hidden_bound": (WIDTH + "const fn make()->impl Copy{0u8} const N:usize=width(make());",
+                            "opaque argument does not expose"),
+    "opaque_integer": ("const fn make()->impl Sized{2usize} const N:usize=make();", "concrete integer"),
+    "opaque_pointer": ("fn make()->impl Sized{2usize} const fn size(_:fn()->usize)->usize{1} "
+                       "const N:usize=size(make);", "opaque"),
+    "opaque_distinct": ("const fn a()->impl Copy{2u8} const fn b()->impl Copy{2u8} "
+                        "const fn pair<T:Copy>(_:T,_:T)->usize{2} const N:usize=pair(a(),b());",
+                        "distinct"),
+    "const_call_overflow": ("const fn plus(n:usize)->usize{n+1} const N:usize=plus(usize::MAX);", "overflow"),
+    "const_pattern_gap": ("const fn key()->u8{1} const K:u8=key(); fn f(n:u8){match n{K=>(),1.. =>()}}",
+                             "exhaustive"),
     "cell_short_region": (
         "use std::cell::Cell; fn hide<'a:'b,'b>(x:Cell<&'a u8>)->impl Sized + 'b {x}",
         "unlisted lifetime"),
@@ -185,6 +198,34 @@ fn main() {
 
 def run(driver, work):
     runtime = {"drop_order": DROP, "inference": INFERENCE, "boxed": BOXED}
+    runtime["opaque_const"] = WIDTH + """
+        trait Other { const N:usize; }
+        impl Other for u8 { const N:usize=11; }
+        const fn make()->impl Width { 9u8 }
+        const fn twice(n:usize)->usize { n * 2 }
+        const COUNT:usize = twice(width(make()));
+        #[repr(usize)] enum Code { Start = width(make()), End }
+        fn ratio()->&'static usize { &(100 / COUNT) }
+        fn main() {
+            let values = [3u8; width(make())];
+            println!("{} {} {} {}", values.len(), COUNT, Code::End as usize, ratio());
+        }
+    """
+    runtime["opaque_layout"] = """
+        fn make()->impl Sized { 9u32 }
+        struct Buffer { bytes:[u8; width(make)] }
+        const fn width<T>(_:fn()->T)->usize { std::mem::size_of::<T>() }
+        fn main(){ let b=Buffer {bytes:[0;4]}; println!("{}",b.bytes.len()); }
+    """
+    runtime["opaque_match"] = """
+        trait Key:Copy { const N:u8; }
+        impl Key for () { const N:u8=0; }
+        const fn make()->impl Key {}
+        const fn key<T:Key>(_:T)->u8 { <T as Key>::N }
+        const ZERO:u8=key(make());
+        fn classify(n:u8)->u8 { match n {ZERO=>3,1.. =>7} }
+        fn main(){ println!("{} {}",classify(0),classify(255)); }
+    """
     runtime["discard_closure"] = """
         fn main() {
             let mut values = Vec::new();

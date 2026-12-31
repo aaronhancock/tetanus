@@ -2,7 +2,14 @@ namespace tetanus
 
 // Array lengths are constant contexts. Keep source types until after explicit
 // casts so a u64 literal cannot silently stand in for usize on 64-bit targets.
-struct LengthOperand { n: u64, ty: str = "usize", dependent: bool = false, high: u64 = 0 }
+struct LengthOperand {
+    n: u64,
+    ty: str = "usize",
+    dependent: bool = false,
+    high: u64 = 0,
+    opaque: str = "",
+    origin: u64 = 0,
+}
 
 // Record a generic initializer in the scope of its inherent impl. Check
 // the expression against the declared bounds once all traits are known.
@@ -143,8 +150,121 @@ priv fn Parser.forward_length(p: Parser, owner: str, name: str, at: lex.Token) -
     found
 }
 
+// A type declaration can require a later function's signature during
+// collection. Parse it in isolation so normal collection still checks it.
+priv fn Parser.forward_const(p: Parser, at: lex.Token) -> Option<Function> fails { Diagnostic } {
+    if p.signatures_ready { return .None }
+    let depth = 0u64
+    for i in 0..p.tokens.len()-1 {
+        let t = p.tokens[i]
+        if t.text == "{" { depth += 1 }
+        if t.text == "}" && depth > 0 { depth -= 1 }
+        if depth != 0 || i < p.pos || t.text != "const" || t.scope != at.scope ||
+            !sequence_at(p.tokens, i+1, ["fn", at.text.clone()]) { continue }
+        let probe = p.clone()
+        probe.signatures_ready = true
+        probe.pos = i+2
+        probe.owner = ""
+        probe.impl_types.clear()
+        probe.substitutions.clear()
+        probe.const_arguments.clear()
+        probe.const_signature()?
+        return .Some(probe.functions[probe.functions.len()-1].clone())
+    }
+    .None
+}
+
+// A function item contributes its signature, never its evaluated result.
+priv fn Parser.const_pointer(mut p: Parser) -> LengthOperand fails { Diagnostic } {
+    let token = p.take()?
+    let .Some(i) = p.function(token.text) else { fail error_at(token, "expected function item") }
+    let f = p.functions[i]
+    if !f.generic.is_empty() || f.unsafe_fn { fail error_at(token, "expected a concrete safe function") }
+    let result = f.result.clone()
+    if f.opaque_result && f.hidden == "" {
+        result = p.hidden_candidate(f)?
+        if result == "" { fail error_at(token, "unknown function result layout") }
+        p.check_hidden(f, result)?
+    }
+    let signature = [b.ty.clone() for b in f.params]
+    signature.push(result)
+    let bounds = if f.opaque_result && f.hidden == "" { f.result.clone() } else { f.hidden.clone() }
+    LengthOperand { n: 0, ty: compound("#FnPtr", signature), opaque: bounds, origin: if f.opaque_result { f.start } else { 0 } }
+}
+
+// Scalar const calls share the checked arithmetic and recursion budget of
+// array lengths. Keep each callee's parameter scope separate from its caller.
+priv fn Parser.length_call(mut p: Parser, f: Function, at: lex.Token, depth: u64) -> LengthOperand fails { Diagnostic } {
+    if !f.const_fn || f.unsafe_fn { fail error_at(at, "expected a safe const function") }
+    if f.private_scope != "" && f.private_scope != "crate" && at.scope != f.private_scope &&
+        !at.scope.starts_with("${f.private_scope}::") { fail error_at(at, "private const function") }
+    p.expect("(")?
+    let types = f.generic.clone()
+    let args: Vec<(str, LengthOperand)> = []
+    for param in f.params {
+        if !args.is_empty() { p.expect(",")? }
+        let expected = substitute(param.ty, types)
+        let value = if expected.starts_with("#FnPtr<") { p.const_pointer()? }
+            else { p.length_expr(4, expected, depth+1)? }
+        let formal = if param.ty.starts_with("#FnPtr<") {
+            let parts = type_args(param.ty)
+            parts[parts.len()-1].clone()
+        } else { param.ty.clone() }
+        for i in 0..args.len() {
+            if f.params[i].ty == param.ty && args[i].1.origin != value.origin {
+                fail error_at(at, "distinct opaque argument types")
+            }
+        }
+        if value.opaque != "" {
+            let generic = for b in types { if b.name == formal { break b.clone() } }
+                else { fail error_at(at, "opaque value cannot be used as a concrete argument") }
+            for bound in generic.code.split("+") {
+                if bound != "" && bound != "Sized" && !p.bound_includes(value.ty, value.opaque, bound) {
+                    fail error_at(at, "opaque argument does not expose '$bound'")
+                }
+            }
+        }
+        infer(mut types, param.ty, value.ty, at)?
+        require_type(at, substitute(param.ty, types), value.ty)?
+        args.push((param.name.clone(), value))
+    }
+    if !args.is_empty() { let _ = p.eat(",") }
+    p.expect(")")?
+    p.resolve_bounds(mut types, at)?
+    for b in types { p.check_bounds(b, at)? }
+    let resume = p.pos
+    let saved = move p.const_arguments
+    let outer = move p.substitutions
+    p.const_arguments = move args
+    p.substitutions = move types
+    let result = substitute(f.result, p.substitutions)
+    let bounds = f.hidden.clone()
+    if f.opaque_result && bounds == "" {
+        bounds = f.result.clone()
+        result = p.hidden_candidate(f)?
+        if result == "" { fail error_at(at, "cannot infer opaque const result") }
+        p.check_hidden(f, result)?
+    }
+    p.pos = f.start+1
+    let value = if p.at("}") { LengthOperand { n: 0, ty: "()" } }
+        else { p.length_expr(4, result, depth+1)? }
+    if p.pos != f.end-1 { fail p.error("expected a single constant expression") }
+    require_type(at, result, value.ty)?
+    if bounds != "" { value.opaque = bounds; value.origin = f.start }
+    p.pos = resume
+    p.const_arguments = move saved
+    p.substitutions = move outer
+    value
+}
+
 priv fn Parser.length_atom(mut p: Parser, hint: str, depth: u64) -> LengthOperand fails { Diagnostic } {
     let t = p.take()?
+    for arg in p.const_arguments { if arg.0 == t.text && t.text != "_" { return arg.1.clone() } }
+    if t.kind == "id" && p.at("(") {
+        if p.function(t.text) is .Some(i) { return p.length_call(p.functions[i].clone(), t, depth)? }
+        if p.forward_const(t)? is .Some(f) { return p.length_call(f, t, depth)? }
+    }
+    if t.text == "(" && p.eat(")") { return LengthOperand { n: 0, ty: "()" } }
     for arg in p.substitutions {
         if !arg.const_usize || arg.name != t.text { continue }
         if depth != 0 || precedence(p.peek()) >= 4 { fail error_at(t, "expected standalone const parameter") }
@@ -225,7 +345,22 @@ priv fn Parser.length_atom(mut p: Parser, hint: str, depth: u64) -> LengthOperan
         }
     }
     // Revisit immutable item initializers in the defining impl's scope.
+    let qualified = t.text == "<"
     let owner = if t.text == "Self" { p.owner.clone() } else { t.text.clone() }
+    let interface = ""
+    if qualified {
+        let formal = p.tokens[p.pos].text.clone()
+        owner = p.read_type()?
+        p.expect("as")?
+        interface = p.read_type()?
+        p.close_type()?
+        if !p.at("::") { fail p.error("expected associated constant") }
+        for b in p.substitutions {
+            if b.name == formal && !p.bound_includes(formal, b.code, interface) {
+                fail error_at(t, "missing trait bound for associated constant")
+            }
+        }
+    }
     let associated = p.eat("::")
     if associated && p.at("<") {
         owner = compound(owner, p.type_list()?)
@@ -235,19 +370,23 @@ priv fn Parser.length_atom(mut p: Parser, hint: str, depth: u64) -> LengthOperan
     let index = 0u64
     let ty = ""
     if associated {
-        let (concrete, interface) = p.constant_path(owner, name, t)?
-        owner = move concrete
+        if !qualified {
+            let (concrete, selected) = p.constant_path(owner, name, t)?
+            owner = move concrete
+            interface = move selected
+        }
         if owner == "" {
             let .Some(id) = p.trait_index(interface) else { fail error_at(t, "missing associated constant") }
             for item in p.traits[id].constants {
                 if item.name == name { return LengthOperand { n: 0, ty: item.ty.clone(), dependent: true } }
             }
         }
-        if p.template_length(owner, name, t, depth)? is .Some(value) { return value }
+        if !qualified && p.template_length(owner, name, t, depth)? is .Some(value) { return value }
         if p.constant_index(owner, interface, name, t)? is .Some(i) {
             index = p.constants[i].const_start
             ty = p.constants[i].ty.clone()
         } else {
+            if qualified { fail error_at(t, "missing qualified associated constant") }
             index = p.forward_length(owner, name, t)?
             ty = "usize"
         }
@@ -259,10 +398,13 @@ priv fn Parser.length_atom(mut p: Parser, hint: str, depth: u64) -> LengthOperan
     if index != 0 {
         let resume = p.pos
         let previous = p.owner.clone()
+        let saved = move p.const_arguments
+        p.const_arguments = []
         p.owner = if associated { owner.clone() } else { "" }
         p.pos = index
         let value = p.length_expr(4, ty, depth+1)?
         p.owner = move previous
+        p.const_arguments = move saved
         require_type(t, ty, value.ty)?
         p.expect(";")?
         p.pos = resume
@@ -277,7 +419,9 @@ priv fn Parser.length_expr(mut p: Parser, min_prec: u64, hint: str, depth: u64) 
     let lhs = p.length_atom(hint, depth)?
     while precedence(p.peek()) >= min_prec {
         let op = p.take()?
+        if lhs.opaque != "" { fail error_at(op, "expected a concrete integer") }
         if op.text == "as" {
+            if !integer.valid(lhs.ty) && lhs.ty != "char" && lhs.ty != "bool" { fail error_at(op, "invalid integer cast") }
             p.expect("usize")?
             lhs.ty = "usize"
             lhs.high = 0
@@ -285,6 +429,7 @@ priv fn Parser.length_expr(mut p: Parser, min_prec: u64, hint: str, depth: u64) 
         }
         require_type(op, "usize", lhs.ty)?
         let rhs = p.length_expr(precedence(op.text)+1, "usize", depth+1)?
+        if rhs.opaque != "" { fail error_at(op, "expected a concrete integer") }
         if op.text != "<<" && op.text != ">>" || !integer.valid(rhs.ty) {
             require_type(op, "usize", rhs.ty)?
         }
@@ -295,16 +440,36 @@ priv fn Parser.length_expr(mut p: Parser, min_prec: u64, hint: str, depth: u64) 
     lhs
 }
 
-fn Parser.array_length(mut p: Parser) -> u64 fails { Diagnostic } {
+fn Parser.promotable_integer(p: Parser, start: u64) -> bool {
+    for i in start..p.pos {
+        let t = p.tokens[i]
+        if t.kind == "num" || t.text == "(" || t.text == ")" || (precedence(t.text) >= 4 && t.text != "as") { continue }
+        if t.kind != "id" { return false }
+        for b in p.locals { if b.name == t.text { return false } }
+        if !(for c in p.constants {
+            if c.name == t.text && !c.writable && !c.immutable_static { break true }
+        } else { false }) { return false }
+    }
+    true
+}
+
+fn Parser.integer_constant(mut p: Parser, ty: str, prec: u64 = 4) -> u64 fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
     // Nested layout queries can themselves contain arrays. Bound the entire
     // expansion, including any constant initializers revisited by the query.
     let outer = !p.in_length
     if outer { p.in_length = true; p.length_budget = 4096 }
-    let value = p.length_expr(4, "usize", 0)?
+    let value = p.length_expr(prec, ty, 0)?
     if outer { p.in_length = false }
-    require_type(at, "usize", value.ty)?
+    require_type(at, ty, value.ty)?
+    if value.opaque != "" { fail error_at(at, "expected a concrete integer") }
     if value.dependent { fail error_at(at, "expected a concrete array length") }
-    if !p.impl_receiver && value.n > 65536 { fail error_at(at, "expected an array size between 0 and 65536") }
     value.n
+}
+
+fn Parser.array_length(mut p: Parser) -> u64 fails { Diagnostic } {
+    let at = p.tokens[p.pos].clone()
+    let n = p.integer_constant("usize")?
+    if !p.impl_receiver && n > 65536 { fail error_at(at, "expected an array size between 0 and 65536") }
+    n
 }

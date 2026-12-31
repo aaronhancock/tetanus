@@ -284,6 +284,13 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         let array_temp = p.at("[")
         let start = p.pos
         let v = p.expression(11, pointee(hint))?
+        if !exclusive && v.ty == "usize" && p.pos > start+1 && p.promotable_integer(start) {
+            let end = p.pos
+            p.pos = start
+            let n = p.integer_constant(v.ty, 11)?
+            if p.pos != end { fail error_at(t, "incomplete promoted constant") }
+            return Expr { code: "${n}u64", ty: "&usize", roots: ["#static"] }
+        }
         if v.ty == "Vec<_>" && is_ref(hint) && pointee(hint).starts_with("Vec<") && pointee(hint) != "Vec<_>" {
             p.infer_vec(v.code, element(pointee(hint)), t)?
             v.ty = pointee(hint)

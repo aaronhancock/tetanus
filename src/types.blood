@@ -356,8 +356,9 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
             (module.text == "thread" && !p.at("JoinHandle")) { fail p.error("unknown concurrency type") }
         return p.read_type()?
     }
-    if (p.at("std") || p.at("core")) && sequence_at(p.tokens, p.pos+1, ["::", "mem", "::", "MaybeUninit"]) {
-        p.pos += 5
+    if ((p.at("std") || p.at("core")) && sequence_at(p.tokens, p.pos+1, ["::", "mem", "::", "MaybeUninit"])) ||
+        (p.at("mem") && sequence_at(p.tokens, p.pos+1, ["::", "MaybeUninit"])) {
+        p.pos += if p.at("mem") { 3 } else { 5 }
         let args = p.type_list()?
         if args.len() != 1 { fail p.error("MaybeUninit needs one type argument") }
         return compound("#MaybeUninit", args)

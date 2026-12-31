@@ -7,6 +7,7 @@ pub struct Diagnostic {
 }
 
 struct Binding {
+    folded: Option<u64> = .None,
     immutable_static: bool = false,
     const_start: u64 = 0,
     const_usize: bool = false,
@@ -123,6 +124,7 @@ struct Parser {
     layout_context: bool = false,
     impl_receiver: bool = false,
     length_budget: u64 = 0,
+    const_arguments: Vec<(str, LengthOperand)> = [],
     in_length: bool = false,
     signatures_ready: bool = false,
     length_closures: Vec<(Closure, bool)> = [],
@@ -498,6 +500,7 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
         let derives = p.attributes()?
         let _ = p.eat("pub")
         if derives.contains("repr(transparent)") && !p.at("struct") { fail p.error("expected a transparent struct") }
+        if derives.contains("repr(usize)") && !p.at("enum") { fail p.error("expected an enum") }
         if p.eat("fn") { p.signature()? }
         else if p.at("const") && p.tokens[p.pos+1].text == "fn" {
             p.pos += 2
