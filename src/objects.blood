@@ -151,6 +151,8 @@ fn Parser.object_context(p: Parser, path: str, env: Vec<Binding>, require_impl: 
         let context = p.trait_context("Self", plain)
         for b in fields { context.push(b.clone()) }
         for member in p.traits[j].associated {
+            // Such an associated type exists only for sized implementors.
+            if p.traits[j].sized_associated.contains(member) { continue }
             let value = substitute("Self::$member", context)
             if value == "Self::$member" { fail p.error("missing associated type '$member' on trait object") }
             if !require_impl { continue }
@@ -393,6 +395,8 @@ priv fn Parser.dynamic_signature(p: Parser, name: str, at: lex.Token) -> (str, R
                 method.params[n].ty = substitute(method.params[n].ty, map)
             }
             if method.name != at.text { continue }
+            if method.sized_only { fail error_at(at, "method requires a sized receiver") }
+            if !p.method_predicates("Self", plain, method) { fail error_at(at, "unsatisfied trait method bound") }
             if method.params.is_empty() || method.params[0].name != "self" ||
                 (method.params[0].ty != "&Self" && method.params[0].ty != "&mut Self") || method.result.contains("Self") {
                 fail error_at(at, "dynamic dispatch requires a borrowed self method with concrete result")

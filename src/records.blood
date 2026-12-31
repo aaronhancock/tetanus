@@ -119,7 +119,7 @@ fn mentions_parameter(ty: str, name: str) -> bool {
     false
 }
 
-fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>) fails { Diagnostic } {
+fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>, impl_owner: str = "") fails { Diagnostic } {
     let reference_bounds: Vec<(str, str)> = []
     while !p.at("{") && !p.at(";") {
         if p.tokens[p.pos].kind == "lifetime" {
@@ -129,7 +129,7 @@ fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>) fails { Diagnost
         }
         let names = p.late_parameters()?
         let subject = p.pos
-        let name = p.read_type()?
+        let name = if impl_owner != "" && p.eat("Self") { impl_owner } else { p.read_type()? }
         p.expect(":")?
         let i = 0u64
         while i < params.len() && params[i].name != name { i += 1 }

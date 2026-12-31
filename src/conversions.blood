@@ -142,7 +142,7 @@ priv fn same_pointer(a: str, b: str) -> bool {
 // Keep generic obligations in sync with the lossless conversions the
 // lowering phase can actually perform. From<S> for T also implies Into<T>
 // for S, but a manual Into implementation does not imply From.
-fn Parser.conversion_bound(p: Parser, ty: str, bound: str) -> bool {
+fn Parser.conversion_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding> = [], path: Vec<str> = []) -> bool {
     let args = type_args(bound)
     if args.len() != 1 { return false }
     let into = bound.starts_with("Into<")
@@ -152,7 +152,29 @@ fn Parser.conversion_bound(p: Parser, ty: str, bound: str) -> bool {
     if dest == "Vec<u8>" && (src == "&str" || src == "String") { return true }
     if dest == "String" && (src == "&str" || src == "&String") { return true }
     for c in p.conversions {
-        if c.source == src && c.target == dest && (c.method == "from" || (into && c.method == "into")) { return true }
+        if c.method != "from" && (!into || c.method != "into") { continue }
+        if p.functions[c.index].generic.is_empty() {
+            if c.source == src && c.target == dest { return true }
+            continue
+        }
+        // A generic From impl also witnesses Into after substitution,
+        // provided that every bound on its parameters holds.
+        let .Some(types) = p.conversion_args(c, src, dest, p.tokens[0]) else { continue }
+        if substitute(c.target, types) != dest { continue }
+        let key = "$ty:$bound"
+        if path.contains(key) { continue }
+        let next = path.clone()
+        next.push(key)
+        let valid = true
+        for t in types {
+            if !t.relaxed_size && !sized_type(t.ty) { valid = false; break }
+            for raw in t.code.split("+") {
+                if raw == "" { continue }
+                let (subject, required) = constraint_parts(t, raw, types)
+                if !p.prove_bound(subject, required, assumptions, next) { valid = false; break }
+            }
+        }
+        if valid { return true }
     }
     false
 }

@@ -459,6 +459,8 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
     for arg in p.substitutions {
         if arg.name != name { continue }
         if arg.const_usize { fail p.error("expected a type, found a const parameter") }
+        // Generic constant initializers are first checked symbolically.
+        if arg.ty == "" && p.nesting > 1 && p.owner != "" { return name.clone() }
         return arg.ty.clone()
     }
     for alias in p.aliases { if alias.name == name && alias.code == "" { return alias.ty.clone() } }

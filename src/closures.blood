@@ -812,17 +812,17 @@ fn Parser.callback_signature(mut p: Parser, name: str) -> str fails { Diagnostic
     let start = p.pos
     let result = if arrow { p.read_type()? } else { "()" }
     types.push(result.clone())
-    if name != "#FnPtr" || !result.contains("&") { return compound(name, types) }
+    if name != "#FnPtr" { return compound(name, types) }
+    // Preserve input restrictions even for callbacks returning unit.
+    let static_inputs = ""
+    for i in 0..inputs.len() { if inputs[i] == "'static" { static_inputs.push("_s${i}_") } }
+    if !result.contains("&") { return compound("$name$static_inputs", types) }
     if !p.tokens[start].text.starts_with("&") || !is_ref(result) || pointee(result).contains("&") {
         fail p.error("expected a direct shared pointer result")
     }
     // Keep the source of the result loan through alias expansion. Elision
     // is valid only with one input lifetime. Explicit binders select a slot.
     let label = if explicit_lifetime(p.tokens[start+1]) { p.tokens[start+1].text.clone() } else { "" }
-    // The suffix records which argument positions require static data.
-    // Keep it in the type name so normal type substitution preserves it.
-    let static_inputs = ""
-    for i in 0..inputs.len() { if inputs[i] == "'static" { static_inputs.push("_s${i}_") } }
     if label == "'static" { return compound("#FnPtrStatic$static_inputs", types) }
     let source = std.u64.MAX
     for i in 0..inputs.len() {

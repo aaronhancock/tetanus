@@ -1,6 +1,7 @@
 namespace tetanus
 
 struct Requirement {
+    trait_predicates: Vec<(str, str)> = [],
     generic: Vec<Binding>,
     name: str,
     params: Vec<Binding>,
@@ -15,6 +16,8 @@ struct Requirement {
 }
 
 struct Interface {
+    static_bound: bool = false,
+    sized_associated: Vec<str> = [],
     unsafe_trait: bool,
     name: str,
     generic: Vec<Binding>,
@@ -28,6 +31,8 @@ struct Interface {
 }
 
 struct TraitImpl {
+    owner_start: u64 = 0,
+    owner_end: u64 = 0,
     owner_lifetimes: Vec<str> = [],
     name: str,
     owner: str,
@@ -72,12 +77,17 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
     let head = p.pos
     let generic = p.type_parameters(.Defaulted)?
     let lifetimes = p.declared_lifetimes(head)
+    let static_bound = false
+    let sized_associated: Vec<str> = []
     let parents: Vec<str> = []
     let parent_lifetimes: Vec<Vec<str>> = []
     if p.eat(":") {
         while true {
-            parent_lifetimes.push(p.type_lifetimes(p.pos))
-            parents.push(p.bound_name()?)
+            if p.eat("'static") { static_bound = true }
+            else {
+                parent_lifetimes.push(p.type_lifetimes(p.pos))
+                parents.push(p.bound_name()?)
+            }
             if !p.eat("+") { break }
         }
     }
@@ -86,6 +96,7 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
         env.push(Binding { name: "Self", ty: "", code: "" })
         p.where_bounds(mut env)?
         for i in 0..generic.len() { generic[i] = env[i].clone() }
+        if env[generic.len()].static_bound { static_bound = true }
         for parent in env[generic.len()].code.split("+") {
             if parent == "" { continue }
             if parent.contains("=") { fail p.error("unsupported projection in a supertrait constraint") }
@@ -146,6 +157,13 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
                 requirements.push(Binding { name: "Self::$member", code: std.text.join(bounds, "+"),
                     ty: "", relaxed_size, type_lifetimes: lifetime_bounds, callback_bounds })
             }
+            if p.eat("where") {
+                p.expect("Self")?
+                p.expect(":")?
+                p.expect("Sized")?
+                let _ = p.eat(",")
+                sized_associated.push(member.clone())
+            }
             associated.push(member)
             p.expect(";")?
             continue
@@ -180,6 +198,7 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
             context.push(Binding { name: "Self", ty: "", code: "" })
             p.check_captures(arrow, p.pos, context, params)?
         }
+        let trait_predicates: Vec<(str, str)> = []
         let sized_only = false
         if p.eat("where") {
             let bounds = local.clone()
@@ -199,6 +218,13 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
                 }
                 break
             }
+            for n in 0..generic.len() {
+                for b in bounds[local.len()+n].code.split("+") {
+                    if b != "" && !generic[n].code.split("+").contains(b) {
+                        trait_predicates.push((generic[n].name.clone(), b.clone()))
+                    }
+                }
+            }
             sized_only = bounds[bounds.len()-1].code.split("+").contains("Sized")
             for i in 0..local.len() { local[i] = bounds[i].clone() }
         }
@@ -217,15 +243,16 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
             // sees its body. It is specialized only for inheriting impls.
             p.restore_tokens(mark)
             p.pos = start
-            p.impl_types = [Binding { name: "Self", code: "", ty: "" }]
+            p.impl_types = generic.clone()
+            p.impl_types.push(Binding { name: "Self", code: "", ty: "" })
             fallback = .Some(p.trait_signature()?)
             p.impl_types.clear()
         }
-        methods.push(Requirement { generic: local, name: key, params, result, result_lifetime, fallback, asynchronous, sized_only, early, opaque_result, opaque_static })
+        methods.push(Requirement { generic: local, trait_predicates, name: key, params, result, result_lifetime, fallback, asynchronous, sized_only, early, opaque_result, opaque_static })
     }
     p.owner = ""
     p.check_default_receivers(methods)?
-    p.traits.push(Interface { name, generic, associated, requirements, constants, lifetimes, parents, parent_lifetimes, methods, unsafe_trait })
+    p.traits.push(Interface { name, generic, static_bound, sized_associated, associated, requirements, constants, lifetimes, parents, parent_lifetimes, methods, unsafe_trait })
 }
 
 priv fn Parser.impl_associated(mut p: Parser, expected: Vec<str>, free: Vec<str>) fails { Diagnostic } {
@@ -262,11 +289,12 @@ priv fn Parser.default_method(mut p: Parser, index: u64, mapping: Vec<Binding>) 
     let item = p.functions[index].clone()
     let id = p.functions.len()
     item.name = "default#$id"
+    let offset = item.owner_params
     item.owner_params = p.impl_types.len()
     item.owner = p.owner.clone()
     let generic = p.impl_types.clone()
-    for t in item.generic {
-        if t.name == "Self" { continue }
+    for i in offset..item.generic.len() {
+        let t = item.generic[i]
         let bounds: Vec<str> = []
         for b in t.code.split("+") { bounds.push(substitute(b, mapping)) }
         let param = t.clone()
@@ -281,7 +309,8 @@ priv fn Parser.default_method(mut p: Parser, index: u64, mapping: Vec<Binding>) 
     id
 }
 
-fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<str>, move regions: Regions, free: Vec<str>) fails { Diagnostic } {
+fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<str>, move regions: Regions,
+                     free: Vec<str>, owner_start: u64, owner_end: u64) fails { Diagnostic } {
     let base = type_name(name)
     let key = "$owner:$name"
     if p.implements.contains(key) { fail p.error("duplicate impl of '$name'") }
@@ -485,7 +514,7 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
         p.functions[index].impl_trait = name.clone()
     }
     p.trait_impls.push(TraitImpl { name: name.clone(), owner: owner.clone(),
-        generic: p.impl_types.clone(), associated: p.associated_types.clone(), methods, regions, owner_lifetimes: owner_regions.clone() })
+        generic: p.impl_types.clone(), associated: p.associated_types.clone(), methods, regions, owner_start, owner_end, owner_lifetimes: owner_regions.clone() })
     p.implements.push(key)
     p.owner = ""
     p.impl_types.clear()
@@ -555,6 +584,18 @@ fn Parser.bound_function(p: Parser, param: Binding, name: str, at: lex.Token) ->
     result
 }
 
+// A condition on a trait parameter restricts this method, not the
+// entire impl. Prove it after substituting the selected trait arguments.
+fn Parser.method_predicates(p: Parser, receiver: str, path: str, method: Requirement) -> bool {
+    if method.trait_predicates.is_empty() { return true }
+    let map = p.trait_context(receiver, path)
+    for pred in method.trait_predicates {
+        let (subject, bound) = constraint_parts(Binding { name: pred.0.clone(), ty: substitute(pred.0, map), code: "" }, pred.1, map)
+        if !p.supports_bound(subject, bound) { return false }
+    }
+    true
+}
+
 fn Parser.resolve_method(p: Parser, owner: str, interface: str, name: str, at: lex.Token) -> u64 fails { Diagnostic } {
     p.resolve_call(owner, interface, name, at, "", false)?
 }
@@ -578,6 +619,16 @@ priv fn Parser.resolve_call(p: Parser, owner: str, interface: str, name: str, at
         } else if p.match_impl(j, owner, interface, [], []).is_none() { continue }
         for i in entry.methods {
             if p.functions[i].source_name != name { continue }
+            if p.trait_index(type_name(entry.name)) is .Some(id) {
+                for method in p.traits[id].methods {
+                    if method.name != name || method.trait_predicates.is_empty() { continue }
+                    let bare = infer_interface && interface == type_name(entry.name)
+                    let args = p.match_impl(j, owner, if bare { "" } else { interface }, [], []) ?? []
+                    if !p.method_predicates(owner, substitute(entry.name, args), method) {
+                        fail error_at(at, "unsatisfied trait method bound")
+                    }
+                }
+            }
             let relevant = false
             for param in p.substitutions {
                 if param.ty != owner || param.code == "" { continue }

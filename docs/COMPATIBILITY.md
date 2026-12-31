@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 771/987 standalone programs that passed rustc metadata checks (+242 since 0.22), rejected 1,311/1,311 invalid ones and matched 502/572 valid run-pass programs (+159). The [reviewed list](../tests/upstream-runtime.csv) includes 446 nonempty and 56 empty entry points. All earlier compile agreements and runtime matches held. The remaining 216 programs failed translation or validation. The [performance rerun](#performance-at-765-valid-programs) covers the 765-program compiler. All five generated Blood files remain byte-identical. Timings were not rerun for this revision.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 777/987 standalone programs that passed rustc metadata checks (+248 since 0.22), rejected 1,311/1,311 invalid ones and matched 505/572 valid run-pass programs (+162). The [reviewed list](../tests/upstream-runtime.csv) includes 449 nonempty and 56 empty entry points. All earlier compile agreements and runtime matches held. The remaining 210 programs failed translation or validation. The [performance rerun](#performance-at-777-valid-programs) covers this revision.
 
-Four of the 216 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 210 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Three more upstream trait-object programs match Rust at runtime. They cover excluding methods that require `Self: Sized`, dispatch with a projected implementation and upcasting to a supertrait whose function pointer accepts any input lifetime. Three more programs pass checking, including generic associated constants and a trait with a `'static` supertrait bound in an async signature. [Local comparisons](../tests/upstream_cases.py) exercise default method predicates, explicit lifetime arguments and a generic `From` implementation used to select an integer constant through `Into`. Static lifetime checks cover selected direct and nested references. General higher-ranked inference and arbitrary constant expressions remain open.
 
 Two more async programs pass checking. Function parameters support nested tuple patterns with `mut`, `ref` and `ref mut`, including bindings that shadow async functions. Tuple fields containing references still require independent lifetime tracking. Explicitly denied `unused_mut` and `unreachable_code` cover selected parameter, local and statement cases. The new runtime match checks `UnwindSafe` bounds on `std::task::Context` and a shared reference to it. This exercises type checking only. When checking for overlapping implementations, Tetanus conservatively treats standard unwind bounds as potentially satisfied, including through recursive associated types. [Async regressions](../tests/async_cases.py) also compare mutations and returned values against Rust.
 
@@ -168,6 +170,51 @@ Generic structs can store associated types such as `T::Item` and `<T as Source>:
 All five standalone `impl-trait/in-ctfe` cases now compile. These are compile checks. Three [local runtime comparisons](../tests/upstream_cases.py) exercise associated constants, array lengths, enum discriminants, promoted integer expressions, function pointer result layouts and exhaustive matches. Constant evaluation supports single-expression scalar calls with checked `usize` arithmetic. General control flow and arbitrary Rust constant functions remain open.
 
 [Local tests](../tests/upstream_cases.py) check that discarded closures constrain types without executing, including an empty vector whose element type comes from a closure. They also cover capture conflicts, moves in loops and invariant lifetimes in opaque cell results. Discarding closures that own non-Copy captures still requires destructor support.
+
+## Performance at 777 valid programs
+
+All five workloads produced the same Blood source as the 765-program compiler. Fresh builds used 1.937× the CPU time and 1.432× the peak memory of rustc by geometric mean. Preparing Blood’s empty-project store at installation reduced fresh build time by 26.9% compared with disabling it. Recheck with `python3 benchmarks/targets.py benchmarks/777-results --require-complete`.
+
+All performance thresholds passed.
+
+Ratios use Tetanus as the numerator. Smaller values are better. A dash means there is no threshold for that statistic. Use the unrounded measurements for pass or fail.
+
+| Workload | Fresh / 0.6 | Fresh / Rust | Build RSS / 0.6 | Run / Rust | Run CPU / Rust | Run RSS / Rust | Binary / Rust |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| functions | 0.9072× | 2.5465× | 0.9400× | 0.9682× | 0.9842× | 0.9600× | 0.3451× |
+| collatz | 0.9013× | 2.5168× | 0.9372× | 1.0121× | 1.0121× | 0.9400× | 0.3451× |
+| recursion | 0.9240× | 2.6761× | 0.9362× | 0.7980× | 0.7961× | 0.9400× | 0.3452× |
+| sieve | 0.8581× | 2.1180× | 0.9023× | 0.9977× | 0.9974× | 0.9947× | 0.3455× |
+| strings | 0.8647× | 1.6121× | 0.9091× | 0.3805× | 0.3728× | 0.9515× | 0.3817× |
+| Geometric mean | 0.8907× | 2.2569× | 0.9248× | 0.7843× | 0.7833× | 0.9570× | 0.3522× |
+| Mean limit | 0.9000× | 2.5000× | — | 1.0000× | 1.0000× | — | — |
+| Per-case limit | — | 3.0000× | 1.1000× | 1.1000× | — | 1.1000× | 1.0000× |
+
+The original 0.6 driver re-prepared its installation store. All query records matched the archived store. The installation identity, preparation process ID and scratch paths differ. The 0.6 comparisons use twelve rounds of the [interleaved control](../benchmarks/777-results/seed-control.json), with each release using its own verified installation store. The Rust comparisons use the [main experiment](../benchmarks/777-results/samples.json). Each fresh project starts without any project data. Both experiments run and check each binary. Peak RSS is the median of the observed per-invocation peaks.
+
+### Variation
+
+Times are median milliseconds with inclusive 25th–75th percentiles in parentheses. Each cold build has an empty XDG cache (four samples per side). Fresh builds share a warmed toolchain cache (eight). Native runs include launch time (24). The OS page cache is uncontrolled.
+
+| Workload | Cold Rust | Cold Tetanus | Fresh Rust | Fresh Tetanus | Run Rust | Run Tetanus |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| functions | 63.04 (60.81–67.41) | 395.40 (390.81–401.93) | 63.23 (62.52–64.93) | 161.02 (159.49–162.76) | 1.28 (1.23–1.32) | 1.24 (1.22–1.30) |
+| collatz | 62.96 (62.61–63.45) | 391.95 (389.51–393.63) | 64.22 (63.77–68.07) | 161.63 (158.93–167.93) | 72.94 (72.64–73.06) | 73.83 (73.57–74.07) |
+| recursion | 60.32 (59.64–61.77) | 397.34 (393.88–403.16) | 61.73 (59.16–65.45) | 165.21 (156.00–168.69) | 88.95 (86.83–91.70) | 70.98 (69.43–73.41) |
+| sieve | 69.43 (69.02–69.92) | 387.55 (383.12–393.30) | 69.56 (68.75–71.13) | 147.33 (145.95–148.59) | 35.74 (35.31–37.13) | 35.65 (34.99–37.36) |
+| strings | 96.15 (95.36–96.99) | 393.68 (389.44–399.58) | 98.40 (96.35–99.36) | 158.63 (157.21–161.32) | 37.13 (36.70–37.52) | 14.13 (13.79–14.31) |
+
+### CPU, memory and size
+
+Each pair shows Rust first and Tetanus second. CPU time is median user plus system time. Memory is median peak RSS. Sizes are unstripped.
+
+| Workload | Build CPU (ms) | Build RSS (MiB) | Run CPU (ms) | Run RSS (MiB) | Binary (KiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| functions | 112.82 / 223.07 | 85.99 / 131.72 | 0.92 / 0.91 | 1.56 / 1.50 | 431.1 / 148.8 |
+| collatz | 109.22 / 229.71 | 89.70 / 128.94 | 72.41 / 73.29 | 1.56 / 1.47 | 431.0 / 148.7 |
+| recursion | 106.63 / 233.05 | 85.52 / 128.19 | 88.51 / 70.46 | 1.56 / 1.47 | 430.8 / 148.7 |
+| sieve | 113.75 / 210.62 | 95.43 / 127.56 | 35.11 / 35.02 | 17.58 / 17.48 | 430.8 / 148.8 |
+| strings | 146.66 / 237.69 | 100.26 / 136.91 | 36.65 / 13.66 | 1.61 / 1.53 | 432.1 / 164.9 |
 
 ## Performance at 765 valid programs
 
@@ -429,7 +476,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | Rust UI topic | Valid accepted | Invalid rejected | Runtime matched | Valid blocked |
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 41/46 | 17/17 | 38/43 | 5 |
-| async-await | 73/94 | 132/132 | 9/12 | 21 |
+| async-await | 74/94 | 132/132 | 9/12 | 20 |
 | borrowck | 49/73 | 261/261 | 31/45 | 24 |
 | closures | 63/91 | 80/80 | 48/57 | 28 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
@@ -441,9 +488,9 @@ These results cover the current compiler. The runtime denominator includes valid
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 37/60 | 133/133 | 27/32 | 23 |
 | regions | 70/88 | 104/104 | 49/63 | 18 |
-| traits | 179/210 | 189/189 | 128/140 | 31 |
+| traits | 184/210 | 189/189 | 131/140 | 26 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 771/987 | 1311/1311 | 502/572 | 216 |
+| Total | 777/987 | 1311/1311 | 505/572 | 210 |
 
 ## Language changes in 0.22
 

@@ -18,6 +18,9 @@ WIDTH = ("trait Width: Copy { const N: usize; } impl Width for u8 { const N: usi
          "const fn width<T: Width>(_: T) -> usize { <T as Width>::N } ")
 
 VALID = {
+    "static_supertrait": ("trait Q: 'static {} trait Child: Q {} struct X<T>(T); "
+                          "impl<T: Child> Q for X<T> {} impl Q for &'static i32 {}"),
+    "sized_associated": "trait Tr {type Item where Self:Sized;} fn f(_: &dyn Tr){}",
     "cell_equal_regions": (
         "use std::cell::Cell; fn hide<'a:'b,'b:'a>(x:Cell<&'a u8>)->impl Sized + 'b {x}"),
     "discard_cell_parameter": (
@@ -62,6 +65,15 @@ VALID = {
 MOVED = "struct S; impl Drop for S { fn drop(&mut self) {} } fn f(b:bool){ let mut g=S; "
 
 INVALID = {
+    "borrowed_static_impl": ("trait Q: 'static {} impl<'a> Q for (&'a i32,) {}", "requires a 'static reference"),
+    "static_type_argument": ("fn need<T:'static>(){} fn f<'a>(){need::<Box<&'a i32>>();}",
+                             "required 'static lifetime"),
+    "sized_vtable_call": ("trait Q {fn go(&self) where Self:Sized {}} fn f(x:&dyn Q){x.go();}",
+                          "method requires a sized receiver"),
+    "method_predicate": ("trait Good{} trait Super<T>{fn run(&self) where T:Good {}} "
+                         "impl<T> Super<T> for i32 {} fn f(x:&dyn Super<u8>){x.run();}",
+                         "unsatisfied trait method bound"),
+    "bad_template_type": ("struct X<T>(T); impl<T> X<T>{const N:i32=12usize;}", "expected i32"),
     "shared_parameter_write": ("fn f(ref a: Vec<i32>) {a.push(1);}", "requires a mutable collection"),
     "unused_tuple_mut": ("#![deny(unused_mut)] async fn f((x,mut y):(u32,u32)) {}", "unused mut"),
     "dead_await": ("#![deny(unreachable_code)] async fn f(){return; g().await;} async fn g(){}",
@@ -693,6 +705,22 @@ fn main() {
             pair.0 = 8;
             println!("{}", pair.0);
         }
+    """
+    runtime["conditional_default"] = """
+        trait Good {}
+        impl Good for i32 {}
+        trait Super<T> { fn run(&self) where T: Good { println!("called"); } }
+        impl<T> Super<T> for i32 {}
+        fn main() { let x: &dyn Super<i32> = &1; x.run(); }
+    """
+    runtime["typed_constant"] = """
+        struct Wrapper<T>(T);
+        struct Output;
+        impl<T> From<Wrapper<T>> for Output { fn from(_: Wrapper<T>) -> Self { Output } }
+        trait Value { const N: i32; }
+        impl<T> Value for Wrapper<T> where Self: Into<Output> { const N: i32 = 37; }
+        impl<T> Wrapper<T> { const RESULT: i32 = <Wrapper<T> as Value>::N; }
+        fn main() { println!("{}", Wrapper::<u8>::RESULT); }
     """
     runtime["constant_pattern"] = """
         fn classify(i:i32)->i32 { match i { key => 2, _ => 1 } }

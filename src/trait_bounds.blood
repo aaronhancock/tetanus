@@ -216,6 +216,7 @@ fn Parser.bound_includes(p: Parser, owner: str, given: str, need: str) -> bool {
             if (step == "Eq" || step == "PartialOrd") && need == "PartialEq" { return true }
         }
         let .Some(j) = p.trait_index(type_name(plain)) else { continue }
+        if need == "'static" && p.traits[j].static_bound { return true }
         let map = p.trait_context(owner, plain)
         for parent in p.traits[j].parents { work.push(substitute(parent, map)) }
     }
@@ -279,6 +280,9 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
         if markers.contains(bound) || p.bound_includes(ty, principal, bound) { return true }
     }
     if p.trait_index(type_name(bound)).is_none() {
+        if bound.starts_with("From<") || bound.starts_with("Into<") {
+            return p.conversion_bound(ty, bound, assumptions, path)
+        }
         let unwind = bound == "UnwindSafe" || bound == "RefUnwindSafe"
         if ty.starts_with("#FieldFn") || ty.starts_with("#FnItem") || ty.starts_with("#FnPtr<") || ty.starts_with("#StoredFn<") {
             if callable_type(bound) { return p.item_signature(ty, bound) == bound }
@@ -524,6 +528,24 @@ fn Parser.validate_impls(p: Parser) fails { Diagnostic } {
         }
         let .Some(j) = declared else { continue }
         let item = p.traits[j]
+        if item.static_bound {
+            for label in entry.owner_lifetimes {
+                if !entry.regions.outlives(label, "'static") { fail p.error("trait requires a 'static implementor") }
+            }
+            // The canonical type drops regions, including the outer
+            // reference and references nested inside tuple elements.
+            for k in entry.owner_start..entry.owner_end {
+                if p.tokens[k].text == "fn" { break }
+                if p.tokens[k].text != "&" && p.tokens[k].text != "&&" { continue }
+                if p.tokens[k].text == "&&" || !entry.regions.outlives(p.tokens[k+1].text, "'static") {
+                    fail error_at(p.tokens[k], "trait requires a 'static reference")
+                }
+            }
+            for arg in entry.generic {
+                if arg.static_bound || !mentions_parameter(entry.owner, arg.name) { continue }
+                if !p.bound_includes(arg.name, arg.code, "'static") { fail p.error("trait requires a 'static type parameter") }
+            }
+        }
         let map = p.trait_context(entry.owner, entry.name)
         for t in map {
             if t.code == "" { continue }

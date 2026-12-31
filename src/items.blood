@@ -183,7 +183,8 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool, pass: ImplPass = .Initial) 
     let first = p.read_type()?
     let trait_name = if p.eat("for") { first.clone() } else { "" }
     let owner_start = if trait_name == "" { head } else { p.pos }
-    let owner_regions = p.type_lifetimes(owner_start)
+    // The binder of a higher-ranked function pointer is local to its type.
+    let owner_regions: Vec<str> = if p.tokens[owner_start].text == "for" { [] } else { p.type_lifetimes(owner_start) }
     if sequence_at(p.tokens, owner_start, ["&", "'static", "str"]) { owner_regions.push("'static") }
     for declared_lifetime in owner_regions {
         if declared_lifetime != "'static" && declared_lifetime != "'_" && !outer_lifetimes.contains(declared_lifetime) {
@@ -209,7 +210,7 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool, pass: ImplPass = .Initial) 
     }
     if p.eat("where") {
         let bounds = p.impl_types.clone()
-        p.where_bounds(mut bounds)?
+        p.where_bounds(mut bounds, owner)?
         p.impl_types = move bounds
     }
     if trait_name != "" && p.trait_index(type_name(trait_name)).is_none() && p.at("{") {
@@ -290,7 +291,7 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool, pass: ImplPass = .Initial) 
             }
             if !known { free.push(lifetime.clone()) }
         }
-        return p.trait_impl(trait_name, owner, owner_regions, move regions, free)?
+        return p.trait_impl(trait_name, owner, owner_regions, move regions, free, owner_start, head_end)?
     }
     let marker = (trait_name == "Copy" || trait_name == "Clone" || trait_name == "Debug" ||
                   trait_name == "Display" || trait_name == "Default") && owner.contains("<")

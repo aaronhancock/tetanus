@@ -21,12 +21,13 @@ fn Parser.constant_template(mut p: Parser, scope: str) fails { Diagnostic } {
         }
     }
     p.expect(":")?
-    p.expect("usize")?
+    let ty = p.read_type()?
+    if !integer.valid(ty) || integer.wide(ty) { fail p.error("expected an integer constant of at most 64 bits") }
     p.expect("=")?
     let start = p.pos
     p.pos = p.outer_token(start, p.tokens.len()-1, ";")
     p.expect(";")?
-    p.generic_constants.push((p.inherent_heads.len()-1, Binding { name, ty: "usize", code: "",
+    p.generic_constants.push((p.inherent_heads.len()-1, Binding { name, ty, code: "",
         const_start: start, private_scope: scope.clone() }))
 }
 
@@ -38,8 +39,8 @@ fn Parser.check_constant_templates(mut p: Parser) fails { Diagnostic } {
         p.pos = entry.1.const_start
         p.length_budget = 4096
         let at = p.tokens[p.pos].clone()
-        let value = p.length_expr(4, "usize", 0)?
-        require_type(at, "usize", value.ty)?
+        let value = p.length_expr(4, entry.1.ty, 0)?
+        require_type(at, entry.1.ty, value.ty)?
         p.expect(";")?
         p.substitutions.clear()
         p.owner = ""
@@ -78,7 +79,7 @@ fn Parser.template_length(mut p: Parser, owner: str, field: str, at: lex.Token,
         if substitute(head.owner, types) != owner { continue }
         entry.1.visible(at)?
         if owner == head.owner && p.owner == owner {
-            return .Some(LengthOperand { n: 0, dependent: true })
+            return .Some(LengthOperand { n: 0, ty: entry.1.ty.clone(), dependent: true })
         }
         for arg in types { p.check_bounds(arg, at)? }
         let resume = p.pos
@@ -89,9 +90,9 @@ fn Parser.template_length(mut p: Parser, owner: str, field: str, at: lex.Token,
         p.pos = entry.1.const_start
         let outer = !p.in_length
         if outer { p.in_length = true; p.length_budget = 4096 }
-        let result = p.length_expr(4, "usize", depth+1)?
+        let result = p.length_expr(4, entry.1.ty, depth+1)?
         if outer { p.in_length = false }
-        require_type(at, "usize", result.ty)?
+        require_type(at, entry.1.ty, result.ty)?
         p.expect(";")?
         p.pos = resume
         p.substitutions = move previous
