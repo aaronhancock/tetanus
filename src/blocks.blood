@@ -191,6 +191,18 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         p.at("&") && (p.tokens[p.pos+1].text == "|" || p.tokens[p.pos+1].text == "||" || p.tokens[p.pos+1].text == "move") {
         return p.shared_callback(name, hint, at)?
     }
+    if hint == "" && !by_ref && !reborrow && !delayed && name != "_" &&
+        sequence_at(p.tokens, p.pos+1, ["(", "Box", "::", "new", "("]) &&
+        p.function(at.text) is .Some(index) &&
+        p.borrowed_callback_record(index, name, writable)? is .Some(setup) {
+        return setup
+    }
+    if !by_ref && !delayed && name != "_" && boxed_signature(hint) is .Some(index) &&
+        sequence_at(p.tokens, p.pos, ["Box", "::", "new", "("]) &&
+        !(for i in type_start..p.pos { if p.tokens[i].kind == "lifetime" && p.tokens[i].text != "'_" { break true } } else { false }) &&
+        p.borrowed_box(index, name, writable, "")? is .Some(setup) {
+        return setup
+    }
     // A locally inferred Box keeps the concrete closure type. Specialize
     // direct calls as usual but transfer the box on a binding move.
     if hint == "" && !by_ref && !reborrow && sequence_at(p.tokens, p.pos, ["Box", "::", "new", "("]) &&

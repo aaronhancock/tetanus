@@ -7,6 +7,7 @@ pub struct Diagnostic {
 }
 
 struct Binding {
+    callback_field: str = "",
     subpattern: str = "",
     captured_fields: Vec<(str, str)> = [],
     capture_drop: str = "",
@@ -308,6 +309,7 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
                 fail error_at(at, "index an array of mutable borrows directly")
             }
             if !projecting && !b.moved_parts.is_empty() { fail error_at(at, "use of partially moved array '$name'") }
+            if b.callback_field != "" { fail error_at(at, "borrowed boxed callback requires a direct call") }
             if b.ty.starts_with("#closure") && b.code == "()" && p.closure_id(name) is .Some(id) {
                 if p.closures[id].taken { fail error_at(at, "closure has already been consumed") }
                 if p.closures[id].target == std.u64.MAX { return expr("()", b.ty) }

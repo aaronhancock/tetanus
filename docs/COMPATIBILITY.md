@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 880/987 standalone programs that passed rustc metadata checks (+351 since 0.22), rejected 1,311/1,311 invalid ones and matched 543/572 valid run-pass programs (+200). The [reviewed list](../tests/upstream-runtime.csv) includes 483 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 107 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 881/987 standalone programs that passed rustc metadata checks (+352 since 0.22), rejected 1,311/1,311 invalid ones and matched 544/572 valid run-pass programs (+201). The [reviewed list](../tests/upstream-runtime.csv) includes 484 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 106 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 107 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 106 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The upstream `regions-copy-closure` program now matches Rust at runtime. Tetanus specializes direct calls to local boxed `FnMut` closures with borrowed scalar captures, including calls through a single-field record returned by a simple constructor. The [boxed callback tests](../tests/boxed_cases.py) check repeated mutation, moves, receiver mutability and exclusive access through drop. Escaping borrowed boxes and arbitrary record constructors remain unsupported.
 
 Upstream lifetime issue 13323 now matches Rust at runtime. Tetanus handles explicit `eq`, `ne`, `lt`, `le`, `gt` and `ge` calls on supported comparable types. The [trait tests](../tests/trait_cases.py) cover generic and borrowed receivers, argument evaluation order, custom comparison methods, NaN and missing bounds. Comparisons between different types remain limited.
 
@@ -787,10 +789,10 @@ These results cover the current compiler. The runtime denominator includes valid
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 55/60 | 133/133 | 30/32 | 5 |
-| regions | 80/88 | 104/104 | 58/63 | 8 |
+| regions | 81/88 | 104/104 | 59/63 | 7 |
 | traits | 194/210 | 189/189 | 134/140 | 16 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 880/987 | 1311/1311 | 543/572 | 107 |
+| Total | 881/987 | 1311/1311 | 544/572 | 106 |
 
 ## Language changes in 0.22
 

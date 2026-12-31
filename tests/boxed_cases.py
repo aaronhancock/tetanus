@@ -19,6 +19,39 @@ impl Source for Counter { type Value = i32; }
 """
 
 CASES = {
+    "borrowed_callback": """
+struct Job<'a> { run: Box<dyn FnMut(i32) -> i32 + 'a> }
+fn wrap<'a>(handler: Box<dyn FnMut(i32) -> i32 + 'a>) -> Job<'a> { Job { run: handler } }
+fn main() {
+    let mut total = 2;
+    {
+        let add = |n: i32| { total += n; total };
+        let mut job = wrap(Box::new(add));
+        println!("{}", (job.run)(3));
+        println!("{}", (job.run)(4));
+    }
+    println!("{}", total);
+}
+""",
+    "borrowed_box_literal": """
+fn main() {
+    let mut n = 1;
+    {
+        let mut f: Box<dyn FnMut()> = Box::new(|| n += 2);
+        f();
+        f();
+    }
+    println!("{}", n);
+}
+""",
+    "move_assignment_body": """
+fn main() {
+    let mut n = 1;
+    let mut f: Box<dyn FnMut()> = Box::new(move || n += 2);
+    f();
+    println!("{}", n);
+}
+""",
     "boxed_projected_input": PROJECTED_CALLBACK + """
 fn main() {
     let c = Counter { n: 2 };
@@ -293,6 +326,10 @@ fn main(){
 }
 
 INVALID = {
+    "borrowed_until_drop": CASES["borrowed_callback"].replace("(job.run)(4)", "(job.run)(4) + total"),
+    "immutable_receiver": CASES["borrowed_callback"].replace("mut job", "job"),
+    "moved_callback": CASES["borrowed_callback"].replace("let add", "let mut add").replace("(job.run)(4)", "add(4)"),
+    "static_capture": CASES["borrowed_box_literal"].replace("dyn FnMut()", "dyn FnMut() + 'static"),
     "boxed_wrong_projection": PROJECTED_CALLBACK + """
 fn main() {
     let h = Handler::<Counter> { callback: Box::new(|x: &Counter, _: &bool| x.n) };

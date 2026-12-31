@@ -378,6 +378,12 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     if name == "(" && (p.at("||") || p.at("|") || p.at("move")) {
         return p.immediate_closure(t, hint)?
     }
+    if name == "(" && p.pos+4 < p.tokens.len() && p.tokens[p.pos+1].text == "." &&
+        sequence_at(p.tokens, p.pos+3, [")", "("]) &&
+        p.closure_id(p.peek(), false, p.tokens[p.pos+2].text) is .Some(id) {
+        p.pos += 4
+        return p.call_closure(id, t, hint)?
+    }
     if name == "(" { return p.tuple_value(hint)? }
     if scalar_token(t) { return scalar_literal(t, hint)? }
     if name == "[" { return p.collection(t, hint, false)? }
@@ -738,6 +744,9 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             if indirect_callable(pointee(p.locals[i].ty)) { return p.local(name, t)? }
             break
         }
+    }
+    if p.at("(") && p.closure_id(name, false, "#boxed") is .Some(id) {
+        return p.call_closure(id, t, hint)?
     }
     if p.at("(") && p.closure_id(name) is .Some(id) {
         let _ = p.local(name, t)?

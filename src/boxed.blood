@@ -44,6 +44,68 @@ fn Parser.box_signature(mut p: Parser, kind: str, shared: bool = false) -> str f
     "#Callable$index$restrictions"
 }
 
+// A pure single-field constructor preserves the closure and its loans.
+// Specialize calls against the original places instead of copying borrowed
+// state into a detached dispatch environment.
+fn Parser.borrowed_callback_record(mut p: Parser, index: u64, name: str, writable: bool) -> Option<str> fails { Diagnostic } {
+    let f = p.functions[index].clone()
+    if f.params.len() != 1 || f.unsafe_fn || f.private_scope != "" || !f.generic.is_empty() ||
+        p.needs_drop(f.result)? { return .None }
+    let .Some(box_id) = boxed_signature(f.params[0].ty) else { return .None }
+    let .Some(r) = p.record(f.result) else { return .None }
+    if p.records[r].fields.len() != 1 ||
+        f.params[0].type_lifetimes.len() != 1 || f.params[0].type_lifetimes.contains("'static") { return .None }
+    let field = p.records[r].fields[0].clone()
+    if field.ty != f.params[0].ty || field.type_lifetimes.is_empty() || field.private_scope != "" ||
+        !sequence_at(p.tokens, f.start, ["{", f.result.clone(), "{", field.name.clone()]) { return .None }
+    let end = f.start+4
+    if sequence_at(p.tokens, end, [":", f.params[0].name.clone()]) { end += 2 }
+    else if field.name != f.params[0].name { return .None }
+    if p.tokens[end].text == "," { end += 1 }
+    if !sequence_at(p.tokens, end, ["}", "}"]) { return .None }
+    for b in p.locals { if b.name == f.name { return .None } }
+    p.borrowed_box(box_id, name, writable, field.name)?
+}
+
+fn Parser.borrowed_box(mut p: Parser, index: u64, name: str, writable: bool, field: str) -> Option<str> fails { Diagnostic } {
+    let sig = p.boxes[index].clone()
+    if sig.kind != "FnMut" || sig.send || sig.sync { return .None }
+    for ty in sig.args { if !copy_scalar(ty) { return .None } }
+    let start = p.pos + if field == "" { 4u64 } else { 6u64 }
+    let end = p.outer_token(start, p.tokens.len(), ")")
+    if !sequence_at(p.tokens, end, if field == "" { [")", ";"] } else { [")", ")", ";"] }) { return .None }
+    let at = p.tokens[start].clone()
+    let id = p.closures.len()
+    let setup = ""
+    if end == start+1 && p.closure_id(at.text) is .Some(local) {
+        if p.closures[local].owned || p.closures[local].copyable || p.closures[local].once { return .None }
+        p.constrain_callback(local, compound(sig.kind, sig.args), at)?
+        setup = p.transfer_closure(local, name, writable, at)?
+    } else if at.text == "|" || at.text == "||" {
+        let saved = p.pos
+        p.pos = start
+        setup = p.capture_closure(name, writable, ")")?
+        if p.closures[id].captures.is_empty() {
+            p.closures.truncate(id)
+            p.locals.truncate(p.locals.len()-1)
+            p.pos = saved
+            return .None
+        }
+        if p.closures[id].once { fail error_at(at, "expected a reusable closure") }
+        p.constrain_callback(id, compound(sig.kind, sig.args), at)?
+    } else { return .None }
+    p.pos = end + if field == "" { 2u64 } else { 3u64 }
+    for capture in p.closures[id].captures {
+        if !copy_scalar(capture.ty) { fail error_at(at, "borrowed boxed closure requires scalar captures") }
+    }
+    p.closures[id].copyable = false
+    p.closures[id].immutable_fn_mut = !writable
+    p.locals[p.locals.len()-1].callback_field = if field == "" { "#boxed" } else { field.clone() }
+    // An erased callback can use its captures during destruction.
+    p.locals[p.locals.len()-1].loan_end = std.u64.MAX
+    .Some(setup)
+}
+
 fn boxed_signature(ty: str) -> Option<u64> {
     if !ty.starts_with("Box<#Callable") || !ty.ends_with(">") { return .None }
     try std.num.parse_u64(ty[13..ty.len()-1])
@@ -159,7 +221,13 @@ fn Parser.box_callable(mut p: Parser, index: u64, at: lex.Token, shared: str = "
         let mark = p.split_tokens.len()
         p.locals = move locals
         p.pos = f.start
+        let caller_depth = p.unsafe_depth
+        p.unsafe_depth = f.unsafe_depth
         let value = p.expression(0, result)?
+        if assignment(p.peek()) {
+            value = expr("({ ${p.assign(value)?} })", "()")
+        }
+        p.unsafe_depth = caller_depth
         if p.pos != f.end { fail p.error("unexpected token in boxed closure") }
         require_type(at, result, value.ty)?
         if result.contains("&") {
