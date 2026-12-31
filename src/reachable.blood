@@ -284,7 +284,8 @@ priv fn live_names(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64, mu
 }
 
 priv fn item_lint(name: str) -> bool {
-    name == "missing_debug_implementations" || name == "single_use_lifetimes" || name == "dead_code"
+    name == "missing_debug_implementations" || name == "single_use_lifetimes" || name == "dead_code" ||
+        name == "unused_mut" || name == "unreachable_code"
 }
 
 fn has_item_lints(ts: Vec<lex.Token>) -> bool {
@@ -296,7 +297,7 @@ fn has_item_lints(ts: Vec<lex.Token>) -> bool {
 
 // Check the original item boundaries before async lowering introduces
 // generated functions and erases the lifetimes on the source signature.
-fn item_lints(ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
+fn item_lints(mut ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
     let mates = local_delimiters(ts)?
     let items: Vec<ReachItem> = []
     reach_items(ts, mates, 0, ts.len()-1, "", std.u64.MAX, 0, mut items)?
@@ -349,7 +350,15 @@ fn item_lints(ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
         let single = local.get("single_use_lifetimes") ?? false
         let missing = local.get("missing_debug_implementations") ?? false
         let dead = local.get("dead_code") ?? false
-        if (kind == "mod" && (single || missing || dead)) || (single && (kind == "impl" || kind == "trait")) {
+        let unused_mut = local.get("unused_mut") ?? false
+        let unreachable = local.get("unreachable_code") ?? false
+        if kind == "fn" && (unused_mut || unreachable) {
+            for j in i..item.end {
+                ts[j].deny_unused_mut = unused_mut
+                ts[j].deny_unreachable = unreachable
+            }
+        }
+        if (kind == "mod" && (single || missing || dead || unused_mut || unreachable)) || (single && (kind == "impl" || kind == "trait")) {
             fail error_at(ts[i], "item lint in nested scope is unsupported")
         }
         if public && !debug && missing &&
@@ -385,4 +394,26 @@ fn item_lints(ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
         }
     }
     [ts[i].clone() for i in 0..ts.len() if !checked[i]]
+}
+
+// Only run for explicitly denied unused_mut. Recheck one binding at a
+// time so mutable receivers, reborrows and shadowing use the normal rules.
+fn Parser.unused_mut(p: Parser, sig: Function) fails { Diagnostic } {
+    for i in 0..p.locals.len() {
+        let b = p.locals[i]
+        if !b.writable || b.name.starts_with("_") || (b.name == "self" && is_ref(b.ty)) { continue }
+        let probe = p.clone()
+        probe.locals[i].writable = false
+        if (try probe.block(sig.result)) is .Ok(_) {
+            fail error_at(p.tokens[sig.start], "unused mut on parameter '${b.name}'")
+        }
+    }
+    for i in sig.start+1..sig.end-2 {
+        if !p.tokens[i].deny_unused_mut || !sequence_at(p.tokens, i, ["let", "mut"]) { continue }
+        let name = p.tokens[i+2]
+        if name.kind != "id" || name.text.starts_with("_") { continue }
+        let probe = p.clone()
+        probe.immutable_let = i+2
+        if (try probe.block(sig.result)) is .Ok(_) { fail error_at(name, "unused mut on '${name.text}'") }
+    }
 }

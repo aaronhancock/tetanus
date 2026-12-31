@@ -144,6 +144,7 @@ struct Parser {
     split_origin: str = "",
     unsafe_depth: u64 = 0,
     const_context: bool = false,
+    immutable_let: u64 = 0,
     layout_context: bool = false,
     impl_receiver: bool = false,
     length_budget: u64 = 0,
@@ -768,18 +769,13 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
             p.pos = resume
             continue
         }
-        if !arg.name.starts_with("#tuple:") { continue }
-        // The unit pattern binds no names. Splitting an empty payload
-        // would produce one empty name for a tuple with zero fields.
-        if arg.name == "#tuple:" { continue }
-        let names = arg.name[7..arg.name.len()].clone().split(",")
-        let parts = type_args(pointee(arg.ty))
-        if names.len() != parts.len() { fail p.error("mismatched tuple argument pattern") }
-        for j in 0..names.len() {
-            if names[j] == "_" { continue }
-            if !copy_scalar(parts[j]) { fail p.error("tuple argument patterns need scalar elements") }
-            for b in p.locals { if b.name == names[j] { fail p.error("duplicate tuple argument") } }
-            p.locals.push(Binding { name: names[j].clone(), code: "${arg.code}.$j", ty: parts[j].clone() })
+        if arg.name.starts_with("#pattern:") {
+            let resume = p.pos
+            for binding in p.parameter_bindings(arg)? {
+                for b in p.locals { if b.name == binding.name { fail p.error("duplicate parameter binding") } }
+                p.locals.push(binding.clone())
+            }
+            p.pos = resume
         }
     }
     p.closures.clear()
@@ -824,6 +820,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     if sig.io { out.push(" needs { std.sys.Stdio$services } fails { std.sys.IoError }") }
     else if services != "" { out.push(" needs { ${services[2..services.len()]} }") }
     let mark = p.split_tokens.len()
+    if p.tokens[sig.start].deny_unused_mut && sig.closure_body == "" { p.unused_mut(sig)? }
     let body = if sig.closure_body == "" { p.block(sig.result)? }
         else { expr("{ ${sig.closure_body} }", sig.result) }
     // A by-value argument is owned until its body moves or drops it.
@@ -908,7 +905,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         if cfg { tokens = resolve_cfg(tokens)? }
     }
     if lifetime_lint { lifetime_lints(mut tokens)? }
-    if deny && has_item_lints(tokens) { tokens = item_lints(tokens)? }
+    if deny && has_item_lints(tokens) { tokens = item_lints(mut tokens)? }
     // Scope nested functions before classifying their calls as futures.
     if nested && asynchronous && !modules { tokens = lift_items(tokens)?; nested = false }
     if asynchronous { tokens = lower_async(tokens)? }

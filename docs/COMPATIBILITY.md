@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 768/987 standalone programs that passed rustc metadata checks (+239 since 0.22), rejected 1,311/1,311 invalid ones and matched 501/572 valid run-pass programs (+158). The [reviewed list](../tests/upstream-runtime.csv) includes 445 nonempty and 56 empty entry points. All earlier compile agreements and runtime matches held. The remaining 219 programs failed translation or validation. The [performance rerun](#performance-at-765-valid-programs) covers the 765-program compiler. All five generated Blood files remain byte-identical. Timings were not rerun for these closure changes.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 771/987 standalone programs that passed rustc metadata checks (+242 since 0.22), rejected 1,311/1,311 invalid ones and matched 502/572 valid run-pass programs (+159). The [reviewed list](../tests/upstream-runtime.csv) includes 446 nonempty and 56 empty entry points. All earlier compile agreements and runtime matches held. The remaining 216 programs failed translation or validation. The [performance rerun](#performance-at-765-valid-programs) covers the 765-program compiler. All five generated Blood files remain byte-identical. Timings were not rerun for this revision.
 
-Four of the 219 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 216 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Two more async programs pass checking. Function parameters support nested tuple patterns with `mut`, `ref` and `ref mut`, including bindings that shadow async functions. Tuple fields containing references still require independent lifetime tracking. Explicitly denied `unused_mut` and `unreachable_code` cover selected parameter, local and statement cases. The new runtime match checks `UnwindSafe` bounds on `std::task::Context` and a shared reference to it. This exercises type checking only. When checking for overlapping implementations, Tetanus conservatively treats standard unwind bounds as potentially satisfied, including through recursive associated types. [Async regressions](../tests/async_cases.py) also compare mutations and returned values against Rust.
 
 A program passing returned `FnMut` closures to a generic `Send` consumer now matches Rust at runtime. Two more programs pass checking, covering raw addresses in forwarded callbacks and 96 nested closures. [Callback tests](../tests/iterator_cases.py) check captured state, moves, loan conflicts, wrapper side effects and copied `FnOnce` environments. Direct factory calls support selected non-generic functions returning move closures. Forwarding a closure through a generic wrapper currently requires a single callback parameter and a local result binding. Borrowed captures and captures requiring explicit cleanup remain limited.
 
@@ -427,7 +429,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | Rust UI topic | Valid accepted | Invalid rejected | Runtime matched | Valid blocked |
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 41/46 | 17/17 | 38/43 | 5 |
-| async-await | 70/94 | 132/132 | 8/12 | 24 |
+| async-await | 73/94 | 132/132 | 9/12 | 21 |
 | borrowck | 49/73 | 261/261 | 31/45 | 24 |
 | closures | 63/91 | 80/80 | 48/57 | 28 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
@@ -441,7 +443,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 70/88 | 104/104 | 49/63 | 18 |
 | traits | 179/210 | 189/189 | 128/140 | 31 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 768/987 | 1311/1311 | 501/572 | 219 |
+| Total | 771/987 | 1311/1311 | 502/572 | 216 |
 
 ## Language changes in 0.22
 

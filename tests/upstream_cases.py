@@ -62,6 +62,12 @@ VALID = {
 MOVED = "struct S; impl Drop for S { fn drop(&mut self) {} } fn f(b:bool){ let mut g=S; "
 
 INVALID = {
+    "shared_parameter_write": ("fn f(ref a: Vec<i32>) {a.push(1);}", "requires a mutable collection"),
+    "unused_tuple_mut": ("#![deny(unused_mut)] async fn f((x,mut y):(u32,u32)) {}", "unused mut"),
+    "dead_await": ("#![deny(unreachable_code)] async fn f(){return; g().await;} async fn g(){}",
+                   "unreachable code"),
+    "mutable_unwind": ("use std::panic::UnwindSafe; fn need<T:UnwindSafe>(){} "
+                       "fn check(){need::<&mut i32>();}", "unsatisfied bound"),
     "move_break": (MOVED + "loop { let h=g; break; } drop(g); }", "use after drop"),
     "move_partial_reinit": (MOVED + "let h=g; if b { g=S; } drop(g); }", "use after drop"),
     "move_missing_reinit": (MOVED + "loop { let h=g; if b { g=S; continue; } } }",

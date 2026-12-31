@@ -24,6 +24,29 @@ pub mod future { pub use super::block_on; }
 """
 
 PASS = {
+    "parameter_patterns": ("""
+#![deny(unused_mut)]
+type A = Vec<u32>;
+async fn b() {}
+async fn sizes((ref a, mut b): (A, A)) -> usize {
+    b.push(9);
+    a.len() + b.len()
+}
+async fn sum(((ref a, ref mut b), c): ((i32, i32), i32)) -> i32 {
+    *b += *a;
+    *b + c
+}
+async fn append(ref mut xs: A) -> usize {
+    xs.push(7);
+    xs.len()
+}
+fn main() {
+    let f = sizes((vec![1u32], vec![2u32]));
+    println!("{}", pollster::block_on(f));
+    println!("{}", pollster::block_on(sum(((2, 3), 4))));
+    println!("{}", pollster::block_on(append(vec![1u32])));
+}
+""", "3\n9\n2\n"),
     "temporary_method_chain": ("""
 struct Count { n: i32 }
 impl Count {

@@ -9,6 +9,7 @@ priv struct AsyncFunction {
     start: u64,
     body: u64,
     params: Vec<Binding>,
+    bindings: Vec<str> = [],
     generic: Vec<Binding> = [],
     method: bool = false,
     trait_scope: u64 = 0,
@@ -104,6 +105,7 @@ priv fn async_fragment(mut out: Vec<lex.Token>, origin: lex.Token, code: str) {
         if t.kind == "eof" { continue }
         t.line = origin.line
         t.col = origin.col
+        t.deny_unreachable = origin.deny_unreachable
         out.push(move t)
     }
 }
@@ -396,6 +398,14 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
         let generic = parser.generic_params()?
         let arguments = parser.pos
         let params = parser.params()?
+        let bindings: Vec<str> = []
+        let resume = parser.pos
+        for arg in params {
+            if arg.name.starts_with("#pattern:") {
+                for b in parser.parameter_bindings(arg)? { bindings.push(b.name.clone()) }
+            } else { bindings.push(arg.name.clone()) }
+        }
+        parser.pos = resume
         // Async functions require lifetime arguments on type paths.
         // An explicit placeholder ('_) is allowed, as is &T elision.
         for j in arguments+1..parser.pos {
@@ -542,7 +552,7 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
         a.sites.insert(i, index)
         if !method { a.lookup.insert(name.clone(), index) }
         else if !required || !a.methods.contains(name) { a.methods.insert(name.clone(), index) }
-        a.functions.push(AsyncFunction { name, poll: "", start: i, body: parser.pos, params, generic, method, result, refinement,
+        a.functions.push(AsyncFunction { name, poll: "", start: i, body: parser.pos, params, bindings, generic, method, result, refinement,
                                          trait_scope: if container == "trait" { trait_scope } else { 0 },
                                          factory_end, send, send_only, boxed, output_at, output_end, split_end, task_slot, task_bound, task_end, task_split })
     }
@@ -623,6 +633,7 @@ priv fn AsyncPass.future(a: AsyncPass, i: u64, limit: u64) -> Option<AsyncValue>
         open = i+3
         index = f
     } else if a.lookup.lookup(name) is .Some(f) {
+        if a.current != std.u64.MAX && a.functions[a.current].bindings.contains(name) { return .None }
         kind = "call"
         open = i+1
         index = f

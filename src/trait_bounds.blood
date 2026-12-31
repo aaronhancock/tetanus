@@ -99,7 +99,7 @@ fn Parser.infer_bounds(p: Parser, mut params: Vec<Binding>, at: lex.Token,
 // Inference is permissive when constructors differ, so the second check
 // is essential (e.g. Wrap<Vec<T>> cannot implement a trait for Wrap<i32>).
 fn Parser.match_impl(p: Parser, impl_index: u64, owner: str, bound: str,
-                     assumptions: Vec<Binding>, path: Vec<str>) -> Option<Vec<Binding>> {
+                     assumptions: Vec<Binding>, path: Vec<str>, coherence: bool = false) -> Option<Vec<Binding>> {
     let rule = p.trait_impls[impl_index]
     if bound != "" && type_name(rule.name) != type_name(bound) { return .None }
     if !rule.accepts(owner) { return .None }
@@ -162,6 +162,10 @@ fn Parser.match_impl(p: Parser, impl_index: u64, owner: str, bound: str,
         if t.code == "" { continue }
         for rule_bound in t.code.split("+") {
             let (subject, required) = constraint_parts(t, rule_bound, types)
+            // An unresolved structural auto trait cannot prove two impls
+            // disjoint. Associated fields can lead back to this same impl.
+            if coherence && (required == "UnwindSafe" || required == "RefUnwindSafe") &&
+                p.trait_index(required).is_none() { continue }
             if !p.prove_bound(subject, required, assumptions, path) { return .None }
         }
     }
@@ -275,9 +279,10 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
         if markers.contains(bound) || p.bound_includes(ty, principal, bound) { return true }
     }
     if p.trait_index(type_name(bound)).is_none() {
+        let unwind = bound == "UnwindSafe" || bound == "RefUnwindSafe"
         if ty.starts_with("#FieldFn") || ty.starts_with("#FnItem") || ty.starts_with("#FnPtr<") || ty.starts_with("#StoredFn<") {
             if callable_type(bound) { return p.item_signature(ty, bound) == bound }
-            if bound == "Send" || bound == "Sync" || bound == "Unpin" { return true }
+            if unwind || bound == "Send" || bound == "Sync" || bound == "Unpin" { return true }
         }
         let operator = type_name(bound)
         if (operator == "Index" || operator == "IndexMut") && (ty.starts_with("[") || ty.starts_with("Vec<")) {
@@ -390,10 +395,15 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
         }
         if bound == "ToString" && p.builtin_bound(ty, "Display") { return true }
         if ty.starts_with("#Cell<") && bound == "Clone" { return p.prove_bound(type_args(ty)[0], "Copy", assumptions, path) }
-        if bound == "Send" || bound == "Sync" || bound == "Unpin" {
+        if unwind || bound == "Send" || bound == "Sync" || bound == "Unpin" {
+            if ty == "#TaskContext" { return unwind || bound == "Unpin" }
+            if unwind && is_ref(ty) {
+                if bound == "UnwindSafe" && ty.starts_with("&mut ") { return false }
+                return p.prove_bound(pointee(ty), "RefUnwindSafe", assumptions, path)
+            }
             if ty.starts_with("#Hidden") { return p.prove_bound(type_args(ty)[0], bound, assumptions, path) }
             if ty.starts_with("#Cell<") || ty.starts_with("RefCell<") {
-                return bound != "Sync" && p.prove_bound(type_args(ty)[0], bound, assumptions, path)
+                return bound != "Sync" && bound != "RefUnwindSafe" && p.prove_bound(type_args(ty)[0], bound, assumptions, path)
             }
             if ty.starts_with("#PhantomData<") { return p.prove_bound(type_args(ty)[0], bound, assumptions, path) }
             if bound != "Unpin" {
@@ -506,8 +516,8 @@ fn Parser.validate_impls(p: Parser) fails { Diagnostic } {
             for k in 0..i {
                 let other = p.trait_impls[k]
                 if type_name(other.name) != base { continue }
-                if p.match_impl(k, entry.owner, entry.name, entry.generic, []).is_some() ||
-                   p.match_impl(i, other.owner, other.name, other.generic, []).is_some() {
+                if p.match_impl(k, entry.owner, entry.name, entry.generic, [], true).is_some() ||
+                   p.match_impl(i, other.owner, other.name, other.generic, [], true).is_some() {
                     fail p.error("overlapping implementations of '${base}'")
                 }
             }

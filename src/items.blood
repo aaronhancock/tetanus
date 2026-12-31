@@ -451,6 +451,53 @@ fn Parser.register(mut p: Parser, move f: Function) {
     p.functions.push(move f)
 }
 
+// Keep the original argument type at the call boundary. Pattern names
+// refer to projections of the owned argument inside the function.
+fn Parser.parameter_bindings(mut p: Parser, arg: Binding) -> Vec<Binding> fails { Diagnostic } {
+    let bindings: Vec<Binding> = []
+    p.pos = arg.pattern_index
+    let borrowed = p.tokens[p.pos-1].text == "&"
+    let ty = if borrowed { pointee(arg.ty) } else { arg.ty.clone() }
+    p.parameter_pattern(ty, arg.code, borrowed, mut bindings, 0)?
+    if !p.at(":") { fail p.error("unexpected token in parameter pattern") }
+    bindings
+}
+
+priv fn Parser.parameter_pattern(mut p: Parser, ty: str, code: str, borrowed: bool,
+                                  mut bindings: Vec<Binding>, depth: u64) fails { Diagnostic } {
+    if depth >= 96 { fail p.error("parameter pattern nesting limit reached") }
+    if p.eat("(") {
+        if !ty.starts_with("(") { fail p.error("mismatched tuple argument pattern") }
+        let fields = type_args(ty)
+        let i = 0u64
+        let comma = false
+        while !p.eat(")") {
+            if i >= fields.len() { fail p.error("mismatched tuple argument pattern") }
+            p.parameter_pattern(fields[i], "$code.$i", borrowed, mut bindings, depth+1)?
+            i += 1
+            comma = p.eat(",")
+            if !comma { p.expect(")")?; break }
+        }
+        if i != fields.len() || (i == 1 && !comma) { fail p.error("mismatched tuple argument pattern") }
+        return
+    }
+    let reference = p.eat("ref")
+    let writable = p.eat("mut")
+    let name = p.ident()?
+    if name == "_" {
+        if reference || writable { fail p.error("expected a named binding") }
+        return
+    }
+    for b in bindings { if b.name == name { fail p.error("duplicate tuple argument") } }
+    if borrowed && (writable || (!reference && !copy_scalar(ty))) { fail p.error("cannot move or mutate a borrowed tuple field") }
+    // A tuple of references has independent input regions. Do not
+    // erase their identities when projecting an owned argument.
+    if depth > 0 && ty.contains("&") { fail p.error("tuple field requires an independent borrow region") }
+    let local = if !reference { ty.clone() } else if writable { "&mut $ty" } else { "&$ty" }
+    bindings.push(Binding { name, code: code.clone(), ty: local, writable: writable && !reference,
+                            roots: if reference { [code.clone()] } else { [] } })
+}
+
 fn Parser.params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
     let params: Vec<Binding> = []
     p.expect("(")?
@@ -475,22 +522,20 @@ fn Parser.params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
             if is_ref(ty) && !labels.is_empty() { lifetime = labels[0].clone() }
             params.push(Binding { name: "#array:$start", pattern_index: start, ty, lifetime,
                 type_lifetimes: labels, code: "v${params.len()}_array" })
-        } else if !writable && p.eat("(") {
-            let names: Vec<str> = []
-            while !p.eat(")") {
-                let name = p.ident()?
-                if name != "_" && names.contains(name) { fail p.error("duplicate tuple argument") }
-                names.push(name)
-                if !p.eat(",") { p.expect(")")?; break }
-            }
-            p.expect(":")?
+        } else if !writable && (p.at("(") || p.at("ref")) {
+            let start = p.pos
+            let end = p.outer_token(start, p.tokens.len(), ":")
+            if end == p.tokens.len() { fail p.error("expected type after parameter pattern") }
+            p.pos = end+1
+            let labels = p.type_lifetimes(p.pos)
             let ty = p.read_type()?
-            let tuple = pointee(ty)
-            if borrow != is_ref(ty) || !tuple.starts_with("(") || type_args(tuple).len() != names.len() {
-                fail p.error("mismatched tuple argument pattern")
-            }
-            let pattern = std.text.join(names, ",")
-            params.push(Binding { name: "#tuple:$pattern", ty, code: "v${params.len()}_tuple" })
+            if borrow && (!is_ref(ty) || !pointee(ty).starts_with("(")) { fail p.error("mismatched tuple argument pattern") }
+            let resume = p.pos
+            let arg = Binding { name: "#pattern:$start", pattern_index: start, ty, lifetime, type_lifetimes: labels,
+                                code: "v${params.len()}_pattern" }
+            let _ = p.parameter_bindings(arg)?
+            p.pos = resume
+            params.push(arg)
         } else if p.eat("self") {
             if p.owner == "" || !params.is_empty() { fail p.error("invalid self parameter") }
             let mode = if !borrow { "" } else if writable { "&mut " } else { "&" }
@@ -714,6 +759,17 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             p.imported.push(Binding { name, code: "", ty: "#BorrowTrait" })
             return
         }
+        if part == "panic" && (name == "UnwindSafe" || name == "RefUnwindSafe") {
+            p.expect(";")?
+            p.imported.push(Binding { name, code: "", ty: "#UnwindTrait" })
+            return
+        }
+        if part == "task" && name == "Context" {
+            let local = if p.eat("as") { p.ident()? } else { name.clone() }
+            p.expect(";")?
+            p.aliases.push(Binding { name: local, code: "", ty: "#TaskContext" })
+            return
+        }
         if part == "marker" && (name == "Send" || name == "Sync" || name == "Sized" || name == "Unpin") {
             if marker_trait(name) && p.eat("as") {
                 let alias = p.ident()?
@@ -769,7 +825,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             p.aliases.push(Binding { name: local, code: "T", ty })
             return
         }
-        if (part == "pin" && name == "Pin") || (part == "task" && (name == "Context" || name == "Poll")) ||
+        if (part == "pin" && name == "Pin") || (part == "task" && name == "Poll") ||
             (part == "iter" && (name == "FromIterator" || name == "Extend" || name == "IntoIterator" || name == "FusedIterator")) ||
             (part == "ops" && (name == "RangeBounds" || name == "Range")) ||
             (part == "slice" && name == "SliceIndex") ||

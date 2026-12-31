@@ -107,7 +107,7 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         return p.record_pattern(i)?
     }
     let by_ref = p.eat("ref")
-    let writable = p.eat("mut")
+    let writable = p.eat("mut") && p.pos != p.immutable_let
     let name = p.ident()?
     let lifetime = if p.at(":") && p.tokens[p.pos+1].text == "&" && p.tokens[p.pos+2].kind == "lifetime" {
         p.tokens[p.pos+2].text.clone()
@@ -740,6 +740,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false) -> Expr fa
         if p.eat("use") { p.import_item()?; continue }
         let at = p.tokens[p.pos].clone()
         if at.kind == "eof" { fail p.error("expected '}'") }
+        if ty == "!" && at.deny_unreachable { fail error_at(at, "unreachable code") }
         out.push(pad)
         if p.at("{") && (p.tokens[p.pos+1].text == "|" || p.tokens[p.pos+1].text == "||") {
             let end = p.outer_token(p.pos+1, p.tokens.len(), "}")

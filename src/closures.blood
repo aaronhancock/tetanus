@@ -743,6 +743,10 @@ fn Parser.bound_name(mut p: Parser) -> str fails { Diagnostic } {
     let qualified = p.at("std") || p.at("core")
     p.standard_bound_path()?
     let ty = p.plain_bound()?
+    if !qualified && (ty == "UnwindSafe" || ty == "RefUnwindSafe") && p.trait_index(ty).is_none() {
+        let imported = for b in p.imported { if b.ty == "#UnwindTrait" && b.name == ty { break true } } else { false }
+        if !imported { fail p.error("import $ty to use it as a bound") }
+    }
     if borrow_method(ty) != "" {
         let name = type_name(ty)
         // Trait items are visible throughout their module, even before
