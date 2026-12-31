@@ -79,6 +79,7 @@ struct Function {
     opaque_result: bool = false,
     opaque_static: bool = false,
     hidden: str = "",
+    opaque_view_return: bool = false,
     nested_return: str = "",
     unsafe_fn: bool = false,
     const_fn: bool = false,
@@ -871,8 +872,9 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     if promoted { out.push(" -> Vec<${blood_type(element(pointee(sig.result)))}>") }
     else if mutable_slice(sig.result) { out.push(" -> TtSpan") }
     else if sig.result.starts_with("&mut ") { if !sig.returns_input() { out.push(" -> u64") } }
+    else if sig.opaque_view_return { out.push(" -> ${view_tuple_type(sig.result)}") }
     else if sig.result != "()" { out.push(" -> ${p.storage_type(sig.result)?}") }
-    if shared_slice(sig.result) && !promoted {
+    if sig.opaque_view_return || (shared_slice(sig.result) && !promoted) {
         let origins: Vec<str> = []
         for input in sig.regions.inputs {
             if sig.regions.outlives(input.1, sig.regions.output) { origins.push(input.0.clone()) }

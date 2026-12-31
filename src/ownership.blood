@@ -277,6 +277,20 @@ fn Parser.discard_temporary(mut p: Parser, value: Expr, at: lex.Token) -> str fa
     "({ let discarded = move ${value.code}; $cleanup })"
 }
 
+// An opaque borrow may be used by the value's destructor. Consume the
+// local itself before ending that loan, even if its last read was earlier.
+fn Parser.consume_opaque_view(mut p: Parser, value: Expr) {
+    if !value.named_place || !value.ty.starts_with("#HiddenView") || p.copy_capture(value.ty) { return }
+    for i in 0..p.locals.len() {
+        if p.locals[i].code != value.code { continue }
+        p.locals[i].dropped_ty = value.ty.clone()
+        p.locals[i].drop_depth = p.depth
+        p.locals[i].loan_end = 0
+        p.locals[i].ty = "#dropped"
+        return
+    }
+}
+
 fn Parser.drop_owned(mut p: Parser, value: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
     let i = for n in 0..p.locals.len() { if p.locals[n].code == value.code { break n } }
         else { fail error_at(at, "drop requires an owned local") }

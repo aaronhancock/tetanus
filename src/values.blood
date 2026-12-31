@@ -595,7 +595,8 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     if ty.starts_with("#Heap<") { return p.heap_member(recv, at)? }
     if hash_name(type_name(ty)) { return p.hash_member(recv, at, hint)? }
     let owner = if ty.starts_with("dyn ") { ty.clone() } else { type_name(ty) }
-    if p.at("(") && p.function("$owner::$name") is .Some(i) {
+    let method_call = p.at("(") || sequence_at(p.tokens, p.pos, ["::", "<"])
+    if method_call && p.function("$owner::$name") is .Some(i) {
         return p.invoke(i, at, .Some(recv.clone()), hint)?
     }
     if integer.valid(ty) && p.at("(") {
@@ -629,10 +630,10 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         return expr("({ $body; order })", "Option<TtOrdering>")
     }
     if recv.ty == "&mut Formatter" && name == "debug_tuple" { return p.debug_tuple(recv, at)? }
-    if p.at("(") && ty.starts_with("#Hidden") && p.opaque_method(recv, at, hint)? is .Some(value) { return value }
-    if p.at("(") && p.has_trait_method(ty, name) { return p.trait_method(recv, at, hint)? }
-    if p.at("(") && p.shared_method(recv, at, hint)? is .Some(value) { return value }
-    if p.at("(") && is_ref(recv.ty) && p.has_trait_method(recv.ty, name) {
+    if method_call && ty.starts_with("#Hidden") && p.opaque_method(recv, at, hint)? is .Some(value) { return value }
+    if method_call && p.has_trait_method(ty, name) { return p.trait_method(recv, at, hint)? }
+    if method_call && p.shared_method(recv, at, hint)? is .Some(value) { return value }
+    if method_call && is_ref(recv.ty) && p.has_trait_method(recv.ty, name) {
         let index = p.resolve_method(recv.ty, "", name, at)?
         let params = p.functions[index].params
         if !params.is_empty() && params[0].ty.starts_with("&&") {

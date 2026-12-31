@@ -38,6 +38,42 @@ fn type_name(ty: str) -> str {
     ty[0..end].clone()
 }
 
+// Use Rust's standard-library spellings for structural types. Local
+// items need a crate and module identity, which this path does not infer.
+fn Parser.standard_type_name(p: Parser, ty: str, at: lex.Token, depth: u64) -> str fails { Diagnostic } {
+    if depth >= 48 { fail error_at(at, "type_name nesting limit reached") }
+    if p.record(ty).is_some() || p.enum_index(type_name(ty)).is_some() {
+        fail error_at(at, "type_name requires a supported standard type")
+    }
+    if integer.valid(ty) || scalar_type(ty) || ty == "bool" || ty == "str" || ty == "&str" || ty == "()" { return ty.clone() }
+    if is_ref(ty) {
+        let mode = if ty.starts_with("&mut ") { "&mut " } else { "&" }
+        return "$mode${p.standard_type_name(pointee(ty), at, depth+1)?}"
+    }
+    if ty.starts_with("[") {
+        let item = p.standard_type_name(element(ty), at, depth+1)?
+        if slice_type(ty) { return "[$item]" }
+        let size = array_extent(ty)
+        let parsed: Option<u64> = try std.num.parse_u64(size)
+        let .Some(extent) = parsed else { fail error_at(at, "type_name requires a concrete array length") }
+        return "[$item; $extent]"
+    }
+    if ty == "String" { return "alloc::string::String" }
+    let head = type_name(ty)
+    let path = match head {
+        "" => "",
+        "Option" => "core::option::Option",
+        "Result" => "core::result::Result",
+        "Box" => "alloc::boxed::Box",
+        "Vec" => "alloc::vec::Vec",
+        _ => fail error_at(at, "type_name requires a supported standard type"),
+    }
+    let args: Vec<str> = []
+    for item in type_args(ty) { args.push(p.standard_type_name(item, at, depth+1)?) }
+    if args.is_empty() { fail error_at(at, "type_name requires explicit type arguments") }
+    compound(path, args)
+}
+
 fn compound(name: str, args: Vec<str>) -> str {
     let items = std.text.join(args, ", ")
     if name == "" {
@@ -81,7 +117,17 @@ fn element(ty: str) -> str {
     ""
 }
 
+fn view_tuple_type(ty: str) -> str {
+    let fields: Vec<str> = []
+    for part in type_args(ty) {
+        let mode = if tracked_reference(part) { "view " } else { "" }
+        fields.push("$mode${blood_type(part)}")
+    }
+    compound("", fields)
+}
+
 fn blood_type(ty: str) -> str {
+    if ty.starts_with("#HiddenView") { return view_tuple_type(type_args(ty)[0]) }
     if stored_fn(ty) || ty.starts_with("#FnPtr") {
         let args = [blood_type(t) for t in type_args(ty)]
         let result = args.pop() ?? "()"
@@ -646,7 +692,7 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     }
     let loans: Vec<CaptureLoan> = []
     if is_ref(v.ty) && v.field_loans.len() == 1 { loans.push(v.field_loans[0].clone()) }
-    let tuple_roots: Vec<Vec<str>> = [v.roots.clone()]
+    let tuple_roots: Vec<Vec<str>> = [if tracked_reference(v.ty) { borrow_roots(v) } else { v.roots.clone() }]
     let values: Vec<str> = [p.by_value(v)]
     let types: Vec<str> = [v.ty.clone()]
     p.expect(",")?
@@ -670,7 +716,7 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             }
             loans.push(loan.clone())
         }
-        tuple_roots.push(next.roots.clone())
+        tuple_roots.push(if tracked_reference(next.ty) { borrow_roots(next) } else { next.roots.clone() })
         values.push(p.by_value(next))
         types.push(next.ty.clone())
         if !p.eat(",") { p.expect(")")?; break }

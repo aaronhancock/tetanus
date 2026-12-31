@@ -309,6 +309,19 @@ priv fn Parser.opaque_constraints(p: Parser, f: Function) -> str fails { Diagnos
     prior
 }
 
+// An elided opaque lifetime on a method is the lifetime of its receiver.
+priv fn Parser.opaque_receiver_lifetime(p: Parser, f: Function) -> str {
+    if !f.opaque_result || f.opaque_static || f.params.is_empty() || f.params[0].name != "self" ||
+        !is_ref(f.params[0].ty) || !tracked_reference(f.params[0].ty) { return "" }
+    let arrow = p.outer_token(f.regions.signature_start, f.start, "->")
+    for i in arrow+1..f.start {
+        if p.tokens[i].text == "where" { break }
+        if sequence_at(p.tokens, i, ["+", "'_"]) &&
+            (i+2 == f.start || p.tokens[i+2].text == "where") { return f.regions.inputs[0].1.clone() }
+    }
+    ""
+}
+
 // Determine the type of simple, context-independent tail expressions.
 // The ordinary body checker still checks every statement before emission.
 fn Parser.hidden_candidate(p: Parser, f: Function) -> str fails { Diagnostic } {
@@ -335,6 +348,20 @@ fn Parser.hidden_candidate(p: Parser, f: Function) -> str fails { Diagnostic } {
         begin = stop+1
     }
     if begin == end { return "()" }
+    // Establish generic results using their declared bounds. A concrete
+    // instantiation alone cannot prove the definition's opaque contract.
+    if f.opaque_result && begin+5 == end && sequence_at(p.tokens, begin+1, ["::", "default", "(", ")"]) {
+        let name = p.tokens[begin].text
+        for arg in f.generic {
+            if arg.name != name { continue }
+            if !p.prove_bound(name, "Default", f.generic, []) {
+                fail error_at(p.tokens[begin], "generic default requires a Default bound")
+            }
+            return name.clone()
+        }
+    }
+    if f.opaque_result && begin+3 < end && sequence_at(p.tokens, begin, ["format", "!", "("]) &&
+        p.outer_token(begin+3, end, ")") == end-1 { return "String" }
     // A direct self-call with no other defining use leaves an inference
     // cycle. Rust falls back to unit, which still has to meet all bounds.
     if f.opaque_result && begin == f.start+1 && f.owner == "" && p.tokens[begin].text == f.name &&
@@ -360,7 +387,8 @@ fn Parser.hidden_candidate(p: Parser, f: Function) -> str fails { Diagnostic } {
                     if p.tokens[k].text == "where" { break false }
                     if p.tokens[k].text == lifetime { break true }
                 } else { false }
-                if (!listed || f.opaque_static) && !f.regions.outlives(lifetime, "'static") { return "" }
+                let receiver = j == 0 && p.opaque_receiver_lifetime(f) != ""
+                if ((!listed && !receiver) || f.opaque_static) && !f.regions.outlives(lifetime, "'static") { return "" }
             }
             fields.push(arg.ty.clone())
             i += 1
@@ -369,6 +397,8 @@ fn Parser.hidden_candidate(p: Parser, f: Function) -> str fails { Diagnostic } {
             i += 1
         }
         if fields.len() > 1 { return compound("", fields) }
+        if fields.len() == 1 && p.opaque_receiver_lifetime(f) != "" &&
+            sequence_at(p.tokens, begin, ["(", "self", ",", ")"]) { return compound("", fields) }
     }
     // Resolve explicit constructor regions before the body pass erases
     // them. A nominal record may carry invariant lifetime arguments.
@@ -782,6 +812,11 @@ fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
             for j in 0..f.params.len() {
                 if f.params[j].name == p.tokens[f.end-2].text { out_region = f.regions.inputs[j].1.clone() }
             }
+        }
+        let receiver_loan = p.opaque_receiver_lifetime(f)
+        if receiver_loan != "" && ty == "(${f.params[0].ty},)" {
+            p.functions[i].opaque_view_return = true
+            out_region = receiver_loan.clone()
         }
         p.functions[i].params = candidate.params.clone()
         p.functions[i].hidden = bound

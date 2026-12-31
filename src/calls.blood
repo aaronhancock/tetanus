@@ -267,6 +267,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         // the receiver type, including for associated functions without self.
         let offset = f.owner_params
         let method = [types[i].clone() for i in offset..types.len()]
+        p.static_arguments(p.pos+1, p.tokens.len(), p.regions, method)?
         let explicit = p.type_arguments(method)?
         let named = 0u64
         for t in method { if !t.name.starts_with("#Arg") { named += 1 } }
@@ -356,6 +357,10 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         }
         if !is_ref(ty) && is_ref(v.ty) { fail error_at(at, "cannot move self from a borrow") }
         if !is_ref(ty) { p.check_move(v, at)? }
+        if f.opaque_view_return && !v.named_place && !v.borrowed_place && !v.indexed &&
+            !is_ref(v.ty) && v.roots.is_empty() {
+            v.roots.push("#temporary")
+        }
         p.borrow_argument(f, 0, v, at, mut roots)?
         if ty.starts_with("&mut ") && f.result.starts_with("Option<") {
             let payload = type_args(f.result)[0]
@@ -591,6 +596,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             add_roots(mut roots, value)
         }
         p.borrow_argument(f, i, value, at, mut roots)?
+        if !is_ref(ty) { p.consume_opaque_view(value) }
         // A pointer can shorten a static return to an argument loan.
         // Callers see the pointer's promise, even for a known target.
         if pointer_contract != "" { p.check_pointer_input(pointer_contract, i, value, at)? }
@@ -650,7 +656,8 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     if hidden != "" {
         // The caller sees the declaration identity and promised bound.
         // Only Blood emission unwraps the representation.
-        result = "#Hidden$target<$result, $hidden>"
+        let tag = if p.functions[target].opaque_view_return { "#HiddenView" } else { "#Hidden" }
+        result = "$tag$target<$result, $hidden>"
     }
     let live_thread = if f.io && p.box_io {
         for b in p.locals { if b.ty.starts_with("JoinHandle<") { break true } } else { false }

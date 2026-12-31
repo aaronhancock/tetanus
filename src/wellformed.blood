@@ -521,12 +521,12 @@ fn Parser.validate_field(p: Parser, field: str, generic: Vec<Binding>, placehold
 
 // Check explicitly named regions before erasing type arguments. An
 // outlives bound may be inherited from a trait on the callee parameter.
-priv fn Parser.static_arguments(p: Parser, f: Function, start: u64, target: Function) fails { Diagnostic } {
+fn Parser.static_arguments(p: Parser, start: u64, end: u64, regions: Regions, params: Vec<Binding>) fails { Diagnostic } {
     let n = 0u64
     let depth = 0u64
     let first = start
-    for k in start..f.end {
-        if n >= target.generic.len() { break }
+    for k in start..end {
+        if n >= params.len() { break }
         let t = p.tokens[k]
         if t.text == ">" || t.text == ">>" {
             let count = if t.text == ">>" { 2u64 } else { 1u64 }
@@ -539,8 +539,8 @@ priv fn Parser.static_arguments(p: Parser, f: Function, start: u64, target: Func
         } else if depth == 0 && t.text == "," {
             if p.tokens[first].kind != "lifetime" { n += 1 }
             first = k+1
-        } else if k != first && explicit_lifetime(t) && !f.regions.outlives(t.text, "'static") {
-            let param = target.generic[n]
+        } else if k != first && explicit_lifetime(t) && !regions.outlives(t.text, "'static") {
+            let param = params[n]
             if param.static_bound || p.bound_includes(param.name, param.code, "'static") {
                 fail error_at(t, "type argument does not satisfy the required 'static lifetime")
             }
@@ -645,7 +645,9 @@ fn Parser.check_declarations(p: Parser) fails { Diagnostic } {
         if f.owner == "Self" { continue }
         for k in f.start+1..f.end-1 {
             if p.tokens[k].text != "::" || p.tokens[k+1].text != "<" || p.tokens[k-2].text == "." { continue }
-            if p.function(p.tokens[k-1].text) is .Some(id) { p.static_arguments(f, k+2, p.functions[id])? }
+            if p.function(p.tokens[k-1].text) is .Some(id) {
+                p.static_arguments(k+2, f.end, f.regions, p.functions[id].generic)?
+            }
         }
         p.check_box_result(f)?
         if !f.generic.is_empty() { p.generic_method_calls(f)? }

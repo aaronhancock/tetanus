@@ -884,6 +884,16 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             p.pos += 4
             return p.unreachable_hint(t, hint)?
         }
+        if (name == "std" || name == "core") && sequence_at(p.tokens, p.pos, ["::", "any", "::", "type_name", "::"]) {
+            if p.const_context { fail error_at(t, "type_name is not a stable const function") }
+            p.pos += 5
+            let args = p.type_list()?
+            if args.len() != 1 { fail error_at(t, "type_name expects one type argument") }
+            p.expect("(")?
+            p.expect(")")?
+            let label = p.standard_type_name(args[0], t, 0)?
+            return Expr { code: literal.quote(label), ty: "&str", roots: ["#static"] }
+        }
         if (name == "std" || name == "core") && p.tokens[p.pos+1].text == "str" {
             p.pos += 1
             return p.associated(p.take()?, hint)?

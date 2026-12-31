@@ -10,6 +10,31 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Test each distinction without specializing the unused generic bodies.
 PAIRS = {
+    "generic_opaque_default_checks_declaration": (
+        "fn make<T:Default + std::fmt::Debug>()->impl std::fmt::Debug{T::default()} "
+        "fn call(){let _=make::<u32>();}",
+        "fn make<T:Default>()->impl std::fmt::Debug{T::default()} "
+        "fn call(){let _=make::<u32>();}",
+        "does not implement 'Debug'",
+    ),
+    "opaque_receiver_loan_prevents_mutation": (
+        "trait Snapshot{fn snapshot(&self)->impl std::fmt::Debug + '_;} "
+        "impl Snapshot for String{fn snapshot(&self)->impl std::fmt::Debug + '_{(self,)}} "
+        'fn call(){let mut s=String::new();let v=s.snapshot();drop(v);s.push_str("!");}',
+        "trait Snapshot{fn snapshot(&self)->impl std::fmt::Debug + '_;} "
+        "impl Snapshot for String{fn snapshot(&self)->impl std::fmt::Debug + '_{(self,)}} "
+        'fn call(){let mut s=String::new();let v=s.snapshot();println!("{:?}",v);s.push_str("!");}',
+        "mutable binding",
+    ),
+    "opaque_receiver_temporary": (
+        "trait Snapshot{fn snapshot(&self)->impl std::fmt::Debug + '_;} "
+        "impl Snapshot for String{fn snapshot(&self)->impl std::fmt::Debug + '_{(self,)}} "
+        "fn call(){drop(String::new().snapshot());}",
+        "trait Snapshot{fn snapshot(&self)->impl std::fmt::Debug + '_;} "
+        "impl Snapshot for String{fn snapshot(&self)->impl std::fmt::Debug + '_{(self,)}} "
+        "fn call(){let v=String::new().snapshot();drop(v);}",
+        "temporary string dropped while borrowed",
+    ),
     "generic_unit_pattern_requires_unit": (
         "trait T {fn read(self)->impl std::fmt::Debug;} "
         "struct S; impl S {fn read(self){}} "
@@ -419,6 +444,37 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "generic_trait_opaque_result": """
+use std::fmt::Debug;
+trait Factory { fn make<T: Default + Debug>(&self) -> impl Debug; }
+impl Factory for () {
+    fn make<T: Default + Debug>(&self) -> impl Debug { T::default() }
+}
+trait Describe { fn name<T>(&self) -> impl Debug; }
+impl Describe for () {
+    fn name<T>(&self) -> impl Debug { format!("type {}", std::any::type_name::<T>()) }
+}
+fn main() {
+    println!("{:?} {:?}", ().make::<u32>(), ().make::<bool>());
+    println!("{:?}", ().name::<Vec<(Option<String>, &str)>>());
+}
+    """,
+    "opaque_return_borrows_receiver": """
+trait Snapshot { fn snapshot(&self) -> impl std::fmt::Debug + '_; }
+impl Snapshot for String {
+    fn snapshot(&self) -> impl std::fmt::Debug + '_ { (self,) }
+}
+fn id<T>(x:T)->T{x}
+fn main() {
+    let mut s = String::from("yes");
+    let value = id(s.snapshot());
+    println!("{:?}", value);
+    drop(value);
+    s.push_str("!");
+    println!("{}", s);
+    println!("{:?}", String::from("temporary").snapshot());
+}
+    """,
     "nested_deref_target": """
 use std::{fmt::Display, ops::Deref};
 trait Read {

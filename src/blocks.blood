@@ -503,6 +503,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         return "// raw borrow of a scalar place"
     }
     let code = p.bind(name, value.ty, writable)
+    p.consume_opaque_view(value)
     if writable && tracked_reference(value.ty) { p.locals[p.locals.len()-1].lifetime = lifetime.clone() }
     p.locals[p.locals.len()-1].field_borrows = value.field_borrows.clone()
     if reference_collection(hint) && p.tokens[type_start-1].text == ":" {
@@ -527,12 +528,14 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         p.locals[p.locals.len()-1].type_lifetimes = labels
     }
     if tracked_reference(value.ty) || value.ty == "BufReader<&TcpStream>" || (!value.roots.is_empty() &&
-        (p.record(value.ty).is_some() || p.enum_index(value.ty).is_some() || option_type(value.ty) || reference_collection(value.ty) || value.ty.starts_with("#Iter<Vec<&") || value.ty.starts_with("#Iter<&") || value.ty.starts_with("Box<"))) {
+        (p.record(value.ty).is_some() || p.enum_index(value.ty).is_some() || option_type(value.ty) || reference_collection(value.ty) || value.ty.starts_with("#Iter<Vec<&") || value.ty.starts_with("#Iter<&") || value.ty.starts_with("Box<") ||
+         value.ty.starts_with("#HiddenView"))) {
         // Blood may store a copy of a slice. Keep the Rust owner read-only
         // while a named shared result is still used in this block.
         let owner = if value.shared_owner == "" { value.code.clone() } else { value.shared_owner.clone() }
         let i = p.locals.len()-1
-        let last = if p.consume_sequence(value) { std.u64.MAX } else { p.last_local_use(name) }
+        let hold = value.ty.starts_with("#HiddenView") && !p.copy_capture(value.ty)
+        let last = if hold || p.consume_sequence(value) { std.u64.MAX } else { p.last_local_use(name) }
         if last != 0 && value.roots.contains("#temporary") {
             if scalar_reference(value.ty) || scalar_reference(element(value.ty)) { fail error_at(at, "temporary value dropped while borrowed") }
             fail error_at(at, "temporary string dropped while borrowed")
@@ -1113,8 +1116,11 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                     if p.edition2024 && roots.contains("#temporary") {
                         fail error_at(at, "temporary value dropped while borrowed")
                     }
-                } else if p.record(value.ty).is_some() || p.enum_index(value.ty).is_some() || value.ty.starts_with("Option<&") || reference_collection(value.ty) || value.ty.starts_with("Box<") {
+                } else if p.record(value.ty).is_some() || p.enum_index(value.ty).is_some() || value.ty.starts_with("Option<&") ||
+                    reference_collection(value.ty) || value.ty.starts_with("Box<") || value.ty.starts_with("#HiddenView") {
                     roots = value.roots.clone()
+                } else if p.defining_function is .Some(n) && p.functions[n].opaque_view_return && value.ty == p.result {
+                    for field in value.tuple_roots { for root in field { if !roots.contains(root) { roots.push(root.clone()) } } }
                 }
                 if value.named_place && p.depth == 1 { value.code = p.take_deferred(value) }
                 if arc_owner(value.ty) && value.named_place {
@@ -1147,12 +1153,11 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
     }
     p.expect("}")?
     if write_slot != std.u64.MAX && !wrote { fail p.error("block does not initialize the outer binding") }
-    if !p.destructors.is_empty() {
-        for i in 0..base {
-            let slot = p.locals[i]
-            if slot.loan_end == 0 && slot.dropped_ty != "" && !slot.roots.is_empty() && slot.drop_depth == p.depth {
-                fail p.error("cannot conditionally end a destructor borrow without reinitializing the binding")
-            }
+    for i in 0..base {
+        let slot = p.locals[i]
+        if slot.loan_end == 0 && slot.dropped_ty != "" && !slot.roots.is_empty() && slot.drop_depth == p.depth &&
+            (!p.destructors.is_empty() || slot.dropped_ty.starts_with("#HiddenView")) {
+            fail p.error("cannot conditionally end a destructor borrow without reinitializing the binding")
         }
     }
     for i in base..p.locals.len() {
