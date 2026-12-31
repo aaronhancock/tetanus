@@ -727,6 +727,15 @@ fn Parser.assertion(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
 fn Parser.subscript(mut p: Parser, v: Expr, close: str) -> Expr fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
     let ty = pointee(v.ty)
+    // Nested slice references erase the extent needed for constant bounds checks.
+    if p.const_context && is_ref(ty) && shared_slice(ty) {
+        fail error_at(at, "constant indexing through nested slice references is unsupported")
+    }
+    let writable = if is_ref(v.ty) { v.ty.starts_with("&mut ") } else { v.writable }
+    while is_ref(ty) {
+        writable = writable && ty.starts_with("&mut ")
+        ty = pointee(ty)
+    }
     if ty.starts_with("HashMap<") { return p.hash_index(v, at)? }
     let item = element(ty)
     let text = ty == "String" || ty == "&str"
@@ -756,7 +765,6 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str) -> Expr fails { Diagnost
         }
         first = index.code.clone()
     }
-    let writable = if is_ref(v.ty) { v.ty.starts_with("&mut ") } else { v.writable }
     if writable && ty.starts_with("Vec<") && p.reads_receiver(v.code, start) { writable = false }
     if close == ")" && first != "" && p.eat(",") && !p.at(")") { fail p.error("expected one index") }
     if p.eat(close) {

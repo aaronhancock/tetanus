@@ -302,6 +302,10 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>)
     if p.standard_family(at.text) { at = p.take()? }
     if reserved(at.text) { fail error_at(at, "expected a pattern") }
     if ty == "IoKind" && at.text == "ErrorKind" { return p.io_kind()? }
+    if p.record(at.text) is .Some(r) && p.records[r].unit && !p.at("{") {
+        require_type(at, at.text, ty)?
+        return "_"
+    }
     if p.record(at.text) is .Some(r) && p.at("{") {
         require_type(at, at.text, type_name(ty))?
         return p.field_pattern(ty, r, mut checks)?
@@ -369,7 +373,7 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>)
                 checks.push("($candidate == ${b.code})")
                 return candidate
             }
-            return p.bind(at.text, ty, false)
+            return p.bind(at.text, if tracked_reference(expected) { expected.clone() } else { ty.clone() }, false)
         }
     }
     if p.named_variant(payload) && p.record(payload) is .Some(r) {

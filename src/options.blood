@@ -80,14 +80,21 @@ fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fa
         let value = p.expression(0, args[index])?
         if args[index] == "#Error" && is_ref(value.ty) { value = p.box_error(value, at)? }
         require_type(at, args[index], value.ty)?
-        if name == "Some" && tracked_reference(value.ty) && copy_scalar(pointee(value.ty)) {
+        let shared = name == "Some" && tracked_reference(value.ty) && !value.ty.starts_with("&RefCell<")
+        if shared {
+            if p.needs_drop(pointee(value.ty))? || p.owns_files(pointee(value.ty)) {
+                fail error_at(at, "borrowed resource payloads are unsupported")
+            }
             roots = borrow_roots(value)
         } else if is_ref(value.ty) && !value.ty.starts_with("&RefCell<") { fail error_at(at, "borrowed payloads are unsupported") }
         if name == "Err" && value.ty == "&str" { roots = borrow_roots(value) }
         args[index] = value.ty.clone()
         let _ = p.eat(",")
         p.expect(")")?
-        code = if value.ty.starts_with("&RefCell<") { "((${value.code}).clone())" } else { "(${stored_value(value)})" }
+        let payload = if shared { copy_borrow(value) }
+            else if value.ty.starts_with("&RefCell<") { "(${value.code}).clone()" }
+            else { stored_value(value) }
+        code = "($payload)"
     }
     // An identity cast can resolve the absent variant of a constructor.
     // Check the payload independently so a cast cannot convert its type.
@@ -397,7 +404,7 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails 
     if name == "as_ref" {
         p.expect(")")?
         for t in types {
-            if !copy_scalar(t) && t != "String" { fail error_at(at, "unsupported borrowed payload") }
+            if !copy_scalar(t) && t != "String" && !tracked_reference(t) { fail error_at(at, "unsupported borrowed payload") }
         }
         let view = if result { "Result<&${types[0]}, &${types[1]}>" } else { "Option<&${types[0]}>" }
         return Expr { code: "($code).clone()", ty: view, roots: borrow_roots(recv) }
@@ -475,7 +482,8 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails 
         } else { "assert false" }
         // The move checks above permit consuming a borrowed enum only
         // when its contents are Copy. Give Blood an owned copy to unpack.
-        let owned = if is_ref(recv.ty) || recv.borrowed_place || recv.indexed { "($code).clone()" } else { code.clone() }
+        let owned = if is_ref(recv.ty) || recv.borrowed_place || recv.indexed ||
+            (!result && tracked_reference(types[0]) && recv.named_place) { "($code).clone()" } else { code.clone() }
         let output = expr("({ let .$variant(value) = move ($owned) else { $failure }; value })", types[i])
         if tracked_reference(output.ty) { output.roots = borrow_roots(recv) }
         output.cell_owned = recv.cell_owned

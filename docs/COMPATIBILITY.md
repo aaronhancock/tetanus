@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 656/987 valid standalone programs (+127 since 0.22), rejected 1,311/1,311 invalid ones and matched 421/572 valid run-pass programs (+78). The [reviewed list](../tests/upstream-runtime.csv) includes 368 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 331 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 659/987 valid standalone programs (+130 since 0.22), rejected 1,311/1,311 invalid ones and matched 424/572 valid run-pass programs (+81). The [reviewed list](../tests/upstream-runtime.csv) includes 371 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 328 valid programs failed translation or validation. The [performance rerun](#performance-at-659-valid-programs) covers this compiler snapshot.
+
+Three more upstream programs match at runtime. They exercise unit struct patterns behind references, borrowed arrays of boxed tuples and indexing a borrowed slice through `Option::as_ref`. [Lifetime tests](../tests/lifetime_cases.py) cover repeated unwrapping, temporary strings and mutation while a loan is live. Tetanus can store a copy of the referent in Blood. This does not establish pointer identity. Borrowed payloads with custom destructors and constant indexing through nested slice references remain unsupported.
 
 Three additional upstream programs compile. Two match at runtime, covering a mutable field passed as a shared slice and an option restored after moving its payload. The third checks disjoint closure captures in tuple patterns under Rust 2024. [Callback tests](../tests/iterator_cases.py) exercise independent field updates, overlapping loans and consuming a captured option. Mutable field patterns currently support flat, irrefutable tuples and records. Option restoration requires a direct first assignment in the payload arm. More general control flow and nested enum patterns remain open.
 
@@ -68,6 +70,33 @@ Generic structs can store associated types such as `T::Item` and `<T as Source>:
 All five standalone `impl-trait/in-ctfe` cases now compile. These are compile checks. Three [local runtime comparisons](../tests/upstream_cases.py) exercise associated constants, array lengths, enum discriminants, promoted integer expressions, function pointer result layouts and exhaustive matches. Constant evaluation supports single-expression scalar calls with checked `usize` arithmetic. General control flow and arbitrary Rust constant functions remain open.
 
 [Local tests](../tests/upstream_cases.py) check that discarded closures constrain types without executing, including an empty vector whose element type comes from a closure. They also cover capture conflicts, moves in loops and invariant lifetimes in opaque cell results. Discarding closures that own non-Copy captures still requires destructor support.
+
+## Performance at 659 valid programs
+
+All seven [targets](../benchmarks/targets.py) passed on the five checked-release workloads. Fresh compilation took 11.21% less time than 0.6 and 2.22 times as long as rustc. Native runs averaged 0.79 times Rust's elapsed time. String formatting contributed the largest gain. Collatz and sieve ran slightly slower than Rust.
+
+Each ratio divides the Tetanus median by the indicated baseline on the same Apple Silicon host. The [0.6 comparison](../benchmarks/seed_control.py) interleaved 12 rounds with a verified, re-prepared 0.6 installation store. The [Rust comparison](../benchmarks/measure.py) used rustc 1.94.1. Both checked outputs and excluded project cache hits. RSS measures peak resident memory. Binary sizes are unstripped.
+
+| Workload | Fresh / 0.6 | Fresh / Rust | Build RSS / 0.6 | Run / Rust | Run CPU / Rust | Run RSS / Rust | Binary / Rust |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| functions | 0.9120× | 2.6645× | 0.9404× | 0.9816× | 0.9795× | 0.9600× | 0.3451× |
+| collatz | 0.9176× | 2.4781× | 0.9370× | 1.0106× | 1.0108× | 0.9400× | 0.3451× |
+| recursion | 0.8912× | 2.5172× | 0.9343× | 0.7983× | 0.7967× | 0.9400× | 0.3452× |
+| sieve | 0.8614× | 2.0666× | 0.9014× | 1.0161× | 1.0199× | 0.9947× | 0.3455× |
+| strings | 0.8591× | 1.5728× | 0.9067× | 0.3831× | 0.3753× | 0.9515× | 0.3817× |
+| Geometric mean | 0.8879× | 2.2208× | 0.9238× | 0.7903× | 0.7870× | 0.9570× | 0.3522× |
+| Mean limit | 0.9000× | 2.5000× | — | 1.0000× | 1.0000× | — | — |
+| Per-case limit | — | 3.0000× | 1.1000× | 1.1000× | — | 1.1000× | 1.0000× |
+
+Times below are median milliseconds with the 25th–75th percentiles in parentheses. Cold builds used empty XDG caches (4 samples). Fresh builds used warm toolchain caches (8 samples). Native runs include launch time (24 samples). The OS page cache was uncontrolled.
+
+| Workload | Cold Rust | Cold Tetanus | Fresh Rust | Fresh Tetanus | Run Rust | Run Tetanus |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| functions | 67.01 (62.04–71.88) | 412.76 (406.39–424.14) | 64.33 (61.54–73.84) | 171.40 (164.06–212.31) | 1.15 (1.12–1.25) | 1.13 (1.10–1.17) |
+| collatz | 61.23 (60.64–61.74) | 385.15 (381.24–386.31) | 60.86 (60.61–62.23) | 150.81 (149.18–154.46) | 70.76 (70.68–70.94) | 71.51 (71.47–72.45) |
+| recursion | 57.83 (57.30–58.41) | 391.76 (373.19–418.37) | 64.27 (61.30–66.02) | 161.78 (160.05–164.61) | 86.95 (86.23–88.91) | 69.42 (68.81–70.54) |
+| sieve | 74.38 (73.82–75.68) | 405.55 (403.31–408.86) | 74.46 (73.24–76.23) | 153.88 (152.03–155.24) | 35.74 (34.62–37.56) | 36.32 (35.11–36.98) |
+| strings | 101.14 (99.97–102.53) | 417.61 (414.77–419.13) | 102.50 (102.00–103.09) | 161.21 (160.92–166.81) | 36.36 (36.17–36.71) | 13.93 (13.69–14.22) |
 
 ## Coverage at 0.22
 

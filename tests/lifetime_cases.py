@@ -11,6 +11,20 @@ LONG = "fn choose<'a>(x:&'a str,y:&'a str,b:bool)->&'a str{if b{x}else{y}}"
 DATA = 'let mut x=String::from("x"); let mut y=String::from("yy");'
 VIEW = "fn view<T>(v:&[T])->&[T]{v} "
 CASES = {
+    "borrowed_option_temporary": """
+        fn main() {
+            let item = Some(&String::from("text"));
+            println!("{} {}", item.unwrap(), item.unwrap());
+        }
+    """,
+    "borrowed_option_binding": """
+        fn main() {
+            let owner = String::from("text");
+            let item = Some(&owner);
+            if let Some(value) = item { println!("{}", *value); }
+            println!("{}", owner);
+        }
+    """,
     "static_slice_widths": """
         fn early(t: bool) -> &'static [i32] {
             if t { return &[5]; }
@@ -267,6 +281,15 @@ BAD_DECL = {
 }
 INVALID = {name: code+" fn main(){}" for name, code in BAD_DECL.items()}
 INVALID.update({
+    "borrowed_option_mutation": """
+        fn main() {
+            let mut owner = String::from("text");
+            let item = Some(&owner);
+            owner.push_str("!");
+            println!("{}", item.unwrap());
+        }
+    """,
+    "unit_pattern_wrong_type": "struct A; struct B; fn main(){match Some(&A){Some(&B)=>(),_=>()}}",
     "static_element_local_array": "fn bad(s:&'static str)->&'static [&'static str]{&[s]} fn main(){}",
     "static_slice_runtime_value": "fn bad(v:u8)->&'static [u8]{&[v]} fn main(){}",
     "inferred_box_escape": "fn bad(x:&u8)->Box<dyn Send>{Box::new(x) as _} fn main(){}",
