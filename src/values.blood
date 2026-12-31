@@ -486,6 +486,13 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     if (p.at("(") || p.at("::")) && standard_method_name(ty, name) && !(ty == "Vec<_>" && name == "push") {
         return p.standard_method(recv, at, hint)?
     }
+    if p.at("(") && (ty.starts_with("Vec<") || ty.starts_with("[")) {
+        let slice = "&[${element(ty)}]"
+        if p.has_trait_method(slice, name) {
+            let view = Expr { code: "(${recv.code}).view_of()", ty: slice, roots: borrow_roots(recv) }
+            if p.shared_method(view, at, hint)? is .Some(value) { return value }
+        }
+    }
     // Prefer methods on the wrapper. Only project a dynamic target after
     // exhausting the receiver's own inherent and trait candidates.
     if p.at("(") && p.record(ty).is_some() {

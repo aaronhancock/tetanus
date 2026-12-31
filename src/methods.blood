@@ -270,9 +270,10 @@ fn Parser.standard_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -
             }
             p.expect("(")?
             p.expect(")")?
-            return Expr { code: value, ty: "Option<$item>", roots: recv.roots.clone() }
+            let roots = if tracked_reference(item) { borrow_roots(recv) } else { [] }
+            return Expr { code: value, ty: "Option<$item>", roots }
         }
-        return expr(value, "Option<&$item>")
+        return Expr { code: value, ty: "Option<&$item>", roots: borrow_roots(recv) }
     }
     let mutable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
     if p.reservations.contains(code) { fail error_at(at, "cannot mutably borrow a reserved collection twice") }

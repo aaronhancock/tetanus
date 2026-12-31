@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 691/987 valid standalone programs (+162 since 0.22), rejected 1,311/1,311 invalid ones and matched 450/572 valid run-pass programs (+107). The [reviewed list](../tests/upstream-runtime.csv) includes 397 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 296 valid programs failed translation or validation. The [performance rerun](#performance-at-687-valid-programs) covers the compiler at 687 valid programs.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 693/987 valid standalone programs (+164 since 0.22), rejected 1,311/1,311 invalid ones and matched 452/572 valid run-pass programs (+109). The [reviewed list](../tests/upstream-runtime.csv) includes 399 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 294 valid programs failed translation or validation. The [performance rerun](#performance-at-687-valid-programs) covers the compiler at 687 valid programs.
+
+Two more upstream programs match Rust at runtime. One calls a trait method on a vector through a shared slice and sums its elements with `Iterator::fold`. The other chooses between references from two vectors and clones the selected value. [Iterator tests](../tests/iterator_cases.py) cover evaluation order, empty ranges, partially consumed iterators, mutable captures, owned strings and lifetime errors in `or_else`. Borrowed fold accumulators and general receiver coercion remain open.
 
 Two upstream compile-only tests now pass for inherited `Index` bounds. One uses an associated output in a default method. The other requires three different index types on the same object. [Trait resolution tests](../tests/resolution_cases.py) execute default methods, dispatch on distinct key types, project array and vector element types, and use `IndexMut` declared before `Index`. Checks on unused generic bodies cover direct indexing with declared keys. Inferred keys and complex expressions still need broader checking.
 
@@ -209,7 +211,7 @@ These results cover the current compiler. The runtime denominator includes valid
 
 | Rust UI topic | Valid accepted | Invalid rejected | Runtime matched | Valid blocked |
 | --- | ---: | ---: | ---: | ---: |
-| array-slice-vec | 33/46 | 17/17 | 32/43 | 13 |
+| array-slice-vec | 35/46 | 17/17 | 34/43 | 11 |
 | async-await | 65/94 | 132/132 | 7/12 | 29 |
 | borrowck | 43/73 | 261/261 | 27/45 | 30 |
 | closures | 54/91 | 80/80 | 41/57 | 37 |
@@ -224,7 +226,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 64/88 | 104/104 | 43/63 | 24 |
 | traits | 165/210 | 189/189 | 117/140 | 45 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 691/987 | 1311/1311 | 450/572 | 296 |
+| Total | 693/987 | 1311/1311 | 452/572 | 294 |
 
 ## Language changes in 0.22
 

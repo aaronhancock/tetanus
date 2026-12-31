@@ -11,6 +11,28 @@ from textwrap import dedent
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAMS = {
+    "fold_order": """
+        fn source()->Vec<i32>{println!("source");vec![1,2,3]}
+        fn seed()->i32{println!("seed");4}
+        fn add(a:i32,b:i32)->i32{a+b}
+        fn main(){
+            println!("{}",source().into_iter().fold(seed(),|n,v|n*10+v));
+            println!("{}",(1..=4).fold(0,add));
+            println!("{}",(2..2).fold(seed(),add));
+            let mut it=1..5;
+            it.next();
+            println!("{}",it.fold(0,add));
+        }
+    """,
+    "fold_capture": """
+        fn main(){
+            let mut calls=0;
+            let v=vec![1,2,3];
+            let x=v.iter().filter(|n|**n>1).fold(0,|a,&b|{calls+=1;a+b});
+            let s=v.iter().fold(String::new(),|mut s,_|{s.push_str("a");s});
+            println!("{} {} {} {}",x,calls,s,v.len());
+        }
+    """,
     "pointer_result_loans": """
         fn id(x:&i32)->&i32{x}
         fn apply(f:fn(&i32)->&i32,x:&i32)->&i32{f(x)}
@@ -458,6 +480,16 @@ fn main() {
 }
 
 REJECTED = {
+    "fold_alias": "fn main(){let mut v=vec![1];let n=v.iter().fold(0,|a,&b|{v.push(b);a+b});}",
+    "fold_arity": "fn main(){let n=(1..5).fold(0,|a|a);}",
+    "fold_result": "fn main(){let n=(1..5).fold(0,|a,b|a==b);}",
+    "copied_string": "fn main(){let s=String::new();let o=Some(&s);let bad=o.copied();}",
+    "fallback_escape": """
+        fn bad<'a,'b>(v:Vec<&'a i32>,w:Vec<&'b i32>)->Option<&'a i32>{
+            v.get(0).cloned().or_else(||w.get(0).cloned())
+        }
+        fn main(){}
+    """,
     "pointer_return_static": "fn id(x:&i32)->&i32{x} fn main(){let f:fn(&i32)->&'static i32=id;}",
     "pointer_closure_static": "fn main(){let f:fn(&i32)->&'static i32=|x|x;}",
     "pointer_undeclared_alias": "type Bad=fn()->&'a i32; fn main(){}",

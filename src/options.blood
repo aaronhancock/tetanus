@@ -340,11 +340,12 @@ priv fn Parser.choice_method(mut p: Parser, recv: Expr, at: lex.Token, types: Ve
     let on_error = if result { types[1].clone() } else { "" }
     let output = ty.clone()
     let fallback = ""
+    let roots = recv.roots.clone()
     let eager = name == "or" || name == "map_or"
     let mapping = name == "map_or" || name == "map_or_else"
     if eager {
         let value = p.expression(0, if mapping { "" } else { ty.clone() })?
-        if !mapping { require_type(at, ty, value.ty)? }
+        if !mapping { require_type(at, ty, value.ty)?; if !value.roots.is_empty() { add_roots(mut roots, value) } }
         output = value.ty.clone()
         // Eager defaults always evaluate, after the receiver and before selection.
         code = "({ let input = move ($code); let other = ${stored_value(value)}; (move input, move other) })"
@@ -357,6 +358,7 @@ priv fn Parser.choice_method(mut p: Parser, recv: Expr, at: lex.Token, types: Ve
         if result { failure = ".Err(${cb.arg})" }
         fallback = cb.body.code.clone()
         if name == "or_else" {
+            if !cb.body.roots.is_empty() { add_roots(mut roots, cb.body) }
             if result {
                 if !cb.body.ty.starts_with("Result<") { fail error_at(at, "or_else expects a Result") }
                 require_type(at, types[0], type_args(cb.body.ty)[0])?
@@ -383,7 +385,9 @@ priv fn Parser.choice_method(mut p: Parser, recv: Expr, at: lex.Token, types: Ve
         yes = "($yes, _)"
         failure = "($failure, otherwise)"
     }
-    matched(code, "$yes => $selected, $failure => $fallback", output)
+    let choice = matched(code, "$yes => $selected, $failure => $fallback", output)
+    if output.starts_with("Option<&") && !mapping { choice.roots = move roots }
+    choice
 }
 
 fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
@@ -400,6 +404,18 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails 
             return expr("({ let result = $code; defer { $release }; result.$name() })", "bool")
         }
         return expr("($code).$name()", "bool")
+    }
+    if (name == "copied" || name == "cloned") && is_ref(types[0]) && tracked_reference(types[0]) {
+        p.expect(")")?
+        let item = pointee(types[0])
+        let bound = if name == "copied" { "Copy" } else { "Clone" }
+        if !p.supports_bound(item, bound) || !sized_type(item) { fail error_at(at, "$name requires $bound") }
+        // Shared payloads are represented by Blood values. Cloning the
+        // container keeps a named Option<&T> usable after extraction.
+        if result && !p.copy_capture(types[1]) { fail error_at(at, "non-Copy error requires an owned result") }
+        let output = if result { "Result<$item, ${types[1]}>" } else { "Option<$item>" }
+        let roots = if tracked_reference(item) { recv.roots.clone() } else { [] }
+        return Expr { code: "($code).clone()", ty: output, roots }
     }
     if name == "as_ref" {
         p.expect(")")?

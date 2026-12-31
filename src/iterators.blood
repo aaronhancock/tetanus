@@ -45,7 +45,7 @@ fn Parser.resume_iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { 
     }
     let consuming = match p.peek() {
         "map" | "filter" | "filter_map" | "take_while" | "copied" | "cloned" |
-        "sum" | "product" | "count" | "collect" | "partition" | "for_each" => true,
+        "sum" | "product" | "fold" | "count" | "collect" | "partition" | "for_each" => true,
         _ => false,
     }
     if consuming && (recv.ty.starts_with("#Iter<") || recv.ty.starts_with("#Range<")) {
@@ -68,12 +68,12 @@ fn Parser.resume_iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { 
             else { "({ $setup${lowered.code} })" }
         return lowered
     }
-    if recv.ty.starts_with("#Sequence<") && p.at("for_each") {
+    if recv.ty.starts_with("#Sequence<") && (p.at("for_each") || p.at("fold")) {
         let state = "remaining_${p.pos}"
         let item = type_args(recv.ty)[0]
         p.pos -= 1
         let chain = p.lower_chain("$state.0", item, hint, false, "$state.1", RangeInput { cycle: "$state.2" })?
-        return expr("({ let $state = move ${recv.code}; ${chain.code} })", "()")
+        return expr("({ let $state = move ${recv.code}; ${chain.code} })", chain.ty)
     }
     if recv.ty.starts_with("#Sequence<") || recv.ty.starts_with("#Range<") {
         return p.sequence_consumer(recv, hint)?
@@ -204,7 +204,7 @@ fn Parser.iterator_range(mut p: Parser, lower: Expr, first: lex.Token, hint: str
         return p.reverse_range("(${start.code}, ${end.code}, $inclusive)", start.ty, hint)?
     }
     let bounds = "(${start.code}, ${end.code})"
-    p.lower_chain("${start.code}${op.text}${end.code}", start.ty, hint, false, "", RangeInput { bounds })?
+    p.lower_chain("${start.code}${op.text}${end.code}", start.ty, hint, false, "", RangeInput { bounds, inclusive: op.text == "..=" })?
 }
 
 priv fn Parser.reverse_range(mut p: Parser, bounds: str, item: str, hint: str) -> Expr fails { Diagnostic } {
@@ -299,13 +299,13 @@ priv fn Parser.iter_closure(mut p: Parser, parameter: str, code: str, expected: 
     body
 }
 
-// A for_each callback owns its environment for the whole traversal.
+// A for_each or fold callback owns its environment for the whole traversal.
 // Only the item binding and callback body execute on each iteration.
-priv fn Parser.each_callback(mut p: Parser, ty: str, value: str, source: str) -> Expr fails { Diagnostic } {
+priv fn Parser.each_callback(mut p: Parser, ty: str, value: str, source: str, accumulator: Option<Expr> = .None) -> Expr fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
     let setup = ""
     let index = p.closures.len()
-    if p.at("|") || p.at("move") {
+    if p.at("|") || p.at("move") || p.grouped_closure(")") {
         let base = p.locals.len()
         let declarations = p.capture_closure("_", true, ")")?
         p.locals.truncate(base)
@@ -313,24 +313,48 @@ priv fn Parser.each_callback(mut p: Parser, ty: str, value: str, source: str) ->
     } else if p.closure_id(at.text) is .Some(id) && p.closures[id].target == std.u64.MAX {
         index = id
         p.pos += 1
+    } else if accumulator is .Some(acc) {
+        let signature = compound("#FnPtr", [acc.ty.clone(), ty.clone(), acc.ty.clone()])
+        let id = p.callback_argument(true, signature, ")", mut setup)?
+        p.finish_args()?
+        p.constrain_callback(id, signature, at)?
+        let target = p.closures[id].target
+        if target == std.u64.MAX { fail error_at(at, "expected a function item") }
+        let f = p.functions[target]
+        let suffix = if f.io { "?" } else { "" }
+        let heap = if p.cell_mode { "heap, " } else { "" }
+        let call = "${target_fn(f, target)}($heap${mode_for(acc.ty)}${acc.code}, ${mode_for(ty)}$value)$suffix"
+        return Expr { code: call, ty: acc.ty.clone(), entry_setup: setup }
     } else { return p.iterator_callback(ty, value, "()")? }
     p.finish_args()?
     let c = p.closures[index].clone()
     if c.taken || c.once { fail error_at(at, "iterator needs a reusable callback") }
-    if c.params.len() != 1 { fail error_at(at, "for_each expects a unary callback") }
+    let slot = if accumulator.is_some() { 1u64 } else { 0u64 }
+    if c.params.len() != slot+1 { fail error_at(at, "incorrect iterator callback arity") }
     for loan in c.loans {
         if loan.exclusive && loan.owner == source { fail error_at(at, "cannot mutate the iterator source") }
     }
     p.reusable_captures(c)?
-    let arg = c.params[0].clone()
+    let locals = c.captures.clone()
+    let code = "({ "
+    let expected = "()"
+    if accumulator is .Some(acc) {
+        let first = c.params[0].clone()
+        require_type(at, first.ty, acc.ty)?
+        expected = acc.ty.clone()
+        first.ty = acc.ty.clone()
+        p.closures[index].params[0].ty = acc.ty.clone()
+        code.push("let ${first.code}: ${blood_type(acc.ty)} = ${stored_value(acc)}; ")
+        locals.push(move first)
+    }
+    let arg = c.params[slot].clone()
     require_type(at, arg.ty, ty)?
     arg.ty = ty.clone()
-    p.closures[index].params[0].ty = ty.clone()
-    let locals = c.captures.clone()
-    let code = "({ let ${arg.code} = $value; "
+    p.closures[index].params[slot].ty = ty.clone()
+    code.push("let ${arg.code} = $value; ")
     locals.push(move arg)
-    let body = p.inline_closure(index, move locals, move code, at, "()")?
-    require_type(at, "()", body.ty)?
+    let body = p.inline_closure(index, move locals, move code, at, expected)?
+    require_type(at, expected, body.ty)?
     if !c.copyable { p.closures[index].taken = true }
     body.entry_setup = setup
     body
@@ -390,7 +414,7 @@ fn Parser.join_iterator_tail(mut p: Parser) {
     p.pos = name+2
 }
 
-priv struct RangeInput { bounds: str = "", reverse: bool = false, socket: bool = false, cycle: str = "" }
+priv struct RangeInput { bounds: str = "", inclusive: bool = false, reverse: bool = false, socket: bool = false, cycle: str = "" }
 
 fn Parser.socket_lines(mut p: Parser, fd: str, hint: str) -> Expr fails { Diagnostic } {
     p.lower_chain(fd, "Result<String, IoError>", hint, false, "", RangeInput { socket: true })?
@@ -417,6 +441,9 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
     let storage = ""
     let setup = ""
     let finish = result.clone()
+    let prelude = ""
+    let sequence = source.clone()
+    let counter = cursor.clone()
     p.depth += 2
     while true {
         if p.at("}") && hint.starts_with("#Sequence<") {
@@ -456,6 +483,32 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
         if !p.eat(".") { fail p.error("expected a terminal iterator method such as .count()") }
         let method = p.take()?
         let name = method.text
+        if name == "fold" {
+            p.expect("(")?
+            let seed = p.expression(0, hint)?
+            if seed.ty.contains("&") { fail error_at(method, "borrowed fold accumulators require lifetime checking") }
+            p.check_move(seed, method)?
+            p.expect(",")?
+            output = seed.ty.clone()
+            // Rust evaluates the receiver before the seed, even for an empty iterator.
+            if range.bounds != "" {
+                prelude = "${pad}let limits_$input = ${range.bounds}\n"
+                let op = if range.inclusive { "..=" } else { ".." }
+                sequence = "limits_$input.0${op}limits_$input.1"
+            } else if source == "" {
+                prelude = "${pad}let start_$input = $cursor\n"
+                counter = "start_$input"
+            } else if cursor == "" && !range.socket {
+                let mode = if consume { "move " } else { "" }
+                prelude = "${pad}let source_$input = $mode$source\n"
+                sequence = "source_$input"
+            }
+            init = stored_value(seed)
+            let body = p.each_callback(ty, value, source, .Some(expr(result, output)))?
+            if body.entry_setup != "" { setup.push("$pad${body.entry_setup}\n") }
+            steps.push("$inner$result = ${body.code}\n")
+            break
+        }
         if name == "for_each" {
             p.expect("(")?
             let body = p.each_callback(ty, value, source)?
@@ -643,19 +696,21 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
     p.iter_append(start, source)?
     if storage.is_empty() { storage = output.clone() }
     let for_loop = output.starts_with("#AdaptedLoop<")
-    let out = if for_loop { "" } else { "({\n$setup${pad}let $result: ${blood_type(storage)} = $init\n" }
+    let out = if for_loop { "" } else { "({\n$prelude${pad}let $result: ${blood_type(storage)} = $init\n$setup" }
     // Blood needs an owned place for consuming iteration, even for vec![...].
-    if consume { out.push("${pad}let owned_$input = move $source\n") }
-    let sequence = if consume { "move owned_$input" } else { source.clone() }
+    if consume {
+        out.push("${pad}let owned_$input = move $sequence\n")
+        sequence = "move owned_$input"
+    }
     if range.socket {
         out.push("${pad}let buffer_$input = TtSocketLines {}\n${pad}while true {\n")
         out.push("${inner}let .Some($input) = move tt_net_line($source, mut buffer_$input) else { break }\n")
     } else if range.reverse {
         let state = "bounds_$input"
-        out.push("${pad}let $state = move $source\n${pad}while ${reverse_more(state)} {\n")
+        out.push("${pad}let $state = move $sequence\n${pad}while ${reverse_more(state)} {\n")
         out.push("$inner${reverse_step(state)}\n${inner}let $input = $state.1\n")
     } else if source == "" {
-        out.push("${pad}let counter_$input = $cursor\n${pad}while true {\n")
+        out.push("${pad}let counter_$input = $counter\n${pad}while true {\n")
         out.push("${inner}let $input = counter_$input\n${inner}counter_$input += 1\n")
     } else if cursor == "" {
         out.push("${pad}for $input in $sequence {\n")

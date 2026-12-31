@@ -350,6 +350,21 @@ fn Parser.vector_context(p: Parser, name: str) -> str {
         if t == "{" { depth += 1 }
         if t == name && i > 1 && p.tokens[i-1].text == "let" { break }
         if t == name && i >= 2 && p.tokens[i-1].text == "mut" && p.tokens[i-2].text == "let" { break }
+        if t == name && i+3 < p.tokens.len() && p.tokens[i+1].text == "." && p.tokens[i+3].text == "(" {
+            let method = p.tokens[i+2].text
+            let inferred = ""
+            for rule in p.trait_impls {
+                if !shared_slice(rule.owner) && !rule.owner.starts_with("Vec<") { continue }
+                for id in rule.methods {
+                    if p.functions[id].source_name != method { continue }
+                    if !shared_slice(rule.owner) { return "" }
+                    let item = element(pointee(rule.owner))
+                    if !integer.valid(item) || (inferred != "" && inferred != item) { return "" }
+                    inferred = item.clone()
+                }
+            }
+            if inferred != "" { return "Vec<$inferred>" }
+        }
         if t == name && i+5 < p.tokens.len() && p.tokens[i+1].text == "." &&
             p.tokens[i+2].text == "push" && p.tokens[i+3].text == "(" {
             let pushed = p.pushed_integer(name, i+4)
