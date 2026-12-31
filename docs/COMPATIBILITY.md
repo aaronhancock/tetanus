@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 721/987 valid standalone programs (+192 since 0.22), rejected 1,311/1,311 invalid ones and matched 471/572 valid run-pass programs (+128). The [reviewed list](../tests/upstream-runtime.csv) includes 418 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 266 valid programs failed translation or validation. The [performance rerun](#performance-at-719-valid-programs) covers the earlier compiler at 719 valid programs.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 722/987 valid standalone programs (+193 since 0.22), rejected 1,311/1,311 invalid ones and matched 471/572 valid run-pass programs (+128). The [reviewed list](../tests/upstream-runtime.csv) includes 418 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 265 valid programs failed translation or validation. The [performance rerun](#performance-at-719-valid-programs) covers the earlier compiler at 719 valid programs.
+
+The upstream `impl-trait/question_mark.rs` compile check now passes. Tetanus infers owned opaque payloads in `Result` and `Option` from constructors, branches and explicit returns. It checks `?` conversions against the inferred error type and keeps distinct opaque types separate at call sites. [Opaque return tests](../tests/opaque_cases.py) exercise both outcomes of a conversion and consumption of a returned vector iterator. Borrowed payloads and general inference across generic functions remain incomplete.
 
 Two more trait-object programs match Rust at runtime. Tetanus converts strings into boxed errors with either no marker bounds or both Send and Sync. Inherent methods on trait objects use the full set of bounds, accounting for aliases and duplicates. [Trait tests](../tests/trait_cases.py) cover formatting, moves, borrowed inputs and attempts to add missing bounds. Erased errors store a message. General downcasting and preservation of arbitrary error payloads remain unsupported.
 
@@ -253,7 +255,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | closures | 57/91 | 80/80 | 43/57 | 34 |
 | for-loop-while | 45/51 | 14/14 | 44/50 | 6 |
 | generics | 33/36 | 35/35 | 32/33 | 3 |
-| impl-trait | 69/116 | 150/150 | 13/19 | 47 |
+| impl-trait | 70/116 | 150/150 | 13/19 | 46 |
 | lifetimes | 24/40 | 100/100 | 5/8 | 16 |
 | match | 22/28 | 40/40 | 20/22 | 6 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
@@ -262,7 +264,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 64/88 | 104/104 | 43/63 | 24 |
 | traits | 172/210 | 189/189 | 124/140 | 38 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 721/987 | 1311/1311 | 471/572 | 266 |
+| Total | 722/987 | 1311/1311 | 471/572 | 265 |
 
 ## Language changes in 0.22
 

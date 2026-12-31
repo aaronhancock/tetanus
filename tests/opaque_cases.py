@@ -10,6 +10,26 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Test each distinction without specializing the unused generic bodies.
 PAIRS = {
+    "payload_bound": (
+        "#[derive(Debug)] struct A; fn f()->Option<impl std::fmt::Debug>{Some(A)}",
+        "struct A; fn f()->Option<impl std::fmt::Debug>{Some(A)}",
+        "does not implement 'Debug'",
+    ),
+    "payload_identity": (
+        "fn f()->Option<impl Copy>{Some(42)} fn test(){let mut a=f();a=f();}",
+        "fn f()->Option<impl Copy>{Some(42)} fn g()->Option<impl Copy>{Some(42)} fn test(){let mut a=f();a=g();}",
+        "expected Option<#Hidden",
+    ),
+    "payload_conversion": (
+        "fn g()->Result<(),u8>{Err(1)} fn f()->Result<(),impl Copy>{g()?;Ok::<_,u16>(())}",
+        "fn g()->Result<(),u16>{Err(1)} fn f()->Result<(),impl Copy>{g()?;Ok::<_,u8>(())}",
+        "no supported from conversion",
+    ),
+    "payload_item": (
+        "fn f(v:Vec<i32>)->Option<impl Iterator<Item=i32>>{Some(v.into_iter())}",
+        "fn f(v:Vec<i32>)->Option<impl Iterator<Item=u8>>{Some(v.into_iter())}",
+        "wrong item type",
+    ),
     "recursive_reference": (
         "fn f<'a:'a>()->impl Sized {let _:&'a i32=f::<'a>();loop{}}",
         "fn f<'a:'a>()->impl Sized {let _:&'a i32=f::<'a>();let n=1;&n}",
@@ -245,6 +265,35 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "nested_iterator": """
+        fn take(x: &mut Option<Vec<i32>>) -> Option<impl Iterator<Item=i32>> {
+            x.take().map_or(None, |v| Some(v.into_iter()))
+        }
+        fn main() {
+            let mut x = Some(vec![2,3,4]);
+            let mut it = take(&mut x).unwrap();
+            println!("{:?}", it.next());
+            for n in it { println!("{}", n); }
+            println!("{}", take(&mut x).is_none());
+        }
+    """,
+    "nested_results": """
+        use std::fmt::Debug;
+        fn source(b: bool) -> Result<(), u8> { if b { Ok(()) } else { Err(11) } }
+        fn convert(b: bool) -> Result<(), impl Debug> { source(b)?; Ok::<_,u16>(()) }
+        fn pick(b: bool) -> Result<impl Debug, impl Debug> {
+            if b { Ok(1) } else { Err(true) }
+        }
+        fn early(b: bool) -> Result<i32, impl Debug> {
+            if b { return Err(3); }
+            Ok(5)
+        }
+        fn main() {
+            println!("{:?} {:?}", convert(true), convert(false));
+            println!("{:?} {:?}", pick(true), pick(false));
+            println!("{:?} {:?}", early(true), early(false));
+        }
+    """,
     "function_item_layout": """
         fn hide() -> impl Copy { hide }
         fn inc(x: i32) -> i32 { x + 1 }

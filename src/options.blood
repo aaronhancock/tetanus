@@ -53,7 +53,7 @@ fn Parser.variant_path(mut p: Parser, at: lex.Token) -> VariantPath fails { Diag
     if !args.is_empty() && args.len() != count {
         fail error_at(at, "$family needs $count type argument(s)")
     }
-    for ty in args { p.validate_type(ty)? }
+    for ty in args { if ty != "_" { p.validate_type(ty)? } }
     VariantPath { family, name, args }
 }
 
@@ -84,6 +84,7 @@ fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fa
     if name != "None" {
         let index = if name == "Err" { 1u64 } else { 0u64 }
         p.expect("(")?
+        if args[index].starts_with("#Return<") { args[index] = "" }
         let value = p.expression(0, args[index])?
         if args[index] == "#Error" && is_ref(value.ty) { value = p.box_error(value, at)? }
         require_type(at, args[index], value.ty)?
@@ -140,6 +141,9 @@ fn Parser.propagate(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
         if p.regions.error_region != "" && types[1] == "&str" {
             p.regions.require(value, p.regions.error_region, at)?
         }
+        // The inference pass has no conversion target yet. The resolved
+        // body below must still prove From for the actual destination.
+        if dest[1].starts_with("#Return<") { return expr("(${value.code})?", types[0]) }
         if dest[1] != types[1] {
             let err = p.convert_value(expr("err", types[1]), dest[1], "from", at)?
             let ret = "Result.Err<${blood_type(dest[0])}, ${blood_type(dest[1])}>(${stored_value(err)})"
@@ -410,8 +414,10 @@ priv fn Parser.choice_method(mut p: Parser, recv: Expr, at: lex.Token, types: Ve
     let selected = if name == "ok_or_else" { ".Ok(value)" } else { "$success(value)" }
     if mapping {
         p.expect(",")?
-        let mapper = p.callback(types[0], output, true)?
-        require_type(at, output, mapper.body.ty)?
+        let infer = option_type(output) && output.contains("#Return<")
+        let mapper = p.callback(types[0], if infer { "" } else { output.clone() }, true)?
+        if infer { output = merge_payloads(output, mapper.body.ty, at)? }
+        else { require_type(at, output, mapper.body.ty)? }
         selected = mapper.body.code.clone()
         param = mapper.arg.clone()
     }

@@ -723,7 +723,9 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             }
             if shared_slice(p.result) && mutable_slice(value.ty) { value = value.shared_view() }
             p.check_move(value, at)?
-            require_type(at, p.result, value.ty)?
+            if option_type(p.result) && p.result.contains("#Return<") {
+                p.result = merge_payloads(p.result, value.ty, at)?
+            } else { require_type(at, p.result, value.ty)? }
             if tracked_reference(value.ty) { value.roots = borrow_roots(value) }
             p.regions.require_record(value, at)?
             p.regions.require(value, p.regions.output, at)?
@@ -919,6 +921,7 @@ fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {
             if item != "" { range_hint = "Vec<$item>" }
         }
         let first = p.expression(0, range_hint)?
+        if hidden_iterator(first.ty) { first.ty = type_args(first.ty)[0].clone() }
         if p.at("..") && p.tokens[p.pos+1].text == "{" { return p.open_range_loop(name, first, first_token)? }
         if first.ty == "#TcpIncoming" { return p.incoming_loop(IterPattern { name, writable, deref }, first, start)? }
         if first.ty.starts_with("Receiver<") {
@@ -1018,8 +1021,12 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             let branches = "if ${cond.code} { tt_vec((${yes.code})) } else { tt_vec((${other.code})) }"
             return Expr { code: branches, ty: hint.clone(), block_like: true, roots: ["#static"] }
         }
-        if yes.ty != "!" { require_type(at, yes.ty, other.ty)? }
-        ty = if yes.ty == "!" { other.ty.clone() } else { yes.ty.clone() }
+        if option_type(hint) && hint.contains("#Return<") {
+            ty = merge_payloads(yes.ty, other.ty, at)?
+        } else {
+            if yes.ty != "!" { require_type(at, yes.ty, other.ty)? }
+            ty = if yes.ty == "!" { other.ty.clone() } else { yes.ty.clone() }
+        }
         if tracked_reference(ty) { add_roots(mut roots, yes); add_roots(mut roots, other) }
         code.push(" else ${other.code}")
     } else {

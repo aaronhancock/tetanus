@@ -63,6 +63,7 @@ struct Function {
     opaque_result: bool = false,
     opaque_static: bool = false,
     hidden: str = "",
+    nested_return: str = "",
     unsafe_fn: bool = false,
     const_fn: bool = false,
     regions: Regions = Regions {},
@@ -405,13 +406,18 @@ fn Parser.signature(mut p: Parser) fails { Diagnostic } {
     let params = p.params()?
     p.anonymous_bounds(mut params, mut generic)
     let arrow = p.pos
-    let result = if p.eat("->") { p.read_type()? } else { "()" }
+    let result = "()"
+    if p.eat("->") {
+        p.trait_output = p.at("Result") || p.at("Option")
+        result = p.read_type()?
+        p.trait_output = false
+    }
     for arg in p.substitutions {
         for b in params { if arg.name == b.name { fail p.error("parameter shadows const argument") } }
     }
     p.substitutions.clear()
     let opaque_result = p.opaque_result(arrow, p.pos)
-    if opaque_result { p.check_captures(arrow, p.pos, generic, params)? }
+    if opaque_result || result.contains("#Return<") { p.check_captures(arrow, p.pos, generic, params)? }
     let opaque_static = opaque_result && p.opaque_static(arrow, p.pos)
     if result.contains("&") { p.check_elision(arguments, arrow, params)? }
     if p.eat("where") { p.where_bounds(mut generic)? }
