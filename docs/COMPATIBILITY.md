@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 661/987 valid standalone programs (+132 since 0.22), rejected 1,311/1,311 invalid ones and matched 426/572 valid run-pass programs (+83). The [reviewed list](../tests/upstream-runtime.csv) includes 373 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 326 valid programs failed translation or validation. The [performance rerun](#performance-at-659-valid-programs) covers the preceding compiler snapshot.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 664/987 valid standalone programs (+135 since 0.22), rejected 1,311/1,311 invalid ones and matched 429/572 valid run-pass programs (+86). The [reviewed list](../tests/upstream-runtime.csv) includes 376 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 323 valid programs failed translation or validation. The [performance rerun](#performance-at-664-valid-programs) covers this compiler snapshot.
+
+Three more upstream programs match at runtime. They cover vector macro evaluation, absolute standard library paths and consuming iterators over borrowed values. [Lifetime tests](../tests/lifetime_cases.py) check vectors and fixed arrays of shared scalar references, boxed slice conversion, references retained by a push and references extracted by a pop. Blood stores scalar copies. Tetanus tracks their owners and conservatively combines element lifetimes. This can keep a borrow active longer than Rust requires. Mutable reference arrays and general aliasing remain open.
 
 Two additional upstream programs match at runtime. They destructure fixed arrays in function parameters, including generic arithmetic and selecting a record with a destructor. [Array tests](../tests/array_cases.py) compare destructor output, borrowed parameters, rest bindings and string lifetimes. The compiler checks generic array lengths and borrowed moves before specialization. For records with destructors, array parameters currently require scalar fields and a separate owned binding for each element. General partial moves and cleanup across arbitrary control flow remain open.
 
@@ -73,20 +75,20 @@ All five standalone `impl-trait/in-ctfe` cases now compile. These are compile ch
 
 [Local tests](../tests/upstream_cases.py) check that discarded closures constrain types without executing, including an empty vector whose element type comes from a closure. They also cover capture conflicts, moves in loops and invariant lifetimes in opaque cell results. Discarding closures that own non-Copy captures still requires destructor support.
 
-## Performance at 659 valid programs
+## Performance at 664 valid programs
 
-All seven [targets](../benchmarks/targets.py) passed on the five checked-release workloads. Fresh compilation took 11.21% less time than 0.6 and 2.22 times as long as rustc. Native runs averaged 0.79 times Rust's elapsed time. String formatting contributed the largest gain. Collatz and sieve ran slightly slower than Rust.
+All seven [targets](../benchmarks/targets.py) passed on the five checked-release workloads. Fresh compilation took 10.55% less time than 0.6 and 2.26 times as long as rustc. Native runs averaged 0.78 times Rust's elapsed time. String formatting contributed the largest gain. Collatz ran 1.23% slower than Rust.
 
 Each ratio divides the Tetanus median by the indicated baseline on the same Apple Silicon host. The [0.6 comparison](../benchmarks/seed_control.py) interleaved 12 rounds with a verified, re-prepared 0.6 installation store. The [Rust comparison](../benchmarks/measure.py) used rustc 1.94.1. Both checked outputs and excluded project cache hits. RSS measures peak resident memory. Binary sizes are unstripped.
 
 | Workload | Fresh / 0.6 | Fresh / Rust | Build RSS / 0.6 | Run / Rust | Run CPU / Rust | Run RSS / Rust | Binary / Rust |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| functions | 0.9120× | 2.6645× | 0.9404× | 0.9816× | 0.9795× | 0.9600× | 0.3451× |
-| collatz | 0.9176× | 2.4781× | 0.9370× | 1.0106× | 1.0108× | 0.9400× | 0.3451× |
-| recursion | 0.8912× | 2.5172× | 0.9343× | 0.7983× | 0.7967× | 0.9400× | 0.3452× |
-| sieve | 0.8614× | 2.0666× | 0.9014× | 1.0161× | 1.0199× | 0.9947× | 0.3455× |
-| strings | 0.8591× | 1.5728× | 0.9067× | 0.3831× | 0.3753× | 0.9515× | 0.3817× |
-| Geometric mean | 0.8879× | 2.2208× | 0.9238× | 0.7903× | 0.7870× | 0.9570× | 0.3522× |
+| functions | 0.9268× | 2.5080× | 0.9407× | 0.9869× | 0.9807× | 0.9600× | 0.3451× |
+| collatz | 0.9108× | 2.4778× | 0.9360× | 1.0123× | 1.0120× | 0.9400× | 0.3451× |
+| recursion | 0.9174× | 2.7030× | 0.9360× | 0.7847× | 0.7821× | 0.9400× | 0.3452× |
+| sieve | 0.8634× | 2.1766× | 0.9007× | 0.9816× | 0.9819× | 0.9947× | 0.3455× |
+| strings | 0.8564× | 1.6249× | 0.9065× | 0.3781× | 0.3708× | 0.9515× | 0.3817× |
+| Geometric mean | 0.8945× | 2.2634× | 0.9238× | 0.7812× | 0.7767× | 0.9570× | 0.3522× |
 | Mean limit | 0.9000× | 2.5000× | — | 1.0000× | 1.0000× | — | — |
 | Per-case limit | — | 3.0000× | 1.1000× | 1.1000× | — | 1.1000× | 1.0000× |
 
@@ -94,11 +96,11 @@ Times below are median milliseconds with the 25th–75th percentiles in parenthe
 
 | Workload | Cold Rust | Cold Tetanus | Fresh Rust | Fresh Tetanus | Run Rust | Run Tetanus |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| functions | 67.01 (62.04–71.88) | 412.76 (406.39–424.14) | 64.33 (61.54–73.84) | 171.40 (164.06–212.31) | 1.15 (1.12–1.25) | 1.13 (1.10–1.17) |
-| collatz | 61.23 (60.64–61.74) | 385.15 (381.24–386.31) | 60.86 (60.61–62.23) | 150.81 (149.18–154.46) | 70.76 (70.68–70.94) | 71.51 (71.47–72.45) |
-| recursion | 57.83 (57.30–58.41) | 391.76 (373.19–418.37) | 64.27 (61.30–66.02) | 161.78 (160.05–164.61) | 86.95 (86.23–88.91) | 69.42 (68.81–70.54) |
-| sieve | 74.38 (73.82–75.68) | 405.55 (403.31–408.86) | 74.46 (73.24–76.23) | 153.88 (152.03–155.24) | 35.74 (34.62–37.56) | 36.32 (35.11–36.98) |
-| strings | 101.14 (99.97–102.53) | 417.61 (414.77–419.13) | 102.50 (102.00–103.09) | 161.21 (160.92–166.81) | 36.36 (36.17–36.71) | 13.93 (13.69–14.22) |
+| functions | 62.44 (60.09–65.77) | 394.65 (388.72–482.63) | 63.35 (61.96–64.72) | 158.89 (157.23–160.55) | 1.24 (1.20–1.31) | 1.23 (1.19–1.26) |
+| collatz | 61.08 (60.56–61.36) | 381.78 (378.50–408.55) | 63.61 (61.42–63.86) | 157.62 (153.23–165.69) | 70.44 (70.18–71.67) | 71.31 (70.94–71.86) |
+| recursion | 58.70 (58.17–59.44) | 380.86 (379.18–384.67) | 57.28 (57.00–58.48) | 154.82 (153.60–156.10) | 87.46 (85.93–89.85) | 68.63 (67.45–69.27) |
+| sieve | 67.36 (67.13–67.57) | 372.79 (369.88–380.00) | 67.03 (66.94–67.81) | 145.89 (144.66–148.69) | 35.58 (33.98–36.11) | 34.92 (34.00–36.61) |
+| strings | 97.41 (95.29–98.90) | 388.55 (385.82–398.37) | 95.83 (94.23–97.55) | 155.72 (151.70–161.09) | 36.28 (35.82–36.80) | 13.72 (13.37–13.91) |
 
 ## Coverage at 0.22
 

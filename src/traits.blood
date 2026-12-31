@@ -718,6 +718,21 @@ fn Parser.qualified_call(mut p: Parser, at: lex.Token, hint: str) -> Expr fails 
     if p.eat(">") {
         p.expect("::")?
         let method = p.take()?
+        if method.text == "into_vec" && owner.starts_with("[") && slice_type(owner) {
+            p.expect("(")?
+            let expected = if element(owner) == "_" { element(hint) } else { element(owner) }
+            let arg = p.expression(0, if expected == "" { "" } else { "Box<[$expected]>" })?
+            p.finish_args()?
+            if !arg.ty.starts_with("Box<[") { fail error_at(method, "expected a boxed slice") }
+            p.check_move(arg, method)?
+            let array = type_args(arg.ty)[0]
+            let item = element(array)
+            require_type(method, expected, item)?
+            let inner = "(${arg.code}).into_inner()"
+            let code = if slice_type(array) { inner.clone() }
+                else { "({ let items: ${blood_type(array)} = $inner; tt_vec(items) })" }
+            return Expr { code, ty: "Vec<$item>", roots: arg.roots.clone() }
+        }
         if p.function("${type_name(owner)}::${method.text}") is .Some(i) {
             return p.invoke(i, method, .None, hint)?
         }

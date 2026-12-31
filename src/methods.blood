@@ -250,7 +250,7 @@ fn Parser.standard_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -
     }
     if name == "to_vec" {
         p.expect(")")?
-        return expr("tt_vec($code)", "Vec<$item>")
+        return Expr { code: "tt_vec($code)", ty: "Vec<$item>", roots: recv.roots.clone() }
     }
     if name == "contains" || name == "binary_search" {
         let value = p.arg_code("&$item")?
@@ -265,12 +265,12 @@ fn Parser.standard_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -
         let value = "tt_get($code, $index, $last)"
         if p.at(".") && (p.tokens[p.pos+1].text == "copied" || p.tokens[p.pos+1].text == "cloned") {
             p.pos += 1
-            if p.take()?.text == "copied" && !copy_scalar(item) && item != "&str" {
+            if p.take()?.text == "copied" && !copy_scalar(item) && !tracked_reference(item) {
                 fail error_at(at, "copied requires a Copy item")
             }
             p.expect("(")?
             p.expect(")")?
-            return expr(value, "Option<$item>")
+            return Expr { code: value, ty: "Option<$item>", roots: recv.roots.clone() }
         }
         return expr(value, "Option<&$item>")
     }
@@ -279,7 +279,7 @@ fn Parser.standard_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -
     if !mutable { fail error_at(at, "'$name' requires a mutable collection") }
     if name == "sort" || name == "sort_unstable" || name == "reverse" || name == "dedup" || name == "pop" {
         p.expect(")")?
-        if name == "pop" { return expr("$code.try_pop()", "Option<$item>") }
+        if name == "pop" { return Expr { code: "$code.try_pop()", ty: "Option<$item>", roots: recv.roots.clone() } }
         if vector { return expr("$code.$name()", "()") }
         if name == "reverse" { return expr("tt_reverse(mut $code)", "()") }
         return expr("std.slice.$name(mut $code)", "()")
@@ -314,6 +314,7 @@ fn Parser.standard_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -
         if name == "push" { p.check_retained(code, value, at)? }
         p.check_move(value, at)?
         if name == "push" { p.check_push_regions(code, item, value, at)? }
+        p.retain_elements(code, value, at)?
         if name == "extend" && ty == "Vec<_>" &&
             (value.ty.starts_with("Vec<") || value.ty.starts_with("[") || value.ty.starts_with("#Repeated<")) {
             item = if value.ty.starts_with("#Repeated<") { type_args(value.ty)[0].clone() } else { element(value.ty) }

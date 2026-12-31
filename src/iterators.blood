@@ -157,7 +157,7 @@ fn Parser.iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnos
         // A plain iterator used directly as a for loop's source.
         return expr(recv.code, if borrowed { "&$base" } else { base.clone() })
     }
-    if item != "String" && !iter_scalar(item) && !option_type(item) && !item.starts_with("JoinHandle<") { fail error_at(method, "unsupported iterator item type '$item'") }
+    if item != "String" && !iter_scalar(item) && !scalar_reference(item) && !option_type(item) && !item.starts_with("JoinHandle<") { fail error_at(method, "unsupported iterator item type '$item'") }
     let ty = if borrowed { "&$item" } else { item.clone() }
     let consume = !borrowed && base.starts_with("Vec<")
     if p.at(".") && p.tokens[p.pos+1].text == "enumerate" {
@@ -174,7 +174,7 @@ fn Parser.iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnos
     if p.at(";") || ((p.at(")") || p.at(",")) && (consume || borrowed)) {
         let source = if borrowed { "&$base" } else { base.clone() }
         let mode = if consume { "move " } else { "" }
-        return expr("($mode${recv.code}, 0u64)", "#Iter<$source>")
+        return Expr { code: "($mode${recv.code}, 0u64)", ty: "#Iter<$source>", roots: recv.roots.clone() }
     }
     p.iter_chain(recv.code, ty, hint, consume, "")?
 }

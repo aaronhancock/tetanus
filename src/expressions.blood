@@ -239,6 +239,7 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
     if p.at("loop") { return p.loop_value(hint)? }
     if p.at("match") { return p.match_expr(hint)? }
     let t = p.take()?
+    if t.text == "::" && (p.at("std") || p.at("core")) { t = p.take()? }
     if p.ordering_path(t.text) { t.text = "TtOrdering" }
     if t.kind == "async_send" {
         p.check_async_send(t)?
@@ -372,7 +373,9 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
         }
         // A direct let can extend a temporary vector's lifetime. A call
         // borrowing that temporary can only use it through this statement.
-        let storage = if !exclusive && v.ty.starts_with("Vec<") && v.temporary_vector() { v.ty.clone() } else { "" }
+        let storage = if !exclusive && v.ty.starts_with("Vec<") && v.temporary_vector() { v.ty.clone() }
+            else if !exclusive && copy_scalar(v.ty) && p.tokens[start].kind == "id" && p.tokens[p.pos-1].text == ")" && !v.named_place { v.ty.clone() }
+            else { "" }
         if !exclusive && hint.starts_with("&") && !hint.starts_with("&mut ") {
             let result = p.deref_coercion(v, hint, t)?
             if tracked_reference(result.ty) {
@@ -567,6 +570,12 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
             let key = p.ident()?
             if key != "PI" && key != "TAU" { fail error_at(t, "unsupported floating point constant") }
             return expr("std.$ty.$key", ty)
+        }
+        if name == "std" && (sequence_at(p.tokens, p.pos, ["::", "boxed", "::", "Box"]) ||
+            sequence_at(p.tokens, p.pos, ["::", "vec", "::", "Vec"])) {
+            p.pos += 3
+            let at = p.take()?
+            return p.associated(at, hint)?
         }
         if name == "std" && p.tokens[p.pos+1].text == "collections" {
             p.pos += 2

@@ -82,7 +82,7 @@ priv fn Parser.array_bind(mut p: Parser, base: u64, subject: Expr,
         if p.locals[j].name == field.name { fail p.error("duplicate array binding") }
     }
     let name = p.bind(field.name, ty, field.writable)
-    if is_ref(ty) || ty == "&str" || ty.starts_with("[&str;") {
+    if is_ref(ty) || ty == "&str" || reference_collection(ty) {
         let i = p.locals.len()-1
         p.locals[i].roots = borrow_roots(subject)
         let end = p.last_local_use(field.name)
@@ -176,7 +176,7 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, parameter: bool 
     let parts: Vec<str> = [item.clone()]
     if tuple { parts = type_args(item) }
     let cleanup = parameter && p.needs_drop(item)?
-    let owned = !copy_scalar(item) && item != "&str"
+    let owned = !copy_scalar(item) && item != "&str" && !scalar_reference(item)
     if owned {
         if dynamic || is_ref(subject.ty) || !p.at("[") { fail p.error("expected a fixed owned array") }
         for part in parts {

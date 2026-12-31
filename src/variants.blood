@@ -583,6 +583,21 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         }
         let expected_arm = if ty != "!" { ty } else if choice != "" { choice } else { hint }
         let arm = if p.choice_value(expected_arm, "}")? is .Some(v) { v.clone() } else { p.match_arm(expected_arm)? }
+        // A push in a tuple-pattern arm can resolve an empty vector in
+        // the scrutinee. Blood needs that type at the constructor itself.
+        if subject.ty.contains("Vec<_>") && !subject.tuple_places.is_empty() {
+            let fields = type_args(subject.ty)
+            for i in base..p.locals.len() {
+                let b = p.locals[i]
+                let j = b.pattern_index
+                if j >= fields.len() || j >= subject.tuple_places.len() || fields[j] != "Vec<_>" ||
+                    subject.tuple_places[j] != "Vec.new()" || !b.ty.starts_with("Vec<") || b.ty == "Vec<_>" { continue }
+                fields[j] = b.ty.clone()
+                subject.tuple_places[j] = "Vec.new<${blood_type(element(b.ty))}>()"
+                subject.ty = compound("", fields)
+                subject.code = compound("", subject.tuple_places)
+            }
+        }
         if arm.named_place {
             let taken = p.take_deferred(arm)
             if taken != arm.code {

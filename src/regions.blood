@@ -50,6 +50,14 @@ fn shared_slice(ty: str) -> bool {
     ty.starts_with("&[") && !ty.contains(";")
 }
 
+fn scalar_reference(ty: str) -> bool {
+    tracked_reference(ty) && copy_scalar(pointee(ty))
+}
+
+fn reference_collection(ty: str) -> bool {
+    (ty.starts_with("Vec<&") || ty.starts_with("[&")) && tracked_reference(element(ty))
+}
+
 fn tracked_reference(ty: str) -> bool {
     ty.starts_with("&") && !ty.starts_with("&mut ")
 }
@@ -195,23 +203,28 @@ fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, param
     for i in 0..params.len() {
         let b = params[i]
         let lifetime = if b.ty.starts_with("&") || b.ty.starts_with("Option<&") { "#input$i" } else { "" }
+        if reference_collection(b.ty) {
+            lifetime = if b.type_lifetimes.is_empty() { "#input$i" } else { b.type_lifetimes[0].clone() }
+        }
         if b.lifetime != "" { lifetime = b.lifetime.clone() }
         r.inputs.push((b.code.clone(), lifetime))
     }
     if arrow+1 < p.pos && p.tokens[arrow].text == "->" {
         r.output_args = p.type_lifetimes(arrow+1)
         r.returns_self = p.tokens[arrow+1].text == "Self"
-        if result.starts_with("Option<&") && is_ref(type_args(result)[0]) && tracked_reference(type_args(result)[0]) {
-            if sequence_at(p.tokens, arrow+1, ["Option", "<", "&"]) && explicit_lifetime(p.tokens[arrow+4]) {
+        if reference_collection(result) || (result.starts_with("Option<&") && is_ref(type_args(result)[0]) && tracked_reference(type_args(result)[0])) {
+            if reference_collection(result) && !r.output_args.is_empty() {
+                r.output = r.output_args[0].clone()
+            } else if sequence_at(p.tokens, arrow+1, ["Option", "<", "&"]) && explicit_lifetime(p.tokens[arrow+4]) {
                 r.output = p.tokens[arrow+4].text.clone()
             } else {
                 for input in r.inputs {
                     if input.1 == "" { continue }
-                    if r.output != "" { fail p.error("ambiguous lifetime for borrowed Option result") }
+                    if r.output != "" { fail p.error("ambiguous lifetime for borrowed result") }
                     r.output = input.1.clone()
                     if !params.is_empty() && params[0].name == "self" && is_ref(params[0].ty) { break }
                 }
-                if r.output == "" { fail p.error("missing lifetime for borrowed Option result") }
+                if r.output == "" { fail p.error("missing lifetime for borrowed result") }
             }
             r.output_args = [r.output.clone()]
         }
@@ -292,6 +305,9 @@ fn Parser.type_lifetimes(p: Parser, start: u64) -> Vec<str> {
         i += 1
         if p.tokens[i].kind == "lifetime" { i += 1 }
         if p.tokens[i].text == "mut" { i += 1 }
+    }
+    if sequence_at(p.tokens, i, ["[", "&"]) && explicit_lifetime(p.tokens[i+2]) {
+        return [p.tokens[i+2].text.clone()]
     }
     // Box and Vec store their element. Keep the lifetime arguments on
     // the inner type path even if an alias later expands to a reference.
@@ -446,7 +462,7 @@ fn Regions.require_record(r: Regions, value: Expr, at: lex.Token) fails { Diagno
         let target = if r.output_args.is_empty() { "'static" } else { r.output_args[0].clone() }
         r.require(value, target, at)?
     }
-    if value.ty == "Vec<&str>" && !value.roots.is_empty() {
+    if reference_collection(value.ty) && !value.roots.is_empty() {
         let target = if r.output_args.is_empty() { "#unbound" } else { r.output_args[0].clone() }
         r.require(value, target, at)?
     }
@@ -507,7 +523,7 @@ fn Parser.borrow_argument(p: Parser, f: Function, index: u64, v: Expr, at: lex.T
                           mut roots: Vec<str>) fails { Diagnostic } {
     // A by-value T -> T can carry a shared loan even though no lifetime
     // occurs in the written signature. Preserve every possible input root.
-    if tracked_reference(v.ty) && f.params[index].ty == f.result {
+    if (tracked_reference(v.ty) || reference_collection(v.ty)) && f.params[index].ty == f.result {
         for param in f.generic {
             if param.name == f.result { add_roots(mut roots, v); break }
         }
@@ -625,6 +641,26 @@ fn Parser.check_record_regions(p: Parser, value: Expr, args: Vec<str>, at: lex.T
 fn input_region(b: Binding, i: u64) -> str {
     if i < b.type_lifetimes.len() && b.type_lifetimes[i] != "'_" { return b.type_lifetimes[i].clone() }
     "#${b.code}_$i"
+}
+
+// An existing vector can retain a new loan through its last use, even
+// when it was declared before the element's owner.
+fn Parser.retain_elements(mut p: Parser, code: str, value: Expr, at: lex.Token) fails { Diagnostic } {
+    if !scalar_reference(value.ty) && !reference_collection(value.ty) { return }
+    for i in 0..p.locals.len() {
+        if p.locals[i].code != code { continue }
+        let last = std.num.max(p.locals[i].loan_end, p.last_local_use(p.locals[i].name))
+        let loan = value.clone()
+        loan.roots = borrow_roots(value)
+        p.regions.require(loan, p.locals[i].lifetime, at)?
+        if last <= p.pos { return }
+        if loan.temporary_storage != "" || loan.roots.contains("#temporary") {
+            fail error_at(at, "temporary dropped while borrowed")
+        }
+        add_roots(mut p.locals[i].roots, loan)
+        p.locals[i].loan_end = last
+        return
+    }
 }
 
 // A vector input has a fixed element type, including when its nested

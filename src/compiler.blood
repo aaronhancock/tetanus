@@ -272,6 +272,12 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool) ->
             let borrowed = p.reservations.contains(b.code)
             let writable = b.writable && !borrowed
             let access = b.ty.clone()
+            for j in 0..i {
+                if p.locals[j].loan_end >= p.pos && reference_collection(p.locals[j].ty) && p.locals[j].roots.contains(b.code) {
+                    writable = false
+                    borrowed = true
+                }
+            }
             for j in i+1..p.locals.len() {
                 if p.locals[j].loan_end >= p.pos && p.locals[j].array_loan is .Some(loan) && loan.owner == b.code {
                     if projecting { continue }

@@ -4,15 +4,21 @@ fn Parser.collection(mut p: Parser, at: lex.Token, hint: str, dynamic: bool) -> 
     let item = element(hint)
     if item == "_" { item = "" }
     if item == "" && !dynamic { item = p.choice_hint(false) }
-    let references = !dynamic && slice_type(hint) && tracked_reference(item) && copy_scalar(pointee(item))
+    let references = scalar_reference(item)
     let values: Vec<str> = []
     let roots: Vec<str> = []
     while !p.eat("]") {
         let value = if !dynamic && p.choice_value(item, "]")? is .Some(v) { v.clone() } else { p.expression(0, item)? }
         if references && value.ty.starts_with("&mut ") && pointee(value.ty) == pointee(item) { value.ty = item.clone() }
-        if references { add_roots(mut roots, value) }
         p.check_move(value, at)?
-        if item == "" { item = value.ty.clone() }
+        if item == "" {
+            item = value.ty.clone()
+            references = scalar_reference(item)
+        }
+        if references {
+            add_roots(mut roots, value)
+            if dynamic && value.temporary_storage != "" { roots.push("#temporary") }
+        }
         require_type(at, item, value.ty)?
         if item == "&str" {
             // Blood owns the string in the collection. Keep Rust's loan
@@ -23,19 +29,19 @@ fn Parser.collection(mut p: Parser, at: lex.Token, hint: str, dynamic: bool) -> 
         if p.eat(";") {
             if values.len() != 1 { fail p.error("expected one value before ';'") }
             if dynamic {
-                if !copy_scalar(item) && !(item.starts_with("#MaybeUninit<") && p.copy_capture(item)) {
+                if !copy_scalar(item) && !references && !(item.starts_with("#MaybeUninit<") && p.copy_capture(item)) {
                     fail p.error("only scalar vector repeats are supported")
                 }
                 let count = p.expression(0, "usize")?
                 require_type(at, "usize", count.ty)?
                 p.expect("]")?
-                return expr("Vec.filled<${blood_type(item)}>(${count.code}, ${value.code})", "Vec<$item>")
+                return Expr { code: "Vec.filled<${blood_type(item)}>(${count.code}, ${value.code})", ty: "Vec<$item>", roots }
             }
             let n = p.array_length()?
             p.expect("]")?
             // The operand is evaluated once, even for an empty array.
             // Only two or more elements require a Copy operand.
-            if is_ref(item) { fail error_at(at, "collections of references are unsupported") }
+            if is_ref(item) && !references { fail error_at(at, "collections of references are unsupported") }
             let copy = p.copy_capture(item)
             if n > 1 && !copy { fail error_at(at, "repeated array element must implement Copy") }
             let operand = if copy { values[0].clone() } else { stored_value(value) }
@@ -146,7 +152,7 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
             // An array literal coerced to Box<[T]> needs owned backing storage.
             let values = p.collection(at, inner, true)?
             p.finish_args()?
-            return expr("Box.new(${values.code})", "Box<$inner>")
+            return Expr { code: "Box.new(${values.code})", ty: "Box<$inner>", roots: values.roots.clone() }
         }
         let value = p.expression(0, inner)?
         if inner.starts_with("dyn ") { p.expect(")")?; return p.box_object(value, inner, at)? }
@@ -522,6 +528,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
             p.check_retained(recv.code, value, at)?
             p.check_move(value, at)?
             p.infer_vec(recv.code, value.ty, at)?
+            p.retain_elements(recv.code, value, at)?
         } else { require_type(at, expected, value.ty)? }
         let _ = p.eat(",")
         p.expect(")")?

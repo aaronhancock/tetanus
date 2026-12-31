@@ -11,6 +11,30 @@ LONG = "fn choose<'a>(x:&'a str,y:&'a str,b:bool)->&'a str{if b{x}else{y}}"
 DATA = 'let mut x=String::from("x"); let mut y=String::from("yy");'
 VIEW = "fn view<T>(v:&[T])->&[T]{v} "
 CASES = {
+    "collection_return": """
+        fn repeat(x: &i32) -> Vec<&i32> { vec![x; 2] }
+        fn pair<'a>(x: &'a i32, y: &'a i32) -> [&'a i32; 2] { [x, y] }
+        fn main() {
+            let mut x = 4;
+            let other = 5;
+            let mut v = repeat(&x);
+            let [a, b] = pair(&x, &other);
+            v.push(b);
+            println!("{} {} {}", *a, *v.first().copied().unwrap(), *v.pop().unwrap());
+            x += 1;
+            println!("{}", x);
+        }
+    """,
+    "boxed_slice_to_vector": """
+        fn main() {
+            let data: Box<[i32]> = Box::new([2, 3, 5]);
+            let v = <[i32]>::into_vec(data);
+            println!("{} {}", v.len(), v[1]);
+            let n = 7;
+            let borrowed = <[_]>::into_vec(Box::new([&n]));
+            println!("{}", *borrowed[0]);
+        }
+    """,
     "borrowed_option_temporary": """
         fn main() {
             let item = Some(&String::from("text"));
@@ -281,6 +305,38 @@ BAD_DECL = {
 }
 INVALID = {name: code+" fn main(){}" for name, code in BAD_DECL.items()}
 INVALID.update({
+    "collection_local_escape": "fn bad()->Vec<&'static i32>{let x=1;vec![&x]}fn main(){}",
+    "array_local_escape": "fn bad()->[&'static i32;1]{let x=1;[&x]}fn main(){}",
+    "collection_static_element": "fn main(){let x=1;let v:Vec<&'static i32>=vec![&x];}",
+    "collection_temporary": """
+        fn one() -> i32 { 1 }
+        fn main() { let v=vec![&one();2]; println!("{}",*v[1]); }
+    """,
+    "push_later_owner": """
+        fn main() {
+            let mut v = Vec::new();
+            let mut x = 1;
+            v.push(&x);
+            x = 2;
+            println!("{}", *v[0]);
+        }
+    """,
+    "push_inner_scope": """
+        fn main() {
+            let mut v = Vec::new();
+            { let x = 1; v.push(&x); }
+            println!("{}", *v[0]);
+        }
+    """,
+    "pop_keeps_loan": """
+        fn main() {
+            let mut x = 1;
+            let mut v = vec![&x];
+            let r = v.pop().unwrap();
+            x = 2;
+            println!("{}", *r);
+        }
+    """,
     "borrowed_option_mutation": """
         fn main() {
             let mut owner = String::from("text");
