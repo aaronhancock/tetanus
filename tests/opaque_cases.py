@@ -10,6 +10,57 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Test each distinction without specializing the unused generic bodies.
 PAIRS = {
+    "generic_unit_pattern_requires_unit": (
+        "trait T {fn read(self)->impl std::fmt::Debug;} "
+        "struct S; impl S {fn read(self){}} "
+        "fn check<A:T>(t:A){let (t,)=(S,); let ()=t.read();}",
+        "trait T {fn read(self)->impl std::fmt::Debug;} "
+        "fn check<A:T>(t:A){let ()=t.read();}",
+        "expected (), found an opaque trait method result",
+    ),
+    "nested_deref_slice_is_not_copy": (
+        "use std::{fmt::Debug,ops::Deref}; "
+        "trait A {fn value()->impl Deref<Target=impl Debug + ?Sized>;} "
+        "impl A for () {fn value()->&'static [u8]{&[1u8,2]}}",
+        "use std::ops::Deref; "
+        "trait A {fn value()->impl Deref<Target=impl Copy + ?Sized>;} "
+        "impl A for () {fn value()->&'static [u8]{&[1u8,2]}}",
+        "opaque Deref target",
+    ),
+    "opaque_deref_does_not_expose_target": (
+        "use std::{fmt::Display,ops::Deref}; "
+        "fn value()->impl Deref<Target=impl Display>{Box::new(3u32)} "
+        "fn call(){println!(\"{}\",&*value());}",
+        "use std::{fmt::Display,ops::Deref}; "
+        "fn value()->impl Deref<Target=impl Display>{Box::new(3u32)} "
+        "fn call(){let _: &u32=&*value();}",
+        "expected &u32",
+    ),
+    "opaque_deref_relaxed_size_at_call": (
+        "use std::{fmt::Display,ops::Deref}; "
+        "fn value()->impl Deref<Target=impl Display>{Box::new(3u32)} "
+        "fn need<T>(_:&T){} fn call(){need(&*value());}",
+        "use std::{fmt::Display,ops::Deref}; "
+        "fn value()->impl Deref<Target=impl Display + ?Sized>{Box::new(3u32)} "
+        "fn need<T>(_:&T){} fn call(){need(&*value());}",
+        "must be Sized",
+    ),
+    "nested_deref_target_size": (
+        "use std::{fmt::Display,ops::Deref}; trait T { "
+        "fn show(self)->impl Deref<Target=impl Display + ?Sized>;} "
+        "impl T for () {fn show(self)->&'static str { \"text\" }}",
+        "use std::{fmt::Display,ops::Deref}; trait T { "
+        "fn show(self)->impl Deref<Target=impl Display>;} "
+        "impl T for () {fn show(self)->&'static str { \"text\" }}",
+        "opaque Deref target",
+    ),
+    "nested_deref_target_bound": (
+        "use std::ops::Deref; trait T {fn show(self)->impl Deref<Target=impl Copy>;} "
+        "impl T for () {fn show(self)->Box<u32>{Box::new(3)}}",
+        "use std::ops::Deref; trait T {fn show(self)->impl Deref<Target=impl Copy>;} "
+        "impl T for () {fn show(self)->Box<String>{Box::new(String::new())}}",
+        "opaque Deref target",
+    ),
     "generic_factory_nominal_identity": (
         "fn make<T>(_:T)->impl Fn()->u8{||1} fn same<T>(_:T,_:T){} "
         "fn call(){same(make(1u8),make(2u8));}",
@@ -368,6 +419,30 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "nested_deref_target": """
+use std::{fmt::Display, ops::Deref};
+trait Read {
+    fn text(self) -> impl Deref<Target = impl Display + ?Sized>;
+}
+struct Label;
+struct Number;
+impl Read for Label {
+    fn text(self) -> &'static str { "sample" }
+}
+impl Read for Number {
+    fn text(self) -> Box<u32> { Box::new(23) }
+}
+fn require(_: impl Deref<Target = impl Display + ?Sized>) {}
+fn label() -> impl Deref<Target = impl Display + ?Sized> { "opaque" }
+fn number() -> impl Deref<Target = impl Display> { Box::new(7) }
+fn debug_label() -> impl Deref<Target = impl std::fmt::Debug + ?Sized> { "debug" }
+fn main() {
+    println!("{:?} {:?}", &*Label.text(), &*Number.text());
+    println!("{} {} {:?}", &*label(), &*number(), &*debug_label());
+    require(Label.text());
+    require(Number.text());
+}
+    """,
     "higher_order_closure_factory": """
 struct State;
 fn bind<T, U, A, B, F>(mut a: A, mut f: F)

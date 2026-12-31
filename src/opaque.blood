@@ -494,12 +494,9 @@ fn Parser.check_hidden(p: Parser, f: Function, ty: str) fails { Diagnostic } {
 }
 
 priv fn Parser.hidden_bound(p: Parser, f: Function, ty: str, bound: str) fails { Diagnostic } {
-    if type_name(bound) == "Deref" && is_ref(ty) && p.trait_index("Deref").is_none() {
-        let (_, aliases) = trait_parts(bound)
-        for alias in aliases {
-            if alias.name != "Self::Target" || pointee(ty) != alias.ty {
-                fail error_at(p.tokens[f.start], "opaque Deref target does not match its declared associated type")
-            }
+    if type_name(bound) == "Deref" && standard_deref_target(ty) != "" && p.trait_index("Deref").is_none() {
+        if !p.prove_bound(ty, bound, f.generic, []) {
+            fail error_at(p.tokens[f.start], "opaque Deref target does not match its declared associated type")
         }
         return
     }

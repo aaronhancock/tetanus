@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 898/987 standalone programs that passed rustc metadata checks (+369 since 0.22), rejected 1,311/1,311 invalid ones and matched 548/572 valid run-pass programs (+205). The [reviewed list](../tests/upstream-runtime.csv) includes 488 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 89 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 899/987 standalone programs that passed rustc metadata checks (+370 since 0.22), rejected 1,311/1,311 invalid ones and matched 548/572 valid run-pass programs (+205). The [reviewed list](../tests/upstream-runtime.csv) includes 488 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 88 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
 Four of the 91 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The upstream `impl-trait/in-trait/nested-rpitit` program passes checking. Independently built Rust and Blood executables produce the same output. Trait implementations can refine `Deref<Target = impl Trait>` to a concrete reference or box, with `?Sized` permitting targets such as `str`. When a return signature keeps the target opaque, shared dereferencing preserves its declared bounds and type identity. The [opaque type tests](../tests/opaque_cases.py) cover the implicit size requirement, target trait obligations and dereferencing a returned opaque value. Mutable dereferencing of opaque results and arbitrary lifetime bounds on nested targets remain incomplete.
 
 The upstream `impl-trait/example-st` case matches Rust at runtime. Tetanus specializes generic move-closure factories, preserves opaque type identity across concrete arguments and infers the signature of a returned callback for immediate invocation. Inlined closures can use `?` with a concrete owned `Option` or `Result`. The [opaque type tests](../tests/opaque_cases.py) cover callback evaluation order, independent mutable copies and early failure that leaves the caller running. Escaping higher-order environments, propagation across nested loops and generic factory arguments requiring lifetime or destructor tracking remain incomplete.
 
@@ -819,7 +821,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | closures | 83/91 | 80/80 | 55/57 | 8 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 35/36 | 35/35 | 33/33 | 1 |
-| impl-trait | 92/116 | 150/150 | 18/19 | 24 |
+| impl-trait | 93/116 | 150/150 | 18/19 | 23 |
 | lifetimes | 31/40 | 100/100 | 6/8 | 9 |
 | match | 26/28 | 40/40 | 21/22 | 2 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
@@ -828,7 +830,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 81/88 | 104/104 | 59/63 | 7 |
 | traits | 195/210 | 189/189 | 134/140 | 15 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 898/987 | 1311/1311 | 548/572 | 89 |
+| Total | 899/987 | 1311/1311 | 548/572 | 88 |
 
 ## Language changes in 0.22
 

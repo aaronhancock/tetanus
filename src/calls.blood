@@ -95,17 +95,21 @@ fn Parser.builtin_bound(p: Parser, ty: str, bound: str) -> bool {
     if is_ref(ty) { return p.supports_bound(pointee(ty), bound) }
     if p.record(ty) is .Some(i) && p.records[i].derives.contains(bound) { return true }
     if p.enum_index(ty) is .Some(i) && p.enums[i].derives.contains(bound) { return true }
-    if bound == "Hash" { return (copy_scalar(ty) && !is_float(ty)) || ty == "&str" || ty == "String" }
+    if bound == "Hash" { return (copy_scalar(ty) && !is_float(ty)) || ty == "&str" || ty == "str" || ty == "String" }
     if bound == "Display" {
         if is_ref(ty) && ty != "&str" { return p.builtin_bound(pointee(ty), bound) }
-        return integer.valid(ty) || scalar_type(ty) || ty == "bool" || ty == "&str" || ty == "String"
+        return integer.valid(ty) || scalar_type(ty) || ty == "bool" || ty == "str" || ty == "&str" || ty == "String"
     }
     if bound != "Copy" && bound != "Clone" && bound != "Debug" && bound != "PartialEq" &&
         bound != "PartialOrd" && bound != "Eq" && bound != "Ord" { return false }
     if (bound == "Eq" || bound == "Ord") && is_float(ty) { return false }
     if copy_scalar(ty) || ty == "&str" { return true }
     if ty == "String" { return bound != "Copy" }
-    if ty.starts_with("[") { return p.supports_bound(element(ty), bound) }
+    if ty == "str" { return bound != "Copy" && bound != "Clone" }
+    if ty.starts_with("[") {
+        if slice_type(ty) && (bound == "Copy" || bound == "Clone") { return false }
+        return p.supports_bound(element(ty), bound)
+    }
     if ty.starts_with("(") || option_type(ty) || (bound != "Copy" && ty.starts_with("Vec<")) {
         for item in type_args(ty) { if !p.supports_bound(item, bound) { return false } }
         return true

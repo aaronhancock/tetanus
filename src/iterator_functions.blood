@@ -46,15 +46,24 @@ fn Parser.collect_record(mut p: Parser, owner: str, item: str, source: str, at: 
     "${target_fn(body, target)}(${heap}move $source)$suffix"
 }
 
-fn Parser.opaque_type(mut p: Parser, trait_output: bool) -> str fails { Diagnostic } {
+fn Parser.opaque_type(mut p: Parser, trait_output: bool, associated: bool = false) -> str fails { Diagnostic } {
     let double = p.at("DoubleEndedIterator") && p.trait_index("DoubleEndedIterator").is_none() &&
         p.pos >= 2 && p.tokens[p.pos-2].text == "->"
     if double { p.pos += 1 }
-    else if !p.eat("Iterator") {
+    else if associated || !p.eat("Iterator") {
         let direct_return = trait_output || p.pos >= 2 && (p.tokens[p.pos-2].text == "->" || p.tokens[p.pos-2].text == "=")
         let captured = false
-        let bounds: Vec<str> = [p.bound_name()?]
+        let relaxed = associated && p.eat("?")
+        let bounds: Vec<str> = []
+        if relaxed { p.expect("Sized")? }
+        else { bounds.push(p.bound_name()?) }
         while p.eat("+") {
+            if associated && p.eat("?") {
+                if relaxed { fail p.error("duplicate relaxed size bound") }
+                p.expect("Sized")?
+                relaxed = true
+                continue
+            }
             if p.tokens[p.pos].kind == "lifetime" { p.pos += 1; continue }
             if p.eat("use") {
                 if !direct_return || captured { fail p.error("expected a single precise capture on a return type") }
@@ -62,8 +71,12 @@ fn Parser.opaque_type(mut p: Parser, trait_output: bool) -> str fails { Diagnost
                 p.capture_list()?
                 continue
             }
-            if callable_type(bounds[0]) { fail p.error("unsupported additional callback bound") }
+            if !bounds.is_empty() && callable_type(bounds[0]) { fail p.error("unsupported additional callback bound") }
             bounds.push(p.bound_name()?)
+        }
+        if associated && !bounds.contains("Sized") {
+            // Opaque associated types are implicitly Sized unless relaxed.
+            bounds.push(if relaxed { "#RelaxedSize" } else { "Sized" })
         }
         return std.text.join(bounds, "+")
     }

@@ -582,6 +582,9 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     }
     if name == "*" {
         let v = p.expression(11, "")?
+        if v.ty.starts_with("#Hidden") && !assignment(p.peek()) && p.opaque_deref(v, t)? is .Some(target) {
+            return target
+        }
         if integer_pointer(v.ty) { fail error_at(t, "cannot dereference an integer address without a backing allocation") }
         if wide_ptr(v.ty) {
             if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
@@ -616,7 +619,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             return Expr { code: v.code.clone(), ty: type_args(v.ty)[0].clone(), roots: v.roots.clone(),
                           shared_owner: if v.roots.is_empty() { "" } else { v.roots[0].clone() } }
         }
-        if v.ty == "String" {
+        if v.ty == "String" || v.ty == "&str" {
             return Expr { code: v.code.clone(), ty: "str", roots: borrow_roots(v), borrowed_place: true }
         }
         if v.ty.starts_with("Vec<") {

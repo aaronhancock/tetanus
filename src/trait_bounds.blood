@@ -150,7 +150,7 @@ priv fn Parser.matches_associated(p: Parser, expected: str, actual: str, assumpt
     if expected.starts_with("#Opaque<") {
         if actual.contains("&") { return false }
         for required in type_args(expected) {
-            if !p.prove_bound(actual, required, assumptions, path) { return false }
+            if required != "#RelaxedSize" && !p.prove_bound(actual, required, assumptions, path) { return false }
         }
         return true
     }
@@ -348,6 +348,14 @@ priv fn standard_iterator_item(ty: str, family: str) -> str {
     item
 }
 
+fn standard_deref_target(ty: str) -> str {
+    if ty == "&str" || ty == "String" { return "str" }
+    if ty.starts_with("Vec<") { return "[${element(ty)}]" }
+    if ty.starts_with("Box<") { return type_args(ty)[0].clone() }
+    if is_ref(ty) { return pointee(ty) }
+    ""
+}
+
 fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>, path: Vec<str>) -> bool {
     if ty.len() > 4096 || bound.len() > 4096 || path.len() >= 48 { return false }
     if !assumptions.is_empty() {
@@ -363,9 +371,11 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
     }
     if ty.starts_with("#Hidden") && p.bound_includes(ty, type_args(ty)[1], bound) { return true }
     if ty.starts_with("#Opaque<") {
-        for promised in type_args(ty) {
+        let bounds = type_args(ty)
+        for promised in bounds {
             if p.bound_includes(ty, promised, bound) { return true }
         }
+        if bound == "Sized" && bounds.contains("#RelaxedSize") { return false }
     }
     // A projection inherits the obligations from its declaring trait.
     // Only use those obligations when the owner has a matching witness.
@@ -427,7 +437,16 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
                     aliases[0].name == "Self::Output" && aliases[0].ty == ty)
             }
         }
-        if bound == "Deref" && (ty.starts_with("Box<") || is_ref(ty)) { return true }
+        if operator == "Deref" {
+            let target = standard_deref_target(ty)
+            if target != "" {
+                let (plain, aliases) = trait_parts(bound)
+                if plain != "Deref" { return false }
+                if aliases.is_empty() { return true }
+                if aliases.len() != 1 || aliases[0].name != "Self::Target" { return false }
+                return p.matches_associated(aliases[0].ty, target, assumptions, path)
+            }
+        }
         if bound == "Copy" || bound == "Clone" {
             // Deriving these traits makes the implementation conditional
             // on its type arguments. Explicit impls use match_impl below.
@@ -839,7 +858,10 @@ fn Parser.associated_bound(mut p: Parser, binders: Vec<str> = []) -> str fails {
             let output = p.trait_output
             let tuple = p.at("(")
             if tuple { p.trait_output = true }
-            let ty = p.read_type()?
+            let ty = if nested {
+                p.expect("impl")?
+                p.opaque_type(false, true)?
+            } else { p.read_type()? }
             p.trait_output = output
             if tuple && ty.contains("#Return<") { ty = ty.replace("#Return<", "#Opaque<") }
             // Retain the trait lifetime slot through higher-ranked substitution.
@@ -849,11 +871,14 @@ fn Parser.associated_bound(mut p: Parser, binders: Vec<str> = []) -> str fails {
             // A nested impl Trait constrains the associated
             // type without equating it to the spelling of the trait.
             if nested {
-                if name == "IntoIterator" {
-                    for i in start..p.pos {
-                        if p.tokens[i].kind == "lifetime" { fail error_at(p.tokens[i], "nested iterator item lifetime requires a proof") }
+                for i in start..p.pos {
+                    let token = p.tokens[i]
+                    if token.kind != "lifetime" { continue }
+                    if binders.contains(token.text) {
+                        fail error_at(token, "nested opaque type cannot capture this higher-ranked lifetime")
                     }
-                } else if ty.contains("+") { fail p.error("unsupported compound associated bound") }
+                    if name == "IntoIterator" { fail error_at(token, "nested iterator item lifetime requires a proof") }
+                }
                 let requirements = compound("#Opaque", ty.split("+"))
                 args.push("#Assoc$key<$requirements>")
             } else if static_item {
@@ -944,8 +969,8 @@ priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, ar
         }
     }
     if key == "Target" && wanted == "Deref" && p.trait_index("Deref").is_none() {
-        if ty.starts_with("Box<") { return type_args(ty)[0].clone() }
-        if is_ref(ty) { return pointee(ty) }
+        let target = standard_deref_target(ty)
+        if target != "" { return target }
     }
     let value = ""
     if key == "Item" {

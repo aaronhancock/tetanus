@@ -120,6 +120,36 @@ priv fn Parser.deref_preconditions(mut p: Parser, entry: TraitImpl, v: Expr, arg
     code
 }
 
+// Select the projection using the public contract. Emit the concrete
+// projection while keeping an associated opaque target nominal.
+fn Parser.opaque_deref(mut p: Parser, value: Expr, at: lex.Token) -> Option<Expr> fails { Diagnostic } {
+    if p.trait_index("Deref").is_some() { return .None }
+    let hidden = type_args(value.ty)
+    for bound in hidden[1].split("+") {
+        let (plain, aliases) = trait_parts(bound)
+        if plain != "Deref" { continue }
+        let actual = hidden[0]
+        let target = standard_deref_target(actual)
+        let place = value.code.clone()
+        if target != "" {
+            if actual.starts_with("Box<") { place = "(${value.code}).view()" }
+            if actual.starts_with("Vec<") { place = "(${value.code}).view_of()" }
+        } else {
+            let concrete = expr(value.code, actual)
+            let .Some(projected) = p.project_deref(concrete, at)? else { return .None }
+            target = projected.ty.clone()
+            place = projected.code.clone()
+        }
+        let signature = if aliases.is_empty() { "#Opaque<#RelaxedSize>" } else { aliases[0].ty.clone() }
+        let ty = if signature.starts_with("#Opaque<") {
+            let contract = std.text.join(type_args(signature), "+")
+            "#HiddenTarget${type_name(value.ty)[7..]}<$target, $contract>"
+        } else { signature.clone() }
+        return .Some(Expr { code: place, ty, roots: borrow_roots(value), borrowed_place: true })
+    }
+    .None
+}
+
 fn Parser.project_deref(mut p: Parser, v: Expr, at: lex.Token, mutable: bool = false) -> Option<Expr> fails { Diagnostic } {
     for i in 0..p.trait_impls.len() {
         let entry = p.trait_impls[i]

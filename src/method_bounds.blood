@@ -23,10 +23,17 @@ fn Parser.check_dyn_trait(p: Parser, at: lex.Token) fails { Diagnostic } {
 // shadowed receiver or an ambiguous method needs ordinary body inference.
 fn Parser.generic_method_calls(p: Parser, f: Function) fails { Diagnostic } {
     let shadowed: Vec<str> = []
+    let blocks = 0u64
     for i in f.start+1..f.end-1 {
+        if p.tokens[i].text == "{" { blocks += 1 }
+        if p.tokens[i].text == "}" && blocks > 0 { blocks -= 1 }
         if p.tokens[i].text == "let" {
-            shadowed.push(p.tokens[i+1].text.clone())
-            if p.tokens[i+1].text == "mut" && i+2 < f.end { shadowed.push(p.tokens[i+2].text.clone()) }
+            let stop = p.outer_token(i+1, f.end, ";")
+            let equals = p.outer_token(i+1, stop, "=")
+            let end = p.outer_token(i+1, equals, ":")
+            for j in i+1..end {
+                if p.tokens[j].kind == "id" { shadowed.push(p.tokens[j].text.clone()) }
+            }
         }
         if p.tokens[i].text != "." || i+2 >= f.end { continue }
         let explicit = p.tokens[i+2].text == "::"
@@ -44,6 +51,7 @@ fn Parser.generic_method_calls(p: Parser, f: Function) fails { Diagnostic } {
         let owner = ""
         let params: Vec<Binding> = []
         let restricted: Option<Requirement> = .None
+        let opaque_result = false
         for item in p.traits {
             if !item.generic.is_empty() { continue }
             for method in item.methods {
@@ -51,6 +59,7 @@ fn Parser.generic_method_calls(p: Parser, f: Function) fails { Diagnostic } {
                 matches += 1
                 owner = item.name.clone()
                 params = method.generic.clone()
+                opaque_result = method.opaque_result
                 if !method.trait_predicates.is_empty() { restricted = .Some(method.clone()) }
             }
         }
@@ -75,6 +84,14 @@ fn Parser.generic_method_calls(p: Parser, f: Function) fails { Diagnostic } {
         if ty != "" {
             if !p.standard_method_bound(ty, at.text, f.generic) && !p.prove_bound(ty, owner, f.generic, []) && !p.prove_bound("&$ty", owner, f.generic, []) {
                 fail error_at(at, "no bound on '$ty' provides '${at.text}'")
+            }
+            if opaque_result && !explicit && blocks == 0 && i >= f.start+6 &&
+                sequence_at(p.tokens, i-5, ["let", "(", ")", "="]) &&
+                p.prove_bound(ty, owner, f.generic, []) {
+                let close = p.outer_token(i+3, f.end, ")")
+                if close+1 < f.end && p.tokens[close+1].text == ";" {
+                    fail error_at(at, "expected (), found an opaque trait method result")
+                }
             }
             // Uninstantiated callers must also prove the method's
             // projection bounds, either by equality or a where clause.

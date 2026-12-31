@@ -1021,7 +1021,7 @@ fn Parser.bound_name(mut p: Parser) -> str fails { Diagnostic } {
     }
     let qualified = p.at("std") || p.at("core")
     p.standard_bound_path()?
-    let ty = p.plain_bound()?
+    let ty = p.plain_bound(names)?
     if !qualified && (ty == "UnwindSafe" || ty == "RefUnwindSafe") && p.trait_index(ty).is_none() {
         let imported = for b in p.imported { if b.ty == "#UnwindTrait" && b.name == ty { break true } } else { false }
         if !imported { fail p.error("import $ty to use it as a bound") }
@@ -1056,12 +1056,12 @@ fn Parser.bound_name(mut p: Parser) -> str fails { Diagnostic } {
     ty
 }
 
-priv fn Parser.plain_bound(mut p: Parser) -> str fails { Diagnostic } {
+priv fn Parser.plain_bound(mut p: Parser, names: Vec<str>) -> str fails { Diagnostic } {
     if !p.at("Fn") && !p.at("FnMut") && !p.at("FnOnce") {
         if p.tokens[p.pos].kind == "id" && p.tokens[p.pos+1].text == "<" {
             for i in p.pos+2..p.tokens.len() {
                 if p.tokens[i].text == "=" || (p.tokens[i].text == ":" && p.tokens[i+1].kind == "lifetime") {
-                    return p.associated_bound()?
+                    return p.associated_bound(names)?
                 }
                 if p.tokens[i].text == "{" || p.tokens[i].text == ";" || p.tokens[i].text.starts_with(">") { break }
             }
