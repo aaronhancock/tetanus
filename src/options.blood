@@ -153,6 +153,22 @@ fn Parser.propagate(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
     if !option_type(ty) { fail error_at(at, "'?' requires Option or Result") }
     if optional_split_item(ty) != "" { fail error_at(at, "use match to bind an optional split") }
     let types = type_args(ty)
+    if p.closure_exit is .Some(depth) {
+        if p.loops != depth || !p.region_free_result(ty) {
+            fail error_at(at, "closure propagation across a loop or a borrow is unsupported")
+        }
+        let dest = type_args(p.result)
+        if types.len() != dest.len() { fail error_at(at, "closure propagation requires the same result family") }
+        p.check_move(value, at)?
+        if types.len() == 1 {
+            let none = "Option.None<${blood_type(dest[0])}>"
+            return expr("(match ${stored_value(value)} { .Some(v) => v, .None => { break $none } })", types[0])
+        }
+        let err = if dest[1] == types[1] { expr("err", types[1]) }
+            else { p.convert_value(expr("err", types[1]), dest[1], "from", at)? }
+        let ret = "Result.Err<${blood_type(dest[0])}, ${blood_type(dest[1])}>(${stored_value(err)})"
+        return expr("(match ${stored_value(value)} { .Ok(v) => v, .Err(err) => { break $ret } })", types[0])
+    }
     if types.len() == 1 {
         if !p.result.starts_with("Option<") {
             fail error_at(at, "cannot propagate None from a function returning ${p.result}")
@@ -211,6 +227,16 @@ fn Parser.callback(mut p: Parser, parameter: str, hint: str, inline: bool) -> Ca
         let body = p.inline_closure(id, move locals, "({ ", at, hint)?
         require_type(at, hint, body.ty)?
         return Callback { arg, body }
+    }
+    if !arg.is_empty() && hint.starts_with("Result<") && (at.text == "Ok" || at.text == "Err") &&
+        p.function(at.text).is_none() && p.record(at.text).is_none() &&
+        !(for b in p.locals { if b.name == at.text { break true } } else { false }) {
+        let args = type_args(hint)
+        let slot = if at.text == "Ok" { 0u64 } else { 1u64 }
+        require_type(at, args[slot], parameter)?
+        if is_ref(parameter) { fail error_at(at, "borrowed payloads are unsupported") }
+        let _ = p.take()?
+        return Callback { arg, body: expr("Result.${at.text}<${blood_type(args[0])}, ${blood_type(args[1])}>(move $arg)", hint) }
     }
     if at.kind == "id" && at.text != "drop" && at.text != "move" {
         let i = std.u64.MAX
@@ -295,12 +321,15 @@ fn Parser.callback(mut p: Parser, parameter: str, hint: str, inline: bool) -> Ca
     }
     let old_loops = p.loops
     let old_result = p.result.clone()
+    let closure_exit = p.closure_exit
+    p.closure_exit = .None
     p.loops = 0
     p.result = expected.clone()
     let first = p.pos
     let body = p.expression(0, expected)?
     require_type(at, expected, body.ty)?
     p.result = old_result
+    p.closure_exit = closure_exit
     p.loops = old_loops
     p.locals.truncate(base)
     if inline {
@@ -414,9 +443,18 @@ priv fn Parser.choice_method(mut p: Parser, recv: Expr, at: lex.Token, types: Ve
     let eager = name == "or" || name == "map_or"
     let mapping = name == "map_or" || name == "map_or_else"
     if eager {
+        let constructor_hint = if (p.at("Ok") || p.at("Err")) && expected.starts_with("Result<") {
+            let end = p.outer_token(p.pos, p.tokens.len(), ")")
+            if end+1 < p.tokens.len() && !expected.contains("#Return<") {
+                match p.tokens[end+1].text {
+                    "." | "?" | "[" | "(" => "",
+                    _ => expected.clone(),
+                }
+            } else { "" }
+        } else { "" }
         let value = p.expression(0, if !mapping { ty.clone() }
             else if p.at("None") && expected.starts_with("Option<") { expected.clone() }
-            else { "" })?
+            else { constructor_hint })?
         if !mapping { require_type(at, ty, value.ty)?; if !value.roots.is_empty() { add_roots(mut roots, value) } }
         output = value.ty.clone()
         // Eager defaults always evaluate, after the receiver and before selection.

@@ -10,6 +10,30 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Test each distinction without specializing the unused generic bodies.
 PAIRS = {
+    "generic_factory_nominal_identity": (
+        "fn make<T>(_:T)->impl Fn()->u8{||1} fn same<T>(_:T,_:T){} "
+        "fn call(){same(make(1u8),make(2u8));}",
+        "fn make<T>(_:T)->impl Fn()->u8{||1} fn same<T>(_:T,_:T){} "
+        "fn call(){same(make(1u8),make(2u16));}",
+        "expected #Hidden",
+    ),
+    "generic_factory_moving_capture": (
+        "fn make<T:Copy>(x:T)->impl Fn()->T{move||x} fn call(){make(1u8)();}",
+        "fn make<T>(x:T)->impl Fn()->T{move||x} fn call(){make(1u8)();}",
+        "reusable callback cannot move a captured value",
+    ),
+    "generic_factory_unsatisfied_bound": (
+        "fn make<T:Copy>(x:T)->impl Fn()->T{move||x} fn call(){make(1u8)();}",
+        "fn make<T:Copy>(x:T)->impl Fn()->T{move||x} fn call(){make(String::new())();}",
+        "unsatisfied bound",
+    ),
+    "closure_propagation_boundary": (
+        "fn make()->impl Fn()->Option<u8>{||{let n=Some(3u8)?;Some(n)}} "
+        "fn call(){make()();}",
+        "fn make()->impl Fn()->Result<u8,()>{||{let n=Some(3u8)?;Ok(n)}} "
+        "fn call(){make()();}",
+        "closure propagation requires the same result family",
+    ),
     "nominal_opaque_identity": (
         "struct Wrap<T>(T); fn make()->Wrap<impl Sized>{Wrap(42)} "
         "fn accept<T>(_:T,_:T){} fn use_value(){accept(make().0,make().0);}",
@@ -344,6 +368,81 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "higher_order_closure_factory": """
+struct State;
+fn bind<T, U, A, B, F>(mut a: A, mut f: F)
+    -> impl FnMut(&mut State) -> Result<U, ()>
+where A: FnMut(&mut State) -> Result<T, ()>,
+      F: FnMut(T) -> B,
+      B: FnMut(&mut State) -> Result<U, ()>
+{
+    move |state| { let r = a(state)?; f(r)(state) }
+}
+fn atom<T>(x:T) -> impl FnMut(&mut State) -> Result<T, ()> {
+    let mut x = Some(x);
+    move |_| x.take().map_or(Err(()), Ok)
+}
+fn compare(x:i32) -> bool { println!("map {}", x); x > 4 }
+fn main() {
+    let mut f = bind(atom(5), |x| atom(compare(x)));
+    println!("{:?}", f(&mut State));
+    println!("{:?}", f(&mut State));
+    println!("done");
+}
+    """,
+    "owned_mutable_callback_copied_by_value": """
+fn wrap<F: FnMut() -> i32>(mut f:F) -> impl FnMut() -> i32 { move || f() }
+fn main() {
+    let mut state = 0;
+    let mut source = move || { state += 1; state };
+    let mut a = wrap(source);
+    let mut b = wrap(source);
+    println!("{} {} {} {}", a(), a(), b(), source());
+}
+    """,
+    "generic_closure_factory": """
+fn make<T: Copy>(value: T) -> impl FnMut() -> T {
+    let mut calls = 0;
+    move || {
+        let copy: T = value;
+        calls += 1;
+        assert!(calls < 3);
+        copy
+    }
+}
+fn main() {
+    let mut a = make(17i32);
+    let mut b = make(false);
+    println!("{} {} {}", a(), b(), a());
+    println!("{}", make(9u8)());
+}
+    """,
+    "result_from_generic_factory": """
+struct State;
+fn atom<T>(value: T) -> impl FnMut(&mut State) -> Result<T, ()> {
+    let mut value = Some(value);
+    move |_| value.take().map_or(Err(()), Ok)
+}
+fn main() {
+    let mut state = State;
+    let mut atom = atom(5u32);
+    println!("{:?} {:?}", atom(&mut state), atom(&mut state));
+}
+    """,
+    "closure_propagation_returns_locally": """
+fn keep(value: i32) -> impl FnMut() -> Result<i32, i32> {
+    let mut value = Some(value);
+    move || { let n = value.take().ok_or(7)?; println!("body"); Ok(n + 1) }
+}
+fn main() {
+    let mut f = keep(10);
+    println!("{:?}", f());
+    println!("{:?}", f());
+    let pick = |x:Option<u8>| -> Option<u8> { Some(x? + 1) };
+    println!("{:?} {:?}", pick(Some(3)), pick(None));
+    println!("done");
+}
+    """,
     "nominal_opaque_generic_enum": """
 use std::ops::Add;
 trait Take<T> { fn take(self) -> T; }

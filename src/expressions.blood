@@ -96,6 +96,13 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
         else { p.prefix(hint, statement)? }
     let compared = false
     while true {
+        if p.at("(") && left.callable_environment is .Some(id) {
+            let at = p.tokens[p.pos].clone()
+            let result = p.call_closure(id, at, hint)?
+            result.code = "({ let factory_$id = ${left.code}; ${result.code} })"
+            left = move result
+            continue
+        }
         if p.at("(") && left.ty.starts_with("#FnItem") {
             let index = std.num.parse_u64(left.ty[7..]) ?? std.u64.MAX
             let at = p.tokens[p.pos].clone()
@@ -506,8 +513,12 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             v.ty = pointee(hint)
         }
         if v.static_slot != "" { fail error_at(t, "use a raw address to access a mutable static") }
-        let record_temp = p.tokens[start+1].text == "{" && p.tokens[p.pos-1].text == "}" &&
-            p.tokens[start].text == type_name(v.ty) && p.record(v.ty).is_some()
+        let unit_temp = if p.record(v.ty) is .Some(i) {
+            !v.named_place && p.pos == start+1 && p.tokens[start].text == type_name(v.ty) &&
+                p.records[i].fields.is_empty() && !p.records[i].tuple
+        } else { false }
+        let record_temp = (p.tokens[start+1].text == "{" && p.tokens[p.pos-1].text == "}" &&
+            p.tokens[start].text == type_name(v.ty) && p.record(v.ty).is_some()) || unit_temp
         let variant_temp = exclusive && option_type(v.ty) && !v.named_place && option_variant(p.tokens[start].text) &&
             (p.tokens[p.pos-1].text == ")" || p.tokens[p.pos-1].text == "None") && p.copy_capture(v.ty)
         let temporary = variant_temp || record_temp || (array_temp && v.ty.starts_with("[") && v.ty.contains(";")) || v.literal_num != ""

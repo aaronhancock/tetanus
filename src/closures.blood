@@ -4,6 +4,7 @@ namespace tetanus
 // from the definition site. Actuals evaluate once, in caller order.
 struct Closure {
     unsafe_depth: u64 = 0,
+    substitutions: Vec<Binding> = [],
     immutable_fn_mut: bool = false,
     factory: Option<(u64, str)> = .None,
     captures: Vec<Binding>,
@@ -24,6 +25,7 @@ struct Closure {
     owned: bool = false,
     copyable: bool = true,
     stored: bool = false,
+    propagates: bool = false,
     inferred_box: bool = false,
 }
 
@@ -296,6 +298,7 @@ priv fn Parser.capture_environment(mut p: Parser, name: str, writable: bool, sto
     let identifiers: Vec<str> = []
     let unread: Vec<str> = []
     let loans: Vec<CaptureLoan> = []
+    let propagates = false
     while depth > 0 || angles > 0 || (!p.at(delimiter) && !(stop != ";" && p.at(","))) {
         let t = p.take()?
         // A comma inside a cast type or turbofish belongs to the body.
@@ -311,7 +314,8 @@ priv fn Parser.capture_environment(mut p: Parser, name: str, writable: bool, sto
             if depth == 0 { fail error_at(t, "missing ';' after closure") }
             depth -= 1
         }
-        if t.text == "return" || t.text == "?" ||
+        if t.text == "?" { propagates = true }
+        if t.text == "return" ||
             (t.kind != "poll_jump" && (t.text == "break" || t.text == "continue")) {
             fail error_at(t, "control transfer in a stored closure is unsupported")
         }
@@ -505,7 +509,7 @@ priv fn Parser.capture_environment(mut p: Parser, name: str, writable: bool, sto
     }
     let id = p.closures.len()
     p.closures.push(Closure { captures, loans, params, result, start, end, writable, owned, copyable, once,
-                              unsafe_depth: p.unsafe_depth, stored: stop == ";" })
+                              unsafe_depth: p.unsafe_depth, stored: stop == ";", propagates })
     let _ = p.bind(name, "#closure$id", writable)
     if stop == ";" && !owned {
         let last = p.last_local_use(name)
@@ -695,6 +699,7 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
         }
     }
     let mark = p.reservations.len()
+    let temporaries: Vec<str> = []
     p.expect("(")?
     for i in 0..f.params.len() {
         let param = f.params[i].clone()
@@ -747,7 +752,14 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
         p.closures[index].params[i].ty = v.ty.clone()
         if exclusive {
             if param.ref_pattern || param.deref_pattern { fail error_at(at, "expected a simple mutable reference parameter") }
-            param.code = p.callback_place(v, at)?
+            if v.temporary_storage != "" {
+                if p.needs_drop(v.temporary_storage)? || !p.region_free_result(v.temporary_storage) {
+                    fail error_at(at, "temporary callback argument needs owned storage without Drop")
+                }
+                code.push("let ${param.code} = move (${v.code}); ")
+                temporaries.push(param.code.clone())
+                p.closures[index].params[i].roots = [param.code.clone()]
+            } else { param.code = p.callback_place(v, at)? }
             locals.push(move param)
             continue
         }
@@ -777,6 +789,9 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
         return expr("callback_result", f.result)
     }
     let value = p.inline_closure(index, move locals, move code, at, hint)?
+    for root in value.roots {
+        if temporaries.contains(root) { fail error_at(at, "closure result borrows a temporary argument") }
+    }
     if value.ty.starts_with("&mut ") && (for param in f.params { if param.ty.starts_with("&mut ") { break true } } else { false }) {
         fail error_at(at, "mutable closure results require lifetime tracking")
     }
@@ -812,15 +827,31 @@ fn Parser.inline_closure(mut p: Parser, index: u64, move locals: Vec<Binding>, m
     // Unsafe permission belongs to the definition, never the call site.
     let caller_depth = p.unsafe_depth
     p.unsafe_depth = f.unsafe_depth
+    let substitutions = if f.substitutions.is_empty() { [] } else { p.substitutions.clone() }
+    if !f.substitutions.is_empty() { p.substitutions = f.substitutions.clone() }
     p.locals = move locals
     p.pos = f.start
     let mark = p.split_tokens.len()
-    let value = p.expression(0, if f.result == "" { hint.clone() } else { f.result.clone() })?
+    let expected = if f.result == "" { hint.clone() } else { f.result.clone() }
+    let exit = p.closure_exit
+    let result = p.result.clone()
+    p.closure_exit = if f.propagates { .Some(p.loops) } else { .None }
+    if f.propagates {
+        if !option_type(expected) || !p.region_free_result(expected) {
+            fail error_at(at, "closure propagation needs a concrete owned Option or Result")
+        }
+        p.result = expected.clone()
+    }
+    let value = p.expression(0, expected)?
+    if f.propagates { require_type(at, p.result, value.ty)? }
+    p.closure_exit = exit
+    p.result = move result
     if assignment(p.peek()) {
         if tracked_reference(value.ty) { fail error_at(at, "assignment of a borrowed value requires capture lifetime checking") }
         value = expr("({ ${p.assign(value)?} })", "()")
     }
     p.unsafe_depth = caller_depth
+    if !f.substitutions.is_empty() { p.substitutions = move substitutions }
     p.restore_tokens(mark)
     if p.pos != f.end { fail p.error("unexpected tokens in closure") }
     if !borrowed_arguments.is_empty() && value.ty.contains("&") {
@@ -860,7 +891,8 @@ fn Parser.inline_closure(mut p: Parser, index: u64, move locals: Vec<Binding>, m
     }
     p.locals = move saved
     p.pos = resume
-    code.push("${value.code} })")
+    if f.propagates { code.push("loop { break (${value.code}); } })") }
+    else { code.push("${value.code} })") }
     // Keep parameter identities during the body so that storing a borrowed
     // argument in a capture is diagnosed. Map returned borrows to the caller.
     let roots: Vec<str> = []
@@ -890,7 +922,7 @@ fn Parser.inline_closure(mut p: Parser, index: u64, move locals: Vec<Binding>, m
         }
         if !mapped { roots.push(root.clone()) }
     }
-    Expr { code, ty: value.ty.clone(), roots }
+    Expr { code, ty: value.ty.clone(), roots, callable_environment: value.callable_environment }
 }
 
 // Check an unused closure using its definition-site locals and parameter
@@ -922,7 +954,7 @@ fn Parser.check_unused_closure(mut p: Parser, index: u64, mutable: bool) fails {
 fn Parser.reusable_captures(p: Parser, c: Closure) fails { Diagnostic } {
     if c.once && c.owned { fail error_at(p.tokens[c.start], "reusable callback cannot move a captured value") }
     for b in c.captures {
-        if p.copy_capture(b.ty) { continue }
+        if p.reusable_copy(b.ty, c.substitutions) { continue }
         let shadow = false
         for j in c.start..c.end {
             if shadow && p.tokens[j].text == ";" { break }
@@ -945,7 +977,7 @@ fn Parser.reusable_captures(p: Parser, c: Closure) fails { Diagnostic } {
                         if slot.name == field { ty = slot.ty.clone(); break }
                     }
                 }
-                if p.copy_capture(ty) { continue }
+                if p.reusable_copy(ty, c.substitutions) { continue }
                 after += 2
             }
             let next = p.tokens[after].text
@@ -963,6 +995,17 @@ fn Parser.reusable_captures(p: Parser, c: Closure) fails { Diagnostic } {
             if argument || binding || output { fail error_at(p.tokens[j], "reusable callback cannot move a captured value") }
         }
     }
+}
+
+// Concrete inference can choose a Copy type even when the generic
+// declaration never promised that its captures can be copied.
+priv fn Parser.reusable_copy(p: Parser, ty: str, args: Vec<Binding>) -> bool {
+    if !p.copy_capture(ty) { return false }
+    for arg in args {
+        if !arg.const_usize && mentions_parameter(ty, arg.ty) &&
+            !p.prove_bound(arg.name, "Copy", args, []) { return false }
+    }
+    true
 }
 
 // The final element of each callable signature is its result, including ().
@@ -1480,6 +1523,7 @@ fn Parser.pointer_binding(mut p: Parser, name: str, signature: str, writable: bo
 }
 
 struct CallbackArgument {
+    original: Option<u64> = .None,
     slot: u64,
     id: u64,
     bound: Binding,
@@ -1943,11 +1987,19 @@ fn Function.borrowed_factory(f: Function) -> bool {
 // Keep the environment in the caller's scope while the new closure holds
 // its identity. Loaned or destructible captures need explicit transfer.
 fn Function.owned_callback_factory(f: Function) -> bool {
-    callable_type(f.result) && f.generic.len() == 1 && type_name(f.generic[0].code) == "Fn" &&
-        f.params.len() == 1 && f.params[0].ty == f.generic[0].name
+    if !callable_type(f.result) || f.params.is_empty() { return false }
+    for param in f.params {
+        let supported = for arg in f.generic {
+            if arg.name != param.ty || arg.static_bound || arg.code.contains("+") { continue }
+            let kind = type_name(arg.code)
+            if kind == "Fn" || (kind == "FnMut" && param.writable && type_name(f.result) != "Fn") { break true }
+        } else { false }
+        if !supported { return false }
+    }
+    true
 }
 
-priv fn Parser.check_owned_callback(p: Parser, start: u64, at: lex.Token) fails { Diagnostic } {
+priv fn Parser.check_owned_callback(p: Parser, start: u64, at: lex.Token, mutable: bool) fails { Diagnostic } {
     let ids: Vec<u64> = [start]
     let seen: Vec<u64> = []
     let i = 0u64
@@ -1962,15 +2014,18 @@ priv fn Parser.check_owned_callback(p: Parser, start: u64, at: lex.Token) fails 
             fail error_at(at, "expected a reusable callback without borrowed captures")
         }
         if closure.factory is .Some(source) {
-            if type_name(p.functions[source.0].result) != "Fn" || p.functions[source.0].borrowed_factory() {
-                fail error_at(at, "expected an owned shared callback")
+            let kind = type_name(p.functions[source.0].result)
+            if (kind != "Fn" && !(mutable && kind == "FnMut")) || p.functions[source.0].borrowed_factory() {
+                fail error_at(at, "expected an owned callback with a compatible call trait")
             }
         }
         for capture in closure.captures {
             if capture.ty.starts_with("#closure") && capture.code == "()" {
                 ids.push(std.num.parse_u64(capture.ty[8..]) ?? std.u64.MAX)
             } else if capture.owned_arc || capture.deferred_drop ||
-                !capture.capture_drop.is_empty() || (!copy_scalar(capture.ty) && capture.ty != "String") {
+                !capture.capture_drop.is_empty() ||
+                (!copy_scalar(capture.ty) && capture.ty != "String" &&
+                 !(mutable && p.region_free_result(capture.ty) && !p.needs_drop(capture.ty)?)) {
                 fail error_at(at, "owned callback capture needs explicit storage transfer")
             }
         }
@@ -2023,7 +2078,9 @@ fn Parser.check_factory(p: Parser, f: Function) fails { Diagnostic } {
 fn Parser.factory_environment(mut p: Parser, f: Function, at: lex.Token, stored: bool = false) -> (u64, str, str) fails { Diagnostic } {
     let borrowed = f.borrowed_factory()
     let own_callback = f.owned_callback_factory()
-    if (!borrowed && !own_callback && !f.generic.is_empty()) || p.depth > 90 || f.owner != "" { fail error_at(at, "unsupported closure factory") }
+    if (!borrowed && !own_callback && callback_function(f)) || p.depth > 90 || f.owner != "" {
+        fail error_at(at, "unsupported closure factory")
+    }
     if borrowed && (f.opaque_static || f.generic[0].static_bound || type_name(f.generic[0].code) == "FnOnce" ||
         (type_name(f.result) == "Fn" && type_name(f.generic[0].code) == "FnMut")) {
         fail error_at(at, "incompatible borrowed callback bound")
@@ -2036,27 +2093,45 @@ fn Parser.factory_environment(mut p: Parser, f: Function, at: lex.Token, stored:
     let setup = ""
     let owner = ""
     let params = f.params.clone()
+    let types = f.generic.clone()
+    let callbacks: Vec<CallbackArgument> = []
     p.expect("(")?
     for i in 0..params.len() {
         if i > 0 { p.expect(",")? }
-        let param = params[i]
+        let param = params[i].clone()
         if own_callback {
             let token = p.tokens[p.pos].clone()
-            let signature = f.generic[0].code
-            let id = p.callback_argument(false, signature, ")", mut setup)?
-            p.check_owned_callback(id, token)?
-            p.constrain_callback(id, signature, token)?
-            p.reusable_captures(p.closures[id])?
-            p.check_unused_closure(id, false)?
+            let slot = for j in 0..types.len() {
+                if types[j].name == param.ty { break j }
+            } else { fail error_at(token, "missing callback factory parameter") }
+            for cb in callbacks { if cb.slot == slot { fail error_at(token, "duplicate callback parameter type") } }
+            let bound = types[slot].clone()
+            let id = p.callback_argument(false, bound.code, ")", mut setup)?
+            let mutable = type_name(bound.code) == "FnMut"
+            p.check_owned_callback(id, token, mutable)?
             let owned = id
-            if !p.closures[id].copyable {
+            if !p.closures[id].copyable || (mutable && !p.closures[id].captures.is_empty()) {
                 let callback = p.closures[id].clone()
-                p.closures[id].taken = true
                 owned = p.closures.len()
+                if callback.copyable {
+                    for j in 0..callback.captures.len() {
+                        let capture = callback.captures[j].clone()
+                        if capture.ty.starts_with("#closure") { fail error_at(token, "cannot copy a nested mutable callback environment") }
+                        let target = "callback_copy_${owned}_$j"
+                        let value = if copy_scalar(capture.ty) { capture.code.clone() } else { "(${capture.code}).clone()" }
+                        setup.push("let $target = $value; ")
+                        callback.captures[j].code = target
+                    }
+                } else { p.closures[id].taken = true }
                 p.closures.push(move callback)
             }
             params[i].ty = "#closure$owned"
             params[i].code = "()"
+            let callback = p.closures[owned]
+            let original: Option<u64> = if owned == id { .None } else { .Some(id) }
+            callbacks.push(CallbackArgument { original, slot, id: owned, bound, immutable: false,
+                prior_mut: callback.immutable_fn_mut, writable: callback.writable,
+                boxed: callback.inferred_box, once: callback.once })
             continue
         }
         if borrowed && param.ty == "&mut ${f.generic[0].name}" {
@@ -2086,14 +2161,42 @@ fn Parser.factory_environment(mut p: Parser, f: Function, at: lex.Token, stored:
             params[i].code = "()"
             continue
         }
-        let value = p.expression(0, param.ty)?
-        require_type(at, param.ty, value.ty)?
+        let hint = substitute(param.ty, types)
+        for t in types {
+            if t.ty == "" && mentions_parameter(hint, t.name) { hint = ""; break }
+        }
+        let value = p.expression(0, hint)?
+        infer(mut types, param.ty, value.ty, at)?
+        params[i].ty = p.concrete_type(param.ty, types, at)?
+        require_type(at, params[i].ty, value.ty)?
+        if !types.is_empty() && (!p.region_free_result(value.ty) || p.needs_drop(value.ty)?) {
+            fail error_at(at, "generic closure factory argument needs owned storage without Drop")
+        }
+        p.check_move(value, at)?
         out.push("let ${param.code} = ${stored_value(value)}; ")
     }
     let _ = p.eat(",")
     p.expect(")")?
+    if !borrowed {
+        for cb in callbacks {
+            p.prepare_callback(cb, f, at, mut types, mut params, 0, false, [], [])?
+            p.check_unused_closure(cb.id, p.closures[cb.id].writable)?
+            if cb.original is .Some(id) {
+                p.constrain_callback(id, p.concrete_type(cb.bound.code, types, at)?, at)?
+                p.closures[id].used = true
+            }
+        }
+        p.resolve_bounds(mut types, at)?
+        for i in 0..types.len() {
+            if for cb in callbacks { if cb.slot == i { break true } } else { false } { continue }
+            p.check_bounds(types[i], at)?
+        }
+    }
+    let result = p.concrete_type(f.result, types, at)?
     let resume = p.pos
     let saved = p.locals.clone()
+    let substitutions = p.substitutions.clone()
+    p.substitutions = if borrowed { [] } else { move types }
     let caller_depth = p.unsafe_depth
     p.unsafe_depth = if f.unsafe_fn { 1 } else { 0 }
     p.locals = move params
@@ -2113,8 +2216,9 @@ fn Parser.factory_environment(mut p: Parser, f: Function, at: lex.Token, stored:
     }
     let (closure, declarations) = p.returned_closure()?
     p.restore_tokens(mark)
-    p.constrain_callback(closure, f.result, at)?
-    let kind = type_name(f.result)
+    p.constrain_callback(closure, result, at)?
+    p.closures[closure].substitutions = p.substitutions.clone()
+    let kind = type_name(result)
     if kind != "FnOnce" { p.reusable_captures(p.closures[closure])? }
     // An opaque impl Fn return type does not expose Copy.
     p.closures[closure].copyable = false
@@ -2136,6 +2240,7 @@ fn Parser.factory_environment(mut p: Parser, f: Function, at: lex.Token, stored:
     p.pos = resume
     p.depth -= 1
     p.locals = move saved
+    p.substitutions = move substitutions
     p.unsafe_depth = caller_depth
     if kind == "Fn" { p.check_unused_closure(closure, false)? }
     (closure, out, setup)
@@ -2167,13 +2272,18 @@ priv fn Parser.owned_environment(mut p: Parser, id: u64, index: u64, setup: str,
     p.check_unused_closure(id, p.closures[id].writable)?
     let fields: Vec<str> = []
     for capture in p.closures[id].captures {
-        if capture.owned_arc || capture.ty.contains("&") || p.needs_drop(capture.ty)? {
+        if capture.owned_arc || capture.ty.starts_with("#closure") || capture.ty.contains("&") || p.needs_drop(capture.ty)? {
             fail error_at(at, "captured environment needs a scoped binding")
         }
         fields.push(capture.ty.clone())
     }
     let ty = compound("", fields)
-    expr(setup, "#Hidden$index<$ty, ${p.functions[index].result}>")
+    let signature = [b.ty.clone() for b in p.closures[id].params]
+    signature.push(p.closures[id].result.clone())
+    let bound = compound(type_name(p.functions[index].result), signature)
+    let args = [arg.ty.clone() for arg in p.closures[id].substitutions]
+    let identity = if args.is_empty() { "" } else { ", ${compound("", args)}" }
+    Expr { code: setup.clone(), ty: "#Hidden$index<$ty, $bound$identity>", callable_environment: .Some(id) }
 }
 
 test "callbacks check argument types, result types and FnOnce consumption" {

@@ -43,6 +43,15 @@ fn default_arguments(bound: str, params: Vec<Binding>, owner: str) -> str {
 // supplies the input and output types for all three call traits.
 priv fn Parser.item_signature(p: Parser, ty: str, bound: str) -> str {
     if !callable_type(bound) { return "" }
+    if ty.starts_with("#Hidden") {
+        let promised = type_args(ty)[1]
+        let kind = type_name(bound)
+        let actual = type_name(promised)
+        if callable_type(promised) && (kind == actual || kind == "FnOnce" || actual == "Fn") {
+            return compound(kind, type_args(promised))
+        }
+        return ""
+    }
     if ty.starts_with("#FnPtr<") || ty.starts_with("#StoredFn<") {
         return compound(type_name(bound), type_args(ty))
     }
