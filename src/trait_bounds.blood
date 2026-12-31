@@ -897,6 +897,25 @@ priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, ar
     value
 }
 
+// Lifetime arguments have been erased from the type key. Recover the
+// required universal implementation from its original lifetime parameters
+// before resolving a projection in a higher-ranked callable cast.
+fn Parser.check_ranked_projection(p: Parser, owner: str, path: str, lifetimes: Vec<str>, at: lex.Token) fails { Diagnostic } {
+    if copy_scalar(owner) && !owner.contains("&") {
+        for entry in p.trait_impls {
+            if entry.owner != owner || entry.name != path || !entry.generic.is_empty() ||
+                entry.regions.owner_args.len() != lifetimes.len() || !entry.regions.edges.is_empty() || !entry.owner_lifetimes.is_empty() { continue }
+            let names: Vec<str> = []
+            for label in entry.regions.owner_args {
+                if !entry.regions.declared.contains(label) || names.contains(label) { break }
+                names.push(label.clone())
+            }
+            if names.len() == lifetimes.len() { return }
+        }
+    }
+    fail error_at(at, "cannot prove associated type for every callback lifetime")
+}
+
 fn Parser.concrete_type(p: Parser, ty: str, args: Vec<Binding>, at: lex.Token, require_static: bool = false) -> str fails { Diagnostic } {
     if !ty.contains("#Projection") { return substitute(ty, args) }
     if is_ref(ty) {

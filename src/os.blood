@@ -15,8 +15,17 @@ fn runtime_requirements(tokens: Vec<lex.Token>) -> (str, bool, bool) {
         let t = tokens[i]
         if t.kind != "id" { continue }
         if t.text == "Cell" || t.text == "RefCell" || t.text == "Weak" || t.text == "downgrade" || t.text == "weak_count" { cells = true }
+        let callback = i+1
+        if t.text == "dyn" && sequence_at(tokens, callback, ["for", "<"]) {
+            callback += 2
+            while callback < tokens.len() && (tokens[callback].kind == "lifetime" || tokens[callback].text == ",") {
+                callback += 1
+            }
+            if callback < tokens.len() && tokens[callback].text == ">" { callback += 1 }
+        }
         if i+1 < tokens.len() &&
-            ((t.text == "dyn" && (tokens[i+1].text == "Fn" || tokens[i+1].text == "FnMut" || tokens[i+1].text == "FnOnce")) ||
+            ((t.text == "dyn" && callback < tokens.len() &&
+              (tokens[callback].text == "Fn" || tokens[callback].text == "FnMut" || tokens[callback].text == "FnOnce")) ||
              (t.pre2021 && tokens[i+1].text == "(" && (t.text == "Fn" || t.text == "FnMut" || t.text == "FnOnce"))) {
             indirect = true
         }

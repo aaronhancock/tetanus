@@ -18,12 +18,24 @@ struct CallableCase {
     body: str,
 }
 
-fn Parser.box_signature(mut p: Parser, kind: str, shared: bool = false) -> str fails { Diagnostic } {
+fn Parser.box_signature(mut p: Parser, kind: str, shared: bool = false, ranked_cast: bool = false) -> str fails { Diagnostic } {
     // Reuse the function-pointer input lifetime encoding. Static input
     // requirements affect type compatibility but share the dispatch layout.
+    let previous = p.checking_ranked_cast
+    p.checking_ranked_cast = ranked_cast
     let signature = p.callback_signature("#FnPtr", !shared)?
+    p.checking_ranked_cast = previous
     let restrictions = if shared { type_name(signature)["#FnPtr".len()..].clone() } else { "" }
     let args = type_args(signature)
+    if ranked_cast {
+        let at = p.tokens[p.pos].clone()
+        for i in 0..args.len() {
+            args[i] = p.concrete_type(args[i], p.substitutions, at, true)?
+            // Projections under a binder are safe to erase when their
+            // representation carries no borrow of that bound lifetime.
+            if !copy_scalar(args[i]) { fail error_at(at, "ranked callback cast requires scalar argument and result types") }
+        }
+    }
     let contract = if shared { "" } else { type_name(signature) }
     if shared && args[args.len()-1].contains("&") { fail p.error("borrowed closure outputs require lifetime checking") }
     let send = false
@@ -142,7 +154,7 @@ priv fn BoxSignature.check_dispatch(s: BoxSignature, at: lex.Token) fails { Diag
     }
 }
 
-fn Parser.box_callable(mut p: Parser, index: u64, at: lex.Token, shared: str = "") -> Expr fails { Diagnostic } {
+fn Parser.box_callable(mut p: Parser, index: u64, at: lex.Token, shared: str = "", cast: bool = false, ranked: bool = false) -> Expr fails { Diagnostic } {
     let sig = p.boxes[index].clone()
     sig.check_dispatch(at)?
     let contract = if shared != "" { shared.clone() } else { sig.contract.clone() }
@@ -188,12 +200,26 @@ fn Parser.box_callable(mut p: Parser, index: u64, at: lex.Token, shared: str = "
             id = i
         } else {
             let base = p.locals.len()
-            let _ = p.capture_closure("#boxed", false, if shared == "" { ")" } else { ";" })?
+            let _ = p.capture_closure("#boxed", false, if shared == "" || cast { ")" } else { ";" })?
             p.locals.truncate(base)
         }
         let f = p.closures[id].clone()
+        if cast && !f.captures.is_empty() { fail error_at(at, "shared callback cast requires a noncapturing closure") }
         if !f.captures.is_empty() && !f.owned { fail error_at(at, "boxed captures require a move closure") }
         if f.params.len() != count { fail error_at(at, "wrong boxed closure argument count") }
+        if ranked && (for b in f.params { if b.ty == "" { break true } } else { false }) {
+            // Rust does not always use a higher-ranked projection to
+            // infer an unsuffixed literal in the closure body.
+            for j in f.start..f.end {
+                let t = p.tokens[j]
+                if t.kind == "num" && !(for suffix in ["i8","i16","i32","i64","i128","isize","u8","u16","u32","u64","u128","usize"] {
+                    if t.text.ends_with(suffix) { break true }
+                } else { false }) { fail error_at(t, "ranked callback cast requires an explicit literal type") }
+                if t.kind == "float" && !t.text.ends_with("f32") && !t.text.ends_with("f64") {
+                    fail error_at(t, "ranked callback cast requires an explicit literal type")
+                }
+            }
+        }
         require_type(at, f.result, result)?
         let locals: Vec<Binding> = []
         for b in f.captures {
@@ -255,6 +281,36 @@ fn Parser.box_callable(mut p: Parser, index: u64, at: lex.Token, shared: str = "
     let payload = if args.is_empty() { "" } else if args.len() == 1 { "(${args[0]})" }
         else { "(${compound("", args)})" }
     expr("Box.new(TtCallable$index.Case$tag$payload)", "Box<#Callable$index>")
+}
+
+// Read the explicit type first so it supplies the literal's parameter
+// types. The noncapturing closure can be promoted for this shared borrow.
+fn Parser.shared_callback_cast(mut p: Parser) -> Option<Expr> fails { Diagnostic } {
+    let start = p.pos
+    if !sequence_at(p.tokens, start, ["(", "&"]) ||
+        !(p.tokens[start+2].text == "|" || p.tokens[start+2].text == "||" || p.tokens[start+2].text == "move") {
+        return .None
+    }
+    let close = p.outer_token(start+2, p.tokens.len(), ")")
+    if !sequence_at(p.tokens, close+1, ["as", "&", "dyn"]) ||
+        !(p.tokens[close+4].text == "Fn" || p.tokens[close+4].text == "for") { return .None }
+    let at = p.tokens[close+1].clone()
+    p.pos = close+4
+    let names = p.late_parameters()?
+    let signature = p.pos
+    p.expect("Fn")?
+    let ranked = !names.is_empty()
+    let hint = "&${p.box_signature("Fn", true, ranked)?}"
+    p.bind_late(names, signature)?
+    p.check_type_regions(p.regions, close+2, p.pos)?
+    let after = p.pos
+    let index = shared_fn_id(hint) ?? fail error_at(at, "expected a shared Fn signature")
+    p.pos = start+2
+    let value = p.box_callable(index, at, hint, true, ranked)?
+    p.expect(")")?
+    if p.pos != close+1 { fail error_at(at, "unexpected token in shared callback cast") }
+    p.pos = after
+    .Some(Expr { code: value.code.clone(), ty: hint, roots: ["#static"] })
 }
 
 // A callable can lose auto traits or be used through a weaker call

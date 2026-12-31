@@ -29,6 +29,14 @@ fn main() {
 """
 
 CASES = {
+    "ranked_projection_cast": """
+        trait Source<'a> { type Value; }
+        impl<'a> Source<'a> for u32 { type Value = u16; }
+        fn main() {
+            let f = (&|n| println!("{}", n + 1u16)) as &dyn for<'a> Fn(<u32 as Source<'a>>::Value);
+            f(41u16);
+        }
+    """,
     "borrowed_callback": """
 struct Job<'a> { run: Box<dyn FnMut(i32) -> i32 + 'a> }
 fn wrap<'a>(handler: Box<dyn FnMut(i32) -> i32 + 'a>) -> Job<'a> { Job { run: handler } }
@@ -336,6 +344,13 @@ fn main(){
 }
 
 INVALID = {
+    "ranked_projection_requires_static": CASES["ranked_projection_cast"].replace(
+        "impl<'a> Source<'a>", "impl Source<'static>"),
+    "ranked_projection_outlives_bound": CASES["ranked_projection_cast"].replace(
+        "impl<'a> Source<'a>", "impl<'a: 'static> Source<'a>"),
+    "ranked_projection_literal_inference": CASES["ranked_projection_cast"].replace(
+        "n + 1u16", "n + 1"),
+
     "borrowed_until_drop": CASES["borrowed_callback"].replace("(job.run)(4)", "(job.run)(4) + total"),
     "immutable_receiver": CASES["borrowed_callback"].replace("mut job", "job"),
     "moved_callback": CASES["borrowed_callback"].replace("let add", "let mut add").replace("(job.run)(4)", "add(4)"),

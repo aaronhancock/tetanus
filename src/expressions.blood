@@ -91,7 +91,8 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
     if p.nesting >= 96 { fail p.error("expression nesting limit reached") }
     p.nesting += 1
     // A cast gives its own signature even without a typed binding.
-    let left = if min_prec <= 10 && p.pointer_cast() && p.choice_value("", ";")? is .Some(value) { value.clone() }
+    let left = if min_prec <= 10 && p.shared_callback_cast()? is .Some(value) { value.clone() }
+        else if min_prec <= 10 && p.pointer_cast() && p.choice_value("", ";")? is .Some(value) { value.clone() }
         else { p.prefix(hint, statement)? }
     let compared = false
     while true {

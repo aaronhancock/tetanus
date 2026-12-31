@@ -218,7 +218,11 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
         let at = p.tokens[p.pos].clone()
         let owner = p.read_type()?
         p.expect("as")?
+        let lifetimes = if p.checking_ranked_cast { p.type_lifetimes(p.pos) } else { [] }
         let trait_name = p.read_type()?
+        if p.checking_ranked_cast {
+            p.check_ranked_projection(owner, trait_name, lifetimes, at)?
+        }
         p.close_type()?
         p.expect("::")?
         let field = p.ident()?
