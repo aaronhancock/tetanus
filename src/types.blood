@@ -431,6 +431,19 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
         if args.len() != 1 { fail p.error("Cell needs one type argument") }
         return compound("#Cell", args)
     }
+    if (p.at("std") || p.at("core")) && p.pos+4 < p.tokens.len() {
+        let name = p.tokens[p.pos+4].text
+        if sequence_at(p.tokens, p.pos+1, ["::", "fmt", "::"]) &&
+            (name == "Formatter" || name == "Result" || name == "Display" || name == "Debug") {
+            p.pos += 2
+        } else if sequence_at(p.tokens, p.pos+1, ["::", "result", "::", "Result"]) ||
+            sequence_at(p.tokens, p.pos+1, ["::", "option", "::", "Option"]) ||
+            sequence_at(p.tokens, p.pos+1, ["::", "str", "::", "ParseBoolError"]) ||
+            sequence_at(p.tokens, p.pos+1, ["::", "char", "::", "ParseCharError"]) ||
+            (sequence_at(p.tokens, p.pos+1, ["::", "num", "::"]) && (name == "ParseIntError" || name == "ParseFloatError")) {
+            p.pos += 4
+        }
+    }
     if p.os_type_path() { return p.os_read_type()? }
     if p.tokens[p.pos].deny_elided { p.check_path_lifetimes()? }
     let name = p.ident()?

@@ -501,6 +501,10 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>,
         for alias in p.aliases { if alias.name == at.text && alias.ty == ty { at.text = ty.clone(); break } }
     }
     if p.standard_family(at.text) { at = p.take()? }
+    if at.text == "Self" && p.at("::") && p.enum_index(type_name(p.owner)).is_some() {
+        require_type(at, p.owner, ty)?
+        at.text = type_name(p.owner)
+    }
     if reserved(at.text) { fail error_at(at, "expected a pattern") }
     if ty == "IoKind" && at.text == "ErrorKind" { return p.io_kind()? }
     if p.record(at.text) is .Some(r) && p.records[r].unit && !p.at("{") {

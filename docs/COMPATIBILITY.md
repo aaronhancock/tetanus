@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 850/987 standalone programs that passed rustc metadata checks (+321 since 0.22), rejected 1,311/1,311 invalid ones and matched 531/572 valid run-pass programs (+188). The [reviewed list](../tests/upstream-runtime.csv) includes 472 nonempty and 59 empty entry points. All earlier compile agreements and runtime matches held. The remaining 137 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 852/987 standalone programs that passed rustc metadata checks (+323 since 0.22), rejected 1,311/1,311 invalid ones and matched 531/572 valid run-pass programs (+188). The [reviewed list](../tests/upstream-runtime.csv) includes 472 nonempty and 59 empty entry points. All earlier compile agreements and runtime matches held. The remaining 135 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 137 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 135 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Trait selection now checks a projected associated type against its required bound using the concrete implementation. This includes higher-ranked predicates such as `for<'a> T::Item<'a>: Debug` for the tested families. Standard `Result` and `Option` paths can be qualified through `std` or `core`, including in extension traits with an `Error` bound. Custom formatters support chained `debug_tuple(...).field(...).finish()` and enum patterns using `Self::Variant`. The runtime tests cover compact formatting. Alternate formatting and independent lifetimes across arbitrary associated type families remain unverified.
 
 A synchronous function taking a single `impl Fn() -> T`, `FnMut` or `FnOnce` callback can accept a zero-argument `async || { ... }` when each call immediately discards its result and the function does not inspect `T`. The compiler checks the body without polling it and rejects mutable loans from reusable callbacks. This leaves callbacks that store or return the future outside this path. Tetanus also accepts `#[track_caller]` directly before `fn` or `pub fn`. Observing caller locations through `Location::caller` remains unsupported.
 
@@ -746,9 +748,9 @@ These results cover the current compiler. The runtime denominator includes valid
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 50/60 | 133/133 | 28/32 | 10 |
 | regions | 78/88 | 104/104 | 56/63 | 10 |
-| traits | 188/210 | 189/189 | 133/140 | 22 |
+| traits | 190/210 | 189/189 | 133/140 | 20 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 850/987 | 1311/1311 | 531/572 | 137 |
+| Total | 852/987 | 1311/1311 | 531/572 | 135 |
 
 ## Language changes in 0.22
 

@@ -85,7 +85,23 @@ CALLBACK = "struct S; impl S { fn call(&self, f:fn(i32)->i32)->i32 { f(5) } } "
 DROP_PAIR = ("struct Tag(i32); impl Drop for Tag {fn drop(&mut self){}} struct Pair(Tag,Tag); "
              "fn f(){let pair=Pair(Tag(1),Tag(2));let c=||{let t=pair.1;};c();")
 
+PROJECTED_DEBUG = """
+trait Source { type Item<'a>; }
+struct Input;
+impl Source for Input { type Item<'a> = u32; }
+struct Wrapper<T>(T);
+trait Read { fn read(&self) -> u32; }
+impl<T: Source> Read for Wrapper<T> where for<'a> T::Item<'a>: std::fmt::Debug {
+    fn read(&self) -> u32 { 42 }
+}
+"""
+
 INVALID = {
+    "missing_projected_debug": (PROJECTED_DEBUG.replace("= u32;", "= Input;") +
+                                "fn test(){Wrapper(Input).read();}", "unsupported method 'read'"),
+    "empty_unknown_subject": ("fn f() where Missing: {}", "unsupported type 'Missing'"),
+    "qualified_error_bound": ("fn need<E: std::error::Error>(_: E) {} fn test(){ need(42u8); }",
+                              "unsatisfied bound 'u8: Error'"),
     "unpolled_type": ("fn invoke<T>(f: impl Fn() -> T){f();} fn test(){invoke(async || {let y:u8=true;});}",
                       "expected u8, found bool"),
     "unpolled_mut": ("fn invoke<T>(mut f: impl FnMut() -> T){f();} fn test(){let mut y=0;invoke(async || {y+=1;});}",
@@ -575,6 +591,40 @@ def run(driver, work):
             println!("{}", out.len());
         }
     """
+    runtime["projected_debug"] = PROJECTED_DEBUG + 'fn main(){ println!("{}", Wrapper(Input).read()); }'
+    runtime["tuple_debug"] = """
+enum Event { Reading(i32, bool), Idle }
+impl std::fmt::Debug for Event {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Reading(n, ok) => f.debug_tuple("Reading").field(&n).field(&ok).finish(),
+            Self::Idle => f.debug_tuple("Idle").finish(),
+        }
+    }
+}
+fn main() {println!("{:?} {:?}", Event::Reading(7,true),Event::Idle);}
+"""
+    runtime["qualified_result"] = """
+trait Report {
+    type Value;
+    fn report(self) -> core::option::Option<Self::Value>;
+}
+impl<T, E> Report for std::result::Result<T, E> where E: core::error::Error {
+    type Value = T;
+    fn report(self) -> Option<T> where Self: , {
+        match self {
+            Ok(value) => Some(value),
+            Err(err) => { eprintln!("{}", err); None }
+        }
+    }
+}
+fn main() {
+    let good: core::result::Result<u16, std::num::ParseIntError> = "17".parse();
+    let bad = "x".parse::<u16>();
+    println!("{:?}", good.report());
+    println!("{:?}", bad.report());
+}
+"""
     runtime["unpolled_callback"] = """
 fn invoke<T>(mut callback: impl FnMut() -> T) {
     println!("before");

@@ -436,6 +436,40 @@ fn Parser.debug_macro(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { D
     expr(code, value.ty)
 }
 
+// A chained DebugTuple writes each field in order to the same formatter.
+fn Parser.debug_tuple(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    p.expect("(")?
+    let label = p.arg_code("&str")?
+    p.finish_args()?
+    let dest = recv.code
+    let code = "({ let label = $label; $dest.push(label); "
+    let count = 0u64
+    while p.eat(".") {
+        if p.eat("finish") {
+            p.expect("(")?
+            p.expect(")")?
+            if count == 1 { code.push("if label.is_empty() { $dest.push(\",\"); }; ") }
+            if count > 0 { code.push("$dest.push(\")\"); ") }
+            code.push("() })")
+            return expr(code, "FmtResult")
+        }
+        p.expect("field")?
+        p.expect("(")?
+        let field = p.expression(0, "")?
+        p.finish_args()?
+        if !is_ref(field.ty) { fail error_at(at, "debug tuple field requires a reference") }
+        p.instantiate_builtin(pointee(field.ty), "Debug", "debug#fmt", at)?
+        // Evaluate each argument exactly once even for unit or compound values.
+        let slot = "debug_field_$count"
+        code.push("let $slot = ${field.code}; ")
+        let text = p.render(slot, field.ty, literal.Spec { mode: "?" }, 0, at)?
+        let sep = literal.quote(if count == 0 { "(" } else { ", " })
+        code.push("$dest.push($sep); $dest.push($text); ")
+        count += 1
+    }
+    fail error_at(at, "expected debug tuple finish")
+}
+
 fn Parser.format_macro(mut p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic } {
     p.expect("(")?
     let dest = ""

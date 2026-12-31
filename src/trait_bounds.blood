@@ -167,6 +167,19 @@ fn Parser.match_impl(p: Parser, impl_index: u64, owner: str, bound: str,
             if coherence && (required == "UnwindSafe" || required == "RefUnwindSafe") &&
                 p.trait_index(required).is_none() { continue }
             if p.prove_bound(subject, required, assumptions, path) { continue }
+            // Resolve a predicate on an associated type through its declaring
+            // bound. Retain the proof path through recursive blanket impls.
+            if rule_bound.starts_with("#Projection") && subject.starts_with("#Projection") {
+                let key = "#where$impl_index<$owner>:$rule_bound"
+                if path.len() >= 48 || path.contains(key) { return .None }
+                let next = path.clone()
+                next.push(key)
+                let raw = rule_bound[..(rule_bound.find("=") ?? rule_bound.len())].clone()
+                let parts = type_args(raw)
+                if parts.len() != 1 { return .None }
+                let actual = p.project_trait(type_name(raw)[11..].clone(), parts[0], "", types, at, false, next) catch { Diagnostic { .. } => return .None }
+                if p.prove_bound(actual, required, assumptions, next) { continue }
+            }
             // Resolve associated inputs only for a concrete callable. During
             // generic checking the projection itself is the promised input.
             if !callable_type(rule_bound) || !rule_bound.contains("#Projection") ||
@@ -217,6 +230,7 @@ fn Parser.bound_includes(p: Parser, owner: str, given: str, need: str) -> bool {
             work.push(compound("Index", type_args(step)))
         }
         if p.trait_index(step).is_none() {
+            if step == "Error" && (need == "Display" || need == "Debug") { return true }
             if step == "Copy" && need == "Clone" { return true }
             if step == "Ord" && (need == "Eq" || need == "PartialOrd" || need == "PartialEq") { return true }
             if (step == "Eq" || step == "PartialOrd") && need == "PartialEq" { return true }
@@ -740,7 +754,7 @@ fn Parser.candidate_path(p: Parser, entry: TraitImpl, args: Vec<Binding>, bound:
 // An unqualified projection belongs to a bound on its generic parameter.
 // An unrelated trait implemented by the same concrete type is invisible.
 priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, args: Vec<Binding>,
-                              at: lex.Token, require_static: bool) -> str fails { Diagnostic } {
+                              at: lex.Token, require_static: bool, proof: Vec<str> = []) -> str fails { Diagnostic } {
     let ty = substitute(owner, args)
     let wanted = substitute(qualified, args)
     if key == "Output" && (integer.valid(ty) || is_float(ty)) {
@@ -831,7 +845,7 @@ priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, ar
         for field in entry.associated {
             if field.name != "Self::$key" { continue }
             // Unrelated blanket impls may depend on this projection.
-            let .Some(map) = p.match_impl(i, ty, wanted, [], []) else { continue }
+            let .Some(map) = p.match_impl(i, ty, wanted, [], proof) else { continue }
             let visible = wanted != ""
             if !visible {
                 let path = substitute(entry.name, map)

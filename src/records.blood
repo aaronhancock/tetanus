@@ -138,7 +138,11 @@ fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>, impl_owner: str 
             i = 0
             while i < params.len() && !mentions_parameter(name, params[i].name) { i += 1 }
         }
-        while true {
+        // Rust permits a trailing colon with an empty list of bounds.
+        if (p.at(",") || p.at("{") || p.at(";")) && i == params.len() && name != p.owner && name != impl_owner {
+            p.validate_type(name)?
+        }
+        while !p.at(",") && !p.at("{") && !p.at(";") {
             if p.tokens[p.pos].kind == "lifetime" {
                 if i < params.len() && name.starts_with("#Projection") && !names.is_empty() && p.at("'static") {
                     if !params[i].code.is_empty() { params[i].code.push("+") }
