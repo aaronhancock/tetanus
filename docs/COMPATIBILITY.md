@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 806/987 standalone programs that passed rustc metadata checks (+277 since 0.22), rejected 1,311/1,311 invalid ones and matched 519/572 valid run-pass programs (+176). The [reviewed list](../tests/upstream-runtime.csv) includes 462 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 181 programs failed translation or validation. The [performance rerun](#performance-at-800-valid-programs) covers commit `1682ebb`. All five workloads still emit identical Blood source. Timings have not been repeated for this change.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 808/987 standalone programs that passed rustc metadata checks (+279 since 0.22), rejected 1,311/1,311 invalid ones and matched 519/572 valid run-pass programs (+176). The [reviewed list](../tests/upstream-runtime.csv) includes 462 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 179 programs failed translation or validation. The [performance rerun](#performance-at-800-valid-programs) covers commit `1682ebb`. All five workloads still emit identical Blood source. Timings have not been repeated for this change.
 
-Four of the 181 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 179 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Two additional lifetime checks pass, `elided-lifetime-in-param-pat` and `elided-lifetime-in-path-in-pat`. Function parameters can destructure named and tuple structs, including nested patterns, explicit generic arguments and trailing `..`. Shared reference fields retain their declared lifetimes. [Paired tests](../tests/regions_cases.py) verify that returning the wrong field fails when the input lifetimes are independent. General moves from types with destructors and mutable reference fields remain limited.
 
 The upstream `match/issue-36401` and `regions/regions-lifetime-static-items-enclosing-scopes` programs now match Rust at runtime. Constants and immutable statics support nested arrays, tuples and enums with scalar payloads. Inline block modules support scoped paths and shadowing, and mutable borrows of temporary `None` values work for Copy options. [Regression tests](../tests/upstream_cases.py) check dynamic indexing, visibility, duplicate names, invalid unused modules and moves from statics.
 
@@ -572,7 +574,7 @@ The reference is stable Rust with rustc 1.94.1 and Cargo on Apple Silicon macOS.
 | Source and literals | Partial | UTF-8 text, ASCII identifiers, raw strings, byte and character literals, nested comments. Full Unicode identifier support is missing. |
 | [Numbers and arithmetic](../tests/units_cases.py) | Partial | Integers through 128 bits, 64-bit pointer-sized integers, floats, saturating float-to-integer casts, mixed-width shifts and checked operations. Wide integers use two words. Cast, overflow and ABI edge cases remain. |
 | Control flow | Partial | Blocks, branching, ranges, loop values, `while let`, `if let`, `let else` and selected delayed initialization. |
-| Patterns and matching | Partial | Enum payloads, guards, alternatives, top-level `@` bindings, tuple rest, shared slice patterns and explicit `ref mut` bindings on scalar arrays and dereferenced mutable slices. General mutable destructuring and full exhaustiveness checking remain open. |
+| Patterns and matching | Partial | Enum payloads, guards, alternatives, top-level `@` bindings, tuple rest, struct parameter patterns, shared slice patterns and explicit `ref mut` bindings on scalar arrays and dereferenced mutable slices. General mutable destructuring and full exhaustiveness checking remain open. |
 | [Arrays and slices](../tests/array_cases.py) | Partial | Fixed arrays, shared slice coercions from vectors, selected const lengths and indexing. Arbitrary const evaluation remains open. |
 | Records, enums and unions | Partial | Named and tuple structs, payload enums, explicit discriminants, selected derives and same-type union fields. General layout equivalence is unverified. |
 | Functions and methods | Partial | Forward calls, recursion, inherent methods and known function pointers, including selected shared reference results. Complex inference can require annotations. |
@@ -633,7 +635,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 33/36 | 35/35 | 32/33 | 3 |
 | impl-trait | 78/116 | 150/150 | 17/19 | 38 |
-| lifetimes | 24/40 | 100/100 | 5/8 | 16 |
+| lifetimes | 26/40 | 100/100 | 5/8 | 14 |
 | match | 23/28 | 40/40 | 21/22 | 5 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
@@ -641,7 +643,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 75/88 | 104/104 | 54/63 | 13 |
 | traits | 186/210 | 189/189 | 132/140 | 24 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 806/987 | 1311/1311 | 519/572 | 181 |
+| Total | 808/987 | 1311/1311 | 519/572 | 179 |
 
 ## Language changes in 0.22
 

@@ -65,6 +65,10 @@ VALID = {
 MOVED = "struct S; impl Drop for S { fn drop(&mut self) {} } fn f(b:bool){ let mut g=S; "
 
 INVALID = {
+    "duplicate_param_field": ("struct P{x:i32} fn f(P{x,x:y}:P){}", "duplicate field"),
+    "missing_param_field": ("struct P{x:i32,y:i32} fn f(P{x}:P){}", "incomplete struct"),
+    "wrong_param_type": ("struct P<T>{x:T} fn f(P::<u8>{..}:P<u16>){}", "expected P<u16>"),
+    "borrowed_param_move": ("struct P(String); fn f(&P(x):&P){}", "cannot move"),
     "block_module_private": ("fn f(){mod t{fn n(){}} t::n();}", "private item"),
     "block_module_escape": ("fn f(){{mod t{pub fn n(){}}} t::n();}", "t::n"),
     "block_module_duplicate": ("fn f(){mod t{} mod t{}}", "duplicate block module"),
@@ -336,6 +340,22 @@ def run(driver, work):
         fn main() {
             let result = change(note(1), &mut Some(note(2)), note(3));
             println!("{}", result);
+        }
+    """
+    runtime["struct_parameters"] = """
+        struct Pair<'a, 'b> { left: &'a i32, right: &'b i32 }
+        fn pick<'a, 'b>(Pair { left: x, .. }: Pair<'a, 'b>) -> &'a i32 { x }
+        struct Point<T> { x: T, y: T }
+        fn sum(Point::<i32> { x: mut a, y }: Point<i32>) -> i32 { a += 1; a + y }
+        struct Pt(i32, i32);
+        struct Line { a: Pt, b: Pt }
+        fn add(&Line { a: Pt(x, y), b: Pt(z, ..) }: &Line) -> i32 { x + y + z }
+        fn main() {
+            let a = 9;
+            let b = 10;
+            println!("{}", *pick(Pair { left: &a, right: &b }));
+            println!("{}", sum(Point { x: 4, y: 6 }));
+            println!("{}", add(&Line { a: Pt(1, 2), b: Pt(3, 4) }));
         }
     """
     runtime["block_module"] = """

@@ -491,8 +491,14 @@ fn Parser.parameter_bindings(mut p: Parser, arg: Binding) -> Vec<Binding> fails 
     bindings
 }
 
+priv fn Parser.record_parameter(p: Parser) -> bool {
+    if p.tokens[p.pos].kind != "id" { return false }
+    let next = p.tokens[p.pos+1].text
+    next == "{" || next == "(" || next == "::"
+}
+
 priv fn Parser.parameter_pattern(mut p: Parser, ty: str, code: str, borrowed: bool,
-                                  mut bindings: Vec<Binding>, depth: u64) fails { Diagnostic } {
+                                  mut bindings: Vec<Binding>, depth: u64, field_loan: bool = false) fails { Diagnostic } {
     if depth >= 96 { fail p.error("parameter pattern nesting limit reached") }
     if p.eat("(") {
         if !ty.starts_with("(") { fail p.error("mismatched tuple argument pattern") }
@@ -509,6 +515,45 @@ priv fn Parser.parameter_pattern(mut p: Parser, ty: str, code: str, borrowed: bo
         if i != fields.len() || (i == 1 && !comma) { fail p.error("mismatched tuple argument pattern") }
         return
     }
+    if p.record_parameter() {
+        let at = p.take()?
+        let .Some(index) = p.record(ty) else { fail error_at(at, "expected a struct argument") }
+        let record = p.records[index]
+        if record.name != at.text || !record.union_members.is_empty() {
+            fail error_at(at, "mismatched struct argument pattern")
+        }
+        if p.eat("::") {
+            let args = p.type_arguments(record.generic)?
+            require_type(at, ty, compound(record.name, args))?
+        }
+        let close = if record.tuple { ")" } else { "}" }
+        p.expect(if record.tuple { "(" } else { "{" })?
+        let seen: Vec<str> = []
+        let subst = record.types_for(ty)
+        while !p.eat(close) {
+            if p.eat("..") { p.expect(close)?; return }
+            let start = p.pos
+            let by_ref = p.eat("ref")
+            let writable = p.eat("mut")
+            let label = if record.tuple { "${seen.len()}" } else { p.ident()? }
+            if seen.contains(label) { fail p.error("duplicate field '$label'") }
+            seen.push(label.clone())
+            let f = for field in record.fields {
+                if field.name == label { break field.clone() }
+            } else { fail p.error("unknown struct field '$label'") }
+            f.visible(at)?
+            if record.tuple || by_ref || writable || !p.eat(":") { p.pos = start }
+            let actual = p.concrete_type(f.ty, subst, at)?
+            if !p.at("_") && !p.at("ref") && !p.copy_capture(actual) &&
+                (p.destructors.contains(record.name) || p.needs_drop(actual)?) {
+                fail error_at(at, "cannot move a field protected by Drop in an argument pattern")
+            }
+            p.parameter_pattern(actual, "$code.${f.code}", borrowed, mut bindings, depth+1, f.lifetime != "")?
+            if !p.eat(",") { p.expect(close)?; break }
+        }
+        if seen.len() != record.fields.len() { fail error_at(at, "incomplete struct pattern") }
+        return
+    }
     let reference = p.eat("ref")
     let writable = p.eat("mut")
     let name = p.ident()?
@@ -518,12 +563,13 @@ priv fn Parser.parameter_pattern(mut p: Parser, ty: str, code: str, borrowed: bo
     }
     for b in bindings { if b.name == name { fail p.error("duplicate tuple argument") } }
     if borrowed && (writable || (!reference && !copy_scalar(ty))) { fail p.error("cannot move or mutate a borrowed tuple field") }
-    // A tuple of references has independent input regions. Do not
-    // erase their identities when projecting an owned argument.
-    if depth > 0 && ty.contains("&") { fail p.error("tuple field requires an independent borrow region") }
+    // record_regions tracks each declared field lifetime by its projected
+    // place. Tuple elements do not yet have independent region entries.
+    let shared_field = field_loan && is_ref(ty) && !ty.starts_with("&mut ") && !reference
+    if depth > 0 && ty.contains("&") && !shared_field { fail p.error("tuple field requires an independent borrow region") }
     let local = if !reference { ty.clone() } else if writable { "&mut $ty" } else { "&$ty" }
     bindings.push(Binding { name, code: code.clone(), ty: local, writable: writable && !reference,
-                            roots: if reference { [code.clone()] } else { [] } })
+                            roots: if reference || shared_field { [code.clone()] } else { [] } })
 }
 
 fn Parser.params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
@@ -550,14 +596,16 @@ fn Parser.params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
             if is_ref(ty) && !labels.is_empty() { lifetime = labels[0].clone() }
             params.push(Binding { name: "#array:$start", pattern_index: start, ty, lifetime,
                 type_lifetimes: labels, code: "v${params.len()}_array" })
-        } else if !writable && (p.at("(") || p.at("ref")) {
+        } else if !writable && (p.at("(") || p.at("ref") || p.record_parameter()) {
             let start = p.pos
             let end = p.outer_token(start, p.tokens.len(), ":")
             if end == p.tokens.len() { fail p.error("expected type after parameter pattern") }
             p.pos = end+1
             let labels = p.type_lifetimes(p.pos)
             let ty = p.read_type()?
-            if borrow && (!is_ref(ty) || !pointee(ty).starts_with("(")) { fail p.error("mismatched tuple argument pattern") }
+            if borrow && (!is_ref(ty) || lifetime != "" || ty.starts_with("&mut ")) {
+                fail p.error("mismatched reference argument pattern")
+            }
             let resume = p.pos
             let arg = Binding { name: "#pattern:$start", pattern_index: start, ty, lifetime, type_lifetimes: labels,
                                 code: "v${params.len()}_pattern" }

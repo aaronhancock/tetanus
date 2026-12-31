@@ -12,6 +12,10 @@ WRITER = REF + "impl<'x> View<'x>{fn touch(&'x mut self){}}"
 # Each row changes the constraint that makes the first program legal.
 TREE = "enum Tree<'a>{Leaf(i32),Pair(&'a Tree<'a>,&'a Tree<'a>)}"
 CASES = {
+    "destructured_parameter": (
+        PAIR + "fn pick<'x,'y>(Pair{a:n,..}:Pair<'x,'y>)->&'x i32{n}",
+        PAIR + "fn pick<'x,'y>(Pair{b:n,..}:Pair<'x,'y>)->&'x i32{n}",
+    ),
     "variant_promotion": (
         TREE + "fn f<'a,T>(n:i32,t:T)->&'a Tree<'a>{&Tree::Leaf(3)}",
         TREE + "fn f<'a,T>(n:i32,t:T)->&'a Tree<'a>{&Tree::Leaf(n)}",
