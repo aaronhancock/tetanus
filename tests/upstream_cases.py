@@ -103,6 +103,9 @@ SLICE_FIELD = ("struct Window<'a>{data:&'a mut [i32]} "
                "fn bad(){let mut a=[1,2];let w=Window{data:&mut a};")
 
 INVALID = {
+    "ctor_identity": ('enum E { A(i32), B(i32) } fn f() { let mut make=E::A; make=E::B; }', "expected"),
+    "ctor_moved": ('enum E { A(String) } fn f(s:String) { let make=E::A; let _v=make(s); println!("{}",s); }', "moved"),
+    "ctor_arg": ('enum E { A(i32) } fn f() { let make=E::A; let _v=make(true); }', "expected i32"),
     "boxed_output_conflict": ("""
 fn apply<F:Fn(i32)->i32, G: Fn(Box<F>)->i32>(g:G, f:Box<F>)->i32 {g(f)}
 fn bad() {
@@ -1339,6 +1342,27 @@ fn main() { println!("{} {}", hit(NULL), hit(Tag::Empty)); }
             println!("{}",s.0);
         }
     """
+    runtime["variant_constructor"] = """
+enum Pair { Forward(String, String), Back(String, String) }
+fn show(flag: bool) {
+    let ctor = match flag { true => Pair::Forward, false => Pair::Back };
+    let item = ctor(String::from("one"), String::from("two"));
+    match item {
+        Pair::Forward(a,b) => println!("{} {}",a,b),
+        Pair::Back(a,b) => println!("{} {}",b,a),
+    }
+}
+fn main() { show(true); show(false); }
+"""
+    runtime["typed_constructor"] = """
+enum X { A(i32), B(i32) }
+fn main() {
+    let mut c: fn(i32)->X = X::A;
+    if let X::A(n) = c(11) { println!("{}",n); }
+    c = X::B;
+    if let X::B(n) = c(17) { println!("{}",n); }
+}
+"""
     runtime["pointer_index"] = """
         use std::ops::Index;
         struct Slot<T>(T);

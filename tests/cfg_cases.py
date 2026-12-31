@@ -175,6 +175,24 @@ fn main() {
 """)
     compare(src)
     write(src, """
+macro_rules! repeat {
+    (($($d:tt $key:ident)*); $($($val:ident),+);*: $($body:tt)*) => {
+        macro_rules! single {
+            ($($d $key:ident),*) => { $($body)* }
+        }
+        $(single!($($val),+);)*
+    }
+}
+fn add(a:i32,b:i32)->i32 { a+b }
+fn sub(a:i32,b:i32)->i32 { a-b }
+fn main() {
+    repeat! { ($f $g); add, sub; sub, add:
+        println!("{} {}", $f(7,2), $g(5,1));
+    }
+}
+""")
+    compare(src)
+    write(src, """
 macro_rules! locals {
     ($($x:ident),*) => { $( let mut $x = $x; $x += 3; )* };
 }

@@ -1426,6 +1426,14 @@ priv fn Parser.check_pointer_regions(mut p: Parser, call: u64, signature: str, a
 
 fn Parser.pointer_binding(mut p: Parser, name: str, signature: str, writable: bool) -> str fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
+    if signature.starts_with("#FnPtr<") && p.enum_index(at.text).is_some() &&
+        p.tokens[p.pos+1].text == "::" && p.variant_name(at.text, p.tokens[p.pos+2].text) {
+        let value = p.expression(0, signature)?
+        require_type(at, signature, value.ty)?
+        p.expect(";")?
+        let local = p.bind(name, signature, writable)
+        return "let $local = ${value.code}"
+    }
     // Conversion expressions need the annotated pointer as their target.
     if signature.starts_with("#FnPtr<") && at.kind == "id" && (p.tokens[p.pos+1].text == "(" || p.tokens[p.pos+1].text == ".") {
         let end = p.outer_token(p.pos, p.tokens.len(), ";")
@@ -2108,7 +2116,7 @@ test "callbacks check argument types, result types and FnOnce consumption" {
 // Look ahead for a function item so a closure in an earlier arm or array
 // slot gets the same parameter types. Any unsafe item makes the call unsafe.
 fn stored_fn(ty: str) -> bool {
-    ty.starts_with("#StoredFn<") || ty.starts_with("#UnsafeFn<")
+    ty.starts_with("#StoredFn<") || ty.starts_with("#UnsafeFn<") || ty.starts_with("#Ctor_")
 }
 
 fn indirect_callable(ty: str) -> bool {
@@ -2120,7 +2128,11 @@ fn Parser.storable_signature(p: Parser, signature: str) -> bool fails { Diagnost
     if parts.is_empty() { return false }
     for i in 0..parts.len() {
         if copy_scalar(parts[i]) { continue }
-        if i+1 == parts.len() { return false }
+        if i+1 == parts.len() {
+            return p.enum_index(parts[i]) is .Some(e) && p.enums[e].lifetimes.is_empty() &&
+                !p.needs_drop(parts[i])? && !p.owns_files(parts[i])
+        }
+        if parts[i] == "String" { continue }
         if scalar_reference(parts[i]) || parts[i].starts_with("&dyn ") { continue }
         // Record arguments are passed to the native callable by value.
         // A destructor would require a transfer at the call boundary.
@@ -2282,6 +2294,14 @@ fn Parser.call_stored(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
                 arg = p.borrow_object(arg, signature[i], at)?
             }
             args.push(arg.code.clone())
+        } else if signature[i] == "String" {
+            // Stored Blood functions read arguments. Transfer the Rust
+            // argument into a temporary before lending it to the call.
+            let at = p.tokens[p.pos].clone()
+            let arg = p.expression(0, "String")?
+            require_type(at, "String", arg.ty)?
+            p.check_move(arg, at)?
+            args.push("({ let owned = ${stored_value(arg)}; owned })")
         } else { args.push(p.arg_code(signature[i])?) }
     }
     if !args.is_empty() { let _ = p.eat(",") }

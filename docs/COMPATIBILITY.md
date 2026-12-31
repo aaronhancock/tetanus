@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 876/987 standalone programs that passed rustc metadata checks (+347 since 0.22), rejected 1,311/1,311 invalid ones and matched 542/572 valid run-pass programs (+199). The [reviewed list](../tests/upstream-runtime.csv) includes 482 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 111 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 877/987 standalone programs that passed rustc metadata checks (+348 since 0.22), rejected 1,311/1,311 invalid ones and matched 542/572 valid run-pass programs (+199). The [reviewed list](../tests/upstream-runtime.csv) includes 482 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 110 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 111 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 110 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Tetanus now accepts upstream match issue 41213. Tuple variant constructors of nongeneric enums can be selected by a match and called through a function pointer. The [regression tests](../tests/upstream_cases.py) exercise both branches, explicit pointer assignment, distinct constructor types and moves of owned strings. The upstream case is compile-only. The [macro tests](../tests/cfg_cases.py) also cover repetition inside a generated macro definition. The two upstream subslice const-evaluation cases still fail during expansion.
 
 Upstream regions issue 6157 now matches Rust at runtime. Tetanus can infer a noncapturing closure’s signature from a blanket implementation when borrowing it as a shared or mutable trait object. The [trait tests](../tests/trait_cases.py) cover dispatch, reborrowing, overlapping loans, immutable bindings and incorrect return types. This conversion still excludes closures with captured state.
 
@@ -777,14 +779,14 @@ These results cover the current compiler. The runtime denominator includes valid
 | generics | 35/36 | 35/35 | 33/33 | 1 |
 | impl-trait | 88/116 | 150/150 | 17/19 | 28 |
 | lifetimes | 29/40 | 100/100 | 5/8 | 11 |
-| match | 24/28 | 40/40 | 21/22 | 4 |
+| match | 25/28 | 40/40 | 21/22 | 3 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 55/60 | 133/133 | 30/32 | 5 |
 | regions | 80/88 | 104/104 | 58/63 | 8 |
 | traits | 193/210 | 189/189 | 134/140 | 17 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 876/987 | 1311/1311 | 542/572 | 111 |
+| Total | 877/987 | 1311/1311 | 542/572 | 110 |
 
 ## Language changes in 0.22
 

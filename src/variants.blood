@@ -254,7 +254,7 @@ fn Parser.variant(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagn
             if label == e.lifetimes[j] { break args[j].clone() }
         } else { "" }
     }
-    if e.generic.is_empty() { return p.variant_value(at, member)? }
+    if e.generic.is_empty() { return p.variant_value(at, member, hint)? }
     let params = e.arguments(actual)
     let payload = ""
     let roots: Vec<str> = []
@@ -317,9 +317,25 @@ priv fn Parser.variant_field(mut p: Parser, ty: str, at: lex.Token, mut roots: V
     stored_value(value)
 }
 
-fn Parser.variant_value(mut p: Parser, at: lex.Token, member: Binding) -> Expr fails { Diagnostic } {
+fn Parser.variant_value(mut p: Parser, at: lex.Token, member: Binding, hint: str) -> Expr fails { Diagnostic } {
     let roots: Vec<str> = []
     let code = "Rs_${at.text}.${member.code}"
+    if member.ty != "" && !p.at("(") && !p.named_variant(member.ty) {
+        // A tuple variant used as a value takes one argument per field.
+        // Blood represents multi-field payloads as a single tuple.
+        let multi = p.multi_variant(at.text, member.name)
+        let fields: Vec<str> = []
+        if multi { fields = type_args(member.ty) } else { fields.push(member.ty.clone()) }
+        let names = ["field_$i" for i in 0..fields.len()]
+        let args = [if copy_scalar(fields[i]) { names[i].clone() } else { "${names[i]}.clone()" } for i in 0..fields.len()]
+        let payload = if multi { compound("", args) } else { args[0].clone() }
+        fields.push(at.text.clone())
+        let ty = if (hint.starts_with("#FnPtr<") || hint.starts_with("#StoredFn<")) && type_args(hint) == fields {
+            hint.clone()
+        } else { compound("#Ctor_${member.name}", fields) }
+        if !p.storable_signature(ty)? { fail error_at(at, "unsupported variant constructor signature") }
+        return expr("({ let ctor: ${blood_type(ty)} = { ${std.text.join(names, ", ")} => $code($payload) }; ctor })", ty)
+    }
     if p.named_variant(member.ty) {
         let token = lex.Token { kind: "id", text: member.ty.clone(), line: at.line, col: at.col }
         let value = p.construct(token, member.ty)?
@@ -1033,8 +1049,15 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
                 arm.code = copy_borrow(arm)
             }
         }
+        // Distinct constructor items coerce to a common pointer only
+        // when the match joins compatible signatures.
         if ty == "!" { ty = arm.ty.clone() }
-        else { require_type(at, ty, arm.ty)? }
+        else if ty != arm.ty && stored_fn(ty) && stored_fn(arm.ty) &&
+            (ty.starts_with("#Ctor_") || arm.ty.starts_with("#Ctor_")) &&
+            !ty.starts_with("#UnsafeFn") && !arm.ty.starts_with("#UnsafeFn") &&
+            type_args(ty) == type_args(arm.ty) {
+            ty = compound("#StoredFn", type_args(ty))
+        } else { require_type(at, ty, arm.ty)? }
         if subject.ty == "Result<File, IoError>" && pattern == ".Ok(_)" {
             pattern = ".Ok(discard_file)"
             arm.code = "{ std.sys.Fs.close_quiet(move discard_file); ${arm.code} }"

@@ -324,7 +324,10 @@ priv fn Parser.macro_template(mut p: Parser, mut arm: MacroArm, macro_name: str,
             nested_end = p.macro_group()?
             p.pos = resume
         }
-        if p.pos < nested_end && (!p.at("$$") || arm.parameter(p.tokens[p.pos+1].text).is_none()) {
+        // A repetition in a generated definition is transcribed by
+        // the outer macro. Only unbound metavariables pass through.
+        if p.pos < nested_end && (!p.at("$$") ||
+            (p.tokens[p.pos+1].text != "(" && arm.parameter(p.tokens[p.pos+1].text).is_none())) {
             arm.body.push(MacroToken { token: p.take()? })
             continue
         }
