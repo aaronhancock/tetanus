@@ -13,7 +13,7 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 897/987 standalone programs that passed rustc metadata checks (+368 since 0.22), rejected 1,311/1,311 invalid ones and matched 548/572 valid run-pass programs (+205). The [reviewed list](../tests/upstream-runtime.csv) includes 488 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 90 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 898/987 standalone programs that passed rustc metadata checks (+369 since 0.22), rejected 1,311/1,311 invalid ones and matched 548/572 valid run-pass programs (+205). The [reviewed list](../tests/upstream-runtime.csv) includes 488 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 89 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
 Four of the 91 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
 
@@ -72,6 +72,8 @@ Associated constants can select enum variants in match arms, including when an i
 The [lifetime tests](../tests/loans_cases.py) compare denied `impl_trait_overcaptures` diagnostics across Rust 2021 and 2024, including explicit outlives bounds and shared versus mutable receivers. For tuple elements hidden behind `impl Trait` in an associated type, Tetanus checks the concrete implementation and, under `deny(opaque_hidden_inferred_bound)`, checks whether the exposed bounds suffice. Two upstream compile checks now pass. Deeply nested variance and general associated type constraints remain incomplete.
 
 An opaque return value can expose methods from a declared trait and its supertraits. A method returning `Self` preserves the opaque type. The [regression tests](../tests/upstream_cases.py) call both branches of a function that selects a callback, reject ambiguous methods and prevent access to a trait outside the public bounds. The upstream `inverse-bounds` check passes for a record whose lifetime appears only in callback inputs. General variance, nested `Self` results and method arguments involving `Self` remain incomplete.
+
+Upstream async issue 112225 now passes checking. A synchronous generic function can accept a supported future as its first argument, infer the associated output for a later callback and either discard the future or drive it through a supported `block_on` call. The [async tests](../tests/async_cases.py) verify eager argument order, deferred polling and rejection of ordinary closures supplied as futures. Escaping futures, indirect calls and synchronous consumers that take a future in a later argument remain open.
 
 Generic future factories can prove that a shared reference is `Send` from a `Sync` bound on its target. The [async tests](../tests/async_cases.py) exercise a static reference across a nested await and reject a missing `Sync` bound. Upstream issue 64477 passes checking. A boxed factory whose entire body is `unimplemented!()` fails at construction, even when the caller never polls it. Capture checks still conservatively consider all parameters of a returned async block.
 
@@ -812,7 +814,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | Rust UI topic | Valid accepted | Invalid rejected | Runtime matched | Valid blocked |
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 46/46 | 17/17 | 43/43 | 0 |
-| async-await | 83/94 | 132/132 | 9/12 | 11 |
+| async-await | 84/94 | 132/132 | 9/12 | 10 |
 | borrowck | 65/73 | 261/261 | 42/45 | 8 |
 | closures | 83/91 | 80/80 | 55/57 | 8 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
@@ -826,7 +828,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 81/88 | 104/104 | 59/63 | 7 |
 | traits | 195/210 | 189/189 | 134/140 | 15 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 897/987 | 1311/1311 | 548/572 | 90 |
+| Total | 898/987 | 1311/1311 | 548/572 | 89 |
 
 ## Language changes in 0.22
 

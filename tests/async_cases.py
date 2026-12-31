@@ -24,6 +24,26 @@ pub mod future { pub use super::block_on; }
 """
 
 PASS = {
+    "sync_future_consumer": ("""
+use std::future::Future;
+fn forget<R, Work, F>(_: Work, callback: F, n: i32) -> i32
+where Work: Future<Output = R>, F: FnOnce(R) {
+    print!("body ");
+    n
+}
+fn drive<R, Work: Future<Output = R>>(job: Work) -> R {
+    print!("drive ");
+    pollster::block_on(job)
+}
+async fn work(n: i32) -> (i32,) { print!("poll "); (n + 1,) }
+fn input(label: &str, n: i32) -> i32 { print!("{label} "); n }
+fn main() {
+    let x = forget(work(input("arg", 2)), { |info| println!("{}", info.0) }, input("extra", 8));
+    print!("{x} ");
+    let x = drive(work(input("ready", 3)));
+    println!("{}", x.0);
+}
+""", "arg extra body 8 ready drive poll 4\n"),
     "generic_send": ("""
 use std::future::Future;
 use std::pin::Pin;
@@ -507,6 +527,12 @@ fn main() { println!("{}", futures::executor::block_on(count())); }
 }
 
 REJECT = {
+    "sync_consumer_rejects_closure": (
+        "use std::future::Future; fn consume<F:Future<Output=i32>>(_:F){} "
+        "fn main(){let _ = async {}; consume(||3);}", "future argument"),
+    "sync_consumer_checks_callback_output": (
+        "use std::future::Future; fn consume<R,T:Future<Output=R>,F:FnOnce(R)>(_:T,_:F){} "
+        "fn main(){consume(async{2u32},|_:bool|{});}", "expected u32"),
     "generic_send_without_sync": ("""
 use std::future::Future;
 fn fetch<T: Send + Copy>(x: &'static T) -> impl Future<Output=T> + Send {

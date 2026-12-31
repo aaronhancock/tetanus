@@ -27,6 +27,7 @@ priv struct AsyncFunction {
     split_end: bool = false,
     callback_bound: u64 = 0,
     callback: u64 = std.u64.MAX,
+    sync_task: bool = false,
     task_slot: u64 = std.u64.MAX,
     task_bound: u64 = 0,
     task_end: u64 = 0,
@@ -79,6 +80,7 @@ priv struct AsyncPass {
     prefix: str = "__tt_async_",
     functions: Vec<AsyncFunction> = [],
     lookup: Map<str, u64> = Map.new<str, u64>(),
+    sync_tasks: Map<str, u64> = Map.new<str, u64>(),
     imports: Map<u64, u64> = Map.new<u64, u64>(),
     methods: Map<str, u64> = Map.new<str, u64>(),
     sync_methods: Vec<str> = [],
@@ -192,6 +194,42 @@ priv fn AsyncPass.factory(a: AsyncPass, i: u64, last: u64) -> bool {
     if start >= last { return false }
     let (kind, end) = a.builtin(start, last)
     kind == "future_trait" && sequence_at(a.ts, end, ["<", "Output", "="])
+}
+
+// Only inspect ordinary functions with a direct, imported Future bound.
+priv fn AsyncPass.future_parameter_header(a: AsyncPass, start: u64, end: u64) -> bool {
+    for i in start..end {
+        if a.ts[i].text == "{" || a.ts[i].text == ";" { return false }
+        if i+3 < end && a.aliases.lookup(a.ts[i].text) == .Some("future_trait") &&
+            sequence_at(a.ts, i+1, ["<", "Output", "="]) { return true }
+    }
+    false
+}
+
+priv fn AsyncPass.local_task_use(a: AsyncPass, start: u64, body: u64, args_name: str, type_name: str,
+                                allowed_uses: u64) -> bool {
+    if a.ts[body].text != "{" { return false }
+    let uses = 0u64
+    for i in start+2..body {
+        if a.ts[i].text == type_name { uses += 1 }
+    }
+    if allowed_uses != 0 && uses != allowed_uses { return false }
+    let end = a.mates[body]
+    let i = body+1
+    while i < end {
+        let (kind, open) = a.builtin(i, end)
+        let call = if a.ts[i].text == "drop" { i+1 } else { open }
+        if args_name != "_" && (kind == "drive" || kind == "discard" || a.ts[i].text == "drop") &&
+            (i == body+1 || a.ts[i-1].text != "::") &&
+            sequence_at(a.ts, call, ["(", args_name.clone(), ")"]) {
+            i = call+3
+            continue
+        }
+        if a.ts[i].text == type_name || (args_name != "_" && a.ts[i].text == args_name) { return false }
+        if a.ts[i].kind == "str" && args_name != "_" && a.ts[i].text.contains("{$args_name") { return false }
+        i += 1
+    }
+    true
 }
 
 // A trait's async method can be implemented by returning a local Future.
@@ -415,10 +453,13 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
         if t.text == "impl" && a.ts[a.after_generics(i+1, last)].text == "Drop" {
             fail error_at(t, "custom destructors in async programs require explicit cancellation handling")
         }
-        if !factory && (t.text != "async" || a.ts[i+1].text != "fn") { continue }
+        // Reuse the task-parameter lowering for synchronous consumers.
+        // Ignore ordinary signatures that cannot declare a direct future bound.
+        let sync_task = ordinary && !factory && scopes.is_empty() && a.future_parameter_header(i+2, last)
+        if !sync_task && !factory && (t.text != "async" || a.ts[i+1].text != "fn") { continue }
         let method = container != ""
         if !method && !scopes.is_empty() { return false }
-        parser.pos = if factory { i+1 } else { i+2 }
+        parser.pos = if factory || sync_task { i+1 } else { i+2 }
         parser.owner = if method { "Self" } else { "" }
         let name = parser.ident()?
         if container == "trait" { a.async_traits.insert("$trait_name::$name", i) }
@@ -431,7 +472,7 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
         // Only invoke the lowered callback when its future is polled.
         let callback = std.u64.MAX
         let callback_name = ""
-        if !factory && !method && a.mates[arguments] > arguments+4 {
+        if !sync_task && !factory && !method && a.mates[arguments] > arguments+4 {
             for k in arguments+4..a.mates[arguments] {
                 if !sequence_at(a.ts, k-2, [":", "impl"]) { continue }
                 let bound = match a.ts[k].text {
@@ -549,7 +590,7 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
         // Fn() -> Fut with Fut: Future can use the same poll path if
         // the opaque future type occurs only as the callback result.
         let callback_bound = 0u64
-        if !factory && !method && callback == std.u64.MAX && !generic.is_empty() && parser.at("{") {
+        if !sync_task && !factory && !method && callback == std.u64.MAX && !generic.is_empty() && parser.at("{") {
             for g in generic {
                 if (a.aliases.lookup(g.code) ?? "") != "future_trait" { continue }
                 let uses = 0u64
@@ -587,15 +628,20 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
                 }
                 for k in 0..params.len() {
                     if arguments[k].ty != g.name { continue }
-                    if task_slot != std.u64.MAX { fail error_at(t, "expected a single future argument") }
-                    task_slot = k
                     let resume = parser.pos
+                    let found = false
                     for m in i+3..resume {
                         if a.ts[m].text != bound || !sequence_at(a.ts, m+1, ["<", "Output", "="]) { continue }
                         if params[k].anonymous == "" {
                             if a.ts[m-2].text != g.name || a.ts[m-1].text != ":" { continue }
                         } else if a.ts[m-1].text != "impl" || a.ts[m-3].text != params[k].name { continue }
+                        let allowed_uses = if params[k].anonymous != "" { 0u64 }
+                            else if m < a.after_generics(i+2, resume) { 2u64 } else { 3u64 }
+                        if sync_task && !a.local_task_use(i, resume, params[k].name, g.name, allowed_uses) { break }
+                        if task_slot != std.u64.MAX { fail error_at(t, "expected a single future argument") }
+                        task_slot = k
                         task_bound = m
+                        found = true
                         parser.pos = m+4
                         let _ = parser.read_type()?
                         task_end = parser.pos
@@ -606,10 +652,12 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
                         parser.pos = resume
                         break
                     }
-                    if task_bound == 0 { fail error_at(t, "expected a direct future bound") }
+                    if !sync_task && !found { fail error_at(t, "expected a direct future bound") }
                 }
             }
         }
+        if sync_task && task_slot == std.u64.MAX { continue }
+        if sync_task && task_slot != 0 { fail error_at(t, "synchronous future consumer requires its future first") }
         let required = method && container == "trait" && parser.at(";")
         if factory && !diverges && !required && refinement == std.u64.MAX {
             // Any other statements before construction must run eagerly.
@@ -639,11 +687,14 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
         if !required && !parser.at("{") { fail parser.error("expected async function body") }
         let index = a.functions.len()
         a.sites.insert(i, index)
-        if !method { a.lookup.insert(name.clone(), index) }
+        if sync_task {
+            if a.sync_tasks.contains(name) { fail error_at(t, "duplicate synchronous future consumer '$name'") }
+            a.sync_tasks.insert(name.clone(), index)
+        } else if !method { a.lookup.insert(name.clone(), index) }
         else if !required || !a.methods.contains(name) { a.methods.insert(name.clone(), index) }
         a.functions.push(AsyncFunction { name, poll: "", start: i, body: parser.pos, params, bindings, generic, method, result, refinement,
                                          trait_scope: if container == "trait" { trait_scope } else { 0 },
-                                         factory_end, send, send_only, boxed, diverges, output_at, output_end, split_end, callback_bound, callback, task_slot, task_bound, task_end, task_split })
+                                         factory_end, send, send_only, boxed, diverges, output_at, output_end, split_end, callback_bound, callback, sync_task, task_slot, task_bound, task_end, task_split })
     }
     for path in a.sync_methods {
         if a.async_traits.lookup(path) is .Some(pos) { fail error_at(a.ts[pos], "inconsistent synchronous and async method '$path'") }
@@ -651,7 +702,9 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
     for i in 0..a.functions.len() {
         let name = a.functions[i].name.clone()
         if a.aliases.contains(name) { fail error_at(a.ts[a.functions[i].start], "ambiguous async name '$name'") }
-        if a.functions[i].method {
+        if a.functions[i].sync_task {
+            a.functions[i].poll = "${a.prefix}consume_$name"
+        } else if a.functions[i].method {
             a.functions[i].poll = "${a.prefix}method_$name"
         } else { a.functions[i].poll = "${a.prefix}poll_$name" }
     }
@@ -920,6 +973,31 @@ priv fn AsyncPass.store_call(mut a: AsyncPass, item: AsyncValue) -> str fails { 
         return value
     }
     call
+}
+
+// Stage the future before evaluating subsequent arguments, and invoke the
+// original synchronous body immediately. Only its checked thunk can poll.
+priv fn AsyncPass.sync_task_call(mut a: AsyncPass, start: u64, end: u64, index: u64) -> u64 fails { Diagnostic } {
+    if start+1 >= end || a.ts[start+1].text != "(" ||
+        (start > 0 && (a.ts[start-1].text == "." || a.ts[start-1].text == "::" || a.ts[start-1].text == "fn")) {
+        fail error_at(a.ts[start], "synchronous future consumer requires a direct call")
+    }
+    let close = a.mates[start+1]
+    let operand = start+2
+    let stop = if operand < close && a.ts[operand].text == "(" { a.mates[operand]+1 }
+        else if a.future(operand, close)? is .Some(v) { v.end }
+        else { operand }
+    if stop < close && a.ts[stop].text != "," { fail error_at(a.ts[stop], "expected a complete future argument") }
+    let .Some(value) = a.operand(operand, stop)? else {
+        fail error_at(a.ts[start], "expected a known future argument")
+    }
+    a.emit(start, "({")
+    let task = a.task_argument(value)?
+    let name = a.functions[index].poll.clone()
+    a.emit(start, "$name($task")
+    a.span(stop, close)?
+    a.emit(close, ") })")
+    close+1
 }
 
 // Preserve argument evaluation at construction, moving only the delayed
@@ -1228,7 +1306,7 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
                 a.forward(i+3, f.callback_bound)
                 a.forward(f.callback_bound+2, f.body+1)
             } else if f.task_bound != 0 {
-                a.forward(i+3, f.task_bound)
+                a.forward(if f.sync_task { i+2 } else { i+3 }, f.task_bound)
                 a.emit(f.task_bound, "FnOnce() ->")
                 a.forward(f.task_bound+4, f.task_end)
                 if f.task_split { a.emit(f.task_end, ">") }
@@ -1245,6 +1323,17 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
                 continue
             }
             if a.ts[f.body].text == ";" { i = f.body+1; continue }
+            if f.sync_task {
+                let close = a.mates[f.body]
+                let outer = a.locals.len()
+                let arg = f.params[f.task_slot].name.clone()
+                a.locals.push(AsyncFrame { name: arg.clone(), poll: "$arg()", block: true })
+                a.span(f.body+1, close)?
+                a.locals.truncate(outer)
+                a.forward(close, close+1)
+                i = close+1
+                continue
+            }
             let enclosing = a.current
             a.current = j
             let parent = a.send_owner
@@ -1293,7 +1382,7 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
         }
         if name == "let" && i+3 < end {
             let id = if a.ts[i+1].text == "mut" { i+2 } else { i+1 }
-            if a.aliases.contains(a.ts[id].text) || a.ts[id].text == "drop" {
+            if a.aliases.contains(a.ts[id].text) || a.sync_tasks.contains(a.ts[id].text) || a.ts[id].text == "drop" {
                 fail error_at(a.ts[id], "ambiguous async binding")
             }
             if a.ts[id].kind == "id" && a.ts[id+1].text == "=" {
@@ -1327,6 +1416,10 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
         if name == "async" && (i == start || a.ts[i-1].text == ";" || a.ts[i-1].text == "}") {
             let after = a.closure_item(i, end, "_", true, false)?
             if after != i { i = after; continue }
+        }
+        if a.sync_tasks.lookup(name) is .Some(index) {
+            i = a.sync_task_call(i, end, index)?
+            continue
         }
         let (kind, open) = a.builtin(i, end)
         let discard = name == "drop" || kind == "discard"
