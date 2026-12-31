@@ -29,6 +29,26 @@ fn main() {
 """
 
 CASES = {
+    "owned_callback_factory": """
+        fn wrap(f: impl Fn() -> usize) -> impl Fn() -> usize { move || f() + 1 }
+        fn main() {
+            let text = String::from("abc");
+            let first = move || text.len();
+            let second = wrap(first);
+            let third = wrap(second);
+            println!("{} {}", third(), third());
+        }
+    """,
+    "copy_callback_factory": """
+        fn wrap(f: impl Fn(i32) -> i32) -> impl Fn(i32) -> i32 { move |n| f(n + 1) }
+        fn main() {
+            let offset = 4;
+            let first = move |n: i32| n + offset;
+            let second = wrap(first);
+            let third = wrap(second);
+            println!("{} {} {}", first(1), third(1), wrap(|n| n * 2)(4));
+        }
+    """,
     "ranked_projection_cast": """
         trait Source<'a> { type Value; }
         impl<'a> Source<'a> for u32 { type Value = u16; }
@@ -344,6 +364,16 @@ fn main(){
 }
 
 INVALID = {
+    "factory_callback_moved": CASES["owned_callback_factory"].replace(
+        'println!("{} {}", third(), third());', 'let _ = first();'),
+    "factory_callback_requires_fn": """
+        fn wrap(f: impl Fn() -> i32) -> impl Fn() -> i32 { move || f() }
+        fn main() {
+            let mut n = 1;
+            let cb = || { n += 1; n };
+            let _ = wrap(cb);
+        }
+    """,
     "ranked_projection_requires_static": CASES["ranked_projection_cast"].replace(
         "impl<'a> Source<'a>", "impl Source<'static>"),
     "ranked_projection_outlives_bound": CASES["ranked_projection_cast"].replace(

@@ -1927,6 +1927,44 @@ fn Function.borrowed_factory(f: Function) -> bool {
     found
 }
 
+// An owned callback can carry immutable state into a returned closure.
+// Keep the environment in the caller's scope while the new closure holds
+// its identity. Loaned or destructible captures need explicit transfer.
+fn Function.owned_callback_factory(f: Function) -> bool {
+    callable_type(f.result) && f.generic.len() == 1 && type_name(f.generic[0].code) == "Fn" &&
+        f.params.len() == 1 && f.params[0].ty == f.generic[0].name
+}
+
+priv fn Parser.check_owned_callback(p: Parser, start: u64, at: lex.Token) fails { Diagnostic } {
+    let ids: Vec<u64> = [start]
+    let seen: Vec<u64> = []
+    let i = 0u64
+    while i < ids.len() {
+        let id = ids[i]
+        i += 1
+        if seen.contains(id) { continue }
+        if id >= p.closures.len() || seen.len() >= 96 { fail error_at(at, "callback environment nesting limit reached") }
+        seen.push(id)
+        let closure = p.closures[id]
+        if closure.once || closure.immutable_fn_mut || !closure.loans.is_empty() {
+            fail error_at(at, "expected a reusable callback without borrowed captures")
+        }
+        if closure.factory is .Some(source) {
+            if type_name(p.functions[source.0].result) != "Fn" || p.functions[source.0].borrowed_factory() {
+                fail error_at(at, "expected an owned shared callback")
+            }
+        }
+        for capture in closure.captures {
+            if capture.ty.starts_with("#closure") && capture.code == "()" {
+                ids.push(std.num.parse_u64(capture.ty[8..]) ?? std.u64.MAX)
+            } else if capture.owned_arc || capture.deferred_drop ||
+                !capture.capture_drop.is_empty() || (!copy_scalar(capture.ty) && capture.ty != "String") {
+                fail error_at(at, "owned callback capture needs explicit storage transfer")
+            }
+        }
+    }
+}
+
 fn Parser.closure_factory(mut p: Parser, index: u64, name: str, writable: bool) -> str fails { Diagnostic } {
     let f = p.functions[index].clone()
     let at = p.take()?
@@ -1972,7 +2010,8 @@ fn Parser.check_factory(p: Parser, f: Function) fails { Diagnostic } {
 
 fn Parser.factory_environment(mut p: Parser, f: Function, at: lex.Token, stored: bool = false) -> (u64, str, str) fails { Diagnostic } {
     let borrowed = f.borrowed_factory()
-    if (!borrowed && !f.generic.is_empty()) || p.depth > 90 || f.owner != "" { fail error_at(at, "unsupported closure factory") }
+    let own_callback = f.owned_callback_factory()
+    if (!borrowed && !own_callback && !f.generic.is_empty()) || p.depth > 90 || f.owner != "" { fail error_at(at, "unsupported closure factory") }
     if borrowed && (f.opaque_static || f.generic[0].static_bound || type_name(f.generic[0].code) == "FnOnce" ||
         (type_name(f.result) == "Fn" && type_name(f.generic[0].code) == "FnMut")) {
         fail error_at(at, "incompatible borrowed callback bound")
@@ -1989,6 +2028,25 @@ fn Parser.factory_environment(mut p: Parser, f: Function, at: lex.Token, stored:
     for i in 0..params.len() {
         if i > 0 { p.expect(",")? }
         let param = params[i]
+        if own_callback {
+            let token = p.tokens[p.pos].clone()
+            let signature = f.generic[0].code
+            let id = p.callback_argument(false, signature, ")", mut setup)?
+            p.check_owned_callback(id, token)?
+            p.constrain_callback(id, signature, token)?
+            p.reusable_captures(p.closures[id])?
+            p.check_unused_closure(id, false)?
+            let owned = id
+            if !p.closures[id].copyable {
+                let callback = p.closures[id].clone()
+                p.closures[id].taken = true
+                owned = p.closures.len()
+                p.closures.push(move callback)
+            }
+            params[i].ty = "#closure$owned"
+            params[i].code = "()"
+            continue
+        }
         if borrowed && param.ty == "&mut ${f.generic[0].name}" {
             let capture = p.tokens[f.start].edition2024
             for j in f.regions.signature_start..f.start {
@@ -2086,6 +2144,9 @@ fn Parser.factory_value(mut p: Parser, index: u64, at: lex.Token, hint: str) -> 
         if !p.at(";") { fail error_at(at, "borrowed callback requires a scoped binding") }
         p.check_unused_closure(id, p.closures[id].writable)?
         return expr("({ ${prefix}let _ = $setup; () })", "#Hidden$index<(), ${f.result}>")
+    }
+    if f.owned_callback_factory() {
+        fail error_at(at, "owned callback factory requires a scoped binding or direct call")
     }
     p.owned_environment(id, index, setup, at)?
 }

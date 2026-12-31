@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 889/987 standalone programs that passed rustc metadata checks (+360 since 0.22), rejected 1,311/1,311 invalid ones and matched 544/572 valid run-pass programs (+201). The [reviewed list](../tests/upstream-runtime.csv) includes 484 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 98 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 890/987 standalone programs that passed rustc metadata checks (+361 since 0.22), rejected 1,311/1,311 invalid ones and matched 544/572 valid run-pass programs (+201). The [reviewed list](../tests/upstream-runtime.csv) includes 484 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 97 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 98 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 97 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Upstream issue 72408 now builds. A factory can consume an owned `Fn` callback and return a closure that calls it, retaining supported immutable captures in the caller's scope. The [callback tests](../tests/boxed_cases.py) compare nested wrappers, Copy and move behavior, and the rejection of mutable captures. Escaping these environments through arbitrary containers and transferring destructible resources remain unsupported.
 
 Upstream issue 84434 now passes. Constants can contain noncapturing function pointers in struct literals and fixed slices of records. Ordinary fields still use Blood constant evaluation. Tetanus can also carry the input loan through POSIX `Path::parent` and the tested `Option::and_then` path callback. Callable aggregates requiring stable static storage and callbacks that need the panic diagnostic service remain unsupported.
 
@@ -798,7 +800,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | array-slice-vec | 44/46 | 17/17 | 41/43 | 2 |
 | async-await | 83/94 | 132/132 | 9/12 | 11 |
 | borrowck | 63/73 | 261/261 | 41/45 | 10 |
-| closures | 82/91 | 80/80 | 55/57 | 9 |
+| closures | 83/91 | 80/80 | 55/57 | 8 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 35/36 | 35/35 | 33/33 | 1 |
 | impl-trait | 90/116 | 150/150 | 17/19 | 26 |
@@ -810,7 +812,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 81/88 | 104/104 | 59/63 | 7 |
 | traits | 194/210 | 189/189 | 134/140 | 16 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 889/987 | 1311/1311 | 544/572 | 98 |
+| Total | 890/987 | 1311/1311 | 544/572 | 97 |
 
 ## Language changes in 0.22
 
