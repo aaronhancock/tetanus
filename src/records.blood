@@ -238,7 +238,10 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
             let target = if params.is_empty() { record.name.clone() }
                 else { compound(record.name, [if b.ty == "" { "_" } else { b.ty.clone() } for b in params]) }
             let direct = p.tokens[p.pos].kind == "id" && p.tokens[p.pos+1].text == "}"
-            let other = p.expression(0, target)?
+            let other = if direct && (for b in p.locals { if b.name == p.peek() { break true } } else { false }) {
+                let base = p.take()?
+                p.local_access(base.text, base, false, seen)?
+            } else { p.expression(0, target)? }
             require_type(key, record.name, type_name(other.ty))?
             update = other.code.clone()
             if !direct {

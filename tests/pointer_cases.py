@@ -7,6 +7,11 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 VALID = {
+    "promoted_reborrow": """
+let a = &42i32 as *const i32;
+let b = &raw const *a;
+println!("{}", unsafe { *b });
+""",
     "non_null_address": """
 use std::ptr::NonNull;
 #[repr(transparent)] struct Handle<T>(NonNull<T>);
@@ -258,6 +263,8 @@ fn main() {
 """,
 }
 INVALID = {
+    "literal_mut_cast": "let a = &42 as *mut i32;",
+    "literal_safe_deref": "let a = &42 as *const i32; let b = *a;",
     "non_null_const": "let _=std::ptr::NonNull::new(0usize as *const i32);",
     "non_null_mismatch": "let _=std::ptr::NonNull::<u32>::new(0usize as *mut u8);",
     "wide_null": "let _ = std::ptr::null::<[u32]>();",

@@ -265,7 +265,7 @@ fn Parser.next_context(mut p: Parser, name: str) -> str {
 
 // A reference to a plain local can reuse the same Blood place. Keep the
 // original name inaccessible through the last lexical use of the reborrow.
-fn Parser.exclusive_binding(mut p: Parser, name: str, v: Expr, at: lex.Token) -> str fails { Diagnostic } {
+fn Parser.exclusive_binding(mut p: Parser, name: str, v: Expr, at: lex.Token, writable: bool) -> str fails { Diagnostic } {
     if v.projected_slot != "" && v.field_loans.len() == 1 {
         let loan = v.field_loans[0]
         let last = p.last_local_use(name)
@@ -298,7 +298,7 @@ fn Parser.exclusive_binding(mut p: Parser, name: str, v: Expr, at: lex.Token) ->
     }
     let found = for b in p.locals {
         if !b.writable && !b.ty.starts_with("&mut ") { continue }
-        if b.code == v.code && (b.writable || b.ty.starts_with("&mut dyn ")) { break true }
+        if b.code == v.code && (b.writable || b.ty.starts_with("&mut dyn ") || (!v.named_place && b.ty == v.ty)) { break true }
         if !v.code.starts_with("${b.code}.f_") { continue }
         let ty = pointee(b.ty)
         let path = b.code.clone()
@@ -321,7 +321,7 @@ fn Parser.exclusive_binding(mut p: Parser, name: str, v: Expr, at: lex.Token) ->
     }
     if !found { fail error_at(at, "exclusive bindings require a mutable local") }
     let last = p.last_local_use(name)
-    p.locals.push(Binding { name: name.clone(), ty: v.ty.clone(), code: v.code.clone(), dynamic_case: v.dynamic_case, loan_end: last })
+    p.locals.push(Binding { name: name.clone(), ty: v.ty.clone(), code: v.code.clone(), writable, dynamic_case: v.dynamic_case, loan_end: last })
     "// &mut $name"
 }
 

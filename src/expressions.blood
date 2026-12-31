@@ -218,7 +218,13 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
                     let named = for b in p.locals {
                         if b.code == left.code || (!mut_ptr && b.ty.starts_with("Box<") && left.code == "(${b.code}).view()") { break true }
                     } else { false }
-                    if !named || !copy_scalar(target) { fail error_at(op, "pointer cast requires a named scalar place") }
+                    if !copy_scalar(target) { fail error_at(op, "pointer cast requires a scalar place") }
+                    if !named {
+                        if p.initializer == 0 || !p.at(";") || (left.temporary_storage != target && !left.roots.contains("#static")) {
+                            fail error_at(op, "pointer cast requires a named scalar place")
+                        }
+                        left.temporary_storage = target.clone()
+                    }
                     left.ty = if mut_ptr { "#RawMut<$target>" } else { "#RawConst<$target>" }
                 } else { left = pointer_cast(left, ty, op)? }
                 continue
@@ -413,7 +419,10 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         if !exclusive && hint.starts_with("#Const<") {
             let item = type_args(hint)[0]
             let value = p.expression(11, item)?
-            if p.at("as") { return Expr { code: value.code.clone(), ty: "&${value.ty}", roots: borrow_roots(value) } }
+            if p.at("as") {
+                return Expr { code: value.code.clone(), ty: "&${value.ty}",
+                              roots: if value.literal_num != "" { ["#static"] } else { borrow_roots(value) } }
+            }
             require_type(t, item, value.ty)?
             return expr(value.code, hint)
         }

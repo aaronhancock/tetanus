@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 760/987 standalone programs that passed rustc metadata checks (+231 since 0.22), rejected 1,311/1,311 invalid ones and matched 496/572 valid run-pass programs (+153). The [reviewed list](../tests/upstream-runtime.csv) includes 440 nonempty and 56 empty entry points. All earlier compile agreements and runtime matches held. The remaining 227 programs failed translation or validation. The [performance rerun](#performance-at-748-valid-programs) covers the 748-program compiler. This revision emits identical Blood for all five workloads. Timings were not rerun.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 763/987 standalone programs that passed rustc metadata checks (+234 since 0.22), rejected 1,311/1,311 invalid ones and matched 498/572 valid run-pass programs (+155). The [reviewed list](../tests/upstream-runtime.csv) includes 442 nonempty and 56 empty entry points. All earlier compile agreements and runtime matches held. The remaining 224 programs failed translation or validation. The [performance rerun](#performance-at-748-valid-programs) covers the 748-program compiler. This revision emits identical Blood for all five workloads. Timings were not rerun.
 
-Four of the 227 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 224 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Two more upstream programs match Rust at runtime. Closures can mutate a value through nested mutable references, and a struct update can replace an exclusively borrowed field while reading its unborrowed siblings. [Borrow tests](../tests/collections_cases.py) check the resulting values and reject conflicting reads and writes. A third program passes checking for raw reborrows of scalar pointers created from literals. [Pointer tests](../tests/pointer_cases.py) exercise a promoted literal and reject unsafe access outside an unsafe block. Retargeting exclusive aliases and general pointer provenance remain unsupported.
 
 All 65 standalone loop inputs now agree with rustc at check time, and all 50 valid run-pass programs in that topic match at runtime. The two new executions cover labeled and nested `while let` loops over a priority queue and destruction of boxed temporaries in `if` and `while` tests. Tetanus uses Blood’s native `std.BinaryHeap` for supported integers up to 64 bits, booleans, characters and strings. [Collection tests](../tests/collections_cases.py) cover duplicate priorities, sorted extraction, loans from `peek` and drop order. Custom ordering implementations and general temporary lifetime analysis remain incomplete.
 
@@ -375,8 +377,8 @@ These results cover the current compiler. The runtime denominator includes valid
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 41/46 | 17/17 | 38/43 | 5 |
 | async-await | 70/94 | 132/132 | 8/12 | 24 |
-| borrowck | 46/73 | 261/261 | 30/45 | 27 |
-| closures | 61/91 | 80/80 | 47/57 | 30 |
+| borrowck | 48/73 | 261/261 | 31/45 | 25 |
+| closures | 62/91 | 80/80 | 48/57 | 29 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 33/36 | 35/35 | 32/33 | 3 |
 | impl-trait | 73/116 | 150/150 | 15/19 | 43 |
@@ -388,7 +390,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 70/88 | 104/104 | 49/63 | 18 |
 | traits | 178/210 | 189/189 | 127/140 | 32 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 760/987 | 1311/1311 | 496/572 | 227 |
+| Total | 763/987 | 1311/1311 | 498/572 | 224 |
 
 ## Language changes in 0.22
 

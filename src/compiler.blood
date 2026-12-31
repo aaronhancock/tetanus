@@ -281,7 +281,7 @@ fn Parser.local(p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic 
     p.local_access(name, at, false)?
 }
 
-fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool) -> Expr fails { Diagnostic } {
+fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, replaced: Vec<str> = []) -> Expr fails { Diagnostic } {
     let i = p.locals.len()
     while i > 0 {
         i -= 1
@@ -339,6 +339,11 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool) ->
                 if p.locals[j].loan_end >= p.pos && p.locals[j].ty.starts_with("&mut ") &&
                     p.locals[j].code.starts_with("${b.code}.f_") &&
                     overlapping_fields(p.locals[j].code, "${b.code}${p.capture_field(p.pos)}") {
+                    // Struct update reads only fields not explicitly supplied.
+                    let loan = p.locals[j].code
+                    if for field in replaced { if overlapping_fields(loan, "${b.code}.f_$field") { break true } } else { false } {
+                        continue
+                    }
                     fail error_at(at, "cannot use '$name' while its field is exclusively borrowed")
                 }
                 if p.locals[j].loan_end >= p.pos && p.locals[j].code == b.code {

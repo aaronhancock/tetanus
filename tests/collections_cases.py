@@ -416,7 +416,29 @@ fn main() {
 }
 """
 
-ACCEPT = [heap, temporary_conditions, mutable_callbacks, callback_context, nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
+nested_reborrow = """
+fn main() {
+    let mut x = 1;
+    let mut r = &mut x;
+    let s = &mut r;
+    let mut bump = || { **s += 2; };
+    bump();
+    println!("{}", x);
+}
+"""
+
+disjoint_update = """
+struct S { a: i32, b: i32 }
+fn main() {
+    let mut x = S { a: 1, b: 2 };
+    let r = &mut x.a;
+    let y = S { a: 3, ..x };
+    *r = 9;
+    println!("{} {} {}", x.a, y.a, y.b);
+}
+"""
+
+ACCEPT = [nested_reborrow, disjoint_update, heap, temporary_conditions, mutable_callbacks, callback_context, nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
           reassign, wrappers, sharing, typed, array_keys, large_keys]
 
 REJECT = {
@@ -456,6 +478,9 @@ BAD_WRAPPERS = {
 }
 
 REJECT.update(BAD_WRAPPERS)
+REJECT["immutable_alias"] = nested_reborrow.replace("let mut r", "let r")
+REJECT["captured_alias"] = nested_reborrow.replace("bump();", "x = 3; bump();")
+REJECT["borrowed_update"] = disjoint_update.replace("a: 3", "b: 3")
 for name, body in {
     "heap_live_peek": 'let p=h.peek().unwrap(); h.pop(); println!("{}",p);',
     "heap_consume": 'let v=h.into_sorted_vec(); println!("{}",h.len());',

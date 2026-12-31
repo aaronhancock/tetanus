@@ -386,9 +386,13 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     if cell_type(value.ty) { value.code = p.move_handle(value)? }
     if split_result(value.ty) { fail error_at(at, "bind a split result with a tuple pattern") }
     if value.ty.starts_with("&mut [") && value.slice_span != "" { return p.bind_slice(value, name, at)? }
-    if value.ty.starts_with("&mut ") { return p.exclusive_binding(name, value, at)? }
+    if value.ty.starts_with("&mut ") { return p.exclusive_binding(name, value, at, writable)? }
     if value.ty.starts_with("#RawMut<") || value.ty.starts_with("#RawConst<") {
         if writable { fail error_at(at, "reassigning raw pointers is unsupported") }
+        if value.temporary_storage != "" {
+            let place = p.bind(name, value.ty, false)
+            return "let $place: ${blood_type(value.temporary_storage)} = ${value.code}"
+        }
         p.locals.push(Binding { name, code: value.code.clone(), ty: value.ty.clone(), static_slot: value.static_slot.clone() })
         return "// raw borrow of a scalar place"
     }
@@ -544,6 +548,9 @@ fn assignment(op: str) -> bool {
 fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     let op = p.take()?
     if !lhs.writable { fail error_at(op, "assignment requires a mutable binding or field") }
+    if lhs.ty.starts_with("&mut ") && !mutable_slice(lhs.ty) {
+        fail error_at(op, "reassigning an exclusive reference requires a new backing place")
+    }
     if op.text == "+=" && lhs.ty == "String" && lhs.entry_setup.is_empty() {
         let append = p.arg_code("&str")?
         if lhs.projected_slot != "" {
