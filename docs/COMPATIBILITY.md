@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 871/987 standalone programs that passed rustc metadata checks (+342 since 0.22), rejected 1,311/1,311 invalid ones and matched 540/572 valid run-pass programs (+197). The [reviewed list](../tests/upstream-runtime.csv) includes 480 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 116 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 874/987 standalone programs that passed rustc metadata checks (+345 since 0.22), rejected 1,311/1,311 invalid ones and matched 540/572 valid run-pass programs (+197). The [reviewed list](../tests/upstream-runtime.csv) includes 480 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 113 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 116 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 113 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Generic functions can take several distinct callback types. The compiler checks shared type arguments, overlapping captures and each callback’s call permissions. It can infer a callback input from a later boxed, noncapturing closure. Nested tuple patterns accept partial type annotations. An initial match on a binding can constrain the result of a generic zero-argument function, including a byte array inside `Option`. The [regression tests](../tests/upstream_cases.py) compare executable examples and invalid calls. Recursive wrappers with multiple callbacks, boxed captures in this path and general inference across control flow remain incomplete.
 
 A trait method can return a boxed object of its own trait when a supertrait fixes the associated type. The compiler follows intermediate supertraits and treats an explicit repetition of the inherited type as equivalent to omitting it. Upstream issue 57156 passes checking. The [trait tests](../tests/trait_cases.py) call the method through a box and reject a conflicting output type.
 
@@ -765,8 +767,8 @@ These results cover the current compiler. The runtime denominator includes valid
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 44/46 | 17/17 | 41/43 | 2 |
 | async-await | 81/94 | 132/132 | 9/12 | 13 |
-| borrowck | 61/73 | 261/261 | 41/45 | 12 |
-| closures | 78/91 | 80/80 | 54/57 | 13 |
+| borrowck | 62/73 | 261/261 | 41/45 | 11 |
+| closures | 79/91 | 80/80 | 54/57 | 12 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 35/36 | 35/35 | 33/33 | 1 |
 | impl-trait | 88/116 | 150/150 | 17/19 | 28 |
@@ -774,11 +776,11 @@ These results cover the current compiler. The runtime denominator includes valid
 | match | 24/28 | 40/40 | 21/22 | 4 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
-| pattern | 54/60 | 133/133 | 30/32 | 6 |
+| pattern | 55/60 | 133/133 | 30/32 | 5 |
 | regions | 79/88 | 104/104 | 57/63 | 9 |
 | traits | 193/210 | 189/189 | 134/140 | 17 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 871/987 | 1311/1311 | 540/572 | 116 |
+| Total | 874/987 | 1311/1311 | 540/572 | 113 |
 
 ## Language changes in 0.22
 

@@ -1458,159 +1458,34 @@ fn Parser.pointer_binding(mut p: Parser, name: str, signature: str, writable: bo
     "${code}// function pointer $name"
 }
 
-// Specialize a callback wrapper at the call site. No runtime code pointer is
-// needed: calls through the parameter resolve to a known function or closure.
-fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: Option<Expr>) -> Expr fails { Diagnostic } {
-    let pointer = pointer_wrapper(f)
-    if pointer && !f.generic.is_empty() {
-        let i = p.pointer_instance(f, at)?
-        let concrete = p.functions[i].clone()
-        return p.invoke_callback(concrete, at, receiver)?
-    }
-    if f.owner != "" && (pointer || tracked_reference(f.result) || (receiver.is_none() && !f.params.is_empty() && f.params[0].name == "self")) {
-        fail error_at(at, "unsupported callback method signature")
-    }
-    let types = f.generic.clone()
-    let slot = std.u64.MAX
-    for i in 0..types.len() {
-        if callable_type(types[i].code) {
-            if slot != std.u64.MAX { fail error_at(at, "expected one callback parameter type") }
-            slot = i
-        }
-    }
-    if !pointer && slot == std.u64.MAX { fail error_at(at, "missing callback type") }
-    if !pointer && p.eat("::") {
-        let explicit = p.type_list()?
-        let named = 0u64
-        for i in f.owner_params..types.len() { if !types[i].name.starts_with("#Arg") { named += 1 } }
-        if named != explicit.len() { fail error_at(at, "wrong number of type parameters") }
-        for i in 0..named {
-            if explicit[i] == "_" { continue }
-            if i+f.owner_params == slot { fail error_at(at, "use _ to infer the closure type") }
-            types[i+f.owner_params].ty = explicit[i].clone()
-        }
-    }
-    for i in f.start..f.end {
-        if (i != f.start+1 && p.tokens[i].text == "return") || p.tokens[i].text == "?" {
-            fail error_at(p.tokens[i], "early return in inlined callback wrapper is unsupported")
-        }
-    }
-    let bound = if pointer {
-        let sig = for b in f.params { if b.ty.starts_with("#FnPtr") { break b.ty.clone() } } else { "" }
-        Binding { name: sig.clone(), code: sig, ty: "" }
-    } else { types[slot].clone() }
-    let projected = p.projected_callback(bound)
+struct CallbackArgument {
+    slot: u64,
+    id: u64,
+    bound: Binding,
+    immutable: bool,
+    prior_mut: bool,
+    writable: bool,
+    boxed: bool,
+    once: bool,
+}
+
+// Solve each callback against the same set of wrapper type parameters.
+// All ordinary arguments have been evaluated before outputs are inferred.
+priv fn Parser.prepare_callback(mut p: Parser, cb: CallbackArgument, f: Function, at: lex.Token,
+    mut types: Vec<Binding>, mut params: Vec<Binding>, first: u64, pointer: bool,
+    borrowed: Vec<str>, exclusive: Vec<str>) fails { Diagnostic } {
+    let call = cb.id
+    let slot = cb.slot
+    let bound = cb.bound
+    let projected = if pointer { "" } else { p.projected_callback(types[slot]) }
     let input_hint = p.projected_input_hint(projected)
-    if projected != "" { bound.code = projected.clone() }
-    let params = f.params.clone()
-    let code = ""
-    let immutable_fn_mut = false
-    let literal_once = false
-    let call = std.u64.MAX
-    let borrowed: Vec<str> = []
-    let exclusive: Vec<str> = []
-    let reserved = p.reservations.len()
-    // Evaluate self once before the callback arguments. A shared receiver
-    // stays borrowed while the closure runs, including through aliases.
-    let first = 0u64
-    if receiver is .Some(v) {
-        if params.is_empty() || params[0].name != "self" || params[0].ty.starts_with("&mut ") {
-            fail error_at(at, "expected shared or owned callback receiver")
-        }
-        let pattern = params[0].ty.clone()
-        infer(mut types, pointee(pattern), pointee(v.ty), at)?
-        let ty = substitute(pattern, types)
-        require_type(at, pointee(ty), pointee(v.ty))?
-        if is_ref(ty) { add_roots(mut borrowed, v) }
-        else {
-            if is_ref(v.ty) { fail error_at(at, "cannot move self from a borrow") }
-            p.check_move(v, at)?
-        }
-        let target = "callback_self_${p.pos}"
-        let value = if is_ref(ty) { v.code.clone() } else { stored_value(v) }
-        code.push("let $target = $value; ")
-        params[0].code = target.clone()
-        params[0].ty = ty.clone()
-        first = 1
-    }
-    p.expect("(")?
-    for i in first..params.len() {
-        if i > first { p.expect(",")? }
-        // Pointer signatures are concrete after pointer_instance. Constrain
-        // each extra argument independently, even for repeated signatures.
-        if pointer && call != std.u64.MAX && params[i].ty.starts_with("#FnPtr") {
-            let token = p.tokens[p.pos].clone()
-            let id = p.callback_argument(true, params[i].ty, ")", mut code)?
-            p.constrain_callback(id, params[i].ty, token)?
-            p.check_unused_closure(id, false)?
-            params[i].ty = "#closure$id"
-            continue
-        }
-        if params[i].ty != bound.name {
-            let pattern = params[i].ty.clone()
-            let input = projected != "" && pattern == type_args(projected)[0]
-            let expected = if input { input_hint.clone() } else { substitute(pattern, types) }
-            for arg in types { if arg.ty == "" && expected.contains(arg.name) { expected = ""; break } }
-            let value = p.expression(0, expected)?
-            infer(mut types, pattern, value.ty, at)?
-            params[i].ty = if input { value.ty.clone() } else { substitute(pattern, types) }
-            require_type(at, params[i].ty, value.ty)?
-            if is_ref(value.ty) {
-                add_roots(mut borrowed, value)
-                params[i].roots = borrow_roots(value)
-            }
-            if value.ty.starts_with("&mut ") {
-                params[i].code = p.callback_place(value, at)?
-                exclusive.push(value.code.clone())
-                continue
-            }
-            if is_ref(value.ty) { for root in borrow_roots(value) { p.reservations.push(root.clone()) } }
-            let target = "callback_arg_${p.pos}_$i"
-            params[i].code = target.clone()
-            // Retain a shared slice view when the caller reuses its array.
-            let input = if shared_slice(params[i].ty) { "(${value.code})[0u64..]" } else { stored_value(value) }
-            code.push("let $target = $input; ")
-            continue
-        }
-        if call != std.u64.MAX { fail error_at(at, "expected a single callback argument") }
-        let token = p.tokens[p.pos].clone()
-        literal_once = type_name(bound.code) == "FnOnce" &&
-            (p.at("move") || p.at("|") || p.at("||") || p.grouped_closure(")"))
-        call = p.callback_argument(pointer, bound.code, ")", mut code)?
-        if token.kind == "async_callback" && type_name(bound.code) != "FnOnce" {
-            for loan in p.closures[call].loans {
-                if loan.exclusive { fail error_at(token, "async callback lends a mutable capture to its future") }
-            }
-        }
-        if bound.static_bound {
-            let closure = p.closures[call]
-            for capture in closure.captures {
-                if !closure.owned || (tracked_reference(capture.ty) && capture.lifetime != "'static" &&
-                    !capture.roots.contains("#static")) {
-                    fail error_at(token, "callback with a 'static bound cannot borrow a local")
-                }
-            }
-        }
-        if p.closures[call].params.len() == 1 && !params[i].type_lifetimes.is_empty() {
-            p.closures[call].params[0].type_lifetimes = params[i].type_lifetimes.clone()
-        }
-        params[i].ty = "#closure$call"
-        immutable_fn_mut = type_name(bound.code) == "FnMut" && !params[i].writable
-    }
-    let _ = p.eat(",")
-    p.expect(")")?
-    p.reservations.truncate(reserved)
-    if call == std.u64.MAX { fail error_at(at, "missing callback argument") }
     for loan in p.closures[call].loans {
         if exclusive.contains(loan.owner) || (loan.exclusive && borrowed.contains(loan.owner)) {
             fail error_at(at, "callback needs exclusive access to a borrowed argument")
         }
     }
-    let prior_mut = p.closures[call].immutable_fn_mut
-    p.closures[call].immutable_fn_mut = immutable_fn_mut
-    let writable = p.closures[call].writable
+    p.closures[call].immutable_fn_mut = cb.immutable
     // Calls through a generic parameter use its declared Fn* bound.
-    let boxed = p.closures[call].inferred_box
     p.closures[call].inferred_box = false
     let once = p.closures[call].once
     if once && type_name(bound.code) != "FnOnce" { fail error_at(at, "expected a reusable closure") }
@@ -1692,15 +1567,228 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
         }
         infer(mut types, signature[arity], p.closures[call].result, at)?
     }
-    for arg in types { if arg.name != bound.name { p.check_bounds(arg, at)? } }
     p.constrain_callback(call, p.concrete_type(bound.code, types, at)?, at)?
+}
+
+priv fn Parser.restore_callback(mut p: Parser, cb: CallbackArgument) {
+    p.closures[cb.id].immutable_fn_mut = cb.prior_mut
+    p.closures[cb.id].writable = cb.writable
+    p.closures[cb.id].inferred_box = cb.boxed
+    p.closures[cb.id].once = cb.once
+}
+
+// Specialize a callback wrapper at the call site. No runtime code pointer is
+// needed: calls through the parameter resolve to a known function or closure.
+fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: Option<Expr>) -> Expr fails { Diagnostic } {
+    let pointer = pointer_wrapper(f)
+    if pointer && !f.generic.is_empty() {
+        let i = p.pointer_instance(f, at)?
+        let concrete = p.functions[i].clone()
+        return p.invoke_callback(concrete, at, receiver)?
+    }
+    if f.owner != "" && (pointer || tracked_reference(f.result) || (receiver.is_none() && !f.params.is_empty() && f.params[0].name == "self")) {
+        fail error_at(at, "unsupported callback method signature")
+    }
+    let types = f.generic.clone()
+    let slot = std.u64.MAX
+    for i in 0..types.len() {
+        if callable_type(types[i].code) {
+            if slot == std.u64.MAX { slot = i }
+        }
+    }
+    if !pointer && slot == std.u64.MAX { fail error_at(at, "missing callback type") }
+    if !pointer && p.eat("::") {
+        let explicit = p.type_list()?
+        let named = 0u64
+        for i in f.owner_params..types.len() { if !types[i].name.starts_with("#Arg") { named += 1 } }
+        if named != explicit.len() { fail error_at(at, "wrong number of type parameters") }
+        for i in 0..named {
+            if explicit[i] == "_" { continue }
+            if callable_type(types[i+f.owner_params].code) { fail error_at(at, "use _ to infer the closure type") }
+            types[i+f.owner_params].ty = explicit[i].clone()
+        }
+    }
+    for i in f.start..f.end {
+        if (i != f.start+1 && p.tokens[i].text == "return") || p.tokens[i].text == "?" {
+            fail error_at(p.tokens[i], "early return in inlined callback wrapper is unsupported")
+        }
+    }
+    let bound = if pointer {
+        let sig = for b in f.params { if b.ty.starts_with("#FnPtr") { break b.ty.clone() } } else { "" }
+        Binding { name: sig.clone(), code: sig, ty: "" }
+    } else { types[slot].clone() }
+    let projected = p.projected_callback(bound)
+    let input_hint = p.projected_input_hint(projected)
+    if projected != "" { bound.code = projected.clone() }
+    let params = f.params.clone()
+    let code = ""
+    let callbacks: Vec<CallbackArgument> = []
+    let literal_once = false
+    let call = std.u64.MAX
+    let borrowed: Vec<str> = []
+    let exclusive: Vec<str> = []
+    let reserved = p.reservations.len()
+    // Evaluate self once before the callback arguments. A shared receiver
+    // stays borrowed while the closure runs, including through aliases.
+    let first = 0u64
+    if receiver is .Some(v) {
+        if params.is_empty() || params[0].name != "self" || params[0].ty.starts_with("&mut ") {
+            fail error_at(at, "expected shared or owned callback receiver")
+        }
+        let pattern = params[0].ty.clone()
+        infer(mut types, pointee(pattern), pointee(v.ty), at)?
+        let ty = substitute(pattern, types)
+        require_type(at, pointee(ty), pointee(v.ty))?
+        if is_ref(ty) { add_roots(mut borrowed, v) }
+        else {
+            if is_ref(v.ty) { fail error_at(at, "cannot move self from a borrow") }
+            p.check_move(v, at)?
+        }
+        let target = "callback_self_${p.pos}"
+        let value = if is_ref(ty) { v.code.clone() } else { stored_value(v) }
+        code.push("let $target = $value; ")
+        params[0].code = target.clone()
+        params[0].ty = ty.clone()
+        first = 1
+    }
+    p.expect("(")?
+    for i in first..params.len() {
+        if i > first { p.expect(",")? }
+        // Pointer signatures are concrete after pointer_instance. Constrain
+        // each extra argument independently, even for repeated signatures.
+        if pointer && call != std.u64.MAX && params[i].ty.starts_with("#FnPtr") {
+            let token = p.tokens[p.pos].clone()
+            let id = p.callback_argument(true, params[i].ty, ")", mut code)?
+            p.constrain_callback(id, params[i].ty, token)?
+            p.check_unused_closure(id, false)?
+            params[i].ty = "#closure$id"
+            continue
+        }
+        let selected = if params[i].ty == bound.name { slot } else {
+            for j in 0..types.len() {
+                if callable_type(types[j].code) && params[i].ty == types[j].name { break j }
+            } else { std.u64.MAX }
+        }
+        if selected == std.u64.MAX && params[i].ty != bound.name {
+            let pattern = params[i].ty.clone()
+            let input = projected != "" && pattern == type_args(projected)[0]
+            let expected = if input { input_hint.clone() } else { substitute(pattern, types) }
+            for arg in types { if arg.ty == "" && expected.contains(arg.name) { expected = ""; break } }
+            // Box<F> can supply the type used in another callback's inputs,
+            // even when the box occurs later in the argument list.
+            let boxed = pattern.starts_with("Box<") && sequence_at(p.tokens, p.pos, ["Box", "::", "new", "("]) &&
+                (p.tokens[p.pos+4].text == "|" || p.tokens[p.pos+4].text == "||" || p.tokens[p.pos+4].text == "move")
+            let value = if boxed {
+                let inner = type_args(pattern)[0].clone()
+                let signature = for arg in types {
+                    if arg.name == inner && callable_type(arg.code) { break arg.code.split("+")[0].clone() }
+                } else { fail error_at(at, "expected a callback bound on the boxed type") }
+                p.pos += 4
+                let id = p.closures.len()
+                let marker = p.field_closure(")")?
+                p.finish_args()?
+                p.constrain_callback(id, p.concrete_type(signature, types, at)?, at)?
+                p.check_unused_closure(id, false)?
+                expr("Box.new(${marker.code})", "Box<${marker.ty}>")
+            } else { p.expression(0, expected)? }
+            infer(mut types, pattern, value.ty, at)?
+            params[i].ty = if input { value.ty.clone() } else { substitute(pattern, types) }
+            require_type(at, params[i].ty, value.ty)?
+            if is_ref(value.ty) {
+                add_roots(mut borrowed, value)
+                params[i].roots = borrow_roots(value)
+            }
+            if value.ty.starts_with("&mut ") {
+                params[i].code = p.callback_place(value, at)?
+                exclusive.push(value.code.clone())
+                continue
+            }
+            if is_ref(value.ty) { for root in borrow_roots(value) { p.reservations.push(root.clone()) } }
+            let target = "callback_arg_${p.pos}_$i"
+            params[i].code = target.clone()
+            // Retain a shared slice view when the caller reuses its array.
+            let input = if shared_slice(params[i].ty) { "(${value.code})[0u64..]" } else { stored_value(value) }
+            code.push("let $target = $input; ")
+            continue
+        }
+        for prior in callbacks {
+            if prior.slot == selected { fail error_at(at, "duplicate callback parameter type") }
+        }
+        let bound = if selected == slot { bound.clone() } else { types[selected].clone() }
+        let constraints = bound.code.split("+")
+        bound.code = constraints[0].clone()
+        let token = p.tokens[p.pos].clone()
+        literal_once = type_name(bound.code) == "FnOnce" &&
+            (p.at("move") || p.at("|") || p.at("||") || p.grouped_closure(")"))
+        call = p.callback_argument(pointer, bound.code, ")", mut code)?
+        if token.kind == "async_callback" && type_name(bound.code) != "FnOnce" {
+            for loan in p.closures[call].loans {
+                if loan.exclusive { fail error_at(token, "async callback lends a mutable capture to its future") }
+            }
+        }
+        if bound.static_bound {
+            let closure = p.closures[call]
+            for capture in closure.captures {
+                if !closure.owned || (tracked_reference(capture.ty) && capture.lifetime != "'static" &&
+                    !capture.roots.contains("#static")) {
+                    fail error_at(token, "callback with a 'static bound cannot borrow a local")
+                }
+            }
+        }
+        if p.closures[call].params.len() == 1 && !params[i].type_lifetimes.is_empty() {
+            p.closures[call].params[0].type_lifetimes = params[i].type_lifetimes.clone()
+        }
+        params[i].ty = "#closure$call"
+        let closure = p.closures[call]
+        for j in 1..constraints.len() {
+            let marker = constraints[j]
+            if marker != "Send" && marker != "Sync" { fail error_at(token, "unsupported callback bound '$marker'") }
+            for b in closure.captures {
+                let shared = for loan in closure.loans {
+                    if loan.owner == b.code && !loan.exclusive { break true }
+                } else { false }
+                let required = if shared || marker == "Sync" { "Sync" } else { "Send" }
+                if !p.supports_bound(b.ty, required) { fail error_at(token, "callback capture does not satisfy $marker") }
+            }
+        }
+        for prior in callbacks {
+            if prior.id == call { fail error_at(token, "same closure passed to multiple callback parameters") }
+            for loan in closure.loans {
+                for other in p.closures[prior.id].loans {
+                    if loan.owner == other.owner && (loan.exclusive || other.exclusive) &&
+                        overlapping_fields(loan.field, other.field) {
+                        fail error_at(token, "conflicting callback captures")
+                    }
+                }
+            }
+        }
+        callbacks.push(CallbackArgument { slot: selected, id: call, bound,
+            immutable: type_name(constraints[0]) == "FnMut" && !params[i].writable,
+            prior_mut: closure.immutable_fn_mut, writable: closure.writable, boxed: closure.inferred_box, once: closure.once })
+    }
+    let _ = p.eat(",")
+    p.expect(")")?
+    p.reservations.truncate(reserved)
+    if call == std.u64.MAX { fail error_at(at, "missing callback argument") }
+    for cb in callbacks {
+        p.prepare_callback(cb, f, at, mut types, mut params, first, pointer, borrowed, exclusive)?
+    }
+    for i in 0..types.len() {
+        if !(for cb in callbacks { if cb.slot == i { break true } } else { false }) { p.check_bounds(types[i], at)? }
+    }
+    let primary = callbacks[0]
+    let bound = primary.bound
+    slot = primary.slot
+    call = primary.id
+    let item = p.closures[call].target
     // Recursing through the inliner expands the wrapper indefinitely.
     // Register the instance before lowering its body so a recursive call
     // with the same function item resolves to the existing specialization.
     // A parameter can shadow the function, as in fn f(f: F) { f() }.
     if !pointer && f.owner == "" && !tracked_reference(f.result) && f.calls.contains(f.name) &&
         !(for param in params { if param.name == f.name { break true } } else { false }) {
-        if immutable_fn_mut {
+        if callbacks.len() != 1 { fail error_at(at, "recursive wrapper with multiple callbacks") }
+        if primary.immutable {
             for param in params {
                 if param.ty != "#closure$call" { continue }
                 for i in f.start..f.end {
@@ -1724,10 +1812,7 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
             if param.ty == "#closure$call" { args.push("move ()") }
             else { args.push("${mode_for(param.ty)}${param.code}") }
         }
-        p.closures[call].immutable_fn_mut = prior_mut
-        p.closures[call].writable = writable
-        p.closures[call].inferred_box = boxed
-        p.closures[call].once = once
+        p.restore_callback(primary)
         let target = target_fn(p.functions[index], index)
         let suffix = if f.io { "?" } else { "" }
         return expr("({ $code$target(${std.text.join(args, ", ")})$suffix })", p.functions[index].result)
@@ -1799,21 +1884,22 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
     }
     // A by-value wrapper also destroys its environment if it never
     // calls the callback or only borrows it through Fn or FnMut.
-    if !forwarding && !p.closures[call].taken { code.push(p.capture_cleanup(p.closures[call])) }
-    p.check_unused_closure(call, p.closures[call].writable)?
+    for cb in callbacks {
+        if !forwarding && !p.closures[cb.id].taken { code.push(p.capture_cleanup(p.closures[cb.id])) }
+        p.check_unused_closure(cb.id, p.closures[cb.id].writable)?
+    }
     p.pos = resume
     p.locals = move locals
     p.substitutions = move substitutions
-    p.closures[call].immutable_fn_mut = prior_mut
-    p.closures[call].writable = writable
-    p.closures[call].inferred_box = boxed
-    p.closures[call].once = once
+    for cb in callbacks {
+        p.restore_callback(cb)
+        if !forwarding { p.closures[cb.id].taken = cb.once || !p.closures[cb.id].copyable }
+    }
     if forwarding {
         if p.closures[call].taken { fail error_at(at, "cannot return a consumed callback") }
         if literal_once { p.closures[call].by_value_literal = true }
         return expr("${code}let _ = ${body.code}; ", "#Forwarded$call")
     }
-    p.closures[call].taken = once || !p.closures[call].copyable
     code.push("${body.code} })")
     if tracked_reference(result) { return Expr { code, ty: result, roots: body.roots.clone(), block_like: true } }
     expr(code, result)

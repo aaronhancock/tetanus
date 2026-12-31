@@ -764,13 +764,14 @@ fn Parser.pattern_binding(p: Parser) -> Option<u64> {
     let depth = 0u64
     for i in p.pos..p.tokens.len() {
         let t = p.tokens[i].text
-        if t == ";" || (depth == 0 && p.at("(") && t == ":") { break }
+        if t == ";" || (depth == 0 && p.at("(") && t == ":" && !complex) { break }
         if t == "(" || t == "{" { depth += 1 }
         if (t == ")" || t == "}") && depth > 0 { depth -= 1 }
         if t == "=" { if complex { return .Some(i) }; break }
         if t == "@" || t == "|" { complex = true }
         if t == ".." && (p.at("(") || p.tokens[p.pos+1].text == "(") { complex = true }
-        if i > p.pos && (option_variant(t) || (i > p.pos+1 && (t == "{" || t == "("))) { complex = true }
+        if i > p.pos && option_variant(t) { complex = true }
+        if (p.at("(") || i > p.pos+1) && i > p.pos && (t == "{" || t == "(") { complex = true }
     }
     .None
 }
@@ -890,8 +891,16 @@ priv fn Parser.or_let(mut p: Parser, value: Expr, eq: u64, fallback: str) -> str
 
 fn Parser.let_pattern(mut p: Parser, eq: u64, unreachable: bool) -> str fails { Diagnostic } {
     let start = p.pos
+    let stop = p.outer_token(start, eq, ":")
+    let hint = ""
+    if stop < eq {
+        p.pos = stop+1
+        hint = p.read_type()?
+        if p.pos != eq { fail p.error("unexpected token after pattern type") }
+    }
     p.pos = eq + 1
-    let value = p.expression(0, "")?
+    let value = p.expression(0, if hint.contains("_") { "" } else { hint })?
+    require_type(p.tokens[start], hint, value.ty)?
     let fallback = ""
     if p.eat("else") {
         let b = p.block("()")?
@@ -957,7 +966,7 @@ fn Parser.let_pattern(mut p: Parser, eq: u64, unreachable: bool) -> str fails { 
             input = view
         }
     }
-    if !checks.is_empty() || p.pos != eq { fail p.error("unsupported let pattern") }
+    if !checks.is_empty() || p.pos != stop { fail p.error("unsupported let pattern") }
     p.pos = resume
     if fallback != "" { fallback = " else $fallback" }
     let code = "${setup}let $pattern = $input$fallback"

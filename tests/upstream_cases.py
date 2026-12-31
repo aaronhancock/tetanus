@@ -103,6 +103,36 @@ SLICE_FIELD = ("struct Window<'a>{data:&'a mut [i32]} "
                "fn bad(){let mut a=[1,2];let w=Window{data:&mut a};")
 
 INVALID = {
+    "boxed_output_conflict": ("""
+fn apply<F:Fn(i32)->i32, G: Fn(Box<F>)->i32>(g:G, f:Box<F>)->i32 {g(f)}
+fn bad() {
+   let n = apply(|f| (*f)(4), Box::new(|x| true));
+   println!("{}",n);
+}
+""", "expected i32, found bool"),
+    "consume_second_twice": ("""
+fn both<F:FnOnce(), G:FnOnce()>(f:F,g:G){f();g();g();}
+fn bad(){both(||{},||{});}
+""", "FnOnce parameter has already been consumed"),
+    "second_input_conflict": ("""
+fn apply<F:Fn(i32)->i32,G:Fn(bool)->bool>(f:F,g:G) { f(1);g(false); }
+fn bad(){apply(|x|x, |x:i32|x>0);}
+""", "expected i32, found bool"),
+    "overlapping_callbacks": ("""
+fn pair<A: FnOnce(), B: FnOnce()>(a:A,b:B) { a(); b(); }
+fn bad(){let mut x = 1; pair(|| x += 1, || x += 2);}
+""", "conflicting callback captures"),
+    "callback_output_conflict": ("""
+fn both<F:Fn()->T,G:Fn()->T,T>(f:F,g:G)->(T,T){(f(),g())}
+fn bad(){let _ = both(|| 42i32, || false);}
+""", "expected i32, found bool"),
+    "nested_annotation": ("""
+fn bad(){let ((x,y),z): (_,bool) = ((1,2),3u8);}
+""", "expected (_, bool)"),
+    "byte_pattern_length": ("""
+fn load<T>() -> Option<T> { None }
+fn bad(){if let Some(t)=load(){match &t {b"hi"=>{}, b"abc"=>{}, _=>{}}}}
+""", "expected &[u8; 2]"),
     "pair_single_gap": ("""
 fn gap(x:i8,y:i8)->i32 {
     match (x,y) {
@@ -1981,6 +2011,43 @@ fn main() {
         impl<T> Wrapper<T> { const RESULT: i32 = <Wrapper<T> as Value>::N; }
         fn main() { println!("{}", Wrapper::<u8>::RESULT); }
     """
+    runtime["boxed_argument"] = """
+fn apply<F:Fn(i32)->i32, G: Fn(Box<F>)->i32>(g:G, f:Box<F>)->i32 {g(f)}
+fn main() {
+   let n = apply(|f| (*f)(4), Box::new(|x| x+3));
+   println!("{}",n);
+}
+"""
+    runtime["callback_pair"] = """
+fn pair<A: FnOnce() -> R + Send, B: FnOnce() -> S + Send, R: Send, S: Send>(a:A,b:B) -> (R,S) {
+    (a(), b())
+}
+fn main() {
+    let x = 40;
+    let ((n, flag), c): (_, char) = pair(|| (x + 2, true), || 'Z');
+    println!("{} {} {}",n,flag,c);
+}
+"""
+    runtime["mixed_callbacks"] = """
+fn run<F: Fn(i32)->i32, G: FnMut(bool)->i32>(f:F,mut g:G) -> i32 { f(1) + g(true) + f(2) + g(false) }
+fn main() {
+    let mut count=0;
+    let offset=3;
+    let n = run(|x| x+offset, |flag| {count+=1; if flag {10} else {20}});
+    println!("{} {}",n,count);
+}
+"""
+    runtime["match_inference"] = r"""
+fn load<T:Default>() -> Option<T> { Some(T::default()) }
+fn get<T:Default>() -> T { T::default() }
+fn main(){
+    if let Some(tag) = load() {
+        match &tag { b"YES" => println!("yes"), b"\0\0\0" => println!("zero"), _ => {} }
+    }
+    let flag = get();
+    match flag { true => println!("yes"), false => println!("no") }
+}
+"""
     runtime["integer_pair_ranges"] = """
 fn classify(x:i8,y:i8)->i32 {
     match (x,y) {
