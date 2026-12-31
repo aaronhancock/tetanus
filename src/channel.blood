@@ -66,13 +66,18 @@ fn Parser.release_handle(p: Parser, local: Binding) -> str {
     "${local.code}.release()"
 }
 
-fn Parser.drop_sender(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
+fn Parser.drop_handle(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
     for i in 0..p.locals.len() {
         if p.locals[i].code != value.code { continue }
+        let release = p.release_handle(p.locals[i])
         p.locals[i].ty = "#dropped"
-        return expr("${value.code}.release()", "()")
+        return expr(release, "()")
     }
-    fail p.error("drop requires a local sender")
+    if value.ty.starts_with("Arc<") && !value.named_place && !value.borrowed_place {
+        let temp = Binding { name: "_", code: "handle", ty: value.ty.clone() }
+        return expr("({ let handle = move ${value.code}; ${p.release_handle(temp)} })", "()")
+    }
+    fail p.error("drop requires a local handle")
 }
 
 fn Parser.receiver_loop(mut p: Parser, name: str, rx: Expr, at: lex.Token, writable: bool) -> str fails { Diagnostic } {

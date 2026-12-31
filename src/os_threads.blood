@@ -110,10 +110,7 @@ priv fn Parser.spawn_thread(mut p: Parser, at: lex.Token) -> Expr fails { Diagno
     p.expect("||")?
     let hint = if p.eat("->") { p.read_type()? } else { "" }
     let start = p.pos
-    let sockets: Vec<u64> = []
-    for i in 0..p.locals.len() {
-        if p.locals[i].ty == "TcpStream" { sockets.push(i) }
-    }
+    let original = [b.ty.clone() for b in p.locals]
     let body = if p.at("{") {
         p.block(hint)?
     } else {
@@ -142,12 +139,23 @@ priv fn Parser.spawn_thread(mut p: Parser, at: lex.Token) -> Expr fails { Diagno
         if !references.contains(local.code) { continue }
         // A by-value argument moves its socket even without an explicit
         // move marker on the closure. Failed spawn returns ownership here.
-        if sockets.contains(i) && (moved || local.ty == "#dropped") {
+        if i < original.len() && original[i] == "TcpStream" && (moved || local.ty == "#dropped") {
             names.push(local.code.clone())
             captures.push("move ${local.code}")
             let close = "defer std.sys.Net.close_quiet(move ${local.code}); "
             if local.ty == "#dropped" { on_failure.push(close) } else { cleanup.push(close) }
             p.locals[i].ty = "#dropped"
+            continue
+        }
+        // Explicitly consumed handles are released by the worker body.
+        // If spawn fails the worker never runs and the parent owns them.
+        if local.ty == "#dropped" && i < original.len() &&
+            (original[i].starts_with("Arc<") || original[i].starts_with("Sender<")) {
+            local.ty = original[i].clone()
+            p.check_thread_type(local.ty, at)?
+            names.push(local.code.clone())
+            captures.push("move ${local.code}")
+            on_failure.push("defer ${p.release_handle(local)}; ")
             continue
         }
         p.check_thread_type(local.ty, at)?

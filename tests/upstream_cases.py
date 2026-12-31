@@ -60,6 +60,18 @@ VALID = {
     "field_static": SLOT + "fn set<'r>(mut s:Slot<'r>, x:&'static i32){s.value=x;}",
 }
 INVALID = {
+    "move_borrowed_arc": (
+        "use std::sync::Arc; fn test(){let x=Arc::new(3); let r=&*x; let f=move||*x; assert_eq!(*r,f());}",
+        "cannot move"),
+    "reuse_arc_capture": (
+        "use std::sync::Arc; fn test(){let x=Arc::new(3); let f=move||drop(x); f(); f();}",
+        "already been consumed"),
+    "write_shared_arc": (
+        "use std::sync::Arc; fn test(){let mut x=Arc::new(3); *x=4;}", "mutable binding"),
+    "boxed_move_twice": (
+        "fn test(){let f=Box::new(|x|x+3); let g=f; g(3); f(3);}", "already been consumed"),
+    "boxed_immutable_capture": (
+        "fn test(){let x=1; let f=Box::new(move||{x=2;});}", "mutable binding"),
     "distinct_field_closures": (
         "struct Pair<T>(T,T); fn test(){ let pair=Pair(||3,||4); }", "expected #FieldFn"),
     "shared_field_signature": (
@@ -442,6 +454,52 @@ fn main() {
             let a=Some(4);
             let b:Result<i32,i32>=Ok(4);
             println!("{} {} {}",a==Some(4),a!=None,b!=Err(4));
+        }
+    """
+    runtime["shared_capture"] = """
+        use std::sync::Arc;
+        fn once<F: FnOnce()>(f: F) { f() }
+        fn twice<F: Fn()>(f: F) { f(); f() }
+        fn ignore<F: FnOnce()>(_: F) {}
+        fn main() {
+            let x = Arc::new(17);
+            let y = x.clone();
+            once(move || { assert_eq!(*y,17); drop(y); });
+            assert_eq!(Arc::strong_count(&x),1);
+            let y = x.clone();
+            twice(move || { assert_eq!(*y,17); });
+            assert_eq!(Arc::strong_count(&x),1);
+            let y = x.clone();
+            ignore(move || drop(y));
+            assert_eq!(Arc::strong_count(&x),1);
+            let y = x.clone();
+            let f = || drop(y);
+            f();
+            assert_eq!(Arc::strong_count(&x),1);
+            {
+                let y = x.clone();
+                let read = move || *y;
+                assert_eq!(read(),17);
+                assert_eq!(Arc::strong_count(&x),2);
+            }
+            assert_eq!(Arc::strong_count(&x),1);
+            let y = x.clone();
+            std::thread::spawn(move || drop(y)).join().unwrap();
+            assert_eq!(Arc::strong_count(&x),1);
+        }
+    """
+    runtime["boxed_capture"] = """
+        use std::sync::Arc;
+        fn main() {
+            let x = Arc::new(3);
+            let y = x.clone();
+            let f = Box::new(move || *y);
+            let g = f;
+            assert_eq!(g(),3);
+            drop(g);
+            assert_eq!(Arc::strong_count(&x),1);
+            let inc = Box::new(|n| n+1);
+            assert_eq!(inc(2),3);
         }
     """
     runtime["record_callbacks"] = """

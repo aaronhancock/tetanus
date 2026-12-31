@@ -171,6 +171,23 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
             return "let _ = ()"
         }
     }
+    // A locally inferred Box keeps the concrete closure type. Specialize
+    // direct calls as usual but transfer the box on a binding move.
+    if hint == "" && !by_ref && !reborrow && sequence_at(p.tokens, p.pos, ["Box", "::", "new", "("]) &&
+        p.pos+4 < p.tokens.len() && (p.tokens[p.pos+4].text == "|" || p.tokens[p.pos+4].text == "||" ||
+        p.tokens[p.pos+4].text == "move") {
+        p.pos += 4
+        let id = p.closures.len()
+        let setup = p.capture_closure(name, writable, ")")?
+        p.finish_args()?
+        p.expect(";")?
+        p.closures[id].stored = true
+        p.closures[id].inferred_box = true
+        p.closures[id].copyable = false
+        let last = p.last_local_use(name)
+        p.locals[p.locals.len()-1].loan_end = last
+        return setup
+    }
     if reborrow && (p.at("|") || p.at("||") || p.at("move") || p.closure_id(at.text).is_some()) {
         fail error_at(at, "expected a shared reference")
     }
@@ -458,6 +475,7 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         let release = p.cell_release(value.ty, code, 0)?
         if release != "" { return "let $code: ${p.storage_type(value.ty)?} = ${stored_value(value)}; let live_$code = true; defer { if live_$code { $release } }" }
     }
+    if value.ty.starts_with("Arc<") && value.named_place { p.transfer_local(value.code) }
     let cleanup = if value.ty.starts_with("Arc<") { "" } else { p.shared_cleanup(value.ty) }
     if cleanup == "" { cleanup = os_cleanup(value.ty) }
     if cleanup != "" {
@@ -649,7 +667,13 @@ priv fn Parser.finish_declarations(p: Parser, code: str, declarations: Vec<(u64,
         let local = p.locals[index]
         if local.ty == "#dropped" { continue }
         out.push(code[prev..pos])
-        if local.ty.starts_with("Vec<") {
+        if local.ty.starts_with("#closure") {
+            let id = std.num.parse_u64(local.ty[8..]) ?? std.u64.MAX
+            if id < p.closures.len() && !p.closures[id].taken {
+                let cleanup = p.capture_cleanup(p.closures[id])
+                if cleanup != "" { out.push("; $cleanup") }
+            }
+        } else if local.ty.starts_with("Vec<") {
             // An unused closure can determine the type without emitting a push.
             out.push("<${blood_type(element(local.ty))}>")
         } else {
@@ -709,7 +733,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false) -> Expr fa
             for j in before..p.locals.len() {
                 if p.locals[j].ty == "Vec<_>" && out.ends_with(" = Vec.new()") {
                     declarations.push((j, out.len()-2))
-                } else if oneshot(p.locals[j].ty) || p.locals[j].ty == "TcpStream" || p.locals[j].ty.starts_with("Sender<") || p.locals[j].ty.starts_with("Receiver<") || p.locals[j].ty.starts_with("Arc<") {
+                } else if p.locals[j].ty.starts_with("#closure") || oneshot(p.locals[j].ty) || p.locals[j].ty == "TcpStream" || p.locals[j].ty.starts_with("Sender<") || p.locals[j].ty.starts_with("Receiver<") || p.locals[j].ty.starts_with("Arc<") {
                     declarations.push((j, out.len()))
                 }
             }

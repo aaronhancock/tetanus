@@ -22,6 +22,7 @@ struct Closure {
     owned: bool = false,
     copyable: bool = true,
     stored: bool = false,
+    inferred_box: bool = false,
 }
 
 // A by-value callback parameter transfers the environment, even if its
@@ -51,6 +52,14 @@ fn Parser.grouped_closure(p: Parser, stop: str) -> bool {
     let i = p.pos+1
     while i < end && (p.tokens[i].text == "(" || p.tokens[i].text == "{") { i += 1 }
     i < end && (p.tokens[i].text == "|" || p.tokens[i].text == "||" || p.tokens[i].text == "move")
+}
+
+fn Parser.capture_cleanup(p: Parser, c: Closure) -> str {
+    let cleanup = ""
+    for capture in c.captures {
+        if capture.owned_arc { cleanup.push("defer ${p.release_handle(capture)}; ") }
+    }
+    cleanup
 }
 
 fn Parser.closure_binding(mut p: Parser, name: str, writable: bool) -> str fails { Diagnostic } {
@@ -183,7 +192,16 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
         }
         if b.ty == "#dropped" { fail error_at(p.tokens[start], "capture of a moved value") }
         let bound = b.clone()
-        if owned && !p.copy_capture(b.ty) {
+        // A drop of an outer handle consumes that capture even without
+        // a move keyword. Other captures can still borrow their owners.
+        let drop_arc = b.ty.starts_with("Arc<") && p.function("drop").is_none() && (for j in start..end {
+            if sequence_at(p.tokens, j, ["let", b.name.clone()]) ||
+                sequence_at(p.tokens, j, ["let", "mut", b.name.clone()]) { break false }
+            if sequence_at(p.tokens, j, ["drop", "(", b.name.clone(), ")"]) { break true }
+        } else { false })
+        if drop_arc { once = true }
+        let by_value = owned || drop_arc
+        if by_value && !p.copy_capture(b.ty) {
             copyable = false
             // Unwrapping an owned non-Copy option consumes the capture.
             // The closure can therefore mutate it even on a by-value call.
@@ -197,7 +215,7 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
                 }
             }
         }
-        if !owned {
+        if !by_value {
             for j in start..end {
                 let token = p.tokens[j]
                 if token.text == b.name && (j == start || p.tokens[j-1].text != ".") {
@@ -243,7 +261,7 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
                 }
             }
         }
-        if owned && name != "#boxed" {
+        if by_value && name != "#boxed" {
             if b.ty.starts_with("#closure") { fail error_at(p.tokens[start], "moving a closure into another closure is unsupported") }
             let code = "captured_${p.closures.len()}_${captures.len()}"
             // A move closure copies a shared reference, without taking
@@ -251,6 +269,12 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
             let value = if is_ref(b.ty) && !b.ty.starts_with("&mut ") { b.code.clone() }
                 else { stored_value(expr(b.code, b.ty)) }
             declarations.push("let $code = $value")
+            if b.ty.starts_with("Arc<") {
+                let at = p.tokens[start].clone()
+                p.check_move(p.local(b.name, at)?, at)?
+                bound.owned_arc = true
+                p.locals[i].ty = "#dropped"
+            }
             bound.code = code
         }
         if stop == "}" && !owned { fail p.error("returned closures must capture by move") }
@@ -318,7 +342,7 @@ fn Parser.field_closure(mut p: Parser, close: str) -> Expr fails { Diagnostic } 
 }
 
 fn Parser.closure_marker(p: Parser, id: u64, at: lex.Token) -> Expr fails { Diagnostic } {
-    if p.closures[id].taken || p.closures[id].target != std.u64.MAX ||
+    if p.closures[id].taken || !p.closures[id].copyable || p.closures[id].target != std.u64.MAX ||
         !p.closures[id].captures.is_empty() || !p.closures[id].loans.is_empty() {
         fail error_at(at, "captured environments in generic fields are unsupported")
     }
@@ -411,6 +435,9 @@ priv fn Parser.callback_place(mut p: Parser, value: Expr, at: lex.Token) -> str 
 
 fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
     let f = p.closures[index].clone()
+    // A direct call on an inferred Box selects its shared Fn receiver.
+    // Checking an unused body does not itself require that receiver.
+    if f.inferred_box { p.reusable_captures(f)? }
     if f.immutable_fn_mut { fail error_at(at, "FnMut needs a mutable parameter for direct calls") }
     if f.taken { fail error_at(at, "closure has already been consumed") }
     if f.once { p.closures[index].taken = true }
@@ -419,7 +446,7 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
         return p.invoke_interface(f.target, at, .None, hint, "", "", std.u64.MAX, f.pointer_contract)?
     }
     let locals = f.captures.clone()
-    if !f.writable && !(f.once && f.owned) { for i in 0..locals.len() { locals[i].writable = false } }
+    if f.inferred_box || (!f.writable && !(f.once && f.owned)) { for i in 0..locals.len() { locals[i].writable = false } }
     let code = "({ "
     let mark = p.reservations.len()
     p.expect("(")?
@@ -557,8 +584,16 @@ fn Parser.inline_closure(mut p: Parser, index: u64, move locals: Vec<Binding>, m
     require_type(at, f.result, value.ty)?
     p.closures[index].result = value.ty.clone()
     p.closures[index].used = true
-    // Only type constraints escape a closure body checked at definition.
+    // Dropping a captured handle consumes the closure even when it was
+    // called directly. A body checked only for diagnostics never runs.
+    let consumed = code != "" && (for i in 0..f.captures.len() {
+        if f.captures[i].owned_arc && p.locals[i].ty == "#dropped" { break true }
+    } else { false })
+    if consumed { p.closures[index].taken = true }
     for i in 0..f.captures.len() {
+        if f.captures[i].owned_arc && (f.once || consumed) && p.locals[i].ty.starts_with("Arc<") {
+            code.push("defer ${p.release_handle(p.locals[i])}; ")
+        }
         if f.captures[i].ty == "Vec<_>" && p.locals[i].ty.starts_with("Vec<") {
             for j in 0..saved.len() {
                 if saved[j].code == f.captures[i].code && saved[j].ty == "Vec<_>" {
@@ -976,7 +1011,7 @@ fn Parser.callback_argument(mut p: Parser, pointer: bool, signature: str, stop: 
         }
         p.check_pointer_regions(call, signature, token)?
     }
-    if pointer && !p.closures[call].captures.is_empty() {
+    if pointer && (!p.closures[call].captures.is_empty() || !p.closures[call].copyable) {
         fail error_at(token, "a capturing closure cannot coerce to a function pointer")
     }
     call
@@ -1173,6 +1208,9 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
     let prior_mut = p.closures[call].immutable_fn_mut
     p.closures[call].immutable_fn_mut = immutable_fn_mut
     let writable = p.closures[call].writable
+    // Calls through a generic parameter use its declared Fn* bound.
+    let boxed = p.closures[call].inferred_box
+    p.closures[call].inferred_box = false
     let once = p.closures[call].once
     if once && type_name(bound.code) != "FnOnce" { fail error_at(at, "expected a reusable closure") }
     p.closures[call].writable = !pointer && type_name(bound.code) != "Fn"
@@ -1255,12 +1293,16 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
     } else { p.block(result)? }
     p.restore_tokens(mark)
     require_type(at, result, body.ty)?
+    // A by-value wrapper also destroys its environment if it never
+    // calls the callback or only borrows it through Fn or FnMut.
+    if !p.closures[call].taken { code.push(p.capture_cleanup(p.closures[call])) }
     p.check_unused_closure(call, p.closures[call].writable)?
     p.pos = resume
     p.locals = move locals
     p.substitutions = move substitutions
     p.closures[call].immutable_fn_mut = prior_mut
     p.closures[call].writable = writable
+    p.closures[call].inferred_box = boxed
     p.closures[call].once = once
     p.closures[call].taken = once || !p.closures[call].copyable
     code.push("${body.code} })")
@@ -1430,7 +1472,7 @@ fn Parser.choice_value(mut p: Parser, hint: str, stop: str) -> Option<Expr> fail
     }
     let code = ""
     if id != std.u64.MAX {
-        if p.closures[id].taken || !p.closures[id].captures.is_empty() {
+        if p.closures[id].taken || !p.closures[id].copyable || !p.closures[id].captures.is_empty() {
             fail error_at(at, "expected an available noncapturing closure")
         }
         if signature != "" { p.constrain_callback(id, signature, at)? }

@@ -13,7 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 730/987 valid standalone programs (+201 since 0.22), rejected 1,311/1,311 invalid ones and matched 479/572 valid run-pass programs (+136). The [reviewed list](../tests/upstream-runtime.csv) includes 424 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 257 valid programs failed translation or validation. The [performance rerun](#performance-at-730-valid-programs) covers this compiler.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 732/987 valid standalone programs (+203 since 0.22), rejected 1,311/1,311 invalid ones and matched 481/572 valid run-pass programs (+138). The [reviewed list](../tests/upstream-runtime.csv) includes 426 nonempty and 55 empty entry points. All earlier compile agreements and runtime matches held. The remaining 255 valid programs failed translation or validation. The [performance rerun](#performance-at-730-valid-programs) covers the preceding compiler. The current revision emitted byte-identical Blood for all five workloads. Compile times were not remeasured.
+
+Two additional closure programs now match Rust at runtime. Tetanus can read scalar values through `Arc`, transfer a handle to a closure and release it on explicit drop or at scope exit. Locally inferred boxed closures use the existing specialized call path. [Regression tests](../tests/upstream_cases.py) compare strong counts after repeated calls, an unused callback and a thread join. They also check moves and shared borrows.
+
+A separate valid probe still fails Blood's resource checks when a fallible print intervenes before an explicit drop, as in `let x = Arc::new(3); let r = &*x; println!("{}", r); drop(x);`. This probe is outside the upstream counts. Full cleanup on early exits and general boxed closure escape remain open.
 
 Generic struct fields can now hold noncapturing closures. Calls in the defining function preserve the closure's identity and signature through destructuring and copying. Upstream issue 22864 now matches Rust at runtime. [Local tests](../tests/upstream_cases.py) exercise direct field calls, callback arguments, type inference, conflicting calls and unused bodies. Captured environments in generic fields and calls across function boundaries still need work.
 
@@ -328,7 +332,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | array-slice-vec | 40/46 | 17/17 | 38/43 | 6 |
 | async-await | 66/94 | 132/132 | 7/12 | 28 |
 | borrowck | 45/73 | 261/261 | 29/45 | 28 |
-| closures | 58/91 | 80/80 | 44/57 | 33 |
+| closures | 60/91 | 80/80 | 46/57 | 31 |
 | for-loop-while | 46/51 | 14/14 | 45/50 | 5 |
 | generics | 33/36 | 35/35 | 32/33 | 3 |
 | impl-trait | 70/116 | 150/150 | 13/19 | 46 |
@@ -340,7 +344,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 70/88 | 104/104 | 49/63 | 18 |
 | traits | 172/210 | 189/189 | 124/140 | 38 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 730/987 | 1311/1311 | 479/572 | 257 |
+| Total | 732/987 | 1311/1311 | 481/572 | 255 |
 
 ## Language changes in 0.22
 

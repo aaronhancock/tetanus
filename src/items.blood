@@ -915,6 +915,16 @@ fn Parser.drop_value(mut p: Parser) -> Expr fails { Diagnostic } {
         p.expect(")")?
         return expr("()", "()")
     }
+    if p.closure_id(p.peek()) is .Some(id) && p.tokens[p.pos+1].text == ")" {
+        let c = p.closures[id].clone()
+        let cleanup = p.capture_cleanup(c)
+        if cleanup != "" || c.inferred_box {
+            if c.taken { fail p.error("use of moved closure") }
+            p.closures[id].taken = true
+            p.pos += 2
+            return expr("({ ${cleanup}() })", "()")
+        }
+    }
     let v = p.expression(0, "")?
     p.expect(")")?
     if !p.copy_capture(v.ty) {
@@ -931,7 +941,7 @@ fn Parser.drop_value(mut p: Parser) -> Expr fails { Diagnostic } {
     // Closing is observable immediately. The deferred release also covers
     // early exits from fallible operations before the explicit drop.
     if oneshot(v.ty) { return expr("${v.code}.close()", "()") }
-    if v.ty.starts_with("Sender<") { return p.drop_sender(v)? }
+    if v.ty.starts_with("Sender<") || v.ty.starts_with("Arc<") { return p.drop_handle(v)? }
     if v.ty.starts_with("&") { return expr("({ let _ = ${v.code} })", "()") }
     expr("tt_drop(move ${v.code})", "()")
 }
