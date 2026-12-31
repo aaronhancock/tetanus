@@ -964,12 +964,13 @@ priv fn Parser.plain_bound(mut p: Parser) -> str fails { Diagnostic } {
     signature
 }
 
-fn Parser.callback_signature(mut p: Parser, name: str) -> str fails { Diagnostic } {
+fn Parser.callback_signature(mut p: Parser, name: str, boxed: bool = false) -> str fails { Diagnostic } {
     p.expect("(")?
+    let nested: Vec<Vec<str>> = []
     let types: Vec<str> = []
     let inputs: Vec<str> = []
     while !p.eat(")") {
-        if name == "#FnPtr" && p.tokens[p.pos].kind == "id" && p.tokens[p.pos+1].text == ":" {
+        if !boxed && name == "#FnPtr" && p.tokens[p.pos].kind == "id" && p.tokens[p.pos+1].text == ":" {
             let _ = p.ident()?
             p.expect(":")?
         }
@@ -977,6 +978,7 @@ fn Parser.callback_signature(mut p: Parser, name: str) -> str fails { Diagnostic
             inputs.push(if p.at("&") && explicit_lifetime(p.tokens[p.pos+1]) { p.tokens[p.pos+1].text.clone() }
                 else if p.at("&") { "#input${types.len()}" } else { "" })
         }
+        if boxed { nested.push(p.type_lifetimes(p.pos)) }
         types.push(p.read_type()?)
         if !p.eat(",") { p.expect(")")?; break }
     }
@@ -989,12 +991,24 @@ fn Parser.callback_signature(mut p: Parser, name: str) -> str fails { Diagnostic
     let static_inputs = ""
     for i in 0..inputs.len() { if inputs[i] == "'static" { static_inputs.push("_s${i}_") } }
     if !result.contains("&") { return compound("$name$static_inputs", types) }
-    if !p.tokens[start].text.starts_with("&") || !is_ref(result) || pointee(result).contains("&") {
+    // A boxed callback can also return the loan in an Option or Result.
+    let payload = boxed && option_type(result) && sequence_at(p.tokens, start+1, ["<", "&"])
+    let slot = if payload { start+2 } else { start }
+    let loan = if payload { type_args(result)[0].clone() } else { result.clone() }
+    if !p.tokens[slot].text.starts_with("&") || !is_ref(loan) || pointee(loan).contains("&") ||
+        (boxed && !tracked_reference(loan)) || (payload && result.split("&").len() != 2) {
         fail p.error("expected a direct shared pointer result")
     }
     // Keep the source of the result loan through alias expansion. Elision
     // is valid only with one input lifetime. Explicit binders select a slot.
-    let label = if explicit_lifetime(p.tokens[start+1]) { p.tokens[start+1].text.clone() } else { "" }
+    let label = if explicit_lifetime(p.tokens[slot+1]) { p.tokens[slot+1].text.clone() } else { "" }
+    if boxed && label != "" && label != "'static" {
+        for i in 0..nested.len() {
+            for j in 0..nested[i].len() {
+                if nested[i][j] == label { return compound("#FnPtrField${i}_$j$static_inputs", types) }
+            }
+        }
+    }
     if label == "'static" { return compound("#FnPtrStatic$static_inputs", types) }
     let source = std.u64.MAX
     for i in 0..inputs.len() {
@@ -1007,6 +1021,7 @@ fn Parser.callback_signature(mut p: Parser, name: str) -> str fails { Diagnostic
         return compound("#FnPtrFrom${source}$static_inputs", types)
     }
     if label == "" { fail p.error("missing lifetime for borrowed pointer result") }
+    if boxed { fail p.error("callback result lifetime is not constrained by an input") }
     // A surrounding lifetime with no matching input needs an independently
     // valid result. Only accept items that can supply a static reference.
     compound("#FnPtrFixed$static_inputs", types)

@@ -5,6 +5,7 @@ namespace tetanus
 // Cases are collected during lowering so factories can follow their callers.
 struct BoxSignature {
     kind: str,
+    contract: str,
     args: Vec<str>,
     send: bool,
     sync: bool,
@@ -20,10 +21,11 @@ struct CallableCase {
 fn Parser.box_signature(mut p: Parser, kind: str, shared: bool = false) -> str fails { Diagnostic } {
     // Reuse the function-pointer input lifetime encoding. Static input
     // requirements affect type compatibility but share the dispatch layout.
-    let signature = p.callback_signature(if shared { "#FnPtr" } else { kind.clone() })?
+    let signature = p.callback_signature("#FnPtr", !shared)?
     let restrictions = if shared { type_name(signature)["#FnPtr".len()..].clone() } else { "" }
     let args = type_args(signature)
-    if args[args.len()-1].contains("&") { fail p.error("borrowed closure outputs require lifetime checking") }
+    let contract = if shared { "" } else { type_name(signature) }
+    if shared && args[args.len()-1].contains("&") { fail p.error("borrowed closure outputs require lifetime checking") }
     let send = false
     let sync = false
     let lifetime = false
@@ -35,10 +37,10 @@ fn Parser.box_signature(mut p: Parser, kind: str, shared: bool = false) -> str f
     }
     for i in 0..p.boxes.len() {
         let s = p.boxes[i]
-        if s.kind == kind && s.args == args && s.send == send && s.sync == sync { return "#Callable$i$restrictions" }
+        if s.kind == kind && s.contract == contract && s.args == args && s.send == send && s.sync == sync { return "#Callable$i$restrictions" }
     }
     let index = p.boxes.len()
-    p.boxes.push(BoxSignature { kind: kind.clone(), args, send, sync })
+    p.boxes.push(BoxSignature { kind: kind.clone(), contract, args, send, sync })
     "#Callable$index$restrictions"
 }
 
@@ -70,8 +72,18 @@ fn shared_fn_subtype(actual: str, expected: str) -> bool {
     true
 }
 
+// Nested lifetime relationships can be checked on a declaration before
+// we have a way to carry the referenced field through a dispatch.
+priv fn BoxSignature.check_dispatch(s: BoxSignature, at: lex.Token) fails { Diagnostic } {
+    if s.contract.starts_with("#FnPtrField") || s.args[s.args.len()-1].starts_with("Result<&") {
+        fail error_at(at, "cannot verify nested boxed callback result loans")
+    }
+}
+
 fn Parser.box_callable(mut p: Parser, index: u64, at: lex.Token, shared: str = "") -> Expr fails { Diagnostic } {
     let sig = p.boxes[index].clone()
+    sig.check_dispatch(at)?
+    let contract = if shared != "" { shared.clone() } else { sig.contract.clone() }
     let count = sig.args.len()-1
     let result = sig.args[count].clone()
     let args: Vec<str> = []
@@ -90,7 +102,17 @@ fn Parser.box_callable(mut p: Parser, index: u64, at: lex.Token, shared: str = "
         let actual: Vec<str> = []
         for i in 0..count {
             require_type(at, f.params[i].ty, sig.args[i])?
+            if i < f.regions.inputs.len() && f.regions.outlives(f.regions.inputs[i].1, "'static") &&
+                !pointer_static_input(contract, i) {
+                fail error_at(at, "function requires a static input")
+            }
             actual.push("${mode_for(sig.args[i])}arg$i")
+        }
+        if result.contains("&") && f.regions.output != "'static" {
+            let source = pointer_source(sig.contract)
+            if source >= f.regions.inputs.len() || f.regions.inputs[source].1 != f.regions.output || !f.regions.edges.is_empty() {
+                fail error_at(at, "boxed function result lifetime mismatch")
+            }
         }
         let suffix = if f.io { "?" } else { "" }
         body = "${target_fn(f, target)}(${std.text.join(actual, ", ")})$suffix"
@@ -125,7 +147,7 @@ fn Parser.box_callable(mut p: Parser, index: u64, at: lex.Token, shared: str = "
         }
         for i in 0..count {
             let b = f.params[i]
-            if shared != "" && b.lifetime == "'static" && !pointer_static_input(shared, i) {
+            if b.lifetime == "'static" && !pointer_static_input(contract, i) {
                 fail error_at(at, "closure requires a static argument")
             }
             require_type(at, b.ty, sig.args[i])?
@@ -140,6 +162,18 @@ fn Parser.box_callable(mut p: Parser, index: u64, at: lex.Token, shared: str = "
         let value = p.expression(0, result)?
         if p.pos != f.end { fail p.error("unexpected token in boxed closure") }
         require_type(at, result, value.ty)?
+        if result.contains("&") {
+            let source = pointer_source(sig.contract)
+            let roots = if tracked_reference(result) { borrow_roots(value) } else { value.roots.clone() }
+            for root in roots {
+                if root == "#static" { continue }
+                if for i in 0..count { if root == "arg$i" && pointer_static_input(contract, i) { break true } } else { false } { continue }
+                // A local closure with annotated parameters was checked
+                // before coercion and cannot acquire a new output binder.
+                if source < count && root == "arg$source" && !f.stored { continue }
+                fail error_at(at, "boxed closure result lifetime mismatch")
+            }
+        }
         body = value.code.clone()
         p.restore_tokens(mark)
         p.locals = move saved
@@ -163,7 +197,7 @@ fn Parser.coerce_callable(mut p: Parser, value: Expr, hint: str, at: lex.Token) 
     if src == dst { return value.clone() }
     let from_sig = p.boxes[src].clone()
     let to_sig = p.boxes[dst].clone()
-    if from_sig.args != to_sig.args || (to_sig.send && !from_sig.send) || (to_sig.sync && !from_sig.sync) ||
+    if from_sig.contract != to_sig.contract || from_sig.args != to_sig.args || (to_sig.send && !from_sig.send) || (to_sig.sync && !from_sig.sync) ||
         (from_sig.kind != to_sig.kind && from_sig.kind != "Fn" && to_sig.kind != "FnOnce") {
         fail error_at(at, "incompatible boxed callable conversion")
     }
@@ -196,13 +230,17 @@ fn Parser.call_boxed(mut p: Parser, value: Expr, index: u64) -> Expr fails { Dia
         else if mutable && value.projected_slot != "" { value.projected_slot.clone() }
         else { value.code.clone() }
     let actual: Vec<str> = ["$mode$receiver"]
+    s.check_dispatch(at)?
+    let roots: Vec<str> = []
+    if s.contract.starts_with("#FnPtrStatic") { roots.push("#static") }
     let n = s.args.len()-1
     for j in 0..n {
         if j > 0 { p.expect(",")? }
         let t = s.args[j]
         let v = p.expression(0, t)?
         require_type(at, t, v.ty)?
-        if shared_fn_id(value.ty).is_some() { p.check_pointer_input(value.ty, j, v, at)? }
+        p.check_pointer_input(if shared_fn_id(value.ty).is_some() { value.ty } else { s.contract }, j, v, at)?
+        if j == pointer_source(s.contract) { add_roots(mut roots, v) }
         actual.push("${mode_for(t)}${v.code}")
     }
     if n > 0 { let _ = p.eat(",") }
@@ -210,9 +248,9 @@ fn Parser.call_boxed(mut p: Parser, value: Expr, index: u64) -> Expr fails { Dia
     let suffix = if p.box_io { "?" } else { "" }
     p.boxes[index].called = true
     let call = "tt_call_$index(${std.text.join(actual, ", ")})$suffix"
-    if temporary { return expr("({ let $receiver = move ${value.code}; $call })", s.args[n]) }
-    if mutable && value.projected_slot != "" { return expr("({ ${value.box_setup}$call })", s.args[n]) }
-    expr(call, s.args[n])
+    if temporary { call = "({ let $receiver = move ${value.code}; $call })" }
+    else if mutable && value.projected_slot != "" { call = "({ ${value.box_setup}$call })" }
+    Expr { code: call, ty: s.args[n].clone(), roots }
 }
 
 fn Parser.boxed_code(p: Parser) -> str {

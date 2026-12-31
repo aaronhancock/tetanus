@@ -396,6 +396,18 @@ fn Parser.check_field_regions(p: Parser, field: Binding, value: Expr, at: lex.To
     }
 }
 
+// A dyn Fn argument is invariant in the record lifetime it mentions.
+// The object lifetime after + is a separate, covariant restriction.
+fn Parser.callback_regions(p: Parser, begin: u64, declared: Vec<str>, mut slots: Vec<u64>) {
+    for i in begin..p.pos {
+        let t = p.tokens[i]
+        if t.kind != "lifetime" || t.late != 0 || (i > begin && p.tokens[i-1].text == "+") { continue }
+        for j in 0..declared.len() {
+            if declared[j] == t.text && !slots.contains(j) { slots.push(j) }
+        }
+    }
+}
+
 // Resolve borrowed fields after collecting the entire crate, including
 // records declared after the function. Elided input arguments are distinct.
 fn Parser.record_regions(mut p: Parser) {
@@ -467,6 +479,14 @@ fn Parser.record_regions(mut p: Parser) {
             p.regions.fields.push(FieldRegion { owner: b.code.clone(), place, source, output, parameter,
                 contravariant: contra, invariant: f.ty.starts_with("#PhantomData<#AddrMut<") })
         }
+        let loans: Vec<(u64, str)> = []
+        for j in record.callback_regions {
+            let source = if b.name == "self" && j < p.regions.owner_args.len() {
+                p.regions.owner_args[j].clone()
+            } else { input_region(b, j) }
+            loans.push((j, source))
+        }
+        for loan in loans { p.locals[index].field_borrows.push(loan.clone()) }
     }
 }
 
@@ -486,16 +506,23 @@ fn Regions.field_sources(r: Regions, mut sources: Vec<(u64, str)>, j: u64, value
     }
 }
 
-fn Regions.check_fields(r: Regions, value: Expr, args: Vec<str>, at: lex.Token) fails { Diagnostic } {
+fn Parser.check_fields(p: Parser, value: Expr, args: Vec<str>, at: lex.Token) fails { Diagnostic } {
     for field in value.field_borrows {
-        if field.0 < args.len() && args[field.0] != "'_" && !r.outlives(field.1, args[field.0]) {
+        if field.0 >= args.len() || args[field.0] == "'_" { continue }
+        let dest = args[field.0]
+        if !p.regions.outlives(field.1, dest) {
             fail error_at(at, "borrowed input does not live long enough for the destination type")
+        }
+        if p.record(pointee(value.ty)) is .Some(i) && p.records[i].callback_regions.contains(field.0) &&
+            !p.regions.outlives(dest, field.1) {
+            fail error_at(at, "boxed callback requires an invariant field lifetime")
         }
     }
 }
 
-fn Regions.require_record(r: Regions, value: Expr, at: lex.Token) fails { Diagnostic } {
-    r.check_fields(value, r.output_args, at)?
+fn Parser.require_record(p: Parser, value: Expr, at: lex.Token) fails { Diagnostic } {
+    let r = p.regions
+    p.check_fields(value, r.output_args, at)?
     if r.output_args.len() == 1 && !is_ref(value.ty) && !value.roots.is_empty() &&
         value.field_borrows.is_empty() && !value.ty.starts_with("Box<") && !value.ty.starts_with("Vec<") {
         r.require(value, r.output_args[0], at)?
@@ -693,7 +720,7 @@ fn Parser.check_type_regions(p: Parser, regions: Regions, start: u64, end: u64) 
 }
 
 fn Parser.check_record_regions(p: Parser, value: Expr, args: Vec<str>, at: lex.Token) fails { Diagnostic } {
-    p.regions.check_fields(value, args, at)?
+    p.check_fields(value, args, at)?
     for field in p.regions.fields {
         if field.owner != value.code || field.parameter >= args.len() { continue }
         let dest = args[field.parameter]

@@ -89,6 +89,7 @@ struct Function {
 }
 
 struct Record {
+    callback_regions: Vec<u64> = [],
     // Union members of the same type share one lowered storage location.
     // Retain the complete declaration for visibility and layout checks.
     union_members: Vec<Binding> = [],
@@ -549,6 +550,7 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
     let lifetimes = p.declared_lifetimes(begin)
     if p.eat("where") { p.where_bounds(mut generic)? }
     let variant = name.starts_with("__variant_")
+    let callback_regions: Vec<u64> = []
     let mut_fields: Vec<Binding> = []
     let unit = p.eat(";")
     if unit || p.eat("(") {
@@ -558,7 +560,9 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
                 let private_scope = p.member_scope()?
                 let lifetime = p.field_lifetime()
                 let type_lifetimes = p.type_lifetimes(p.pos)
+                let start = p.pos
                 let ty = p.field_type(lifetimes, variant)?
+                if boxed_signature(ty).is_some() { p.callback_regions(start, lifetimes, mut callback_regions) }
                 let num = mut_fields.len()
                 mut_fields.push(Binding { name: "$num", code: "f_$num", ty, private_scope, lifetime, type_lifetimes })
                 if !p.eat(",") { p.expect(")")?; break }
@@ -567,7 +571,7 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
             p.expect(";")?
         }
         if mut_fields.is_empty() && !generic.is_empty() { fail p.error("unused type parameter on empty struct") }
-        p.records.push(Record { name: name.clone(), generic, lifetimes, fields: mut_fields, unit, tuple: !unit, derives: derives.clone() })
+        p.records.push(Record { name: name.clone(), generic, lifetimes, callback_regions, fields: mut_fields, unit, tuple: !unit, derives: derives.clone() })
         return
     }
     p.expect("{")?
@@ -582,13 +586,15 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
         p.expect(":")?
         let lifetime = p.field_lifetime()
         let type_lifetimes = p.type_lifetimes(p.pos)
+        let start = p.pos
         let ty = p.field_type(lifetimes, variant)?
+        if boxed_signature(ty).is_some() { p.callback_regions(start, lifetimes, mut callback_regions) }
         if ty.starts_with("&mut ") && !copy_scalar(pointee(ty)) { fail p.error("non-scalar borrowed fields are unsupported") }
         fields.push(Binding { name: field.clone(), code: "f_$field", ty, private_scope, lifetime, type_lifetimes })
         if !p.eat(",") { p.expect("}")?; break }
     }
     if fields.is_empty() && !generic.is_empty() { fail p.error("unused type parameter on empty struct") }
-    p.records.push(Record { name: name.clone(), generic, lifetimes, fields, derives: derives.clone() })
+    p.records.push(Record { name: name.clone(), generic, lifetimes, callback_regions, fields, derives: derives.clone() })
 }
 
 fn Parser.collect(mut p: Parser) fails { Diagnostic } {

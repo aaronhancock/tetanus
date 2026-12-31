@@ -882,7 +882,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false) -> Expr fa
                 p.result = merge_payloads(p.result, value.ty, at)?
             } else { require_type(at, p.result, value.ty)? }
             if tracked_reference(value.ty) { value.roots = borrow_roots(value) }
-            p.regions.require_record(value, at)?
+            p.require_record(value, at)?
             p.regions.require(value, p.regions.output, at)?
             if value.named_place { value.code = p.take_deferred(value) }
             if arc_owner(value.ty) && value.named_place {
@@ -960,7 +960,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false) -> Expr fa
                 }
                 if shared_slice(hint) && mutable_slice(value.ty) { value = value.shared_view() }
                 p.check_move(value, at)?
-                if p.depth == 1 { p.regions.require_record(value, at)? }
+                if p.depth == 1 { p.require_record(value, at)? }
                 if ty != "!" || labeled { ty = value.ty.clone() }
                 source = value.slice_origin.clone()
                 if !p.copy_capture(value.ty) && !is_ref(value.ty) {

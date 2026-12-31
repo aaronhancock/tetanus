@@ -19,6 +19,9 @@ fn Parser.field_type(mut p: Parser, declared: Vec<str>, variant: bool) -> str fa
         if token.text == "fn" { break }
         if token.text != "&" { continue }
         let name = p.tokens[i+1]
+        // A callback input binds its own elided lifetime. Continue checking
+        // explicit names, including the independent object lifetime.
+        if boxed_signature(ty).is_some() && name.kind != "lifetime" { continue }
         if !explicit_lifetime(name) {
             fail error_at(token, "borrowed field needs an explicit lifetime, such as &'a or &'static")
         }

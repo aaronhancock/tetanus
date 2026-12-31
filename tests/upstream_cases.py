@@ -18,6 +18,9 @@ WIDTH = ("trait Width: Copy { const N: usize; } impl Width for u8 { const N: usi
          "const fn width<T: Width>(_: T) -> usize { <T as Width>::N } ")
 
 VALID = {
+    "boxed_invariant_same": (
+        "struct P<'a>(Box<dyn FnOnce(&mut &'a isize)+'static>);"
+        "fn convert<'b>(x:P<'b>)->P<'b>{let y=x;y}"),
     "slice_alternatives": (
         "#![deny(unreachable_patterns)] fn f(s:&[bool]){match s {[true,..] => (),[..,true] => (),"
         "[false] if s[0] => (),[false] => (),_ => ()}}"),
@@ -75,6 +78,31 @@ DROP_PAIR = ("struct Tag(i32); impl Drop for Tag {fn drop(&mut self){}} struct P
              "fn f(){let pair=Pair(Tag(1),Tag(2));let c=||{let t=pair.1;};c();")
 
 INVALID = {
+    "boxed_invariant_shorter": (
+        "struct P<'a>{f:Box<dyn FnOnce(&'a isize)+'static>}"
+        "fn convert<'b>(x:P<'static>)->P<'b>{let y=x;y}", "invariant field lifetime"),
+    "boxed_invariant_longer": (
+        "struct P<'a>(Box<dyn FnOnce(&mut &'a isize)+'static>);"
+        "fn convert<'b>(x:P<'b>)->P<'static>{x}", "borrowed input does not live long enough"),
+    "boxed_wrong_source": (
+        "fn f(){let g:Box<dyn for<'a,'b> Fn(&'a i32,&'b i32)->&'a i32>=Box::new(|x,y|y);}",
+        "boxed closure result lifetime mismatch"),
+    "boxed_wrong_function": (
+        "fn second<'a,'b>(x:&'a i32,y:&'b i32)->&'b i32{y}"
+        "fn f(){let g:Box<dyn for<'a,'b> Fn(&'a i32,&'b i32)->&'a i32>=Box::new(second);}",
+        "boxed function result lifetime mismatch"),
+    "boxed_local_return": (
+        "fn f()->&'static i32 {let g:Box<dyn Fn(&i32)->&i32>=Box::new(|x|x);let n=7;g(&n)}",
+        "borrow escapes a local binding"),
+    "boxed_static_input": (
+        "fn f(){let g:Box<dyn Fn(&'static i32)>=Box::new(|_|());let n=7;g(&n);}",
+        "does not live long enough"),
+    "boxed_option_escape": (
+        "fn f(){let g:Box<dyn Fn(&i32)->Option<&i32>>=Box::new(|x|Some(x));"
+        "let n=7;let a:Option<&'static i32>=g(&n);}", "does not live long enough"),
+    "boxed_stored_return": (
+        "fn f(){let g=|x:&i32|x;let h:Box<dyn Fn(&i32)->&i32>=Box::new(g);}",
+        "boxed closure result lifetime mismatch"),
     "short_field_capture": (
         "struct Int(i32); struct Pair<'a>{x:&'a Int} "
         "fn f(p:&Pair)->impl Fn()->i32+'static {||p.x.0}", "returned closures must capture by move"),
@@ -469,6 +497,25 @@ def run(driver, work):
             let mut put = |v: &'static i32| { out.push(v); };
             put(&3);
             println!("{}", out.len());
+        }
+    """
+    runtime["boxed_borrow"] = """
+        fn first<'a,'b>(x:&'a i32,_:&'b i32)->&'a i32{x}
+        fn main(){
+            let f:Box<dyn for<'a,'b> Fn(&'a i32,&'b i32)->&'a i32>=Box::new(first);
+            let mut g:Box<dyn FnMut(&i32)->&i32>=Box::new(|x|x);
+            let h:Box<dyn Fn(&i32)->Option<&i32>>=Box::new(|x|Some(x));
+            let n=9;
+            println!("{} {} {}",*f(&7,&8),*g(&n),*h(&12).unwrap());
+        }
+    """
+    runtime["boxed_field_elision"] = """
+        struct Reader(Box<dyn Fn(&i32)->i32>);
+        fn main(){
+            let r=Reader(Box::new(|x|*x+1));
+            let f:Box<dyn Fn(&'static i32)->&'static i32>=Box::new(|x|x);
+            let n=7;
+            println!("{} {}",(r.0)(&n),*f(&13));
         }
     """
     runtime["static_field_capture"] = """
