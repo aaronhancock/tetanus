@@ -491,6 +491,13 @@ fn Regions.require(r: Regions, v: Expr, lifetime: str, at: lex.Token) fails { Di
 
 fn Parser.borrow_argument(p: Parser, f: Function, index: u64, v: Expr, at: lex.Token,
                           mut roots: Vec<str>) fails { Diagnostic } {
+    // A by-value T -> T can carry a shared loan even though no lifetime
+    // occurs in the written signature. Preserve every possible input root.
+    if tracked_reference(v.ty) && f.params[index].ty == f.result {
+        for param in f.generic {
+            if param.name == f.result { add_roots(mut roots, v); break }
+        }
+    }
     if index >= f.regions.inputs.len() { return }
     let label = f.regions.inputs[index].1
     let output = if f.result.starts_with("Box<dyn ") && !f.regions.output_args.is_empty() {

@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 588/987 valid standalone programs (+59 since 0.22), rejected 1,311/1,311 invalid ones and matched 377/572 valid run-pass programs (+34). The [reviewed list](../tests/upstream-runtime.csv) includes 327 nonempty and 50 empty entry points. All earlier compile agreements and runtime matches held. The remaining 399 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 592/987 valid standalone programs (+63 since 0.22), rejected 1,311/1,311 invalid ones and matched 377/572 valid run-pass programs (+34). The [reviewed list](../tests/upstream-runtime.csv) includes 327 nonempty and 50 empty entry points. All earlier compile agreements and runtime matches held. The remaining 395 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+
+Four additional upstream `impl Trait` programs pass compile checks. [Opaque type tests](../tests/opaque_cases.py) cover conditional and recursive returns, const arguments alongside anonymous type parameters, and shared references passed through generic identity functions. Branch inference still rejects records when it cannot establish a shared lifetime for the hidden result. These four upstream cases are compile-only.
 
 Five more upstream programs exercise trait arguments, default methods, blanket implementations and generic aliases. [Trait resolution tests](../tests/resolution_cases.py) check that two parameters with the same concrete type retain distinct bounds, that nested default calls retain the selected trait arguments and that an explicit trait argument must match the implementation even when the method has its own type parameters.
 

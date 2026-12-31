@@ -316,6 +316,12 @@ fn Parser.hidden_candidate(p: Parser, f: Function) -> str fails { Diagnostic } {
         begin = stop+1
     }
     if begin == end { return "()" }
+    // A direct self-call with no other defining use leaves an inference
+    // cycle. Rust falls back to unit, which still has to meet all bounds.
+    if f.opaque_result && begin == f.start+1 && f.owner == "" && p.tokens[begin].text == f.name &&
+        begin+2 < end && p.tokens[begin+1].text == "(" && p.outer_token(begin+2, end, ")") == end-1 {
+        return "()"
+    }
     // A tuple of direct function parameters preserves each input's
     // type. Do not infer through a shadowing declaration or a temporary.
     if begin == f.start+1 && p.tokens[begin].text == "(" && p.tokens[end-1].text == ")" && begin+3 < end {
@@ -466,6 +472,20 @@ priv fn Parser.hidden_bound(p: Parser, f: Function, ty: str, bound: str) fails {
     }
 }
 
+// Branch unification yields a representation with lifetime arguments erased.
+// Only use it when no hidden region must be reconstructed from that result.
+priv fn Parser.region_free_result(p: Parser, ty: str) -> bool {
+    if ty == "" || ty == "!" || ty.starts_with("&") || ty.starts_with("#") { return false }
+    if copy_scalar(ty) || ty == "String" { return true }
+    if ty.starts_with("[") { return !slice_type(ty) && p.region_free_result(element(ty)) }
+    if p.record(ty) is .Some(n) {
+        if !p.records[n].lifetimes.is_empty() { return false }
+    } else if !ty.starts_with("(") && !ty.starts_with("Box<") && !ty.starts_with("Vec<") &&
+        !ty.starts_with("Option<") && !ty.starts_with("Result<") { return false }
+    for t in type_args(ty) { if !p.region_free_result(t) { return false } }
+    true
+}
+
 fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
     for i in 0..p.functions.len() {
         let f = p.functions[i]
@@ -486,11 +506,28 @@ fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
         p.opaque_constraints(f)?
         if callable_type(f.result) || f.result.starts_with("#Sequence<") || is_ref(f.result) { continue }
         let ty = p.hidden_candidate(f)?
+        let out_region = f.regions.output.clone()
+        if ty == "" && f.generic.is_empty() {
+            // Let the normal expression checker unify branches and resolve
+            // local names. Keep speculative moves and instances private.
+            let probe = p.clone()
+            probe.pos = f.start
+            probe.locals = f.params.clone()
+            probe.regions = f.regions.clone()
+            probe.owner = f.owner.clone()
+            probe.result = ""
+            if (try probe.block("")) is .Ok(body) {
+                if p.region_free_result(body.ty) { ty = body.ty.clone() }
+                else if tracked_reference(body.ty) && body.roots.len() == 1 && body.roots[0] == "#static" {
+                    ty = body.ty.clone()
+                    out_region = "'static"
+                }
+            }
+        }
         if ty == "" { continue }
         p.check_hidden(f, ty)?
         let bound = f.result.clone()
-        let out_region = f.regions.output.clone()
-        if is_ref(ty) && f.end > f.start+2 {
+        if is_ref(ty) && out_region != "'static" && f.end > f.start+2 {
             for j in 0..f.params.len() {
                 if f.params[j].name == p.tokens[f.end-2].text { out_region = f.regions.inputs[j].1.clone() }
             }

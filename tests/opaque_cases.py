@@ -10,6 +10,21 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Test each distinction without specializing the unused generic bodies.
 PAIRS = {
+    "recursive_fallback_bound": (
+        "fn f()->impl Sized {f()}",
+        "use std::fmt::Display; fn f()->impl Display {f()}",
+        "does not implement 'Display'",
+    ),
+    "branch_obligation": (
+        "fn f(c:bool)->impl Copy {if c {1u32} else {2u32}}",
+        "fn f(c:bool)->impl Copy {if c {String::new()} else {String::new()}}",
+        "does not implement 'Copy'",
+    ),
+    "generic_reference_origin": (
+        "fn id<T>(v:T)->T{v} fn f(v:&'static u32)->&'static u32{id(v)}",
+        "fn id<T>(v:T)->T{v} fn f<'a>(v:&'a u32)->&'static u32{id(v)}",
+        "does not live long enough",
+    ),
     "return_bound": (
         "trait A{fn f()->impl Copy;} impl A for (){fn f()->i32{7}}",
         "trait A{fn f()->impl Copy;} impl A for (){fn f()->String{String::new()}}",
@@ -175,6 +190,18 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "conditional_and_recursive_results": """
+        use std::fmt::Display;
+        fn choose(c:bool)->impl Display {let y=3u32; if c {y} else {7u32}}
+        fn count(n:u32)->impl Display {if n==0 {return count(1);} 42u32}
+        fn main(){println!("{} {} {}", choose(true),choose(false),count(0));}
+    """,
+    "const_and_anonymous": """
+        trait Size { fn size(self)->usize; }
+        impl Size for u8 { fn size(self)->usize { self as usize } }
+        fn sum<const N:usize>(v:impl Size)->usize { N + v.size() }
+        fn main(){println!("{} {}", sum::<4>(16u8),sum::<5>(7u8));}
+    """,
     "refined_return": """
         use std::fmt::Display;
         trait Show { fn value(&self) -> impl Display; }
