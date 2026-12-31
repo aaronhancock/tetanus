@@ -223,6 +223,10 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     if hint == "" && !p.trait_impls.is_empty() && p.record(at.text).is_some() {
         hint = p.integer_container(p.pos, "", name)
     }
+    if hint == "" && at.kind == "lifetime" && sequence_at(p.tokens, p.pos+1, [":", "{"]) {
+        let inferred = p.next_context(name)
+        if integer.valid(inferred) { hint = inferred }
+    }
     if hint == "" && p.at("Vec") {
         let field = p.owner_field(name)
         if field.starts_with("Vec<") && p.handle_record(element(field)) { hint = field }
@@ -656,7 +660,7 @@ priv fn Parser.finish_declarations(p: Parser, code: str, declarations: Vec<(u64,
     out
 }
 
-fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
+fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false) -> Expr fails { Diagnostic } {
     if p.depth >= 96 { fail p.error("block nesting limit reached") }
     let base = p.locals.len()
     let imports = p.imported.len()
@@ -753,6 +757,14 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                 out.push(value.code)
                 ty = value.ty.clone()
             } else { out.push(p.labelled_loop()?) }
+        } else if at.kind == "lifetime" && sequence_at(p.tokens, p.pos+1, [":", "{"]) {
+            let end = p.outer_token(p.pos+3, p.tokens.len(), "}")
+            let tail = end+1 < p.tokens.len() && p.tokens[end+1].text == "}"
+            let value = if tail { p.loop_value(hint)? } else { p.loop_value("")? }
+            if tail { ty = value.ty.clone(); roots = value.roots.clone() }
+            else if p.eat(";") { out.push("let _ = ") }
+            else { require_type(at, "()", value.ty)? }
+            out.push(value.code)
         } else if at.kind == "lifetime" || p.at("while") || p.at("for") {
             out.push(p.labelled_loop()?)
         } else {
@@ -781,7 +793,7 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                 if shared_slice(hint) && mutable_slice(value.ty) { value = value.shared_view() }
                 p.check_move(value, at)?
                 if p.depth == 1 { p.regions.require_record(value, at)? }
-                if ty != "!" { ty = value.ty.clone() }
+                if ty != "!" || labeled { ty = value.ty.clone() }
                 source = value.slice_origin.clone()
                 if !p.copy_capture(value.ty) && !is_ref(value.ty) {
                     for i in 0..base {
@@ -1058,15 +1070,34 @@ fn Parser.loop_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         p.labels.push(Binding { name: label.text.clone(), code: code.clone(), ty: "${p.loops + 1}" })
         setup = "let $code = 0u8; "
     }
-    let at = p.take()?
+    let single = p.at("{")
+    let at = if single { p.tokens[p.pos].clone() } else { p.take()? }
     let index = p.breaks.len()
     let routed = !p.labels.is_empty()
     if routed { p.value_loops.push(index) }
     p.loops += 1
     p.breaks.push("?$hint")
-    let body = p.loop_body()?
+    // A labeled block has one fallthrough edge and no back edge.
+    // Route explicit exits like loop breaks, including across inner loops.
+    let body = if single {
+        let slot = p.block_targets.len()
+        p.block_targets.push(BlockTarget { index, base: p.locals.len() })
+        p.expect("{")?
+        let tail = p.block_tail(hint, true)?
+        for root in p.block_targets[slot].roots {
+            if !tail.roots.contains(root) { tail.roots.push(root.clone()) }
+        }
+        p.block_targets.truncate(slot)
+        if tail.ty != "!" {
+            require_type(at, p.break_hint_at(index), tail.ty)?
+            p.breaks[index] = tail.ty.clone()
+            tail.code = if tail.ty == "()" { "{ ${tail.code}; break }" }
+                else { "{ loop_result_$index = .Some((${tail.code})); break }" }
+        }
+        tail
+    } else { p.loop_body()? }
     p.loops -= 1
-    require_type(at, "()", body.ty)?
+    if !single { require_type(at, "()", body.ty)? }
     if at.kind == "poll_loop" && body.ty != "!" {
         fail error_at(at, "every poll path must return Ready or Pending")
     }
@@ -1087,7 +1118,7 @@ fn Parser.loop_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             setup.push("let loop_result_$index: Option<${blood_type(result)}> = .None; ")
             finish = "let .Some(answer) = move loop_result_$index else { assert false }; answer"
         }
-        return Expr { code: "({ ${setup}while true ${body.code}$forward; $finish })", ty: result, block_like: true }
+        return Expr { code: "({ ${setup}while true ${body.code}$forward; $finish })", ty: result, block_like: true, roots: body.roots.clone() }
     }
     Expr { code: "loop ${body.code}", ty: result, block_like: true }
 }

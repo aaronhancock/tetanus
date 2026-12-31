@@ -13,13 +13,15 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 722/987 valid standalone programs (+193 since 0.22), rejected 1,311/1,311 invalid ones and matched 471/572 valid run-pass programs (+128). The [reviewed list](../tests/upstream-runtime.csv) includes 418 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 265 valid programs failed translation or validation. The [performance rerun](#performance-at-719-valid-programs) covers the earlier compiler at 719 valid programs.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 723/987 valid standalone programs (+194 since 0.22), rejected 1,311/1,311 invalid ones and matched 472/572 valid run-pass programs (+129). The [reviewed list](../tests/upstream-runtime.csv) includes 419 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 264 valid programs failed translation or validation. The [performance rerun](#performance-at-719-valid-programs) covers the earlier compiler at 719 valid programs.
+
+The upstream `for-loop-while/label_break_value.rs` program now matches Rust at runtime. Labeled blocks accept values from explicit breaks and normal fallthrough. A scalar match guard can exit an enclosing block or run the next arm after a failed guard. [Control-flow tests](../tests/iterator_cases.py) cover these paths, invalid jump targets and borrows escaping the block. Returning exclusive references through a labeled break remains unsupported.
 
 The upstream `impl-trait/question_mark.rs` compile check now passes. Tetanus infers owned opaque payloads in `Result` and `Option` from constructors, branches and explicit returns. It checks `?` conversions against the inferred error type and keeps distinct opaque types separate at call sites. [Opaque return tests](../tests/opaque_cases.py) exercise both outcomes of a conversion and consumption of a returned vector iterator. Borrowed payloads and general inference across generic functions remain incomplete.
 
 Two more trait-object programs match Rust at runtime. Tetanus converts strings into boxed errors with either no marker bounds or both Send and Sync. Inherent methods on trait objects use the full set of bounds, accounting for aliases and duplicates. [Trait tests](../tests/trait_cases.py) cover formatting, moves, borrowed inputs and attempts to add missing bounds. Erased errors store a message. General downcasting and preservation of arbitrary error payloads remain unsupported.
 
-Three more upstream programs match Rust at runtime. These cover jumps out of nested loop expressions, integer inference for an empty vector used in a for loop and writes to a scalar in a loop that may never execute. [Loop tests](../tests/iterator_cases.py) exercise labeled values, jumps from match arms, repeated copies of an option and rejection of potentially uninitialized reads. Labeled blocks and general path-sensitive initialization remain incomplete.
+Three more upstream programs match Rust at runtime. These cover jumps out of nested loop expressions, integer inference for an empty vector used in a for loop and writes to a scalar in a loop that may never execute. [Loop tests](../tests/iterator_cases.py) exercise labeled values, jumps from match arms, repeated copies of an option and rejection of potentially uninitialized reads. General path-sensitive initialization remains incomplete.
 
 Two additional upstream compile checks pass for a borrowed field returned through `std::iter::once` and a vector iterator returned through `Option::map_or`. The [iterator tests](../tests/iterator_cases.py) compare single evaluation, cursor exhaustion, explicit drop, borrowed items and empty or populated `Option` and `Result` iterators with rustc. Returned opaque iterators retain their loans until consumed or dropped. The new stored iterators support scalar items and shared scalar references. Arbitrary adapter chains and general non-Copy items remain incomplete.
 
@@ -253,7 +255,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | async-await | 66/94 | 132/132 | 7/12 | 28 |
 | borrowck | 45/73 | 261/261 | 29/45 | 28 |
 | closures | 57/91 | 80/80 | 43/57 | 34 |
-| for-loop-while | 45/51 | 14/14 | 44/50 | 6 |
+| for-loop-while | 46/51 | 14/14 | 45/50 | 5 |
 | generics | 33/36 | 35/35 | 32/33 | 3 |
 | impl-trait | 70/116 | 150/150 | 13/19 | 46 |
 | lifetimes | 24/40 | 100/100 | 5/8 | 16 |
@@ -264,7 +266,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 64/88 | 104/104 | 43/63 | 24 |
 | traits | 172/210 | 189/189 | 124/140 | 38 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 722/987 | 1311/1311 | 471/572 | 265 |
+| Total | 723/987 | 1311/1311 | 472/572 | 264 |
 
 ## Language changes in 0.22
 

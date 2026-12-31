@@ -11,6 +11,47 @@ from textwrap import dedent
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAMS = {
+    "labeled_blocks": """
+        fn pick(n: u8) -> i32 {
+            'answer: {
+                if n == 0 { break 'answer 10; }
+                'inner: {
+                    if n == 1 { break 'inner; }
+                    loop { break 'answer 30; }
+                }
+                20
+            }
+        }
+        fn main() {
+            let mut count = 0;
+            'outer: loop {
+                count += 1;
+                'check: {
+                    if count < 3 { continue 'outer; }
+                    break 'check;
+                }
+                break;
+            }
+            let owned = 'text: { break 'text String::from("done"); };
+            println!("{} {} {} {} {}", pick(0), pick(1), pick(2), count, owned);
+        }
+    """,
+    "block_guards": """
+        fn select(n: u8) -> i32 {
+            let mut calls = 0;
+            let result = 'answer: {
+                match n {
+                    0 => break 'answer 4,
+                    v if { calls += 1; if v == 2 { break 'answer 5; } v == 1 } => 6,
+                    v if { calls += 1; v == 3 } => 7,
+                    _ => 8,
+                }
+            };
+            println!("{} {}", result, calls);
+            result
+        }
+        fn main() { for n in 0u8..5 { select(n); } }
+    """,
     "one_item": """
         use std::iter::once as single;
         fn main() {
@@ -587,6 +628,12 @@ fn main() {
 }
 
 REJECTED = {
+    "block_unlabeled_break": "fn main(){'a:{break;}}",
+    "block_cross_continue": "fn main(){loop{'a:{continue;}break;}}",
+    "block_target_continue": "fn main(){'a:{continue 'a;}}",
+    "block_tail_type": "fn main(){let x='a:{break 'a 1;false};}",
+    "block_escape": "fn main(){let r='a:{let x=3;break 'a &x;};println!(\"{}\",r);}",
+    "block_loan": "fn main(){let mut x=3;let r='a:{break 'a &x;};x=4;println!(\"{}\",r);}",
     "opaque_iterator_drop": """
         struct Field { n: i32 }
         impl Field {

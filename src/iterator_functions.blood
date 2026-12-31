@@ -129,6 +129,18 @@ fn Parser.integer_context(p: Parser, name: str) -> str {
                 }
             }
             if !linked.contains(t.text) { continue }
+            // Equality against a known integer constrains both operands.
+            if i >= 3 && i+3 < end && p.tokens[i-1].text == "(" && p.tokens[i-2].text == "!" &&
+                (p.tokens[i-3].text == "assert_eq" || p.tokens[i-3].text == "assert_ne") &&
+                p.tokens[i+1].text == "," && p.tokens[i+3].text == ")" {
+                let n = p.locals.len()
+                while n > 0 {
+                    n -= 1
+                    if p.locals[n].name != p.tokens[i+2].text { continue }
+                    if integer.valid(p.locals[n].ty) { return p.locals[n].ty.clone() }
+                    break
+                }
+            }
             if i >= 3 {
                 let op = if p.tokens[i-1].text == "&" { i-2 } else { i-1 }
                 if assignment(p.tokens[op].text) && p.tokens[op].text != "=" && !p.tokens[op].text.contains(">>") &&

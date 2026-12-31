@@ -1,5 +1,18 @@
 namespace tetanus
 
+struct BlockTarget {
+    index: u64,
+    base: u64,
+    roots: Vec<str> = [],
+}
+
+fn Parser.block_target(p: Parser, index: u64) -> Option<u64> {
+    for i in 0..p.block_targets.len() {
+        if p.block_targets[i].index == index { return .Some(i) }
+    }
+    .None
+}
+
 // Send a labeled break/continue across nested loops one loop at a time.
 // Zero means no pending transfer. The target consumes the request.
 fn Parser.labelled_loop(mut p: Parser) -> str fails { Diagnostic } {
@@ -41,6 +54,9 @@ fn Parser.label_jump(mut p: Parser, kind: lex.Token) -> (str, u64) fails { Diagn
         let depth = std.num.parse_u64(label.ty) ?? 0
         if depth == 0 || depth > p.loops { fail error_at(token, "invalid jump target") }
         let target = p.breaks.len() - 1 - (p.loops - depth)
+        if kind.text == "continue" && p.block_target(target).is_some() {
+            fail error_at(token, "cannot continue a labeled block")
+        }
         if depth == p.loops { return (kind.text.clone(), target) }
         let flag: u8 = if kind.text == "continue" { 2 } else { 1 }
         return ("${label.code} = ${flag}u8; break", target)
@@ -53,6 +69,9 @@ fn Parser.loop_jump(mut p: Parser) -> str fails { Diagnostic } {
     let out = ""
     if p.loops == 0 { fail p.error("'${at.text}' outside a loop") }
     let kind = p.take()?
+    if p.tokens[p.pos].kind != "lifetime" && p.block_target(p.breaks.len()-1).is_some() {
+        fail error_at(kind, "unlabeled jump in a labeled block")
+    }
     let (jump, index) = if p.tokens[p.pos].kind == "lifetime" { p.label_jump(kind)? }
         else { (kind.text.clone(), p.breaks.len()-1) }
     if kind.text == "break" {
@@ -62,6 +81,17 @@ fn Parser.loop_jump(mut p: Parser) -> str fails { Diagnostic } {
         let v = if bare { expr("", "()") }
             else { p.expression(0, expected)? }
         require_type(kind, expected, v.ty)?
+        if p.block_target(index) is .Some(i) {
+            p.check_move(v, kind)?
+            if v.ty.starts_with("&mut ") { fail error_at(kind, "exclusive block exits require a backing place") }
+            if tracked_reference(v.ty) || !v.roots.is_empty() {
+                let roots = borrow_roots(v)
+                for j in p.block_targets[i].base..p.locals.len() {
+                    if roots.contains(p.locals[j].code) { fail error_at(kind, "borrow escapes a labeled block") }
+                }
+                add_roots(mut p.block_targets[i].roots, v)
+            }
+        }
         if p.breaks[index] != "#statement" { p.breaks[index] = v.ty.clone() }
         if p.value_loops.contains(index) && v.ty != "()" {
             let payload = if v.named_place && p.copy_capture(v.ty) { "(${v.code}).clone()" } else { stored_value(v) }

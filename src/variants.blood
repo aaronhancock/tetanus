@@ -494,6 +494,7 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let exhaustive = false
     let prefix = ""
     let suffix = ""
+    let guard_ends = ""
     let choice = if stored_fn(hint) { hint.clone() } else { p.choice_hint(true) }
     let whole = "whole_${p.pos}"
     let saved_subject = false
@@ -590,12 +591,16 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                 if p.locals[j].name == b.name { fail p.error("duplicate pattern binding '${b.name}'") }
             }
         }
+        let block_guard = ""
         if p.eat("if") {
             let start = p.tokens[p.pos].clone()
             let guard = p.expression(0, "bool")?
             require_type(start, "bool", guard.ty)?
             // Rust retries the guard for each matching alternative.
-            if choices.is_empty() { checks.push("(${guard.code})") }
+            if start.text == "{" && copy_scalar(subject.ty) && choices.is_empty() && checks.is_empty() &&
+                p.locals.len() == base+1 && pattern == p.locals[base].code {
+                block_guard = guard.code.clone()
+            } else if choices.is_empty() { checks.push("(${guard.code})") }
             else {
                 for j in 0..choices.len() { choices[j].push(" && (${guard.code})") }
             }
@@ -658,7 +663,12 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         // Blood rejects those arms, so emit only the reachable prefix.
         // Blood match guards must be pure. Evaluate a leading guarded
         // disjunction before dispatching the remaining arms on the saved input.
-        if guarded_prefix {
+        if block_guard != "" && !exhaustive {
+            // A block guard can mutate or jump. Evaluate it in the arm,
+            // retrying the remaining patterns on the same scalar if false.
+            code.push("$pad$pattern => { if ($block_guard) { ${arm.code} } else { match $pattern {\n")
+            guard_ends.push("} } },\n")
+        } else if guarded_prefix {
             prefix.push("let $key = ${subject.code}; if ${checks[0]} { ${arm.code} } else { ")
             suffix.push(" }")
             subject.code = key.clone()
@@ -679,7 +689,7 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         subject.code = whole
     }
     if restore && consume { subject.code.push(".take()") }
-    code = "match $mode(${subject.code}) {\n$code${p.indent()}}"
+    code = "match $mode(${subject.code}) {\n$code$guard_ends${p.indent()}}"
     if prefix != "" { code = "({ $prefix$code$suffix })" }
     Expr { code, ty, block_like: true, roots }
 }

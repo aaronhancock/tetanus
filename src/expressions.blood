@@ -247,7 +247,10 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
         if body.moved_place != "" { p.transfer_local(body.moved_place) }
         return body
     }
-    if p.at("loop") || (p.tokens[p.pos].kind == "lifetime" && sequence_at(p.tokens, p.pos+1, [":", "loop"])) { return p.loop_value(hint)? }
+    if p.at("loop") || (p.tokens[p.pos].kind == "lifetime" &&
+        (sequence_at(p.tokens, p.pos+1, [":", "loop"]) || sequence_at(p.tokens, p.pos+1, [":", "{"]))) {
+        return p.loop_value(hint)?
+    }
     if p.at("match") { return p.match_expr(hint)? }
     let t = p.take()?
     if t.text == "::" && (p.at("std") || p.at("core")) { t = p.take()? }
@@ -261,6 +264,7 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
     let name = t.text
     if name == "break" && (p.at(")") || p.at(",") || p.at("]")) {
         if p.loops == 0 || p.breaks.is_empty() { fail error_at(t, "break outside a loop") }
+        if p.block_target(p.breaks.len()-1).is_some() { fail error_at(t, "unlabeled break in a labeled block") }
         require_type(t, p.break_hint_at(p.breaks.len()-1), "()")?
         if p.breaks[p.breaks.len()-1] != "#statement" { p.breaks[p.breaks.len()-1] = "()" }
         let ty = if hint == "" || hint == "_" { "()" } else { hint.clone() }
