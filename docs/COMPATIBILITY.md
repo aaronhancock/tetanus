@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 793/987 standalone programs that passed rustc metadata checks (+264 since 0.22), rejected 1,311/1,311 invalid ones and matched 512/572 valid run-pass programs (+169). The [reviewed list](../tests/upstream-runtime.csv) includes 455 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 194 programs failed translation or validation. The [performance rerun](#performance-with-integer-formatting-prepared) covers this revision.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 794/987 standalone programs that passed rustc metadata checks (+265 since 0.22), rejected 1,311/1,311 invalid ones and matched 513/572 valid run-pass programs (+170). The [reviewed list](../tests/upstream-runtime.csv) includes 456 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 193 programs failed translation or validation. The [performance rerun](#performance-with-integer-formatting-prepared) covers commit `9fb3187`. All five workloads still emit identical Blood source. Timings have not been repeated for this change.
 
-Four of the 194 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 193 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The upstream `vec-matching-fold` program now runs. Recursive generic functions can pass a noncapturing closure or function item back into the same specialization. Both left and right folds borrow the same array. [Local tests](../tests/upstream_cases.py) compare results for different callbacks and check that direct calls through an immutable `FnMut` parameter are rejected. Recursive callbacks with captured state and `FnOnce` remain unsupported.
 
 Five more upstream programs pass checking. Four exercise lifetime parameters on associated types, including async methods that return a borrow from their receiver and higher-ranked bounds on projected types. One uses the same method name for synchronous and async methods in separate traits. [Trait tests](../tests/trait_cases.py) and [async tests](../tests/async_cases.py) compare borrowed results and qualified calls with rustc. The five upstream cases have no run-pass directive. Generic associated types with type or const parameters, general higher-ranked lifetime inference and unqualified calls with mixed synchronous and async candidates remain open.
 
@@ -528,7 +530,7 @@ The reference is stable Rust with rustc 1.94.1 and Cargo on Apple Silicon macOS.
 | [Trait resolution](../tests/resolution_cases.py) | Partial | Selected blanket implementations, defaults, supertraits, indexing, binary and compound assignment operators, and associated type inference. Some valid implementations fail to resolve. |
 | [Opaque types](../tests/opaque_cases.py) | Partial | Selected `impl Trait` bounds, nested iterator arguments, nested results and precise captures. General hidden type and lifetime solving remain open. |
 | Dynamic dispatch | Partial | Selected shared and mutable methods on borrowed and boxed trait objects, shared methods through `Deref` wrappers and local `Rc` or `Arc` handles to scalars, upcasts through multiple supertraits, formatting and equality. Arbitrary trait object combinations remain open. |
-| [Closures](../tests/boxed_cases.py) | Partial | Local, moving and boxed callbacks, selected function pointer arrays and matches, and selected `FnMut` and `FnOnce` forms. Boxed captures need supported owned types. |
+| [Closures](../tests/boxed_cases.py) | Partial | Local, moving and boxed callbacks, recursive folds with noncapturing callbacks, selected function pointer arrays and matches, and selected `FnMut` and `FnOnce` forms. Boxed captures need supported owned types. |
 | [Declarative macros and configuration](../tests/cfg_cases.py) | Partial | Token trees, scoped rules, first matching arm, selected repetitions, patterns, `cfg` and built-ins. Cargo supports selected exported rules, reexports, `$crate` and `local_inner_macros`. Full hygiene and arbitrary macro expansion remain open. |
 | [Procedural macros](../tests/build_inputs.py) | External | Trusted Cargo plus cargo-expand can expand a selected target. The resulting Rust still has to translate. |
 
@@ -573,7 +575,7 @@ These results cover the current compiler. The runtime denominator includes valid
 
 | Rust UI topic | Valid accepted | Invalid rejected | Runtime matched | Valid blocked |
 | --- | ---: | ---: | ---: | ---: |
-| array-slice-vec | 41/46 | 17/17 | 38/43 | 5 |
+| array-slice-vec | 42/46 | 17/17 | 39/43 | 4 |
 | async-await | 75/94 | 132/132 | 9/12 | 19 |
 | borrowck | 54/73 | 261/261 | 34/45 | 19 |
 | closures | 66/91 | 80/80 | 49/57 | 25 |
@@ -588,7 +590,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 73/88 | 104/104 | 52/63 | 15 |
 | traits | 184/210 | 189/189 | 131/140 | 26 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 793/987 | 1311/1311 | 512/572 | 194 |
+| Total | 794/987 | 1311/1311 | 513/572 | 193 |
 
 ## Language changes in 0.22
 

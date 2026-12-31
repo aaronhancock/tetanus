@@ -959,6 +959,10 @@ fn Parser.closure_item(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic 
         let _ = p.capture_closure("_", false, ")")?
         p.locals.truncate(base)
     }
+    p.materialize_callback(id, at)?
+}
+
+priv fn Parser.materialize_callback(mut p: Parser, id: u64, at: lex.Token) -> Expr fails { Diagnostic } {
     let c = p.closures[id].clone()
     if c.taken { fail error_at(at, "closure has already been consumed") }
     if c.factory is .Some(source) {
@@ -1262,7 +1266,9 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
             if is_ref(value.ty) { for root in borrow_roots(value) { p.reservations.push(root.clone()) } }
             let target = "callback_arg_${p.pos}_$i"
             params[i].code = target.clone()
-            code.push("let $target = ${stored_value(value)}; ")
+            // Retain a shared slice view when the caller reuses its array.
+            let input = if shared_slice(params[i].ty) { "(${value.code})[0u64..]" } else { stored_value(value) }
+            code.push("let $target = $input; ")
             continue
         }
         if call != std.u64.MAX { fail error_at(at, "expected a single callback argument") }
@@ -1363,6 +1369,44 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
     }
     for arg in types { if arg.name != bound.name { p.check_bounds(arg, at)? } }
     p.constrain_callback(call, p.concrete_type(bound.code, types, at)?, at)?
+    // Recursing through the inliner expands the wrapper indefinitely.
+    // Register the instance before lowering its body so a recursive call
+    // with the same function item resolves to the existing specialization.
+    // A parameter can shadow the function, as in fn f(f: F) { f() }.
+    if !pointer && f.owner == "" && !tracked_reference(f.result) && f.calls.contains(f.name) &&
+        !(for param in params { if param.name == f.name { break true } } else { false }) {
+        if immutable_fn_mut {
+            for param in params {
+                if param.ty != "#closure$call" { continue }
+                for i in f.start..f.end {
+                    if p.tokens[i].text == param.name && p.tokens[i+1].text == "(" {
+                        fail error_at(p.tokens[i], "FnMut needs a mutable parameter for direct calls")
+                    }
+                }
+            }
+        }
+        if type_name(bound.code) == "FnOnce" || !p.closures[call].captures.is_empty() ||
+            p.closures[call].factory.is_some() || p.cell_mode {
+            fail error_at(at, "recursive wrapper requires a reusable noncapturing callback")
+        }
+        let callback = p.materialize_callback(call, at)?
+        types[slot].ty = callback.ty.clone()
+        // The concrete signature was checked by constrain_callback above.
+        types[slot].code = ""
+        let index = p.specialize(f, types, at)?
+        let args: Vec<str> = []
+        for param in params {
+            if param.ty == "#closure$call" { args.push("move ()") }
+            else { args.push("${mode_for(param.ty)}${param.code}") }
+        }
+        p.closures[call].immutable_fn_mut = prior_mut
+        p.closures[call].writable = writable
+        p.closures[call].inferred_box = boxed
+        p.closures[call].once = once
+        let target = target_fn(p.functions[index], index)
+        let suffix = if f.io { "?" } else { "" }
+        return expr("({ $code$target(${std.text.join(args, ", ")})$suffix })", p.functions[index].result)
+    }
     // A returned callback keeps its environment in the caller's scope.
     // Run the wrapper body normally, using unit for the inlined handle.
     let forwarding = !pointer && item == std.u64.MAX && params.len() == 1 &&

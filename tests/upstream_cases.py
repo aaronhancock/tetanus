@@ -65,6 +65,10 @@ VALID = {
 MOVED = "struct S; impl Drop for S { fn drop(&mut self) {} } fn f(b:bool){ let mut g=S; "
 
 INVALID = {
+    "recursive_immutable_callback": (
+        "fn apply<F:FnMut(i32)->i32>(n:i32,f:F)->i32 {"
+        "if n==0 {f(n)} else {apply(n-1,f)}} fn use_it(){apply(2,|x|x);}",
+        "FnMut needs a mutable parameter"),
     "alternative_names": ("fn f(x:(i32,i32)){let ((0,a)|(b,_))=x;}", "inconsistent or-pattern"),
     "alternative_types": ("fn f(x:(u8,i32)){let ((0,a)|(a,_))=x;}", "inconsistent or-pattern"),
     "alternative_mut": ("fn f(x:(i32,i32)){let ((0,a)|(mut a,_))=x;}", "inconsistent or-pattern"),
@@ -307,6 +311,17 @@ fn main() {
 
 def run(driver, work):
     runtime = {"drop_order": DROP, "inference": INFERENCE, "boxed": BOXED}
+    runtime["recursive_callback"] = """
+        fn apply<F: Fn(i32) -> i32>(n:i32, x:i32, f:F) -> i32 {
+            if n == 0 { x } else { apply(n-1, f(x), f) }
+        }
+        fn double(x:i32) -> i32 { x * 2 }
+        fn main() {
+            let a = apply(4, 3, double);
+            let b = apply(3, 4, |x| x + 1);
+            println!("{} {}", a, b);
+        }
+    """
     runtime["loop_move_reinit"] = """
         struct S { n:i32 }
         impl Drop for S { fn drop(&mut self) { println!("{}", self.n); } }
