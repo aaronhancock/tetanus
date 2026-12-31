@@ -220,6 +220,10 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
         p.close_type()?
         p.expect("::")?
         let field = p.ident()?
+        if p.trait_index(type_name(trait_name)) is .Some(id) {
+            let arity = for f in p.traits[id].families { if f.name == field { break f.lifetimes.len() } } else { 0u64 }
+            if p.family_args()?.len() != arity { fail error_at(at, "wrong number of associated lifetimes") }
+        }
         let projected = "#Projection$field<$owner, $trait_name>"
         if for f in p.functions { if f.start < p.pos && p.pos < f.end { break true } } else { false } {
             return p.concrete_type(projected, p.substitutions, at)?
@@ -236,7 +240,17 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
         p.expect("fn")?
         let ty = p.pointer_type()?
         p.bind_late(names, start)?
-        if ty.contains("#Projection") { fail p.error("higher-ranked pointer projections require coherence checking") }
+        if ty.contains("#Projection") {
+            for part in type_args(ty) {
+                if !part.contains("#Projection") { continue }
+                if !part.starts_with("#Projection") || type_args(part).len() != 2 { fail p.error("unsupported higher-ranked projection") }
+                let key = type_name(part)[11..].clone()
+                let .Some(id) = p.trait_index(type_name(type_args(part)[1])) else { fail p.error("unknown projected trait") }
+                if !(for req in p.traits[id].requirements {
+                    if req.name == "Self::$key" && req.type_lifetimes.contains("'static") { break true }
+                } else { false }) { fail p.error("higher-ranked pointer projection requires a static bound") }
+            }
+        }
         return ty
     }
     if p.eat("fn") { return p.pointer_type()? }
@@ -425,6 +439,7 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
     if p.eat("::") {
         let at = p.tokens[p.pos].clone()
         let field = p.ident()?
+        if p.at("<") { let _ = p.family_args()? }
         let projected = "#Projection$field<$name>"
         if !p.substitutions.is_empty() { return p.concrete_type(projected, p.substitutions, at)? }
         return projected

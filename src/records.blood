@@ -140,6 +140,10 @@ fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>, impl_owner: str 
         }
         while true {
             if p.tokens[p.pos].kind == "lifetime" {
+                if i < params.len() && name.starts_with("#Projection") && !names.is_empty() && p.at("'static") {
+                    if !params[i].code.is_empty() { params[i].code.push("+") }
+                    params[i].code.push("$prefix#StaticProjection")
+                }
                 if prefix == "" && (p.at("'static") || names.contains(p.peek())) { params[i].static_bound = true }
                 if prefix == "" && names.is_empty() { params[i].type_lifetimes.push(p.peek().clone()) }
                 if !names.is_empty() && is_ref(name) { fail p.error("higher-ranked reference outlives constraint") }

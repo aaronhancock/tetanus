@@ -78,6 +78,8 @@ priv struct AsyncPass {
     lookup: Map<str, u64> = Map.new<str, u64>(),
     imports: Map<u64, u64> = Map.new<u64, u64>(),
     methods: Map<str, u64> = Map.new<str, u64>(),
+    sync_methods: Vec<str> = [],
+    async_traits: Map<str, u64> = Map.new<str, u64>(),
     sites: Map<u64, u64> = Map.new<u64, u64>(),
     aliases: Map<str, str> = Map.new<str, str>(),
     unused_args: Vec<str> = [],
@@ -326,13 +328,14 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
     let trait_scope = 0u64
     let impl_trait = ""
     let header = ""
-    let synchronous: Vec<str> = []
+    let trait_name = ""
     for i in 0..last {
         let t = a.ts[i]
         // Required methods may belong to a trait local to another
         // function. Track the enclosing item of each individual block.
         if t.text == "impl" || t.text == "trait" {
             header = t.text.clone()
+            if t.text == "trait" { trait_name = a.ts[i+1].text.clone() }
             if t.text == "impl" && i+2 < last && a.ts[i+2].text == "for" { impl_trait = a.ts[i+1].text.clone() }
         }
         if t.text == "{" {
@@ -381,7 +384,10 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
             }
         }
         if container != "" && ordinary && !factory {
-            synchronous.push(a.ts[i+1].text.clone())
+            let method = a.ts[i+1].text
+            a.sync_methods.push(method.clone())
+            if container == "trait" { a.sync_methods.push("$trait_name::$method") }
+            if container == "impl" && impl_trait != "" { a.sync_methods.push("$impl_trait::$method") }
         }
         if t.text == "impl" && a.ts[a.after_generics(i+1, last)].text == "Drop" {
             fail error_at(t, "custom destructors in async programs require explicit cancellation handling")
@@ -392,6 +398,8 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
         parser.pos = if factory { i+1 } else { i+2 }
         parser.owner = if method { "Self" } else { "" }
         let name = parser.ident()?
+        if container == "trait" { a.async_traits.insert("$trait_name::$name", i) }
+        if container == "impl" && impl_trait != "" { a.async_traits.insert("$impl_trait::$name", i) }
         if !method && name == "main" { fail error_at(t, "use a synchronous main with a supported block_on driver") }
         if !method && a.lookup.contains(name) { fail error_at(t, "duplicate async function '$name'") }
         let mark = parser.split_tokens.len()
@@ -556,15 +564,13 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
                                          trait_scope: if container == "trait" { trait_scope } else { 0 },
                                          factory_end, send, send_only, boxed, output_at, output_end, split_end, task_slot, task_bound, task_end, task_split })
     }
+    for path in a.sync_methods {
+        if a.async_traits.lookup(path) is .Some(pos) { fail error_at(a.ts[pos], "inconsistent synchronous and async method '$path'") }
+    }
     for i in 0..a.functions.len() {
         let name = a.functions[i].name.clone()
         if a.aliases.contains(name) { fail error_at(a.ts[a.functions[i].start], "ambiguous async name '$name'") }
         if a.functions[i].method {
-            // Call sites only have tokens here. Leave ambiguous receiver
-            // dispatch to a future type-aware lowering pass.
-            if synchronous.contains(name) {
-                fail error_at(a.ts[a.functions[i].start], "ambiguous synchronous and async method '$name'")
-            }
             a.functions[i].poll = "${a.prefix}method_$name"
         } else { a.functions[i].poll = "${a.prefix}poll_$name" }
     }
@@ -629,6 +635,16 @@ priv fn AsyncPass.future(a: AsyncPass, i: u64, limit: u64) -> Option<AsyncValue>
     let index = 0u64
     if i+3 < limit && (a.ts[i+1].text == "." || a.ts[i+1].text == "::") &&
         a.methods.lookup(a.ts[i+2].text) is .Some(f) {
+        // Independent traits may declare the same method name. Only
+        // rewrite a mixed name when qualification identifies the trait.
+        let method = a.ts[i+2].text
+        if a.sync_methods.contains(method) {
+            let path = "$name::$method"
+            if a.ts[i+1].text == "::" && a.sync_methods.contains(path) { return .None }
+            if a.ts[i+1].text != "::" || !a.async_traits.contains(path) {
+                fail error_at(t, "ambiguous synchronous and async method '$method'")
+            }
+        }
         kind = "method"
         open = i+3
         index = f

@@ -144,6 +144,7 @@ priv fn Parser.declared_bounds(p: Parser, env: Vec<Binding>) fails { Diagnostic 
                         fail p.error("projection requires '${parts[0]}: ${parts[1]}'")
                     }
                 }
+                if subject.starts_with("#Projection") && bound == "#StaticProjection" { continue }
                 if subject.contains("#Projection") {
                     let standard: Vec<str> = ["Clone","Copy","Debug","Eq","Ord","PartialEq","PartialOrd",
                         "Hash","Sized","Send","Sync","Display","ToString","Default","From","Into","Iterator","Deref","AsRef"]
@@ -315,13 +316,80 @@ priv fn Parser.projected_moves(p: Parser, f: Function, start: u64) fails { Diagn
     }
 }
 
+// A fresh placeholder in a local projection is not the lifetime
+// assumed by the function input. Only a matching explicit input, a
+// declaration bound or a universal predicate can justify this borrow.
+priv fn Parser.static_family_borrow(p: Parser, f: Function, at: u64) fails { Diagnostic } {
+    let start = at+2
+    let qualified = p.tokens[start].text == "<"
+    let pos = if qualified { start+1 } else { start }
+    let member = if qualified { start+6 } else { start+2 }
+    if member+2 >= f.end || p.tokens[member-1].text != "::" || p.tokens[member+1].text != "<" ||
+        p.tokens[member+2].kind != "lifetime" { return }
+    if qualified && (p.tokens[pos+1].text != "as" || p.tokens[pos+3].text != ">") { return }
+    let name = p.tokens[pos].text
+    let field = p.tokens[member].text
+    let param = for b in f.generic { if b.name == name { break b } } else { return }
+    for path in param.code.split("+") {
+        if path == "#Projection$field<$name>=#StaticProjection" { return }
+        let base = type_name(path)
+        if qualified && base != p.tokens[pos+2].text { continue }
+        let .Some(id) = p.trait_index(base) else { continue }
+        for req in p.traits[id].requirements {
+            if req.name == "Self::$field" && req.type_lifetimes.contains("'static") { return }
+        }
+    }
+    let end = member+2
+    while end < f.end && !p.tokens[end].text.starts_with(">") {
+        if p.tokens[end].text == "'_" { fail error_at(p.tokens[at], "associated type may not live long enough for 'static") }
+        end += 1
+    }
+    let path = [p.tokens[n].text.clone() for n in start..end]
+    for n in f.regions.signature_start..f.start {
+        if !sequence_at(p.tokens, n, path) || !p.tokens[n+path.len()].text.starts_with(">") { continue }
+        if n >= 2 && sequence_at(p.tokens, n-2, ["&", "'static"]) { return }
+        if sequence_at(p.tokens, n+path.len()+1, [":", "'static"]) { return }
+    }
+    fail error_at(p.tokens[at], "associated type may not live long enough for 'static")
+}
+
 // A concrete argument in an uninstantiated body must still satisfy
 // the callee's obligations. An input vector fixes its element lifetime.
 priv fn Parser.check_generic_arguments(p: Parser, f: Function) fails { Diagnostic } {
+    // Match T::Item against T's declared trait, even when another
+    // trait uses the same associated name with a different arity.
+    for i in f.regions.signature_start..f.start {
+        if p.tokens[i+1].text != "::" || p.tokens[i+2].kind != "id" { continue }
+        let owner = p.tokens[i].text
+        let field = p.tokens[i+2].text
+        let count = 0u64
+        if p.tokens[i+3].text == "<" {
+            let j = i+4
+            while j < f.start && p.tokens[j].kind == "lifetime" {
+                count += 1
+                if p.tokens[j+1].text != "," { break }
+                j += 2
+            }
+        }
+        for arg in f.generic {
+            if arg.name != owner { continue }
+            let declared = false
+            for path in arg.code.split("+") {
+                let .Some(id) = p.trait_index(type_name(path)) else { continue }
+                let item = p.traits[id]
+                if !item.associated.contains(field) { continue }
+                let arity = for family in item.families { if family.name == field { break family.lifetimes.len() } } else { 0u64 }
+                if arity != count { fail error_at(p.tokens[i], "wrong number of associated lifetimes") }
+                declared = true
+            }
+            if count != 0 && !declared { fail error_at(p.tokens[i], "unknown associated lifetime projection") }
+        }
+    }
     if f.end <= f.start+4 { return }
     let shadowed: Vec<str> = []
     for i in f.start+1..f.end-4 {
         let t = p.tokens[i]
+        if t.text == "&" && p.tokens[i+1].text == "'static" { p.static_family_borrow(f, i)? }
         if t.text == "let" {
             if !p.traits.is_empty() { p.projected_moves(f, i)? }
             // A concrete instantiation cannot justify assigning a literal

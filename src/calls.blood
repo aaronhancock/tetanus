@@ -150,6 +150,10 @@ fn Parser.resolve_bounds(p: Parser, mut params: Vec<Binding>, at: lex.Token) fai
         for bound in params[i].code.split("+") {
             let pos = bound.find("=") ?? bound.len()
             if pos != bound.len() {
+                if bound[pos+1..] == "#StaticProjection" {
+                    let _ = p.concrete_type(bound[..pos].clone(), params, at, true)?
+                    continue
+                }
                 let owner = p.concrete_type(bound[..pos].clone(), params, at)?
                 let needed = p.concrete_type(bound[pos+1..].clone(), params, at)?
                 constraints.push("$owner=$needed")

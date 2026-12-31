@@ -86,7 +86,38 @@ fn main(){
 }
 """
 
+LENDING = """
+trait Read {
+    type Item<'a>: 'a where Self: 'a;
+    fn read(&self) -> Self::Item<'_>;
+}
+struct N(i32);
+impl Read for N {
+    type Item<'x> = &'x i32 where Self: 'x;
+    fn read(&self) -> Self::Item<'_> { &self.0 }
+}
+"""
+
 VALID = {
+    "lending_receiver": LENDING + """
+fn lookup<T: Read>(n: &T) -> <T as Read>::Item<'_> { n.read() }
+fn main() {
+    let mut n = N(17);
+    println!("{}", *lookup(&n));
+    n.0 = 23;
+    println!("{}", *n.read());
+}
+""",
+    "static_projection": """
+trait Source { type Output<'a>; }
+fn inspect<T: Source>() where for<'a> T::Output<'a>: 'static {
+    let _: &'static T::Output<'_>;
+}
+struct N;
+impl Source for N { type Output<'x> = &'static i32; }
+fn require<T: Source>(_: T) where for<'a> T::Output<'a>: 'static {}
+fn main() { require(N); }
+""",
     "shared_upcast": SHARED_UPCAST,
     "atomic_upcast": SHARED_UPCAST.replace("std::rc::Rc", "std::sync::Arc").replace("Rc", "Arc"),
     "shared_cast": SHARED_UPCAST.replace("let b: Rc<dyn Base> = sub;", "let b = sub as Rc<dyn Base>;"),
@@ -857,6 +888,26 @@ fn main() {
 }
 
 INVALID = {
+    "fresh_local_lifetime": """
+trait Source { type Item<'a>; }
+fn inspect<T: Source>(_: &'static T::Item<'_>) {
+    let _: &'static T::Item<'_>;
+}
+fn main() {}
+""",
+    "missing_owner_bound": "trait A {type X<'a>; fn x(&self)->Self::X<'_>;} fn main() {}",
+    "wrong_family_arity": "trait A {type X<'a> where Self:'a; fn x(&self)->Self::X<'_, '_>;} fn main() {}",
+    "wrong_family_trait": "trait A {type X<'a>;} trait B {type X;} fn f<T:B>(_:T::X<'static>){} fn main(){}",
+    "missing_impl_bound": "trait A {type X<'a> where Self:'a;} struct N<T>(T);"
+                          "impl<T> A for N<T> {type X<'b>=&'b T;} fn main(){}",
+    "loan_during_mutation": LENDING + """
+fn main() { let mut n = N(17); let x = n.read(); n.0 = 4; println!("{}", *x); }
+""",
+    "borrowed_projection": LENDING + """
+fn require<T: Read>(_: T) where for<'a> T::Item<'a>: 'static {}
+fn main() { require(N(1)); }
+""",
+    "escaping_receiver": LENDING.replace("-> Self::Item<'_> {", "-> Self::Item<'static> {") + "fn main() {}",
     "shared_missing_impl": SHARED_UPCAST.replace("impl Sub for i32 {}", ""),
     "shared_moved": SHARED_UPCAST.replace("b.n()", "sub.n()"),
     "shared_hidden_method": SHARED_UPCAST.replace("b.n()", "b.plus()"),

@@ -24,6 +24,32 @@ pub mod future { pub use super::block_on; }
 """
 
 PASS = {
+    "qualified_methods": ("""
+trait Later { async fn value(&self) -> i32; }
+trait Now { fn value(&self) -> i32; }
+struct N(i32);
+impl Later for N { async fn value(&self) -> i32 { self.0 + 1 } }
+impl Now for N { fn value(&self) -> i32 { self.0 } }
+fn main() {
+    let n = N(4);
+    println!("{} {}", Now::value(&n), pollster::block_on(Later::value(&n)));
+}
+""", "4 5\n"),
+    "lending_future": ("""
+trait Read {
+    type Item<'a> where Self: 'a;
+    async fn read(&self) -> Self::Item<'_>;
+}
+struct N(i32);
+impl Read for N {
+    type Item<'x> = &'x i32 where Self: 'x;
+    async fn read(&self) -> Self::Item<'_> { &self.0 }
+}
+fn main() {
+    let n = N(17);
+    println!("{}", *pollster::block_on(n.read()));
+}
+""", "17\n"),
     "parameter_patterns": ("""
 #![deny(unused_mut)]
 type A = Vec<u32>;

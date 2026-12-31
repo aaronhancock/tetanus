@@ -15,7 +15,14 @@ struct Requirement {
     opaque_static: bool = false,
 }
 
+struct AssociatedFamily {
+    name: str,
+    lifetimes: Vec<str>,
+    owner_bounds: Vec<u64>,
+}
+
 struct Interface {
+    families: Vec<AssociatedFamily> = [],
     static_bound: bool = false,
     sized_associated: Vec<str> = [],
     unsafe_trait: bool,
@@ -47,10 +54,88 @@ fn Parser.trait_index(p: Parser, name: str) -> Option<u64> {
     .None
 }
 
+// Keep lifetime positions until trait and impl requirements have been
+// compared. The concrete value layout does not depend on their spelling.
+priv fn Parser.family_params(mut p: Parser, outer: Vec<str>) -> Vec<str> fails { Diagnostic } {
+    let names: Vec<str> = []
+    if !p.eat("<") { return names }
+    while true {
+        let t = p.take()?
+        if t.kind != "lifetime" || t.text == "'_" || t.text == "'static" ||
+            names.contains(t.text) || outer.contains(t.text) || reserved(t.text[1..]) {
+            fail error_at(t, "invalid or shadowed associated lifetime")
+        }
+        names.push(t.text.clone())
+        if !p.eat(",") || p.at(">") { break }
+    }
+    p.close_type()?
+    names
+}
+
+priv fn Parser.family_bounds(mut p: Parser, names: Vec<str>) -> Vec<u64> fails { Diagnostic } {
+    let bounds: Vec<u64> = []
+    if p.eat("where") {
+        p.expect("Self")?
+        p.expect(":")?
+        while true {
+            let index = for i in 0..names.len() { if p.at(names[i]) { break i } }
+                else { fail p.error("expected an associated lifetime in Self bound") }
+            bounds.push(index)
+            p.pos += 1
+            if !p.eat("+") { break }
+        }
+        let _ = p.eat(",")
+    }
+    bounds
+}
+
+fn Parser.family_args(mut p: Parser) -> Vec<str> fails { Diagnostic } {
+    let args: Vec<str> = []
+    if !p.eat("<") { return args }
+    while true {
+        if p.tokens[p.pos].kind != "lifetime" { fail p.error("expected a lifetime argument") }
+        args.push(p.take()?.text.clone())
+        if !p.eat(",") || p.peek().starts_with(">") { break }
+    }
+    p.close_type()?
+    args
+}
+
+// A lifetime tied to &self in the return type requires the owner
+// to outlive that borrow. Validate trait signatures after all associated
+// declarations are known, including ones written after the method.
+priv fn Parser.check_family_uses(mut p: Parser, families: Vec<AssociatedFamily>, start: u64,
+                                 arrow: u64, end: u64, receiver: str) fails { Diagnostic } {
+    let resume = p.pos
+    let mark = p.split_tokens.len()
+    for i in start..end {
+        if !sequence_at(p.tokens, i, ["Self", "::"]) { continue }
+        let member = p.tokens[i+2].text.clone()
+        let expected = for f in families { if f.name == member { break f.clone() } }
+            else { AssociatedFamily { name: member.clone(), lifetimes: [], owner_bounds: [] } }
+        p.pos = i+3
+        let args = p.family_args()?
+        if args.len() != expected.lifetimes.len() { fail error_at(p.tokens[i], "wrong number of associated lifetimes") }
+        if i < arrow || receiver == "" { continue }
+        for n in 0..args.len() {
+            if (args[n] == "'_" || args[n] == receiver) && !expected.owner_bounds.contains(n) {
+                fail error_at(p.tokens[i], "missing Self outlives bound on associated type $member")
+            }
+        }
+    }
+    p.restore_tokens(mark)
+    p.pos = resume
+}
+
 fn Parser.associated_type(mut p: Parser) -> str fails { Diagnostic } {
     let field = p.ident()?
+    let args = p.family_args()?
     if p.owner == "Self" { return "Self::$field" }
-    for b in p.associated_types { if b.name == "Self::$field" { return b.ty.clone() } }
+    for b in p.associated_types {
+        if b.name != "Self::$field" { continue }
+        if args.len() != b.family_lifetimes.len() { fail p.error("wrong number of associated lifetimes") }
+        return b.ty.clone()
+    }
     for entry in p.trait_impls {
         if entry.owner == p.owner {
             for b in entry.associated { if b.name == "Self::$field" { return b.ty.clone() } }
@@ -113,6 +198,8 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
     p.expect("{")?
     let methods: Vec<Requirement> = []
     let associated: Vec<str> = []
+    let families: Vec<AssociatedFamily> = []
+    let signatures: Vec<(u64, u64, u64, str)> = []
     let requirements: Vec<Binding> = []
     let constants: Vec<Binding> = []
     while !p.eat("}") {
@@ -130,6 +217,7 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
         if p.eat("type") {
             let member = p.ident()?
             if associated.contains(member) { fail p.error("duplicate associated type") }
+            let names = p.family_params(lifetimes)?
             if p.eat(":") {
                 let bounds: Vec<str> = []
                 let relaxed_size = false
@@ -142,7 +230,7 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
                         relaxed_size = true
                     } else if p.tokens[p.pos].kind == "lifetime" {
                         let t = p.take()?
-                        if t.text != "'static" && !lifetimes.contains(t.text) { fail error_at(t, "undeclared associated lifetime") }
+                        if t.text != "'static" && !lifetimes.contains(t.text) && !names.contains(t.text) { fail error_at(t, "undeclared associated lifetime") }
                         lifetime_bounds.push(t.text.clone())
                     } else {
                         let start = p.pos
@@ -157,7 +245,10 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
                 requirements.push(Binding { name: "Self::$member", code: std.text.join(bounds, "+"),
                     ty: "", relaxed_size, type_lifetimes: lifetime_bounds, callback_bounds })
             }
-            if p.eat("where") {
+            if !names.is_empty() {
+                let owner_bounds = p.family_bounds(names)?
+                families.push(AssociatedFamily { name: member.clone(), lifetimes: names, owner_bounds })
+            } else if p.eat("where") {
                 p.expect("Self")?
                 p.expect(":")?
                 p.expect("Sized")?
@@ -228,6 +319,12 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
             sized_only = bounds[bounds.len()-1].code.split("+").contains("Sized")
             for i in 0..local.len() { local[i] = bounds[i].clone() }
         }
+        if result.contains("Self::") || (for b in params { if b.ty.contains("Self::") { break true } } else { false }) {
+            let receiver = if !params.is_empty() && params[0].name == "self" && is_ref(params[0].ty) {
+                if params[0].lifetime == "" { "'_" } else { params[0].lifetime.clone() }
+            } else { "" }
+            signatures.push((start, arrow, p.pos, receiver))
+        }
         let method_lifetimes = p.declared_lifetimes(start+1)
         for k in start+1..p.pos {
             let t = p.tokens[k]
@@ -251,17 +348,22 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
         methods.push(Requirement { generic: local, trait_predicates, name: key, params, result, result_lifetime, fallback, asynchronous, sized_only, early, opaque_result, opaque_static })
     }
     p.owner = ""
+    for (start, arrow, end, receiver) in signatures { p.check_family_uses(families, start, arrow, end, receiver)? }
     p.check_default_receivers(methods)?
-    p.traits.push(Interface { name, generic, static_bound, sized_associated, associated, requirements, constants, lifetimes, parents, parent_lifetimes, methods, unsafe_trait })
+    p.traits.push(Interface { name, families, generic, static_bound, sized_associated, associated, requirements, constants, lifetimes, parents, parent_lifetimes, methods, unsafe_trait })
 }
 
-priv fn Parser.impl_associated(mut p: Parser, expected: Vec<str>, free: Vec<str>) fails { Diagnostic } {
+priv fn Parser.impl_associated(mut p: Parser, expected: Vec<str>, free: Vec<str>, families: Vec<AssociatedFamily> = [], outer: Vec<str> = []) fails { Diagnostic } {
     while p.eat("type") {
         let field = p.ident()?
         if !expected.contains(field) { fail p.error("unexpected associated type '$field'") }
         for prev in p.associated_types {
             if prev.name == "Self::$field" { fail p.error("duplicate associated type '$field'") }
         }
+        let names = p.family_params(outer)?
+        let required = for f in families { if f.name == field { break f.clone() } }
+            else { AssociatedFamily { name: field.clone(), lifetimes: [], owner_bounds: [] } }
+        if names.len() != required.lifetimes.len() { fail p.error("wrong number of associated lifetimes") }
         p.expect("=")?
         let start = p.pos
         let ty = p.read_type()?
@@ -279,8 +381,35 @@ priv fn Parser.impl_associated(mut p: Parser, expected: Vec<str>, free: Vec<str>
         let lifetime = if p.tokens[start].text == "&" && explicit_lifetime(p.tokens[start+1]) {
             p.tokens[start+1].text.clone()
         } else { "" }
+        let labels = p.type_lifetimes(start)
+        if !names.is_empty() {
+            if tracked_reference(ty) && lifetime == "" { fail p.error("associated reference needs a lifetime") }
+            for i in start..p.pos {
+                let t = p.tokens[i]
+                if t.kind == "lifetime" && t.text != "'static" && !outer.contains(t.text) && !names.contains(t.text) {
+                    fail error_at(t, "undeclared associated lifetime")
+                }
+            }
+            let supplied = p.family_bounds(names)?
+            if !p.impl_types.is_empty() || !outer.is_empty() {
+                for n in supplied {
+                    if !required.owner_bounds.contains(n) { fail p.error("stricter associated lifetime bound") }
+                }
+                for n in required.owner_bounds {
+                    if !supplied.contains(n) { fail p.error("missing associated lifetime bound") }
+                }
+                for n in 0..names.len() {
+                    if names[n] != lifetime || supplied.contains(n) { continue }
+                    for param in p.impl_types {
+                        if !param.static_bound && mentions_parameter(ty, param.name) {
+                            fail p.error("associated reference may outlive its type parameter")
+                        }
+                    }
+                }
+            }
+        }
         p.expect(";")?
-        p.associated_types.push(Binding { name: "Self::$field", code: "", ty, lifetime, type_lifetimes: p.type_lifetimes(start) })
+        p.associated_types.push(Binding { name: "Self::$field", family_lifetimes: names, code: "", ty, lifetime, type_lifetimes: labels })
     }
     if p.associated_types.len() != expected.len() { fail p.error("missing associated type") }
 }
@@ -362,7 +491,7 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
         let item = p.traits[i].clone()
         let args = type_args(name)
         if args.len() > item.generic.len() { fail p.error("wrong generic arity for '$base'") }
-        p.impl_associated(item.associated, free)?
+        p.impl_associated(item.associated, free, item.families, regions.declared)?
         // Inherited projections are visible in this impl's signatures,
         // but remain associated with the trait that declared them.
         let declared = p.associated_types.len()

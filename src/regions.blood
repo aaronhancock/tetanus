@@ -255,6 +255,20 @@ fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, param
             for input in r.inputs { if input.1 != "" { r.output = input.1.clone(); break } }
         }
     }
+    if (result.starts_with("&") || result.starts_with("Option<&")) && arrow < p.pos {
+        for i in arrow+1..p.pos {
+            if !sequence_at(p.tokens, i, ["Self", "::"]) || p.tokens[i+3].text != "<" { continue }
+            for member in p.associated_types {
+                if member.family_lifetimes.is_empty() || member.name != "Self::${p.tokens[i+2].text}" { continue }
+                if member.lifetime == "'static" { r.output = "'static" }
+                for n in 0..member.family_lifetimes.len() {
+                    if member.family_lifetimes[n] != member.lifetime { continue }
+                    let label = p.tokens[i+4+2*n]
+                    if explicit_lifetime(label) { r.output = label.text.clone() }
+                }
+            }
+        }
+    }
     r
 }
 
@@ -662,6 +676,9 @@ fn Parser.referent_lifetimes(p: Parser, start: u64) -> Vec<str> {
 fn Parser.check_type_regions(p: Parser, regions: Regions, start: u64, end: u64) fails { Diagnostic } {
     for i in start..end {
         let t = p.tokens[i]
+        if t.kind == "lifetime" && t.late != 0 && regions.declared.contains(t.text) {
+            fail error_at(t, "bound lifetime shadows a function lifetime")
+        }
         if t.kind == "lifetime" && t.late == 0 && t.text != "'static" && t.text != "'_" &&
             p.owner == "" && !regions.declared.contains(t.text) {
             fail error_at(t, "undeclared lifetime ${t.text}")
@@ -777,7 +794,16 @@ fn Parser.check_generic_regions(p: Parser, r: Regions, signature: u64, start: u6
         if j+1 >= end || p.tokens[j].kind != "id" || p.tokens[j+1].text != ":" { continue }
         let k = j+2
         while k < end && p.tokens[k].text != "=" && p.tokens[k].text != ";" { k += 1 }
-        p.check_type_regions(r, j+2, k)?
+        // A local annotation in an uninstantiated body has not yet
+        // passed through read_type. Bind higher-ranked function inputs
+        // before checking their scope, without leaking names to siblings.
+        if for n in j+2..k { if p.tokens[n].text == "for" { break true } } else { false } {
+            let probe = p.clone()
+            probe.pos = j+2
+            let _ = probe.read_type()?
+            if probe.pos != k { fail error_at(p.tokens[j], "invalid higher-ranked local type") }
+            probe.check_type_regions(r, j+2, k)?
+        } else { p.check_type_regions(r, j+2, k)? }
     }
 }
 

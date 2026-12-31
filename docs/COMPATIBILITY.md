@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 788/987 standalone programs that passed rustc metadata checks (+259 since 0.22), rejected 1,311/1,311 invalid ones and matched 512/572 valid run-pass programs (+169). The [reviewed list](../tests/upstream-runtime.csv) includes 455 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 199 programs failed translation or validation. The [performance rerun](#performance-at-777-valid-programs) covers the 777-program compiler. The five workloads still generate byte-identical Blood source. Timing measurements have not been repeated for this revision.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 793/987 standalone programs that passed rustc metadata checks (+264 since 0.22), rejected 1,311/1,311 invalid ones and matched 512/572 valid run-pass programs (+169). The [reviewed list](../tests/upstream-runtime.csv) includes 455 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 194 programs failed translation or validation. The [performance rerun](#performance-at-793-valid-programs) covers this revision.
 
-Four of the 199 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 194 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Five more upstream programs pass checking. Four exercise lifetime parameters on associated types, including async methods that return a borrow from their receiver and higher-ranked bounds on projected types. One uses the same method name for synchronous and async methods in separate traits. [Trait tests](../tests/trait_cases.py) and [async tests](../tests/async_cases.py) compare borrowed results and qualified calls with rustc. The five upstream cases have no run-pass directive. Generic associated types with type or const parameters, general higher-ranked lifetime inference and unqualified calls with mixed synchronous and async candidates remain open.
 
 Two additional programs match Rust at runtime. Reassigning a scalar `*const T` preserves references to its previous target. The second upstream program checks pointer constants in closure patterns and has an empty entry point. [Pointer tests](../tests/pointer_cases.py) execute both matching and nonmatching branches and check that borrowing the pointer itself still prevents reassignment. Numeric addresses support selected comparisons and constant patterns. Functions that need both a numeric address and access to its backing storage remain unsupported.
 
@@ -176,6 +178,51 @@ Generic structs can store associated types such as `T::Item` and `<T as Source>:
 All five standalone `impl-trait/in-ctfe` cases now compile. These are compile checks. Three [local runtime comparisons](../tests/upstream_cases.py) exercise associated constants, array lengths, enum discriminants, promoted integer expressions, function pointer result layouts and exhaustive matches. Constant evaluation supports single-expression scalar calls with checked `usize` arithmetic. General control flow and arbitrary Rust constant functions remain open.
 
 [Local tests](../tests/upstream_cases.py) check that discarded closures constrain types without executing, including an empty vector whose element type comes from a closure. They also cover capture conflicts, moves in loops and invariant lifetimes in opaque cell results. Discarding closures that own non-Copy captures still requires destructor support.
+
+## Performance at 793 valid programs
+
+All five workloads generated identical Blood source to the 777-program compiler. Fresh builds used 1.881× the CPU time and 1.432× the peak memory of rustc by geometric mean. Recheck with `python3 benchmarks/targets.py benchmarks/793-results --require-complete`.
+
+Fresh builds took 9.77% less time than 0.6, missing the 10% target by 0.23 percentage points. All other performance thresholds passed.
+
+Ratios use Tetanus as the numerator. Smaller values are better. A dash means there is no threshold for that statistic. Use the unrounded measurements for pass or fail.
+
+| Workload | Fresh / 0.6 | Fresh / Rust | Build RSS / 0.6 | Run / Rust | Run CPU / Rust | Run RSS / Rust | Binary / Rust |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| functions | 0.9126× | 2.7008× | 0.9384× | 0.9543× | 0.9518× | 0.9600× | 0.3451× |
+| collatz | 0.9652× | 2.4995× | 0.9351× | 1.0097× | 1.0098× | 0.9400× | 0.3451× |
+| recursion | 0.9151× | 2.7137× | 0.9359× | 0.7855× | 0.7852× | 0.9400× | 0.3452× |
+| sieve | 0.8713× | 2.1063× | 0.9008× | 0.9906× | 0.9919× | 0.9947× | 0.3455× |
+| strings | 0.8515× | 1.6403× | 0.9090× | 0.3795× | 0.3724× | 0.9515× | 0.3817× |
+| Geometric mean | 0.9023× | 2.2923× | 0.9237× | 0.7777× | 0.7746× | 0.9570× | 0.3522× |
+| Mean limit | 0.9000× | 2.5000× | — | 1.0000× | 1.0000× | — | — |
+| Per-case limit | — | 3.0000× | 1.1000× | 1.1000× | — | 1.1000× | 1.0000× |
+
+The original 0.6 driver re-prepared its installation store. All query records matched the archived store. The installation identity, preparation process ID and scratch paths differ. The 0.6 comparisons use twelve rounds of the [interleaved control](../benchmarks/793-results/seed-control.json), with each release using its own verified installation store. The Rust comparisons use the [main experiment](../benchmarks/793-results/samples.json). Each fresh project starts without any project data. Both experiments run and check each binary. Peak RSS is the median of the observed per-invocation peaks.
+
+### Variation
+
+Times are median milliseconds with inclusive 25th–75th percentiles in parentheses. Each cold build has an empty XDG cache (four samples per side). Fresh builds share a warmed toolchain cache (eight). Native runs include launch time (24). The OS page cache is uncontrolled.
+
+| Workload | Cold Rust | Cold Tetanus | Fresh Rust | Fresh Tetanus | Run Rust | Run Tetanus |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| functions | 62.52 (61.34–63.38) | 422.27 (418.74–424.27) | 62.04 (60.65–65.26) | 167.55 (161.32–172.32) | 1.25 (1.18–1.40) | 1.19 (1.18–1.33) |
+| collatz | 70.35 (67.66–77.11) | 423.31 (406.83–441.79) | 64.88 (64.05–67.21) | 162.17 (160.16–164.68) | 72.03 (71.05–72.70) | 72.73 (71.92–73.53) |
+| recursion | 58.81 (58.29–60.18) | 433.42 (423.64–450.58) | 61.18 (59.87–63.38) | 166.01 (156.89–174.45) | 86.53 (85.50–87.18) | 67.97 (67.59–69.62) |
+| sieve | 74.39 (70.43–90.01) | 425.37 (417.43–433.84) | 70.49 (67.26–73.87) | 148.48 (146.52–157.67) | 35.74 (35.04–36.51) | 35.40 (34.67–35.85) |
+| strings | 99.26 (97.53–109.63) | 430.24 (426.30–433.95) | 101.09 (97.91–102.54) | 165.82 (161.32–168.31) | 36.05 (35.71–36.27) | 13.68 (13.42–13.78) |
+
+### CPU, memory and size
+
+Each pair shows Rust first and Tetanus second. CPU time is median user plus system time. Memory is median peak RSS. Sizes are unstripped.
+
+| Workload | Build CPU (ms) | Build RSS (MiB) | Run CPU (ms) | Run RSS (MiB) | Binary (KiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| functions | 104.89 / 223.27 | 85.86 / 131.21 | 0.92 / 0.88 | 1.56 / 1.50 | 431.1 / 148.8 |
+| collatz | 117.60 / 224.33 | 89.71 / 128.91 | 71.58 / 72.28 | 1.56 / 1.47 | 431.0 / 148.7 |
+| recursion | 110.92 / 219.81 | 85.45 / 128.32 | 86.03 / 67.55 | 1.56 / 1.47 | 430.8 / 148.7 |
+| sieve | 113.30 / 211.51 | 95.25 / 127.42 | 35.04 / 34.75 | 17.58 / 17.48 | 430.8 / 148.8 |
+| strings | 149.46 / 234.39 | 100.22 / 136.94 | 35.63 / 13.27 | 1.61 / 1.53 | 432.1 / 164.9 |
 
 ## Performance at 777 valid programs
 
@@ -432,7 +479,7 @@ The reference is stable Rust with rustc 1.94.1 and Cargo on Apple Silicon macOS.
 | Records, enums and unions | Partial | Named and tuple structs, payload enums, explicit discriminants, selected derives and same-type union fields. General layout equivalence is unverified. |
 | Functions and methods | Partial | Forward calls, recursion, inherent methods and known function pointers, including selected shared reference results. Complex inference can require annotations. |
 | Modules and visibility | Partial | Inline and file modules, aliases, reexports and selected grouped imports. Module globs support chained reexports, visibility checks, explicit overrides and selected standard library paths. Enum variant globs and general macro imports remain incomplete. |
-| Generics and constraints | Partial | Specialization, selected defaults, associated types, const parameters and where clauses. General inference and coherence remain open. |
+| Generics and constraints | Partial | Specialization, selected defaults, associated types with lifetime parameters, const parameters and where clauses. General inference and coherence remain open. |
 | [Trait resolution](../tests/resolution_cases.py) | Partial | Selected blanket implementations, defaults, supertraits, indexing, binary and compound assignment operators, and associated type inference. Some valid implementations fail to resolve. |
 | [Opaque types](../tests/opaque_cases.py) | Partial | Selected `impl Trait` bounds, nested iterator arguments, nested results and precise captures. General hidden type and lifetime solving remain open. |
 | Dynamic dispatch | Partial | Selected shared and mutable methods on borrowed and boxed trait objects, shared methods through `Deref` wrappers and local `Rc` or `Arc` handles to scalars, upcasts through multiple supertraits, formatting and equality. Arbitrary trait object combinations remain open. |
@@ -482,12 +529,12 @@ These results cover the current compiler. The runtime denominator includes valid
 | Rust UI topic | Valid accepted | Invalid rejected | Runtime matched | Valid blocked |
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 41/46 | 17/17 | 38/43 | 5 |
-| async-await | 74/94 | 132/132 | 9/12 | 20 |
-| borrowck | 52/73 | 261/261 | 34/45 | 21 |
+| async-await | 75/94 | 132/132 | 9/12 | 19 |
+| borrowck | 54/73 | 261/261 | 34/45 | 19 |
 | closures | 66/91 | 80/80 | 49/57 | 25 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 33/36 | 35/35 | 32/33 | 3 |
-| impl-trait | 75/116 | 150/150 | 17/19 | 41 |
+| impl-trait | 77/116 | 150/150 | 17/19 | 39 |
 | lifetimes | 24/40 | 100/100 | 5/8 | 16 |
 | match | 22/28 | 40/40 | 20/22 | 6 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
@@ -496,7 +543,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 73/88 | 104/104 | 52/63 | 15 |
 | traits | 184/210 | 189/189 | 131/140 | 26 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 788/987 | 1311/1311 | 512/572 | 199 |
+| Total | 793/987 | 1311/1311 | 512/572 | 194 |
 
 ## Language changes in 0.22
 

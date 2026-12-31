@@ -587,6 +587,12 @@ fn Parser.validate_impls(p: Parser) fails { Diagnostic } {
                 }
                 for formal in required.type_lifetimes {
                     let target = formal.clone()
+                    for family in item.families {
+                        if "Self::${family.name}" != member.name { continue }
+                        for n in 0..family.lifetimes.len() {
+                            if family.lifetimes[n] == formal { target = member.family_lifetimes[n].clone() }
+                        }
+                    }
                     for n in 0..item.lifetimes.len() {
                         if item.lifetimes[n] == formal && n < entry.regions.owner_args.len() {
                             target = entry.regions.owner_args[n].clone()
@@ -723,7 +729,7 @@ fn Parser.candidate_path(p: Parser, entry: TraitImpl, args: Vec<Binding>, bound:
 // An unqualified projection belongs to a bound on its generic parameter.
 // An unrelated trait implemented by the same concrete type is invisible.
 priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, args: Vec<Binding>,
-                              at: lex.Token) -> str fails { Diagnostic } {
+                              at: lex.Token, require_static: bool) -> str fails { Diagnostic } {
     let ty = substitute(owner, args)
     let wanted = substitute(qualified, args)
     if key == "Output" && (integer.valid(ty) || is_float(ty)) {
@@ -827,13 +833,19 @@ priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, ar
             if !visible { continue }
             if value != "" { fail error_at(at, "ambiguous associated type '$key'") }
             value = substitute(field.ty, map)
+            if require_static {
+                if value.contains("&") && field.lifetime != "'static" { fail error_at(at, "associated type does not outlive 'static") }
+                for label in field.type_lifetimes {
+                    if label != "'static" { fail error_at(at, "associated type does not outlive 'static") }
+                }
+            }
         }
     }
     if value.is_empty() { fail error_at(at, "no matching associated type '$key' for $ty") }
     value
 }
 
-fn Parser.concrete_type(p: Parser, ty: str, args: Vec<Binding>, at: lex.Token) -> str fails { Diagnostic } {
+fn Parser.concrete_type(p: Parser, ty: str, args: Vec<Binding>, at: lex.Token, require_static: bool = false) -> str fails { Diagnostic } {
     if !ty.contains("#Projection") { return substitute(ty, args) }
     if is_ref(ty) {
         let prefix = if ty.starts_with("&mut ") { "&mut " } else { "&" }
@@ -848,7 +860,7 @@ fn Parser.concrete_type(p: Parser, ty: str, args: Vec<Binding>, at: lex.Token) -
         let trait_name = if parts.len() > 1 { parts[1].clone() } else { "" }
         let owner = if parts[0].contains("#Projection") { p.concrete_type(parts[0], args, at)? }
             else { parts[0].clone() }
-        return p.project_trait(type_name(ty)[11..].clone(), owner, trait_name, args, at)?
+        return p.project_trait(type_name(ty)[11..].clone(), owner, trait_name, args, at, require_static)?
     }
     let concrete: Vec<str> = []
     for item in type_args(ty) { concrete.push(p.concrete_type(item, args, at)?) }
