@@ -305,6 +305,19 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
         p.expect("]")?
         return "[$base; $n]"
     }
+    if sequence_at(p.tokens, p.pos, ["dyn", "Iterator", "<", "Item", "="]) && p.pos >= 2 &&
+        p.tokens[p.pos-2].text == "Box" && p.tokens[p.pos-1].text == "<" {
+        p.pos += 1
+        let sequence = p.opaque_type()?
+        let item = type_args(sequence)[0]
+        // Box<dyn Iterator> defaults to a static object lifetime. Only
+        // materialize owned items whose type and storage we can verify.
+        if item.contains("&") || item.contains("::") || !p.copy_capture(item) {
+            fail p.error("boxed iterator requires a concrete owned Copy item")
+        }
+        p.validate_type(item)?
+        return sequence
+    }
     if p.at("dyn") && p.tokens[p.pos + 1].text != "error" && p.tokens[p.pos + 1].text != "Error" {
         let _ = p.take()?
         let names = p.late_parameters()?

@@ -68,6 +68,7 @@ fn Parser.opaque_type(mut p: Parser) -> str fails { Diagnostic } {
     p.expect("Item")?
     p.expect("=")?
     let ty = p.read_type()?
+    let _ = p.eat(",")
     p.close_type()?
     if p.eat("+") {
         if p.tokens[p.pos].kind != "lifetime" { fail p.error("expected lifetime bound") }
@@ -406,7 +407,7 @@ fn Parser.stored_iter_loop(mut p: Parser, pattern: IterPattern, first: Expr, at:
     }
     if first.ty.starts_with("#Range<") { return "${code}for $var in $state.0..$state.1 $body" }
     if first.ty.starts_with("#Sequence<") {
-        if !copy_scalar(item) && item != "&str" { fail error_at(at, "stored sequences need Copy items") }
+        if !p.copy_capture(item) { fail error_at(at, "stored sequences need Copy items") }
         code.push("while !$state.0.is_empty() && ($state.2 || $state.1 < $state.0.len()) { ")
         code.push("if $state.1 == $state.0.len() { $state.1 = 0 }; ")
     } else if first.ty.starts_with("#Iter<") {

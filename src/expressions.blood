@@ -480,6 +480,21 @@ fn Parser.prefix(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             if !hash_name(at.text) { fail p.error("unknown collection") }
             return p.associated(at, hint)?
         }
+        if (name == "std" || name == "core") && sequence_at(p.tokens, p.pos, ["::", "iter", "::", "empty"]) {
+            p.pos += 4
+            let item = if hint.starts_with("#Sequence<") { type_args(hint)[0].clone() } else { "" }
+            if p.eat("::") {
+                let args = p.type_list()?
+                if args.len() != 1 { fail error_at(t, "empty expects one element type") }
+                require_type(t, item, args[0])?
+                item = args[0].clone()
+            }
+            if item == "" || item == "_" { fail error_at(t, "cannot infer empty iterator item") }
+            p.validate_type(item)?
+            p.expect("(")?
+            p.expect(")")?
+            return expr("(Vec.new<${blood_type(item)}>(), 0u64, false)", "#Sequence<$item>")
+        }
         if (name == "std" || name == "core") && sequence_at(p.tokens, p.pos, ["::", "iter", "::", "repeat"]) {
             p.pos += 4
             return p.repeat_items(t, hint)?

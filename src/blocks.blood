@@ -624,6 +624,10 @@ fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {
             if deref { fail error_at(start, "unsupported iterator reference pattern") }
             return p.user_iter_loop(name, writable, first, start)?
         }
+        if first.ty.starts_with("Box<#Sequence<") {
+            p.check_move(first, start)?
+            first = expr("(${first.code}).into_inner()", type_args(first.ty)[0])
+        }
         if iterator_type(first.ty) { return p.stored_iter_loop(IterPattern { name, deref, writable }, first, start)? }
         if p.at("..") || p.at("..=") {
             let op = p.take()?

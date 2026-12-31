@@ -16,7 +16,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-DEFAULT_RESULTS = HERE / "v0.20-results"
+DEFAULT_RESULTS = HERE / "v0.21-results"
 DRIVER = ROOT / "tetanus"
 LOCAL = ROOT / ".toolchain/bin/blood"
 SOURCES = [ROOT / "tests/pass/functions.rs", *sorted((HERE / "programs").glob("*.rs"))]

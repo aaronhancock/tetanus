@@ -11,6 +11,23 @@ from textwrap import dedent
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAMS = {
+    "empty_and_boxed_iterator": """
+        fn empty() -> impl Iterator<Item = [(); { |x: u32| x; 4 }]> {
+            std::iter::empty()
+        }
+        fn boxed() -> Box<dyn Iterator<Item=i32>> {
+            Box::new(vec![1,2].into_iter().chain(vec![3,4]))
+        }
+        fn main() {
+            for _item in empty() { panic!() }
+            for x in boxed() { println!("{}", x); }
+        }
+    """,
+    "length_closure": """
+        fn values() -> [i32; { unsafe { || { later() } }; 2 }] { [3,4] }
+        unsafe fn later() { panic!() }
+        fn main() { println!("{}", values().len()); }
+    """,
     "generic_custom_iterator": """
         struct Repeat<T>{value:T,left:usize}
         impl<T:Copy> Iterator for Repeat<T>{
@@ -265,6 +282,20 @@ fn main() {
 }
 
 REJECTED = {
+    "unsafe_length_call": """
+        fn f()->[(); { ||{bad()}; 2 }] { [();2] }
+        unsafe fn bad() {}
+        fn main() {}
+    """,
+    "invalid_length_closure": "fn f()->[();{ |x:i32| x+true; 2 }]{[();2]} fn main(){}",
+    "empty_wrong_item": """
+        fn f()->Box<dyn Iterator<Item=i32>> { Box::new(std::iter::empty::<bool>()) }
+        fn main(){}
+    """,
+    "borrowed_boxed_iterator": """
+        fn leak<'a>(a:&'a [i32])->Box<dyn Iterator<Item=&'a i32>> { Box::new(a.iter()) }
+        fn main(){}
+    """,
     "iterator_missing_copy": """
         struct S<T>(T);
         impl<T:Copy> Iterator for S<T> {

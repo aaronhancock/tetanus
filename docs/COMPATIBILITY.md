@@ -1,6 +1,6 @@
 # How Tetanus measures Rust compatibility
 
-**Tetanus 0.20 supports a subset of stable Rust.** The first reference is rustc 1.94.1, revision `e408947bfd200af42db322daf0fadfe7e26d3bd1`, on `aarch64-apple-darwin`. A result on this host covers only the tested edition, flags, features and target. Rust 2021 is the default for the standalone probes. Other targets and editions need separate measurements.
+**Tetanus 0.21 supports a subset of stable Rust.** The first reference is rustc 1.94.1, revision `e408947bfd200af42db322daf0fadfe7e26d3bd1`, on `aarch64-apple-darwin`. A result on this host covers only the tested edition, flags, features and target. Rust 2021 is the default for the standalone probes. Other targets and editions need separate measurements.
 
 [Capability matrix](#rust-capability-matrix) · [Results by compiler topic](#compiler-cases-by-topic) · [Registry packages](#registry-results) · [Untested suites](#untested-upstream-suites)
 
@@ -11,14 +11,14 @@
 3. **Cargo and libraries.** Compare builds, feature resolution, target selection, tests and runtime outcomes under the same lockfile. Track direct source translation, trusted macro expansion and API-specific lowering separately. A Rust precheck, an external macro expansion or a matching application does not prove independent compilation of its dependencies. Track any required native libraries as well.
 4. **Completion.** Require 100% on applicable valid, invalid and behavior cases, no known in-scope disagreements and no unmeasured in-scope areas. Publish and justify exclusions. Preserve every previous regression suite. A passing sample is evidence only for that sample. Passing all the current checks would still leave work on the full upstream language, Cargo, library and ecosystem suites.
 
-## Coverage at 0.20
+## Coverage at 0.21
 
 | Corpus | Compile or integration result | Execution and limits |
 | --- | --- | --- |
 | [Rust By Example](../tests/COVERAGE.md) | 219/219 valid, 26/26 rejected | 203/219 exercised. The remaining 16 gate out x86-64 assembly here. |
 | [Rust Book](../tests/LANGUAGE.md) | 360/360 valid, 122/122 rejected | 17/17 reviewed comparisons. The other 343 valid listings lack a runtime comparison in this suite. |
-| [Expanded Rust UI](../tests/STANDALONE.md) | 520/987 valid, 1,311/1,311 rejected | 336/572 valid run-pass programs matched. Of these, 287 ran nonempty entry points and 49 tested build, link and startup. The other 236 remain blocked. |
-| [Rust UI sample](../tests/UPSTREAM.md) | 96/150 valid, 142/142 rejected | The small run matches all 16 reviewed cases out of 96 valid run-pass inputs. The expanded run includes the same inputs. |
+| [Expanded Rust UI](../tests/STANDALONE.md) | 524/987 valid, 1,311/1,311 rejected | 338/572 valid run-pass programs matched. Of these, 289 ran nonempty entry points and 49 tested build, link and startup. The other 234 remain blocked. |
+| [Rust UI sample](../tests/UPSTREAM.md) | 97/150 valid, 142/142 rejected | The small run matches all 16 reviewed cases out of 96 valid run-pass inputs. The expanded run includes the same inputs. |
 | [Cargo regressions](../tests/cargo.py) | 82/82 project cases | Selected offline fixtures. The upstream Cargo suite is inventoried separately. |
 | [Registry callers](../tests/registry_cases.py) | 10/10 callers, including 4 using specific API implementations | Each emitted application also builds and runs in a fresh Blood package. Five extra callers each use three different inputs. |
 | Standard library | Targeted operations exercised by the suites above | The upstream library test directories remain unexecuted. Stable public API coverage is unknown. |
@@ -100,7 +100,7 @@ Each fraction uses the matching Rust cases in that topic. The runtime denominato
 | closures | 32/91 | 80/80 | 25/57 | 59 |
 | for-loop-while | 33/51 | 14/14 | 32/50 | 18 |
 | generics | 27/36 | 35/35 | 26/33 | 9 |
-| impl-trait | 44/116 | 150/150 | 9/19 | 72 |
+| impl-trait | 47/116 | 150/150 | 11/19 | 69 |
 | lifetimes | 18/40 | 100/100 | 3/8 | 22 |
 | match | 15/28 | 40/40 | 13/22 | 13 |
 | moves | 13/15 | 33/33 | 13/15 | 2 |
@@ -108,8 +108,15 @@ Each fraction uses the matching Rust cases in that topic. The runtime denominato
 | pattern | 19/60 | 133/133 | 18/32 | 41 |
 | regions | 41/88 | 104/104 | 24/63 | 47 |
 | traits | 140/210 | 189/189 | 102/140 | 70 |
-| unsafe | 11/12 | 21/21 | 6/6 | 1 |
-| Total | 520/987 | 1311/1311 | 336/572 | 467 |
+| unsafe | 12/12 | 21/21 | 6/6 | 0 |
+| Total | 524/987 | 1311/1311 | 338/572 | 463 |
+
+## Language changes in 0.21
+
+Four additional programs compile, including the last valid case in the selected unsafe topic. Two run nonempty entry points. The [regression tests](../tests/iterator_cases.py) also check that a discarded closure never executes.
+
+- Constant array lengths can contain discarded noncapturing closures. The compiler checks their bodies, including calls to later declarations and the need for an unsafe block.
+- `std::iter::empty` and `core::iter::empty` support explicit or contextually inferred item types. A `for` loop can consume a boxed sequence with a concrete owned Copy item. Arbitrary dynamic dispatch and borrowing iterators remain open.
 
 ## Language changes in 0.20
 
@@ -124,7 +131,7 @@ The same 2,298 inputs yielded six additional valid translations. Four exercise d
 - [Destructors](../tests/upstream_cases.py) keep borrowed locals protected through cleanup. Selected guards can write back one mutable scalar, be dropped explicitly and be reinitialized in a loop. Replacing a live local evaluates the new value before dropping the old one.
 - Generic calls can distinguish type arguments on the receiver from method arguments. Selected array implementations resolve associated types and trait functions.
 - [Pointer operations](../tests/pointer_cases.py) support address-only `NonNull` construction and conversion. This grants no right to dereference an integer address or reclaim an allocation.
-- Union patterns can ignore a field with a different type. The remaining valid unsafe case requires closures in constant array lengths.
+- Union patterns can ignore a field with a different type. The remaining valid unsafe case at this release required closures in constant array lengths.
 
 ## Language changes in 0.18
 
@@ -226,7 +233,7 @@ With the [pinned archive](../tests/UPSTREAM.md#reproduce) in place, run `make pr
 
 ### Priorities
 
-Of the 467 false rejections, 142 involve traits or `impl Trait`. Eleven of 12 valid unsafe examples pass. Prioritize those gaps and the four source-only dependency failures below. Preserve the [per-case comparisons](../tests/upstream-standalone.csv) while adding coverage beyond the current 15 topics.
+Of the 463 false rejections, 139 involve traits or `impl Trait`. All 12 valid unsafe examples pass, but these cover only a small subset of unsafe Rust. Prioritize those gaps and the four source-only dependency failures below. Preserve the [per-case comparisons](../tests/upstream-standalone.csv) while adding coverage beyond the current 15 topics.
 
 ### Untested upstream suites
 
@@ -294,6 +301,6 @@ These are project targets for the five pinned checked-release workloads. They ar
 | Native peak RSS relative to Rust | — | 1.10× |
 | Unstripped executable size relative to Rust | — | 1.00× |
 
-Version 0.20 passed six of seven performance targets on this host. Fresh compilation took 0.9100× the time of 0.6, above the 0.90× limit. It took 2.2376× the time of rustc, with a worst ratio of 2.5995×. The 0.6 driver used the same re-prepared store as in the 0.19 study. All query data matched the archive. Installation metadata differed. There was no direct comparison with 0.19.
+Version 0.21 passed all seven performance targets on this host. Fresh compilation took 0.8680× the time of 0.6 and 2.3103× the time of rustc. The worst ratio against rustc was 2.7921×. Both compilers regenerated their installation stores. The 0.6 query data matched the archived fingerprint. There was no direct comparison with 0.20.
 
-[Measured targets and variation](../benchmarks/v0.20-results/targets.md) and [experiment details](../benchmarks/V20.md) separate empty tool caches, fresh projects, unchanged builds and edits. `make goals` verifies the performance data and fails on a missed threshold. The comparison requires the measured 0.6 driver and its installation store. The performance check cannot certify language compatibility.
+[Measured targets and variation](../benchmarks/v0.21-results/targets.md) and [experiment details](../benchmarks/V21.md) separate empty tool caches, fresh projects, unchanged builds and edits. `make goals` verifies the performance data and fails on a missed threshold. The comparison requires the measured 0.6 driver and its installation store. The performance check cannot certify language compatibility.

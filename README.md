@@ -6,13 +6,13 @@
 
 Tetanus is an open-source Rust-to-Blood compiler written in [Blood](https://blood-lang.org/). Translate Rust programs into readable Blood source, build native executables, and explore how the two languages handle ownership, types, and errors.
 
-**Version 0.20.0 supports a subset of Rust.** On Apple Silicon, Tetanus passes Blood validation for all 219 standalone programs accepted by rustc in the pinned Rust By Example corpus. Runtime checks cover 203 of those programs. The other 16 contain x86-64 assembly excluded on this target.
+**Version 0.21.0 supports a subset of Rust.** On Apple Silicon, Tetanus passes Blood validation for all 219 standalone programs accepted by rustc in the pinned Rust By Example corpus. Runtime checks cover 203 of those programs. The other 16 contain x86-64 assembly excluded on this target.
 
 Tetanus also translates **360 of 360** valid standalone listings from *The Rust Programming Language*. Both compilers reject the other 122 listings. The [Rust Book report](tests/LANGUAGE.md) describes the 27 translations added in 0.5, the runtime checks and the limits of this comparison.
 
-Across the [2,298 standalone Rust compiler cases](tests/STANDALONE.md), Tetanus accepts **520 of 987 valid programs** and rejects **all 1,311 invalid programs**. Of 572 valid run-pass programs, 336 match Rust and 236 fail translation. Matching rejections can have different causes. [Compatibility criteria and remaining gaps](docs/COMPATIBILITY.md) explain what the tests cover.
+Across the [2,298 standalone Rust compiler cases](tests/STANDALONE.md), Tetanus accepts **524 of 987 valid programs** and rejects **all 1,311 invalid programs**. Of 572 valid run-pass programs, 338 match Rust and 234 fail translation. Matching rejections can have different causes. [Compatibility criteria and remaining gaps](docs/COMPATIBILITY.md) explain what the tests cover.
 
-[Rust By Example](tests/COVERAGE.md) · [Rust Book](tests/LANGUAGE.md) · [Language coverage](#language-coverage) · [Performance measurements](benchmarks/V20.md) · [MIT license](LICENSE)
+[Rust By Example](tests/COVERAGE.md) · [Rust Book](tests/LANGUAGE.md) · [Language coverage](#language-coverage) · [Performance measurements](benchmarks/V21.md) · [MIT license](LICENSE)
 
 ## Try it
 
@@ -143,7 +143,7 @@ make compare   # compare with rustc, test Cargo, language features and caches
 make book      # check the installed Rust By Example book, run reviewed examples, write report
 make language  # check Rust Book listings and run 17 reviewed comparisons
 python3 tests/network_cases.py  # exercise TCP over local loopback
-make bench     # five workloads, formatting, caches and Cargo in benchmarks/v0.20-results
+make bench     # five workloads, formatting, caches and Cargo in benchmarks/v0.21-results
 make optimize  # translation, borrowing and fresh build controls
 make verify-bench  # verify source, compiler and benchmark hashes after both runs
 make goals     # check performance thresholds with PREVIOUS_DRIVER set for make optimize
@@ -153,13 +153,13 @@ make upstream  # require agreement on all 2,298 eligible UI cases (currently fai
 
 The optional expansion tests run when `cargo-expand` is available. Use `python3 tests/build_inputs.py --require-expand` to require them. The book tests run reviewed programs that use local files, processes and threads in temporary directories. The system tests require a POSIX host with `wc` and `sleep`. The book tests use the rust-docs component from the reference rustc 1.94.1 toolchain. They pin the reviewed runtime examples by SHA-256. Use `python3 tests/book.py --output elsewhere.csv` for a compile-only probe of a different edition of the book.
 
-In the [0.20 benchmark report](benchmarks/V20.md), fresh compilation took 9.00% less time than 0.6 and 2.24× as long as rustc. Six of seven targets passed. The target for time saved over 0.6 was 10%. The comparison reused the original 0.6 compiler and its re-prepared installation store with matching query data. Native programs used 0.7836× Rust’s elapsed time and 0.7809× its CPU time. These are geometric means of median ratios across five checked-release workloads on one Apple Silicon host. See the [performance targets](benchmarks/v0.20-results/targets.md) for individual limits and variation. The [upstream test instructions](tests/UPSTREAM.md) describe the additional pinned archive.
+In the [0.21 benchmark report](benchmarks/V21.md), fresh compilation took 13.20% less time than 0.6 and 2.31× as long as rustc. All seven targets passed. Both compilers regenerated their installation stores. The 0.6 query data matched the archived fingerprint. Native programs used 0.7724× Rust’s elapsed time and 0.7627× its CPU time. These are geometric means of median ratios across five checked-release workloads on one Apple Silicon host. See the [performance targets](benchmarks/v0.21-results/targets.md) for individual limits and variation. The [upstream test instructions](tests/UPSTREAM.md) describe the additional pinned archive.
 
-The benchmarks require Python 3.9+, Rust and Blood. The macOS run includes system performance counters. See [measurement details](benchmarks/V20.md#reproduce) for other hosts.
+The benchmarks require Python 3.9+, Rust and Blood. The macOS run includes system performance counters. See [measurement details](benchmarks/V21.md#reproduce) for other hosts.
 
 ## Language coverage
 
-[Rust capability matrix](docs/COMPATIBILITY.md#rust-capability-matrix) · [New in 0.20](docs/COMPATIBILITY.md#language-changes-in-020) covers disjoint array moves, aggregate defaults and function pointers.
+[Rust capability matrix](docs/COMPATIBILITY.md#rust-capability-matrix) · [New in 0.21](docs/COMPATIBILITY.md#language-changes-in-021) covers closures in array lengths and empty and boxed iterators.
 
 [New in 0.16](docs/COMPATIBILITY.md#language-changes-in-016) covers generic trait implementations, custom collections and marker lifetimes.
 

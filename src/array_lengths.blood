@@ -154,6 +154,23 @@ priv fn Parser.length_atom(mut p: Parser, hint: str, depth: u64) -> LengthOperan
     }
     if t.text == "(" || t.text == "{" || t.text == "const" {
         if t.text == "const" { p.expect("{")? }
+        if t.text != "(" {
+            // Creating and discarding a closure does not call it. Check its
+            // body in the definition context, then discard the compiler slot.
+            while p.at("|") || p.at("||") || (p.at("unsafe") && p.tokens[p.pos+1].text == "{") {
+                let unsafe_block = p.eat("unsafe")
+                if unsafe_block { p.expect("{")?; p.unsafe_depth += 1 }
+                let base = p.locals.len()
+                let id = p.closures.len()
+                let _ = p.capture_closure("_", false, if unsafe_block { "}" } else { ";" })?
+                p.locals.truncate(base)
+                if !p.closures[id].captures.is_empty() { fail error_at(t, "array length cannot capture locals") }
+                if p.signatures_ready { p.check_unused_closure(id, false)? }
+                else { p.length_closures.push((p.closures[id].clone(), unsafe_block)) }
+                p.closures.truncate(id)
+                if unsafe_block { p.expect("}")?; p.unsafe_depth -= 1; p.expect(";")? }
+            }
+        }
         let part = p.length_expr(4, hint, depth+1)?
         p.expect(if t.text == "(" { ")" } else { "}" })?
         return part
