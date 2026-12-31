@@ -17,6 +17,39 @@ FACTORY = """
 """
 
 PROGRAMS = {
+    "scan_tuple": """
+        fn sequence(n: u32) -> impl Iterator<Item = u128> {
+            (0..n).scan((2, 3), |pair, _| {
+                *pair = (pair.1, pair.0 + pair.1);
+                Some(*pair)
+            }).map(&|(_, next)| next)
+        }
+        fn main() { println!("{:?}", sequence(110).collect::<Vec<_>>()); }
+    """,
+    "scan_stop": """
+        fn main() {
+            let mut calls = 0;
+            let values = (1..9).scan(1, |state, x| {
+                calls += 1;
+                *state += x;
+                if x == 3 { None } else { Some(*state) }
+            }).collect::<Vec<_>>();
+            println!("{:?} {}", values, calls);
+        }
+    """,
+    "scan_order": """
+        fn mark(x: i32) -> i32 { print!("{} ", x); x }
+        fn main() {
+            (mark(0)..mark(2)).scan(mark(1), |_, x| Some(mark(x)));
+            let total = (mark(2)..mark(5))
+                .scan(mark(6), |s, x| { *s += x; Some(*s) })
+                .fold(mark(7), |a, x| a + x);
+            println!("{}", total);
+            for v in (mark(2)..mark(4)).scan(mark(8), |s, x| { *s += x; Some(*s) }) {
+                print!("{} ", v);
+            }
+        }
+    """,
     "discard_nested": """
         fn main() {
             let x = 1;
@@ -769,6 +802,9 @@ fn main() {
 }
 
 REJECTED = {
+    "scan_result": "fn main() { (1..3).scan(0, |s, x| *s + x).count(); }",
+    "scan_parameter": "fn main() { (1..3).scan(0, |s: i32, x| Some(s + x)).count(); }",
+    "scan_borrow": "fn main() { (1..3).scan(0, |s, _| Some(s)).count(); }",
     "discard_nested_unknown": "fn main(){|| || || missing;}",
     "discard_nested_mutation": "fn main(){let mut x=1; || || {x+=1;};}",
     "factory_immutable": FACTORY + "fn main(){let f=make(0); f(1);}",
@@ -1123,6 +1159,9 @@ fn main() {
 
 
 DIAGNOSTICS = {
+    "scan_result": b"scan expects an owned Option result",
+    "scan_parameter": b"expected i32, found &mut i32",
+    "scan_borrow": b"borrowed payloads are unsupported",
     "unsafe_selection_site": b"unsafe function call",
     "unsafe_invocation_site": b"unsafe function call",
     "choice_unsafe": b"unsafe function call",

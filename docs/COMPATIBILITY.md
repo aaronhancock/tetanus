@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 800/987 standalone programs that passed rustc metadata checks (+271 since 0.22), rejected 1,311/1,311 invalid ones and matched 515/572 valid run-pass programs (+172). The [reviewed list](../tests/upstream-runtime.csv) includes 458 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 187 programs failed translation or validation. The [performance rerun](#performance-at-800-valid-programs) uses this compiler on all five checked-release workloads.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 801/987 standalone programs that passed rustc metadata checks (+272 since 0.22), rejected 1,311/1,311 invalid ones and matched 515/572 valid run-pass programs (+172). The [reviewed list](../tests/upstream-runtime.csv) includes 458 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 186 programs failed translation or validation. The [performance rerun](#performance-at-800-valid-programs) covers commit `1682ebb`. All five workloads still emit identical Blood source. Timings have not been repeated for this change.
 
-Four of the 187 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 186 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The upstream `impl-trait/issues/issue-49579` Fibonacci example now passes checking. Independently built Blood and Rust executables also printed the same ten numbers. This is a check-pass case and does not change the run-pass count. [Iterator tests](../tests/iterator_cases.py) exercise `scan` with owned Copy state, tuple projections, mutable captures, early termination on `None`, and evaluation order. Direct consumers use a single loop. Returned sequences still materialize their items, so timing of evaluation, including overflow, can differ from lazy Rust iterators. The compiler rejects detected effects in returned scans. General lazy storage and resumption after `None` remain open.
 
 The upstream `rcvr-borrowed-to-region` program now matches Rust at runtime. A trait method implemented for `&T` can constrain an integer literal through a shared reference or a box. [Method lookup tests](../tests/trait_cases.py) check repeated shared calls and the priority of a method on the box itself. General receiver inference through arbitrary smart pointers remains open.
 
@@ -624,7 +626,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | closures | 67/91 | 80/80 | 49/57 | 24 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 33/36 | 35/35 | 32/33 | 3 |
-| impl-trait | 77/116 | 150/150 | 17/19 | 39 |
+| impl-trait | 78/116 | 150/150 | 17/19 | 38 |
 | lifetimes | 24/40 | 100/100 | 5/8 | 16 |
 | match | 22/28 | 40/40 | 20/22 | 6 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
@@ -633,7 +635,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 74/88 | 104/104 | 53/63 | 14 |
 | traits | 186/210 | 189/189 | 132/140 | 24 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 800/987 | 1311/1311 | 515/572 | 187 |
+| Total | 801/987 | 1311/1311 | 515/572 | 186 |
 
 ## Language changes in 0.22
 

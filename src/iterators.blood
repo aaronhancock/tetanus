@@ -63,7 +63,7 @@ fn Parser.resume_iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { 
         return p.reverse_range(recv.code, type_args(recv.ty)[0], hint)?
     }
     let consuming = match p.peek() {
-        "inspect" | "map" | "flat_map" | "filter" | "filter_map" | "take_while" | "copied" | "cloned" |
+        "scan" | "inspect" | "map" | "flat_map" | "filter" | "filter_map" | "take_while" | "copied" | "cloned" |
         "sum" | "product" | "fold" | "count" | "collect" | "partition" | "for_each" => true,
         _ => false,
     }
@@ -88,7 +88,7 @@ fn Parser.resume_iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { 
         return lowered
     }
     if recv.ty.starts_with("#Sequence<") && (p.at("for_each") || p.at("fold") || p.at("count") ||
-        p.at("inspect") || p.at("map") || p.at("flat_map") || p.at("filter") || p.at("sum") || p.at("copied")) {
+        p.at("scan") || p.at("inspect") || p.at("map") || p.at("flat_map") || p.at("filter") || p.at("sum") || p.at("copied")) {
         let _ = p.consume_sequence(recv)
         let state = "remaining_${p.pos}"
         let item = type_args(recv.ty)[0]
@@ -309,6 +309,7 @@ priv fn Parser.iter_closure(mut p: Parser, parameter: str, code: str, expected: 
         if !c.copyable { p.closures[id].taken = true }
         return expr("({ let ${mapper.arg} = $code; ${mapper.body.code} })", mapper.body.ty)
     }
+    if p.at("&") && p.tokens[p.pos+1].text == "|" { p.pos += 1 }
     let owned = p.eat("move")
     if !owned && !p.at("|") { return p.iterator_callback(parameter, code, expected)? }
     p.expect("|")?
@@ -321,15 +322,32 @@ priv fn Parser.iter_closure(mut p: Parser, parameter: str, code: str, expected: 
         ty = pointee(ty)
         if ty == "String" { fail p.error("cannot move a String through a borrowed closure pattern") }
     }
-    let name = p.ident()?
+    let base = p.locals.len()
+    let flat = flat_item ?? ""
+    let name = ""
+    if ty.starts_with("(") && p.eat("(") {
+        let fields = type_args(ty)
+        let slot = 0u64
+        while !p.eat(")") {
+            let field = p.ident()?
+            if slot >= fields.len() || !copy_scalar(fields[slot]) { fail p.error("expected a scalar tuple item") }
+            if field != "_" {
+                for j in base..p.locals.len() {
+                    if p.locals[j].name == field { fail p.error("duplicate tuple binding") }
+                }
+                p.locals.push(Binding { name: field, code: "$code.$slot", ty: fields[slot].clone(), flat_parameter: flat != "" })
+            }
+            slot += 1
+            if !p.eat(",") { p.expect(")")?; break }
+        }
+        if slot != fields.len() { fail p.error("missing tuple fields") }
+    } else { name = p.ident()? }
     if p.eat(":") {
         let annotation = p.read_type()?
         require_type(p.tokens[p.pos - 1], parameter, annotation)?
     }
     p.expect("|")?
-    let base = p.locals.len()
-    let flat = flat_item ?? ""
-    p.locals.push(Binding { name: name.clone(), code: code.clone(), ty, flat_parameter: flat != "" })
+    if name != "" { p.locals.push(Binding { name: name.clone(), code: code.clone(), ty, flat_parameter: flat != "" }) }
     let start = p.pos
     let hint = if flat == "" { expected.clone() }
         else if p.at("vec") && flat != "_" { "Vec<$flat>" }
@@ -341,6 +359,8 @@ priv fn Parser.iter_closure(mut p: Parser, parameter: str, code: str, expected: 
         if !integer.valid(body.ty) { fail p.error("expected an integer range") }
         body = expr("(${body.code}, ${end.code})", "#Range<${body.ty}>")
     }
+    let parameters: Vec<str> = []
+    if name == "" { for i in base..p.locals.len() { parameters.push(p.locals[i].name.clone()) } }
     p.locals.truncate(base)
     if flat != "" && body.named_place && !p.copy_capture(body.ty) && body.code != code {
         fail error_at(p.tokens[start], "cannot move a capture out of a flat_map callback")
@@ -348,7 +368,7 @@ priv fn Parser.iter_closure(mut p: Parser, parameter: str, code: str, expected: 
     // No jump from an inlined closure may escape into the surrounding Rust function.
     for i in start..p.pos {
         let t = p.tokens[i]
-        if t.kind == "id" && t.text != name && (i == start || p.tokens[i-1].text != ".") {
+        if t.kind == "id" && t.text != name && !parameters.contains(t.text) && (i == start || p.tokens[i-1].text != ".") {
             let j = base
             while j > 0 {
                 j -= 1
@@ -399,7 +419,7 @@ priv fn Parser.iter_closure(mut p: Parser, parameter: str, code: str, expected: 
 
 // A for_each or fold callback owns its environment for the whole traversal.
 // Only the item binding and callback body execute on each iteration.
-priv fn Parser.each_callback(mut p: Parser, ty: str, value: str, source: str, accumulator: Option<Expr> = .None, observe: bool = false) -> Expr fails { Diagnostic } {
+priv fn Parser.each_callback(mut p: Parser, ty: str, value: str, source: str, accumulator: Option<Expr> = .None, observe: bool = false, scan: bool = false) -> Expr fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
     let setup = ""
     let index = p.closures.len()
@@ -412,6 +432,7 @@ priv fn Parser.each_callback(mut p: Parser, ty: str, value: str, source: str, ac
         index = id
         p.pos += 1
     } else if accumulator is .Some(acc) {
+        if scan { fail error_at(at, "scan requires a closure") }
         let signature = compound("#FnPtr", [acc.ty.clone(), ty.clone(), acc.ty.clone()])
         let id = p.callback_argument(true, signature, ")", mut setup)?
         p.finish_args()?
@@ -442,10 +463,21 @@ priv fn Parser.each_callback(mut p: Parser, ty: str, value: str, source: str, ac
     if accumulator is .Some(acc) {
         let first = c.params[0].clone()
         require_type(at, first.ty, acc.ty)?
-        expected = acc.ty.clone()
+        expected = if scan { "" } else { acc.ty.clone() }
         first.ty = acc.ty.clone()
         p.closures[index].params[0].ty = acc.ty.clone()
-        code.push("let ${first.code}: ${blood_type(acc.ty)} = ${stored_value(acc)}; ")
+        if scan {
+            if first.ref_pattern || first.deref_pattern { fail error_at(at, "expected a simple scan state binding") }
+            // A branch yielding None can precede the state snapshot
+            // that determines its payload type.
+            for j in c.start..c.end {
+                if sequence_at(p.tokens, j, ["Some", "(", "*", first.name.clone(), ")"]) {
+                    expected = "Option<${pointee(acc.ty)}>"
+                    break
+                }
+            }
+            first.code = acc.code.clone()
+        } else { code.push("let ${first.code}: ${blood_type(acc.ty)} = ${stored_value(acc)}; ") }
         locals.push(move first)
     }
     let arg = c.params[slot].clone()
@@ -507,7 +539,7 @@ fn Parser.join_iterator_tail(mut p: Parser) {
     let source = p.tokens[name+2]
     if source.kind != "id" { return }
     let adapter = p.tokens[name+4].text
-    if adapter != "inspect" && adapter != "filter" && adapter != "flat_map" && adapter != "map" && adapter != "filter_map" && adapter != "take_while" { return }
+    if adapter != "scan" && adapter != "inspect" && adapter != "filter" && adapter != "flat_map" && adapter != "map" && adapter != "filter_map" && adapter != "take_while" { return }
     let .Ok(v) = try p.local(source.text, source) else { return }
     if !v.ty.starts_with("#Iter<") && !v.ty.starts_with("#Range<") { return }
     let end = p.outer_token(name+4, p.tokens.len(), ";")
@@ -530,8 +562,43 @@ fn Parser.iter_chain(mut p: Parser, source: str, initial: str, hint: str,
     p.lower_chain(source, initial, hint, consume, cursor, RangeInput {})?
 }
 
+// Try normal numeric defaults first. If the chain cannot satisfy a
+// concrete item type, recheck unsuffixed scan seeds with that width.
+// The callback and every following adapter must still type-check.
+priv fn Parser.scan_hint(p: Parser, item: str) -> str {
+    if item == "" { return "" }
+    if p.tokens[p.pos].kind == "num" { return item.clone() }
+    if !p.at("(") { return "" }
+    let fields: Vec<str> = []
+    let i = p.pos+1
+    while i+1 < p.tokens.len() && p.tokens[i].kind == "num" {
+        fields.push(item.clone())
+        i += 1
+        if p.tokens[i].text != "," { break }
+        i += 1
+    }
+    if fields.len() < 2 || p.tokens[i].text != ")" { return "" }
+    compound("", fields)
+}
+
 priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
                            consume: bool, cursor: str, range: RangeInput) -> Expr fails { Diagnostic } {
+    let width = ""
+    if sequence_at(p.tokens, p.pos, [".", "scan", "("]) &&
+        (hint.starts_with("#Sequence<") || hint.starts_with("Vec<")) {
+        let item = type_args(hint)[0]
+        if item != "i32" && integer.valid(item) {
+            let probe = p.clone()
+            if (try probe.chain_body(source, initial, hint, consume, cursor, range, "")) is .Err(_) {
+                width = item.clone()
+            }
+        }
+    }
+    p.chain_body(source, initial, hint, consume, cursor, range, width)?
+}
+
+priv fn Parser.chain_body(mut p: Parser, source: str, initial: str, hint: str,
+                          consume: bool, cursor: str, range: RangeInput, width: str) -> Expr fails { Diagnostic } {
     let input = "item${p.pos}"
     let start = p.pos
     let result = "result${p.pos}"
@@ -542,6 +609,7 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
     let inner = "$pad    "
     let steps = ""
     let inspecting = false
+    let deferred_scan = false
     let loan_base = p.locals.len()
     let reserved = p.reservations.len()
     let close_loops = ""
@@ -550,6 +618,7 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
     let output = ""
     let storage = ""
     let setup = ""
+    let before_seed = ""
     let finish = result.clone()
     let prelude = ""
     let sequence = source.clone()
@@ -562,6 +631,7 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
         }
         if p.at("}") && hint.starts_with("#Sequence<") {
             if inspecting { fail p.error("consume inspect before returning the iterator") }
+            if deferred_scan { fail p.error("consume effectful scan before returning the iterator") }
             if source == "" { fail p.error("cannot materialize a returned open-ended range") }
             let item = type_args(hint)[0]
             require_type(p.tokens[start], item, ty)?
@@ -590,37 +660,64 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
             // adapter fails before any eager computation can be emitted.
             p.depth -= 2
             p.iter_append(start, source)?
+            p.reservations.truncate(reserved)
+            p.locals.truncate(loan_base)
+            if prelude != "" { return expr("({ $prelude${setup}() })", "#Adapter<$ty>") }
             let mode = if consume { "move " } else { "" }
             let discarded = if source == "" { cursor.clone() }
                 else if !range.bounds.is_empty() { range.bounds.clone() }
                 else { "$mode$source" }
-            p.reservations.truncate(reserved)
-            p.locals.truncate(loan_base)
             return expr("({ let _ = $discarded; ${setup}() })", "#Adapter<$ty>")
         }
         if !p.eat(".") { fail p.error("expected a terminal iterator method such as .count()") }
         let method = p.take()?
         let name = method.text
-        if name == "fold" {
+        if name == "fold" || name == "scan" {
             p.expect("(")?
-            let seed = p.expression(0, hint)?
-            if seed.ty.contains("&") { fail error_at(method, "borrowed fold accumulators require lifetime checking") }
+            let scan = name == "scan"
+            let seed = if scan { p.expression(0, p.scan_hint(width))? } else { p.expression(0, hint)? }
+            if seed.ty.contains("&") { fail error_at(method, "borrowed $name accumulators require lifetime checking") }
             p.check_move(seed, method)?
             p.expect(",")?
-            output = seed.ty.clone()
             // Rust evaluates the receiver before the seed, even for an empty iterator.
-            if range.bounds != "" {
+            if prelude == "" && range.bounds != "" {
                 prelude = "${pad}let limits_$input = ${range.bounds}\n"
                 let op = if range.inclusive { "..=" } else { ".." }
                 sequence = "limits_$input.0${op}limits_$input.1"
-            } else if source == "" {
+            } else if prelude == "" && source == "" {
                 prelude = "${pad}let start_$input = $cursor\n"
                 counter = "start_$input"
-            } else if cursor == "" && !range.socket {
+            } else if prelude == "" && cursor == "" && !range.socket {
                 let mode = if consume { "move " } else { "" }
                 prelude = "${pad}let source_$input = $mode$source\n"
                 sequence = "source_$input"
             }
+            if scan {
+                if !p.copy_capture(seed.ty) { fail error_at(method, "scan needs owned Copy state") }
+                let state = "scan_${p.pos}"
+                setup.push("${pad}let $state: ${blood_type(seed.ty)} = ${stored_value(seed)}\n")
+                let begin = p.pos
+                let body = p.each_callback(ty, value, source, .Some(expr(state, "&mut ${seed.ty}")), true, true)?
+                // Returned sequences currently materialize their items. Do
+                // not run captured mutations or calls before consumption.
+                if hint.starts_with("#Sequence<") {
+                    if p.locals.len() > loan_base || p.tokens[begin].kind == "id" { deferred_scan = true }
+                    for j in begin..p.pos {
+                        let t = p.tokens[j]
+                        if t.kind == "id" && (p.tokens[j+1].text == "!" ||
+                            (p.tokens[j+1].text == "(" && t.text != "Some")) { deferred_scan = true }
+                    }
+                }
+                if !body.ty.starts_with("Option<") || body.ty.contains("&") { fail error_at(method, "scan expects an owned Option result") }
+                if body.entry_setup != "" { setup.push("$pad${body.entry_setup}\n") }
+                ty = type_args(body.ty)[0].clone()
+                value = "scanned${p.pos}"
+                steps.push("${inner}let .Some($value) = move (${body.code}) else { $exit_loop }\n")
+                continue
+            }
+            before_seed = setup.clone()
+            setup = ""
+            output = seed.ty.clone()
             init = stored_value(seed)
             let body = p.each_callback(ty, value, source, .Some(expr(result, output)))?
             if body.entry_setup != "" { setup.push("$pad${body.entry_setup}\n") }
@@ -868,7 +965,7 @@ priv fn Parser.lower_chain(mut p: Parser, source: str, initial: str, hint: str,
     let for_loop = output.starts_with("#AdaptedLoop<")
     p.reservations.truncate(reserved)
     if !for_loop { p.locals.truncate(loan_base) }
-    let out = if for_loop { setup.clone() } else { "({\n$prelude${pad}let $result: ${blood_type(storage)} = $init\n$setup" }
+    let out = if for_loop { "$prelude$setup" } else { "({\n$prelude$before_seed${pad}let $result: ${blood_type(storage)} = $init\n$setup" }
     // Blood needs an owned place for consuming iteration, even for vec![...].
     if consume {
         out.push("${pad}let owned_$input = move $sequence\n")
