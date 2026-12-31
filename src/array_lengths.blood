@@ -258,9 +258,46 @@ priv fn Parser.length_call(mut p: Parser, f: Function, at: lex.Token, depth: u64
     value
 }
 
+// Construction of a noncapturing closure is constant. Its body is checked
+// in the definition context but never executed by the length evaluator.
+priv fn Parser.length_closure(mut p: Parser, stop: str, unsafe_block: bool, t: lex.Token) fails { Diagnostic } {
+    let base = p.locals.len()
+    let id = p.closures.len()
+    let _ = p.capture_closure("_", false, stop)?
+    p.locals.truncate(base)
+    if !p.closures[id].captures.is_empty() { fail error_at(t, "array length cannot capture locals") }
+    if p.signatures_ready { p.check_unused_closure(id, false)? }
+    else { p.length_closures.push((p.closures[id].clone(), unsafe_block)) }
+    p.closures.truncate(id)
+}
+
 priv fn Parser.length_atom(mut p: Parser, hint: str, depth: u64) -> LengthOperand fails { Diagnostic } {
     let t = p.take()?
-    for arg in p.const_arguments { if arg.0 == t.text && t.text != "_" { return arg.1.clone() } }
+    let scope = p.const_arguments.len()
+    let slot = scope
+    while slot > 0 {
+        slot -= 1
+        if p.const_arguments[slot].0 == t.text && t.text != "_" { return p.const_arguments[slot].1.clone() }
+    }
+    if t.text == "*" {
+        let value = p.length_expr(11, hint, depth+1)?
+        if !is_ref(value.ty) { fail error_at(t, "expected a constant reference") }
+        value.ty = pointee(value.ty)
+        return value
+    }
+    if t.text == "match" && (p.at("|") || p.at("||")) {
+        p.length_closure("{", false, t)?
+        p.expect("{")?
+        let name = p.ident()?
+        for c in p.constants { if c.name == name { fail error_at(t, "expected an irrefutable closure pattern") } }
+        p.expect("=>")?
+        if name != "_" { p.const_arguments.push((name, LengthOperand { n: 0, ty: "#Closure" })) }
+        let value = p.length_expr(4, hint, depth+1)?
+        p.const_arguments.truncate(scope)
+        let _ = p.eat(",")
+        p.expect("}")?
+        return value
+    }
     if t.kind == "id" && p.at("(") {
         if p.function(t.text) is .Some(i) { return p.length_call(p.functions[i].clone(), t, depth)? }
         if p.forward_const(t)? is .Some(f) { return p.length_call(f, t, depth)? }
@@ -273,8 +310,17 @@ priv fn Parser.length_atom(mut p: Parser, hint: str, depth: u64) -> LengthOperan
         let .Some(n) = value else { fail error_at(t, "unresolved const argument") }
         return LengthOperand { n }
     }
-    if t.text == "(" || t.text == "{" || t.text == "const" {
-        if t.text == "const" { p.expect("{")? }
+    if t.text == "const" {
+        if !p.at("{") { fail p.error("expected a const block") }
+        // Inline const items cannot close over lets or const fn parameters.
+        let outer = move p.const_arguments
+        p.const_arguments = []
+        let value = p.length_expr(11, hint, depth+1)?
+        p.const_arguments = move outer
+        return value
+    }
+    if t.text == "(" || t.text == "{" {
+        let record_base = p.records.len()
         let mark = p.constants.len()
         if t.text != "(" {
             // Collect the whole item scope before evaluation. A constant
@@ -308,19 +354,47 @@ priv fn Parser.length_atom(mut p: Parser, hint: str, depth: u64) -> LengthOperan
                 p.const_arguments = move saved
                 p.pos = resume
             }
-            // Creating and discarding a closure does not call it. Check its
-            // body in the definition context, then discard the compiler slot.
-            while p.at("|") || p.at("||") || (p.at("unsafe") && p.tokens[p.pos+1].text == "{") {
+            // Local types participate in layout queries only in this block.
+            while p.eat("struct") {
+                p.structure([])?
+                let record = p.records[p.records.len()-1].clone()
+                if !record.generic.is_empty() || !record.lifetimes.is_empty() { fail error_at(t, "expected a concrete local type") }
+                for field in record.fields { p.validate_type(field.ty)? }
+                let _ = p.rust_alignment(record.name, t, depth+1)?
+            }
+            while p.at("let") || p.at("|") || p.at("||") || (p.at("unsafe") && p.tokens[p.pos+1].text == "{") {
+                if p.eat("let") {
+                    let name = p.ident()?
+                    let ty = ""
+                    if p.eat(":") {
+                        if p.at("&") && explicit_lifetime(p.tokens[p.pos+1]) {
+                            fail p.error("expected a local reference lifetime")
+                        }
+                        ty = p.read_type()?
+                    }
+                    p.expect("=")?
+                    if name == "_" && ty == "" && (p.at("||") || p.at("|")) {
+                        p.length_closure(";", false, t)?
+                        continue
+                    }
+                    let borrow = p.eat("&")
+                    let expected = if ty == "" { "usize" } else { pointee(ty) }
+                    let value = p.length_expr(if borrow { 11 } else { 4 }, expected, depth+1)?
+                    if borrow {
+                        if !copy_scalar(value.ty) { fail p.error("expected a scalar constant") }
+                        value.ty = "&${value.ty}"
+                    }
+                    if ty != "" { require_type(t, ty, value.ty)? }
+                    p.expect(";")?
+                    if name != "_" {
+                        for c in p.constants { if c.name == name { fail error_at(t, "let cannot shadow a constant") } }
+                        p.const_arguments.push((name, move value))
+                    }
+                    continue
+                }
                 let unsafe_block = p.eat("unsafe")
                 if unsafe_block { p.expect("{")?; p.unsafe_depth += 1 }
-                let base = p.locals.len()
-                let id = p.closures.len()
-                let _ = p.capture_closure("_", false, if unsafe_block { "}" } else { ";" })?
-                p.locals.truncate(base)
-                if !p.closures[id].captures.is_empty() { fail error_at(t, "array length cannot capture locals") }
-                if p.signatures_ready { p.check_unused_closure(id, false)? }
-                else { p.length_closures.push((p.closures[id].clone(), unsafe_block)) }
-                p.closures.truncate(id)
+                p.length_closure(if unsafe_block { "}" } else { ";" }, unsafe_block, t)?
                 if unsafe_block { p.expect("}")?; p.unsafe_depth -= 1; p.expect(";")? }
             }
         }
@@ -328,6 +402,9 @@ priv fn Parser.length_atom(mut p: Parser, hint: str, depth: u64) -> LengthOperan
         // closing brace. A following binary operator cannot extend it.
         let part = if t.text != "(" && p.at("{") { p.length_expr(11, hint, depth+1)? }
             else { p.length_expr(4, hint, depth+1)? }
+        if p.const_arguments.len() > scope && is_ref(part.ty) { fail error_at(t, "local reference escapes constant block") }
+        p.const_arguments.truncate(scope)
+        p.records.truncate(record_base)
         p.constants.truncate(mark)
         p.expect(if t.text == "(" { ")" } else { "}" })?
         return part
@@ -499,7 +576,11 @@ fn Parser.integer_constant(mut p: Parser, ty: str, prec: u64 = 4) -> u64 fails {
     // expansion, including any constant initializers revisited by the query.
     let outer = !p.in_length
     if outer { p.in_length = true; p.length_budget = 4096 }
+    // A nested array type starts a separate anonymous constant.
+    let saved = move p.const_arguments
+    p.const_arguments = []
     let value = p.length_expr(prec, ty, 0)?
+    p.const_arguments = move saved
     if outer { p.in_length = false }
     require_type(at, ty, value.ty)?
     if value.opaque != "" { fail error_at(at, "expected a concrete integer") }

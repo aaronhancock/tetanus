@@ -1,11 +1,14 @@
 namespace tetanus
 
-fn Parser.attributes(mut p: Parser) -> Vec<str> fails { Diagnostic } {
+fn Parser.attributes(mut p: Parser, pattern: bool = false) -> Vec<str> fails { Diagnostic } {
     let result: Vec<str> = []
     while p.eat("#") {
         let inner = p.eat("!")
         p.expect("[")?
         let name = p.ident()?
+        if pattern && (inner || (name != "allow" && name != "warn" && name != "expect" && name != "rustfmt")) {
+            fail p.error("unsupported pattern attribute")
+        }
         if name == "recursion_limit" && inner {
             p.expect("=")?
             let t = p.take()?
@@ -81,6 +84,9 @@ fn Parser.attributes(mut p: Parser) -> Vec<str> fails { Diagnostic } {
             p.pos += 2
             let _ = p.eat(",")
             p.expect(")")?
+        } else if name == "rustfmt" && !inner {
+            p.expect("::")?
+            p.expect("skip")?
         } else if name == "expect" {
             p.expect("(")?
             let _ = p.ident()?
@@ -533,7 +539,7 @@ priv fn Parser.parameter_pattern(mut p: Parser, ty: str, code: str, borrowed: bo
     if p.record_parameter() {
         let at = p.take()?
         let .Some(index) = p.record(ty) else { fail error_at(at, "expected a struct argument") }
-        let record = p.records[index]
+        let record = p.records[index].clone()
         if record.name != at.text || !record.union_members.is_empty() {
             fail error_at(at, "mismatched struct argument pattern")
         }
@@ -1130,7 +1136,7 @@ priv struct RustLayout {
     niches: u64 = 0,
 }
 
-priv fn Parser.rust_alignment(p: Parser, ty: str, at: lex.Token, depth: u64) -> u64 fails { Diagnostic } {
+fn Parser.rust_alignment(p: Parser, ty: str, at: lex.Token, depth: u64) -> u64 fails { Diagnostic } {
     p.rust_layout(ty, at, depth, true)?.align
 }
 

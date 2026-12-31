@@ -75,6 +75,13 @@ DROP_PAIR = ("struct Tag(i32); impl Drop for Tag {fn drop(&mut self){}} struct P
              "fn f(){let pair=Pair(Tag(1),Tag(2));let c=||{let t=pair.1;};c();")
 
 INVALID = {
+    "length_const_capture": ("fn f(_: [(); {let n=2usize; const { n }}]){}", "expected a constant array length"),
+    "length_type_capture": ("fn f(_: [(); {let n=2usize; std::mem::size_of::<[u8;n]>()}]){}", "expected a constant array length"),
+    "length_bad_ref": ("fn f(_: [(); {let n=3usize;let r:&u32=&n;*r as usize}]){}", "expected &u32"),
+    "length_static_ref": ("fn f(_: [(); {let n=3usize;let r:&'static usize=&n;*r}]){}", "local reference lifetime"),
+    "length_bad_closure": ("fn f(_: [(); match || 1 + true { _ => 3 }]){}", "expected"),
+    "length_local_type": ("fn f(_: [(); {struct Inner{n:Missing} 3}]){}", "unsupported type"),
+    "length_local_escape": ("fn f(_: [(); {struct Inner; 3}], _: Inner){}", "unsupported type"),
     "captured_move_twice": (DROP_PAIR + "c();}", "already been consumed"),
     "captured_field_after_move": (DROP_PAIR + "let x=pair.1.0;}", "use of moved field"),
     "generic_callable_missing": ("fn f<T>(t:T)->Box<dyn Fn(T)->Missing>{loop{}}", "unsupported type"),
@@ -394,6 +401,22 @@ fn main() {
 
 def run(driver, work):
     runtime = {"drop_order": DROP, "inference": INFERENCE, "boxed": BOXED}
+    runtime["pattern_attribute"] = """
+        struct Point { #[deprecated] x:i32, y:i32 }
+        fn main() {
+            let p = Point { x:10, y:20 };
+            let Point { #[expect(deprecated)] x, .. } = p;
+            println!("{} {}", x, p.y);
+        }
+    """
+    runtime["local_lengths"] = """
+        fn main() {
+            let a: [u8; { let n=3usize; let k:&'_ usize=&n; *k+1 }] = [5; match || 9 { _f => 4 }];
+            let b: [u8; { struct Local { #[rustfmt::skip] n:u16 } std::mem::size_of::<Local>() }] =
+                [7; { let _ = || 12; let n=1usize; let n=n+1; ({let n=0usize; n})+n }];
+            println!("{} {}", a.len(), b.len());
+        }
+    """
     runtime["temporary_variant_order"] = """
         fn note(n: i32) -> i32 { print!("{} ", n); n }
         fn change(a: i32, b: &mut Option<i32>, c: i32) -> i32 {
