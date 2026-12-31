@@ -11,6 +11,18 @@ WRITER = REF + "impl<'x> View<'x>{fn touch(&'x mut self){}}"
 
 # Each row changes the constraint that makes the first program legal.
 CASES = {
+    "wrapped_pointer": (
+        "struct A<'a>(&'a ()); struct S<T>(T);"
+        "fn f<'s>(v:&mut S<fn(A<'s>)>,y:S<for<'b> fn(A<'b>)>){*v=y;}",
+        "struct A<'a>(&'a ()); struct S<T>(T);"
+        "fn f<'s>(v:&mut S<for<'b> fn(A<'b>)>,y:S<fn(A<'s>)>){*v=y;}",
+    ),
+    "borrowed_inherent_receiver": (
+        "#[derive(Copy,Clone)] struct W<T>(T);impl<T> W<T>{fn consume(self){}}"
+        "fn f<T:Copy>(w:&W<T>){w.consume();}",
+        "#[derive(Copy,Clone)] struct W<T>(T);impl<T> W<T>{fn consume(self){}}"
+        "fn f<T>(w:&W<T>){w.consume();}",
+    ),
     "closure_binder": (
         "fn f(x:Box<dyn for<'r> FnMut(&'r usize)>){ }",
         "fn f(x:Box<dyn for<'r> FnMut(&'s usize)>){ }",

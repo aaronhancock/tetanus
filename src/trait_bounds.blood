@@ -236,6 +236,20 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
         }
         if bound == "Deref" && (ty.starts_with("Box<") || is_ref(ty)) { return true }
         if bound == "Copy" || bound == "Clone" {
+            // Deriving these traits makes the implementation conditional
+            // on its type arguments. Explicit impls use match_impl below.
+            if ty.starts_with("#FnPtr") { return true }
+            if ty.contains("<") && !is_ref(ty) {
+                let derived = if p.record(ty) is .Some(i) { p.records[i].derives.contains(bound) }
+                    else if p.enum_index(type_name(ty)) is .Some(i) { p.enums[i].derives.contains(bound) }
+                    else { false }
+                if derived {
+                    for arg in type_args(ty) {
+                        if !arg.starts_with("#Const<") && !p.prove_bound(arg, bound, assumptions, path) { return false }
+                    }
+                    return true
+                }
+            }
             if is_ref(ty) { return !ty.starts_with("&mut ") }
             if ty.starts_with("[") && !slice_type(ty) {
                 return p.prove_bound(element(ty), bound, assumptions, path)

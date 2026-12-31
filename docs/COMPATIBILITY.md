@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 693/987 valid standalone programs (+164 since 0.22), rejected 1,311/1,311 invalid ones and matched 452/572 valid run-pass programs (+109). The [reviewed list](../tests/upstream-runtime.csv) includes 399 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 294 valid programs failed translation or validation. The [performance rerun](#performance-at-687-valid-programs) covers the compiler at 687 valid programs.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 695/987 valid standalone programs (+166 since 0.22), rejected 1,311/1,311 invalid ones and matched 452/572 valid run-pass programs (+109). The [reviewed list](../tests/upstream-runtime.csv) includes 399 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 292 valid programs failed translation or validation. The [performance rerun](#performance-at-687-valid-programs) covers the compiler at 687 valid programs.
+
+Two additional upstream lifetime cases compile. One covers elided lifetimes in function signatures. The other assigns a wrapped higher-ranked function pointer to a more specific destination. [Region tests](../tests/regions_cases.py) reject the reverse assignment and check borrowed receivers in generic methods. [Callback tests](../tests/iterator_cases.py) execute returned functions and calls through record fields. [Trait tests](../tests/trait_cases.py) reject unsatisfied derived `Copy` and `Clone` bounds. The assignment check covers direct parameters with a single tracked callback input lifetime. General nested variance and callable storage with destructors remain open.
 
 Two more upstream programs match Rust at runtime. One calls a trait method on a vector through a shared slice and sums its elements with `Iterator::fold`. The other chooses between references from two vectors and clones the selected value. [Iterator tests](../tests/iterator_cases.py) cover evaluation order, empty ranges, partially consumed iterators, mutable captures, owned strings and lifetime errors in `or_else`. Borrowed fold accumulators and general receiver coercion remain open.
 
@@ -218,7 +220,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | for-loop-while | 42/51 | 14/14 | 41/50 | 9 |
 | generics | 32/36 | 35/35 | 31/33 | 4 |
 | impl-trait | 66/116 | 150/150 | 13/19 | 50 |
-| lifetimes | 22/40 | 100/100 | 5/8 | 18 |
+| lifetimes | 24/40 | 100/100 | 5/8 | 16 |
 | match | 22/28 | 40/40 | 20/22 | 6 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 26/27 | 2/2 | 26/27 | 1 |
@@ -226,7 +228,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 64/88 | 104/104 | 43/63 | 24 |
 | traits | 165/210 | 189/189 | 117/140 | 45 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 693/987 | 1311/1311 | 452/572 | 294 |
+| Total | 695/987 | 1311/1311 | 452/572 | 292 |
 
 ## Language changes in 0.22
 

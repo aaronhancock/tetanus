@@ -238,6 +238,25 @@ fn Parser.check_generic_borrows(p: Parser, f: Function) fails { Diagnostic } {
     p.generic_loans(f)?
     let slices = false
     for arg in f.params {
+        // Resolve inherent calls before monomorphization. Even an unused
+        // generic method must not move a non-Copy value out of a loan.
+        if is_ref(arg.ty) && p.record(pointee(arg.ty)).is_some() {
+            let owner = pointee(arg.ty)
+            for i in f.start+1..f.end-1 {
+                if p.tokens[i].text != arg.name { continue }
+                let prev = p.tokens[i-1].text
+                if prev == "let" || prev == "mut" || prev == "|" { break }
+                if prev == "." || i+3 >= f.end || p.tokens[i+1].text != "." || p.tokens[i+3].text != "(" { continue }
+                let .Some(index) = p.function("${type_name(owner)}::${p.tokens[i+2].text}") else { continue }
+                let method = p.functions[index]
+                if method.params.is_empty() || method.params[0].name != "self" || is_ref(method.params[0].ty) { continue }
+                let args = method.generic.clone()
+                if (try infer(mut args, method.params[0].ty, owner, p.tokens[i])) is .Err(_) { continue }
+                if !p.prove_bound(owner, "Copy", f.generic, []) {
+                    fail error_at(p.tokens[i], "cannot move a method receiver out of a borrowed parameter")
+                }
+            }
+        }
         if pointee(arg.ty).starts_with("[") { slices = true }
         if arg.name.starts_with("#array:") {
             let end = p.outer_token(arg.pattern_index, f.start, ":")

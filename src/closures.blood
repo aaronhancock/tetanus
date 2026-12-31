@@ -1193,12 +1193,16 @@ fn stored_fn(ty: str) -> bool {
     ty.starts_with("#StoredFn<") || ty.starts_with("#UnsafeFn<")
 }
 
-fn storable_signature(signature: str) -> bool {
+fn Parser.storable_signature(p: Parser, signature: str) -> bool fails { Diagnostic } {
     let parts = type_args(signature)
     if parts.is_empty() { return false }
     for i in 0..parts.len() {
         if copy_scalar(parts[i]) { continue }
-        if i+1 == parts.len() || !scalar_reference(parts[i]) { return false }
+        if i+1 == parts.len() { return false }
+        if scalar_reference(parts[i]) { continue }
+        // Record arguments are passed to the native callable by value.
+        // A destructor would require a transfer at the call boundary.
+        if p.record(parts[i]).is_none() || p.needs_drop(parts[i])? { return false }
     }
     true
 }
@@ -1262,7 +1266,8 @@ fn Parser.choice_value(mut p: Parser, hint: str, stop: str) -> Option<Expr> fail
         } else { return .None }
         p.pos += 1
     }
-    let signature = if stored_fn(hint) { compound("#FnPtr", type_args(hint)) } else { "" }
+    let declared = hint.starts_with("#FnPtr<") || stored_fn(hint)
+    let signature = if declared { compound("#FnPtr", type_args(hint)) } else { "" }
     let cast = p.eat("as")
     if cast {
         let ty = p.read_type()?
@@ -1299,6 +1304,11 @@ fn Parser.choice_value(mut p: Parser, hint: str, stop: str) -> Option<Expr> fail
         if !f.generic.is_empty() || f.io || f.name == "main" || p.cell_mode { fail error_at(at, "expected a concrete pure function") }
         if f.unsafe_fn && (cast || !hint.starts_with("#UnsafeFn<")) { fail error_at(at, "unsafe function requires an unsafe pointer") }
         require_type(at, signature, pointer_signature(f))?
+        for i in 0..f.regions.inputs.len() {
+            if f.regions.outlives(f.regions.inputs[i].1, "'static") && !pointer_static_input(signature, i) {
+                fail error_at(at, "function requires a static input")
+            }
+        }
         signature = pointer_signature(f)
         // Rust scalar parameters are passed by value. Stored Blood
         // functions read their arguments, so adapt the calling convention.
@@ -1310,8 +1320,8 @@ fn Parser.choice_value(mut p: Parser, hint: str, stop: str) -> Option<Expr> fail
         }
         code = "{ ${std.text.join(names, ", ")} => ${target_fn(f, target)}(${std.text.join(args, ", ")}) }"
     }
-    if !storable_signature(signature) { fail error_at(at, "stored functions require scalar arguments and results") }
-    let ty = if stored_fn(hint) { hint.clone() } else { compound("#StoredFn", type_args(signature)) }
+    if !p.storable_signature(signature)? { fail error_at(at, "unsupported stored function signature") }
+    let ty = if declared { hint.clone() } else { compound("#StoredFn", type_args(signature)) }
     .Some(expr("({ let selected: ${blood_type(ty)} = $code; selected })", ty))
 }
 

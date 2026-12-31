@@ -531,10 +531,18 @@ fn Parser.params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
                     }
                 }
             }
-            if anonymous && callable_type(ty) && type_args(ty).len() == 2 {
-                // Preserve nominal lifetime arguments of a unary callback.
+            // Preserve the argument lifetime of a unary callback even
+            // when a record wraps the pointer and the types are erased.
+            let wrapped = !ty.starts_with("#FnPtr") && ty.contains("<#FnPtr<") && type_lifetimes.is_empty()
+            if wrapped || (anonymous && callable_type(ty) && type_args(ty).len() == 2) {
                 for j in head+1..p.pos {
                     if p.tokens[j].text != "(" { continue }
+                    if wrapped && p.tokens[j-1].text != "fn" { continue }
+                    if wrapped && p.tokens[j+1].text == "&" {
+                        let token = p.tokens[j+2]
+                        type_lifetimes.push(if token.kind != "lifetime" || token.late != 0 { "#late" } else { token.text.clone() })
+                        break
+                    }
                     if j+2 >= p.pos || p.tokens[j+1].kind != "id" || p.tokens[j+2].text != "<" { break }
                     let k = j+3
                     while k < p.pos && p.tokens[k].kind == "lifetime" {

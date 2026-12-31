@@ -916,6 +916,16 @@ priv fn Parser.generic_origin(p: Parser, f: Function, pos: u64, target: str) fai
     }
 }
 
+fn Parser.check_callback_assignment(p: Parser, lhs: Expr, rhs: Expr, at: lex.Token) fails { Diagnostic } {
+    let target = for b in p.locals { if b.code == lhs.code { break b.type_lifetimes.clone() } } else { [] }
+    let source = for b in p.locals { if b.code == rhs.code { break b.type_lifetimes.clone() } } else { [] }
+    if target.len() != 1 || source.len() != 1 { return }
+    // A universally quantified callback can be specialized. A callback
+    // taking a fixed loan accepts only inputs that outlive that loan.
+    if source[0].starts_with("#late") || p.regions.outlives(target[0], source[0]) { return }
+    fail error_at(at, "callback argument lifetime is too restrictive for assignment")
+}
+
 // A write through &mut Record must preserve the lifetimes promised by
 // its declared fields, including references inside an owning container.
 fn Parser.nested_assignment(p: Parser, lhs: Expr, rhs: Expr, at: lex.Token) fails { Diagnostic } {

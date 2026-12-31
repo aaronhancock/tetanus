@@ -11,6 +11,27 @@ from textwrap import dedent
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAMS = {
+    "returned_pointer": """
+        struct Item(i32);
+        fn number()->fn(Item)->i32{|x|x.0}
+        fn plus(n:i32)->i32{n+1}
+        fn get()->fn(i32)->i32{plus}
+        fn double()->fn(i32)->i32{return |x|x*2;}
+        fn main(){
+            let f=get();
+            println!("{} {} {}",f(2),double()(5),number()(Item(6)));
+        }
+    """,
+    "pointer_fields": """
+        struct Pair(fn(i32)->i32,fn(i32)->i32);
+        struct Handler{invoke:fn(i32)->i32}
+        fn plus(n:i32)->i32{n+1}
+        fn main(){
+            let pair=Pair(plus,|x|x*2);
+            let h=Handler{invoke:plus};
+            println!("{} {} {}",(pair.0)(4),(pair.1)(4),(h.invoke)(4));
+        }
+    """,
     "fold_order": """
         fn source()->Vec<i32>{println!("source");vec![1,2,3]}
         fn seed()->i32{println!("seed");4}
@@ -480,6 +501,10 @@ fn main() {
 }
 
 REJECTED = {
+    "returned_capture": "fn get(x:i32)->fn(i32)->i32{move |n|n+x}fn main(){}",
+    "pointer_field_output": "struct S(fn(i32)->i32);fn main(){let s=S(|x|x==1);}",
+    "pointer_field_static": "struct S(fn(&i32));fn only(x:&'static i32){}fn main(){let s=S(only);}",
+    "pointer_field_unknown": "struct S(fn(Unknown));fn main(){}",
     "fold_alias": "fn main(){let mut v=vec![1];let n=v.iter().fold(0,|a,&b|{v.push(b);a+b});}",
     "fold_arity": "fn main(){let n=(1..5).fold(0,|a|a);}",
     "fold_result": "fn main(){let n=(1..5).fold(0,|a,b|a==b);}",

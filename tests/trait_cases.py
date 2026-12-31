@@ -558,6 +558,17 @@ fn main() {
 }
 
 INVALID = {
+    "derived_copy_requires_copy": """
+#[derive(Copy,Clone)] struct W<T>(T);
+fn take<T:Copy>(x:T){}
+fn main(){take(W(String::from("hi")));}
+""",
+    "derived_clone_requires_clone": """
+#[derive(Clone)] struct W<T>(T);
+struct X;
+fn take<T:Clone>(x:T){}
+fn main(){take(W(X));}
+""",
     "unsize_wrapper": DYNAMIC_DEREF + """
 fn main(){ let w = Wrap { n: 4 }; let r: &dyn Read = &w; println!("{}", r.read()); }
 """,

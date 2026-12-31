@@ -486,6 +486,9 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     let shift = op.text == "<<=" || op.text == ">>="
     let rhs = p.expression(0, if shift { "" } else { lhs.ty.clone() })?
     p.check_move(rhs, op)?
+    if lhs.ty.contains("<#FnPtr<") && lhs.ty == rhs.ty {
+        p.check_callback_assignment(lhs, rhs, op)?
+    }
     if lhs.ty.contains("&") && !is_ref(lhs.ty) { p.nested_assignment(lhs, rhs, op)? }
     // The right side can be the last use of a ref binding. The write
     // happens after that use, so check conflicts only at this point.
@@ -660,10 +663,11 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                     declarations.push((j, out.len()))
                 }
             }
-        } else if p.at("|") || p.at("||") || p.at("move") {
+        } else if !hint.starts_with("#FnPtr<") && (p.at("|") || p.at("||") || p.at("move")) {
             p.discard_closure(";")?
         } else if p.eat("return") {
             let value = if p.at(";") || p.at("}") { expr("", "()") }
+                else if p.result.starts_with("#FnPtr<") && p.choice_value(p.result.clone(), ";")? is .Some(callback) { callback.clone() }
                 else { p.expression(0, p.result.clone())? }
             if p.result.starts_with("&dyn ") && is_ref(value.ty) {
                 p.check_upcast_regions(value, p.result, p.regions.output_args, at)?
@@ -711,7 +715,8 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         } else if at.kind == "lifetime" || p.at("while") || p.at("for") || p.at("loop") {
             out.push(p.labelled_loop()?)
         } else {
-            let value = p.expression(0, hint, true)?
+            let value = if hint.starts_with("#FnPtr<") && p.choice_value(hint, "}")? is .Some(callback) { callback.clone() }
+                else { p.expression(0, hint, true)? }
             if value.ty == "JoinHandle<()>" && p.at(";") {
                 // Complete main-scope workers before releasing resources they
                 // can still use, such as a receiver dropped on return.
