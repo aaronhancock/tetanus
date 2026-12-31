@@ -1050,9 +1050,12 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
                 }
             }
             let storage = if !record.generic.is_empty() && p.storage_field(field.ty) { "Storage_${field.code}" }
-                else if shared_slice(field.ty) { "Vec<${blood_type(element(pointee(field.ty)))}>" }
+                else if shared_slice(field.ty) || mutable_slice(field.ty) { "Vec<${blood_type(element(pointee(field.ty)))}>" }
                 else { p.storage_type(field.ty)? }
             out.push("    ${field.code}: $storage,\n")
+            if !record.tuple && record.fields.len() == 1 && mutable_slice(field.ty) {
+                out.push("    tt_offset: u64 = 0,\n")
+            }
         }
         out.push("}\n")
     }

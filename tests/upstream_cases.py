@@ -98,7 +98,16 @@ impl<T: Source> Read for Wrapper<T> where for<'a> T::Item<'a>: std::fmt::Debug {
 
 BORROWED_WRAPPER = "fn wrap(p:&mut impl FnMut()->i32)->impl FnMut()->i32 + '_ { move || p() } "
 
+SLICE_FIELD = ("struct Window<'a>{data:&'a mut [i32]} "
+               "fn first<'a>(w:&'a Window<'a>)->&'a i32{&w.data[0]} "
+               "fn bad(){let mut a=[1,2];let w=Window{data:&mut a};")
+
 INVALID = {
+    "slice_field_shared": (SLICE_FIELD + "let r=first(&w);w.data[0]+=1;let x=*r;}",
+                           "assignment requires a mutable binding"),
+    "slice_field_indexed": (SLICE_FIELD + "let r=&w.data[0];w.data[1]=3;let x=*r;}",
+                            "assignment requires a mutable binding"),
+    "slice_field_owner": (SLICE_FIELD + "let x=a[0];w.data[0]+=x;}", "exclusively borrowed"),
     "clone_exclusive_field": (
         "#[derive(Clone)] struct Wrap<'a,T>{p:&'a mut T}", "mutable references do not implement Clone"),
     "invariant_record_field": (
@@ -626,6 +635,21 @@ def run(driver, work):
             println!("{}", out.len());
         }
     """
+    runtime["slice_field_write"] = """
+struct Window<'a,T> { data: &'a mut [T] }
+fn first<'a,T>(w: &'a Window<'a,T>) -> &'a T { &w.data[0] }
+fn at(i: usize) -> usize { println!("{}", i); i }
+fn main() {
+    let mut a = vec![3, 5, 7, 9];
+    let w = Window { data: &mut a[at(1)..at(3)] };
+    let r = first(&w);
+    println!("{}", *r);
+    w.data[at(0)] += 6;
+    w.data[1] = w.data[0];
+    println!("{} {}", w.data.len(), w.data[1]);
+    println!("{} {} {} {}", a[0], a[1], a[2], a[3]);
+}
+"""
     runtime["exclusive_record_write"] = """
 #[derive(Debug)]
 struct Point { x: i32 }

@@ -770,6 +770,10 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
         return "({ let assigned = ${stored_value(rhs)}; ${lhs.entry_setup}; ${lhs.entry_slot} ${op.text} assigned })"
     }
     if lhs.field_owner != "" {
+        if lhs.indexed {
+            // Evaluate each operand once, then mirror the updated element.
+            return "({ let assigned = ${stored_value(rhs)}; let index = ${lhs.element_index}; ${lhs.code}[index] ${op.text} assigned; ${lhs.field_owner} = ${lhs.code}[index] })"
+        }
         return "({ ${lhs.code} ${op.text} ${stored_value(rhs)}; ${lhs.field_owner} = ${lhs.code} })"
     }
     if lhs.static_slot != "" { return store_static(lhs, op, rhs) }

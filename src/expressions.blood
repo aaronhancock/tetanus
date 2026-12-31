@@ -1071,6 +1071,10 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str) -> Expr fails { Diagnost
             if v.borrowed_place { fail error_at(at, "array of mutable references is already borrowed") }
             return Expr { code: "${v.code}[$first]", ty: item, indexed: true, writable, roots: [v.code.clone()] }
         }
+        if v.field_owner != "" && shared_slice(v.ty) && assignment(p.peek()) && copy_scalar(item) {
+            return Expr { code: v.slice_origin.clone(), ty: item, writable: true,
+                          indexed: true, element_index: first, field_owner: v.field_owner.clone() }
+        }
         let slot = if v.projected_slot != "" { "${v.projected_slot}[$first]" } else { "" }
         return Expr { code: "${v.code}[$first]", ty: item, writable: writable || slot != "", indexed: true,
                       projected_slot: slot, box_setup: v.box_setup.clone(), roots: borrow_roots(v) }

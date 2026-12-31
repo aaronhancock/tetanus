@@ -707,8 +707,16 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
                         if !is_ref(recv.ty) && recv.named_place && !recv.borrowed_place && roots.len() == 1 &&
                             p.records[i].fields.len() == 1 {
                             for b in p.locals {
-                                if b.code == roots[0] && b.ty == target && b.writable { owner = b.code.clone(); break }
+                                if b.code != roots[0] || !b.writable { continue }
+                                if b.ty == target || (mutable_slice(f.ty) && (b.ty.starts_with("[") || b.ty.starts_with("Vec<")) &&
+                                    element(b.ty) == element(target)) { owner = b.code.clone(); break }
                             }
+                        }
+                        if mutable_slice(f.ty) {
+                            if !roots.contains(code) { roots.push(code.clone()) }
+                            if owner != "" { owner = "$owner[$code.tt_offset + index]" }
+                            return Expr { code: "$code.f_$field.view_of()", ty: "&$target", roots,
+                                          slice_origin: "$code.f_$field", field_owner: owner }
                         }
                         return Expr { code: "$code.f_$field", ty: "&$target", roots, named_place: true, field_owner: owner }
                     }

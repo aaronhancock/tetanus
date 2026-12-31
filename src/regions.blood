@@ -723,7 +723,14 @@ fn Parser.borrow_argument(p: Parser, f: Function, index: u64, v: Expr, at: lex.T
         arg.roots = borrow_roots(v)
         p.regions.require(arg, "'static", at)?
     }
-    if f.regions.outlives(label, output) { add_roots(mut roots, v) }
+    if f.regions.outlives(label, output) {
+        add_roots(mut roots, v)
+        // A shared result reborrowed through an exclusive field freezes
+        // both the underlying owner and the wrapper until its last use.
+        if is_ref(v.ty) && p.exclusive_record(pointee(v.ty)) && !roots.contains(v.code) {
+            roots.push(v.code.clone())
+        }
+    }
     if p.enum_index(f.result).is_some() {
         for output in f.regions.output_args {
             if f.regions.outlives(label, output) { add_roots(mut roots, v) }

@@ -13,11 +13,13 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 857/987 standalone programs that passed rustc metadata checks (+328 since 0.22), rejected 1,311/1,311 invalid ones and matched 535/572 valid run-pass programs (+192). The [reviewed list](../tests/upstream-runtime.csv) includes 475 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 130 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 858/987 standalone programs that passed rustc metadata checks (+329 since 0.22), rejected 1,311/1,311 invalid ones and matched 536/572 valid run-pass programs (+193). The [reviewed list](../tests/upstream-runtime.csv) includes 476 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 129 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 130 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 129 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
 
-Named structs can store mutable borrows of other records for nested construction and debug printing. A single-field wrapper around a known local record also propagates direct scalar field assignments to the owner. Tests reject conflicting reads and writes through shared receivers. The mutable trait object example checks construction in an unused function with an empty main. It does not exercise dynamic calls. Mutable slice fields, named fields of type `&mut &T` and general write-back through aliases remain unsupported. Three invalid variance cases still fail at the field declaration. Their rejection does not verify variance inference.
+A single-field named wrapper can borrow a mutable slice of a local array or vector. Direct scalar assignments update the original elements, including through subslices with computed bounds. A shared element reference keeps the wrapper frozen through its last use, including when returned by a helper. Tests cover reads, writes, evaluation order and conflicting loans. This does not cover arbitrary mutations through methods or multiple aliased fields.
+
+Named structs can store mutable borrows of other records for nested construction and debug printing. A single-field wrapper around a known local record also propagates direct scalar field assignments to the owner. Tests reject conflicting reads and writes through shared receivers. The mutable trait object example checks construction in an unused function with an empty main. It does not exercise dynamic calls. Named fields of type `&mut &T` and general write-back through aliases remain unsupported. Three invalid variance cases still fail at the field declaration. Their rejection does not verify variance inference.
 
 A free function can return a move closure that borrows one mutable callback. The wrapper calls the original callback and preserves its captured state. Tests exercise named and anonymous callback types, repeated calls, immediate invocation and discarded results. Stored wrappers keep the exclusive borrow through the enclosing scope. Multiple borrowed callbacks and general escaping closure environments remain unsupported.
 
@@ -745,7 +747,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 43/46 | 17/17 | 40/43 | 3 |
 | async-await | 79/94 | 132/132 | 9/12 | 15 |
-| borrowck | 59/73 | 261/261 | 39/45 | 14 |
+| borrowck | 60/73 | 261/261 | 40/45 | 13 |
 | closures | 78/91 | 80/80 | 54/57 | 13 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 35/36 | 35/35 | 33/33 | 1 |
@@ -758,7 +760,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 79/88 | 104/104 | 57/63 | 9 |
 | traits | 192/210 | 189/189 | 134/140 | 18 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 857/987 | 1311/1311 | 535/572 | 130 |
+| Total | 858/987 | 1311/1311 | 536/572 | 129 |
 
 ## Language changes in 0.22
 
