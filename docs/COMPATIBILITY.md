@@ -13,7 +13,7 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 810/987 standalone programs that passed rustc metadata checks (+281 since 0.22), rejected 1,311/1,311 invalid ones and matched 521/572 valid run-pass programs (+178). The [reviewed list](../tests/upstream-runtime.csv) includes 464 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 177 programs failed translation or validation. The [performance rerun](#performance-at-800-valid-programs) covers commit `1682ebb`. All five workloads still emit identical Blood source. Timings have not been repeated for this change.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 810/987 standalone programs that passed rustc metadata checks (+281 since 0.22), rejected 1,311/1,311 invalid ones and matched 521/572 valid run-pass programs (+178). The [reviewed list](../tests/upstream-runtime.csv) includes 464 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 177 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
 Four of the 177 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
 
@@ -204,6 +204,67 @@ Generic structs can store associated types such as `T::Item` and `<T as Source>:
 All five standalone `impl-trait/in-ctfe` cases now compile. These are compile checks. Three [local runtime comparisons](../tests/upstream_cases.py) exercise associated constants, array lengths, enum discriminants, promoted integer expressions, function pointer result layouts and exhaustive matches. Constant evaluation supports single-expression scalar calls with checked `usize` arithmetic. General control flow and arbitrary Rust constant functions remain open.
 
 [Local tests](../tests/upstream_cases.py) check that discarded closures constrain types without executing, including an empty vector whose element type comes from a closure. They also cover capture conflicts, moves in loops and invariant lifetimes in opaque cell results. Discarding closures that own non-Copy captures still requires destructor support.
+
+## Performance at 810 valid programs
+
+Commit `e370531` passed all seven targets on the Apple M4. Fresh builds took 10.96% less time than 0.6 and 2.25× as long as rustc 1.94.1. With a warm toolchain cache, Tetanus builds used 1.911× the CPU time and 1.435× the peak memory of rustc. Cold builds took 5.668× the wall time, 6.202× the CPU time and 2.386× the peak memory. These are geometric means across the five checked-release workloads. No build reused a project cache.
+
+All five workloads produced byte-identical Blood source and native executables compared with the [800-program measurement](#performance-at-800-valid-programs). Each Tetanus executable linked only macOS libSystem. Recheck the thresholds with `python3 benchmarks/targets.py benchmarks/810-results --require-complete`.
+
+Ratios use Tetanus as the numerator. Smaller values are better. A dash means there is no threshold for that statistic. Use the unrounded measurements for pass or fail.
+
+| Workload | Fresh / 0.6 | Fresh / Rust | Build RSS / 0.6 | Run / Rust | Run CPU / Rust | Run RSS / Rust | Binary / Rust |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| functions | 0.9066× | 2.5776× | 0.9365× | 0.9878× | 0.9716× | 0.9600× | 0.3451× |
+| collatz | 0.9096× | 2.5088× | 0.9447× | 1.0147× | 1.0154× | 0.9400× | 0.3451× |
+| recursion | 0.9066× | 2.6356× | 0.9370× | 0.7825× | 0.7815× | 0.9400× | 0.3452× |
+| sieve | 0.8613× | 2.0907× | 0.9033× | 0.9961× | 0.9944× | 0.9947× | 0.3455× |
+| strings | 0.8691× | 1.6183× | 0.9089× | 0.3816× | 0.3745× | 0.9515× | 0.3817× |
+| Geometric mean | 0.8904× | 2.2500× | 0.9260× | 0.7850× | 0.7791× | 0.9570× | 0.3522× |
+| Mean limit | 0.9000× | 2.5000× | — | 1.0000× | 1.0000× | — | — |
+| Per-case limit | — | 3.0000× | 1.1000× | 1.1000× | — | 1.1000× | 1.0000× |
+
+The original 0.6 driver re-prepared its installation store. All query records matched the archived store. The installation identity, preparation process ID and scratch paths differ. The 0.6 comparisons use twelve rounds of the [interleaved control](../benchmarks/810-results/seed-control.json), with each release using its own verified installation store. The Rust comparisons use the [main experiment](../benchmarks/810-results/samples.json). Each fresh project starts without any project data. Both experiments run and check each binary. Peak RSS is the median of the observed per-invocation peaks.
+
+### Timing variation
+
+Times are median milliseconds with inclusive 25th–75th percentiles in parentheses. Each cold build has an empty XDG cache (four samples per side). Fresh builds share a warmed toolchain cache (eight). Native runs include launch time (24). The OS page cache is uncontrolled.
+
+| Workload | Cold Rust | Cold Tetanus | Fresh Rust | Fresh Tetanus | Run Rust | Run Tetanus |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| functions | 61.24 (60.08–63.59) | 387.00 (386.38–388.51) | 61.38 (60.16–63.53) | 158.21 (155.78–160.52) | 1.20 (1.18–1.24) | 1.19 (1.17–1.23) |
+| collatz | 61.38 (61.01–61.83) | 379.84 (378.72–380.55) | 60.23 (60.11–60.49) | 151.11 (150.26–152.62) | 69.62 (68.91–72.25) | 70.64 (69.70–73.05) |
+| recursion | 58.98 (58.71–59.47) | 387.41 (384.41–388.85) | 59.06 (58.31–59.72) | 155.67 (154.39–157.25) | 85.88 (84.27–86.59) | 67.20 (66.90–67.83) |
+| sieve | 67.03 (66.89–67.63) | 376.97 (374.91–380.60) | 67.82 (67.09–68.37) | 141.78 (140.36–143.31) | 35.21 (34.84–35.57) | 35.08 (34.55–35.73) |
+| strings | 94.22 (92.46–96.13) | 381.63 (378.23–384.81) | 93.89 (92.93–95.36) | 151.94 (150.86–153.24) | 35.65 (35.41–35.88) | 13.60 (13.45–13.71) |
+
+### CPU, memory and executable size
+
+Each cell gives Rust followed by Tetanus. CPU is user plus system time in milliseconds. RSS is peak resident memory in MiB. Sizes are unstripped KiB. The builds use a warm toolchain cache and fresh project directories.
+
+| Workload | Build CPU | Build RSS | Run CPU | Run RSS | Binary |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| functions | 104.55 / 222.01 | 85.88 / 131.34 | 0.86 / 0.84 | 1.56 / 1.50 | 431.1 / 148.8 |
+| collatz | 99.80 / 208.99 | 89.66 / 129.12 | 69.09 / 70.15 | 1.56 / 1.47 | 431.0 / 148.7 |
+| recursion | 101.74 / 213.33 | 85.42 / 128.53 | 85.42 / 66.75 | 1.56 / 1.47 | 430.8 / 148.7 |
+| sieve | 114.10 / 198.77 | 95.27 / 127.70 | 34.55 / 34.36 | 17.58 / 17.48 | 430.8 / 148.8 |
+| strings | 141.38 / 222.04 | 100.22 / 137.08 | 35.26 / 13.21 | 1.61 / 1.53 | 432.1 / 164.9 |
+
+### Blood compilation stages
+
+The prepared installation store reduced fresh build time by 27.35% compared with disabling it in the same compiler. The [stage profile](../benchmarks/810-results/blood-stages.json) isolates Blood using identical generated input and alternating installation stores. Six measured rounds per store followed two warmups. Each build produced the expected output and the same executable as the control. Values below are geometric means of workload medians in milliseconds.
+
+| Blood stage | 0.6 store | Current store |
+| --- | ---: | ---: |
+| stage | 12.92 | 13.04 |
+| check | 45.51 | 20.63 |
+| emit | 29.22 | 26.85 |
+| link | 27.99 | 27.58 |
+| dispatch | 18.44 | 19.02 |
+| close | 8.54 | 22.33 |
+| wall | 156.84 | 140.71 |
+
+Checking saved about 25 ms, while closing the build took about 14 ms longer. The next optimization to investigate is reducing work during Blood's close stage while retaining the prepared queries. Blood rejected an experimental read-only store because the fresh project differed from the stored checkout. The measured builds used the normal writable store.
 
 ## Performance at 800 valid programs
 
