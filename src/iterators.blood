@@ -13,6 +13,21 @@ fn iterator_type(ty: str) -> bool {
         ty.starts_with("#Reverse<") || ty.starts_with("#Adapter<") || ty.starts_with("#AdaptedLoop<")
 }
 
+// A returned impl Iterator can run a destructor that observes its loans.
+// A move transfers that responsibility, while next() only reborrows it.
+fn Parser.consume_sequence(mut p: Parser, value: Expr) -> bool {
+    if !value.ty.starts_with("#Sequence<&") { return false }
+    if !value.named_place { return value.opaque_iterator }
+    for i in 0..p.locals.len() {
+        if p.locals[i].code != value.code { continue }
+        let opaque = p.locals[i].loan_end == std.u64.MAX
+        p.locals[i].loan_end = 0
+        p.locals[i].ty = "#dropped"
+        return opaque
+    }
+    false
+}
+
 fn iterator_binding(code: str, value: Expr) -> str {
     if !value.ty.starts_with("#Iter<") {
         return "let $code = move ${value.code}"
@@ -68,12 +83,18 @@ fn Parser.resume_iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { 
             else { "({ $setup${lowered.code} })" }
         return lowered
     }
-    if recv.ty.starts_with("#Sequence<") && (p.at("for_each") || p.at("fold")) {
+    if recv.ty.starts_with("#Sequence<") && (p.at("for_each") || p.at("fold") || p.at("count") ||
+        p.at("map") || p.at("filter") || p.at("sum") || p.at("copied")) {
+        let _ = p.consume_sequence(recv)
         let state = "remaining_${p.pos}"
         let item = type_args(recv.ty)[0]
         p.pos -= 1
         let chain = p.lower_chain("$state.0", item, hint, false, "$state.1", RangeInput { cycle: "$state.2" })?
-        return expr("({ let $state = move ${recv.code}; ${chain.code} })", chain.ty)
+        let setup = "let $state = move ${recv.code}; "
+        chain.code = if chain.ty.starts_with("#AdaptedLoop<") { "$setup${chain.code}" }
+            else { "({ $setup${chain.code} })" }
+        if chain.ty.contains("&") { for root in recv.roots { chain.roots.push(root.clone()) } }
+        return chain
     }
     if recv.ty.starts_with("#Sequence<") || recv.ty.starts_with("#Range<") {
         return p.sequence_consumer(recv, hint)?
@@ -96,6 +117,25 @@ fn Parser.resume_iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { 
     let ty = if is_ref(source) { "&$item" } else { item.clone() }
     p.pos -= 1
     p.iter_chain("${recv.code}.0", ty, hint, false, "${recv.code}.1")?
+}
+
+// Store one evaluated item in the same cursor representation as returned
+// iterators. Shared scalar items retain the loan of the original place.
+fn Parser.once_item(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let item = if hint.starts_with("#Sequence<") { type_args(hint)[0].clone() } else { "" }
+    if p.eat("::") {
+        let args = p.type_list()?
+        if args.len() != 1 { fail error_at(at, "once expects one type argument") }
+        if args[0] != "_" { item = args[0].clone(); p.validate_type(item)? }
+    }
+    p.expect("(")?
+    let value = p.expression(0, item)?
+    require_type(at, item, value.ty)?
+    p.finish_args()?
+    if !iter_scalar(value.ty) && !scalar_reference(value.ty) { fail error_at(at, "unsupported once item") }
+    let roots = if tracked_reference(value.ty) { borrow_roots(value) } else { [] }
+    let code = "({ let items: Vec<${blood_type(value.ty)}> = [${stored_value(value)}]; (move items, 0u64, false) })"
+    Expr { code, ty: "#Sequence<${value.ty}>", roots }
 }
 
 // Materialize a bounded repeat only when consumed by collect or extend.
@@ -139,6 +179,17 @@ fn Parser.iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnos
         if !p.at("{") { fail error_at(method, "expected a for loop after map.iter()") }
         return expr(recv.code, compound("#MapEntries", type_args(base)))
     }
+    if method.text == "into_iter" && !is_ref(recv.ty) && option_type(base) {
+        let item = type_args(base)[0]
+        if !iter_scalar(item) && !scalar_reference(item) { fail error_at(method, "unsupported iterator item") }
+        p.expect("(")?
+        p.expect(")")?
+        p.check_move(recv, method)?
+        let tag = if base.starts_with("Result<") { ".Ok" } else { ".Some" }
+        let input = if recv.named_place && p.copy_capture(base) { "(${recv.code}).clone()" } else { "move (${recv.code})" }
+        let code = "({ let items: Vec<${blood_type(item)}> = []; if $input is $tag(entry) { items.push(entry) }; (move items, 0u64, false) })"
+        return Expr { code, ty: "#Sequence<$item>", roots: recv.roots.clone() }
+    }
     let item = element(base)
     if item == "" { fail error_at(method, "expected an array, slice, or vector") }
     let mutable = method.text == "iter_mut" ||
@@ -170,6 +221,10 @@ fn Parser.iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnos
     }
     if consume && p.at(".") && p.tokens[p.pos+1].text == "chain" {
         return p.chain_iterators(recv, item)?
+    }
+    if consume && hint.starts_with("#Sequence<") && (p.at(")") || p.at(",")) {
+        require_type(method, type_args(hint)[0], item)?
+        return Expr { code: "(move ${recv.code}, 0u64, false)", ty: "#Sequence<$item>", roots: recv.roots.clone() }
     }
     if p.at(";") || ((p.at(")") || p.at(",")) && (consume || borrowed)) {
         let source = if borrowed { "&$base" } else { base.clone() }
@@ -778,20 +833,27 @@ priv fn Parser.chain_iterators(mut p: Parser, first: Expr, item: str) -> Expr fa
 priv fn Parser.sequence_consumer(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
     let item = type_args(recv.ty)[0]
     let at = p.take()?
-    let value = recv.code
+    let value = recv.code.clone()
     let range = recv.ty.starts_with("#Range<")
     if at.text == "collect" && !range {
+        let _ = p.consume_sequence(recv)
         let target = p.iter_target(at, hint)?
         if target != "Vec<_>" { require_type(at, "Vec<$item>", target)? }
         p.expect("(")?
         p.expect(")")?
         let code = "({ let seq = move $value; assert !seq.2 || seq.0.is_empty(); seq.0.slice(seq.1, seq.0.len()) })"
-        return expr(code, "Vec<$item>")
+        return Expr { code, ty: "Vec<$item>", roots: recv.roots.clone() }
     }
-    if at.text != "next" || !recv.writable { fail error_at(at, "expected next() on a mutable iterator") }
+    if at.text != "next" || (!recv.writable && recv.named_place) { fail error_at(at, "expected next() on a mutable iterator") }
+    // A temporary receiver can be mutably borrowed. Evaluate it exactly once.
+    let setup = ""
+    if !recv.named_place {
+        value = "temporary_${p.pos}"
+        setup = "let $value = move ${recv.code}; "
+    }
     p.expect("(")?
     p.expect(")")?
-    let next = "({ let result: Option<${blood_type(item)}> = .None; "
+    let next = "({ ${setup}let result: Option<${blood_type(item)}> = .None; "
     if range {
         next.push("if $value.0 < $value.1 { result = .Some($value.0); $value.0 += 1 }; ")
     } else {
@@ -799,7 +861,7 @@ priv fn Parser.sequence_consumer(mut p: Parser, recv: Expr, hint: str) -> Expr f
         next.push("if $value.1 < $value.0.len() { result = .Some($value.0[$value.1]); $value.1 += 1 }; ")
     }
     next.push("result })")
-    expr(next, "Option<$item>")
+    Expr { code: next, ty: "Option<$item>", roots: recv.roots.clone() }
 }
 
 test "open ranges cannot become unbounded eager sequences" {

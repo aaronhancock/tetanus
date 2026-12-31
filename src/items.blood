@@ -686,7 +686,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             return
         }
         let name = p.ident()?
-        if (part == "iter" && name == "repeat") || (part == "hint" && name == "unreachable_unchecked") ||
+        if (part == "iter" && (name == "repeat" || name == "once")) || (part == "hint" && name == "unreachable_unchecked") ||
             (part == "cmp" && (name == "min" || name == "max")) ||
             (part == "mem" && (name == "swap" || name == "drop" || name == "size_of" ||
                 name == "size_of_val" || name == "align_of" || name == "align_of_val")) {
@@ -916,6 +916,7 @@ fn Parser.drop_value(mut p: Parser) -> Expr fails { Diagnostic } {
             }
         }
     }
+    let _ = p.consume_sequence(v)
     if p.needs_drop(v.ty)? { return p.drop_owned(v, p.tokens[p.pos-1])? }
     if v.cell_guard != "" && is_ref(v.ty) { return p.drop_guard(v)? }
     if p.cell_mode && p.cell_release(v.ty, "value", 0)? != "" { return p.cell_drop(v)? }

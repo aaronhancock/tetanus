@@ -11,6 +11,56 @@ from textwrap import dedent
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAMS = {
+    "one_item": """
+        use std::iter::once as single;
+        fn main() {
+            let mut calls = 0;
+            let mut it = single({ calls += 1; calls });
+            println!("{} {} {}", calls, it.next().unwrap(), it.next().is_none());
+            let v = core::iter::once({ calls += 1; calls }).next().unwrap();
+            println!("{} {}", calls, v);
+            for n in std::iter::once(1).map(|x| x + 1) { println!("{}", n); }
+        }
+    """,
+    "one_borrow": """
+        use std::iter::once;
+        struct Field { n: i32 }
+        impl Field {
+            fn values(&self) -> impl Iterator<Item = &i32> { once(&self.n) }
+        }
+        fn main() {
+            let mut field = Field { n: 7 };
+            let mut it = field.values();
+            println!("{}", it.next().unwrap());
+            drop(it);
+            field.n = 8;
+            for &n in field.values() { println!("{}", n); }
+        }
+    """,
+    "optional_sequence": """
+        fn take(v: &mut Option<Vec<i32>>) -> Option<impl Iterator<Item = i32>> {
+            v.take().map_or(None, |items| Some(items.into_iter()))
+        }
+        fn main() {
+            let mut input = Some(vec![4, 9]);
+            let mut values = take(&mut input).unwrap();
+            println!("{} {} {}", values.next().unwrap(), values.next().unwrap(), input.is_none());
+            println!("{}", take(&mut input).is_none());
+        }
+    """,
+    "choice_into_iter": """
+        fn main() {
+            let x = Some(7);
+            let mut it = x.into_iter();
+            println!("{} {} {}", it.next().unwrap(), it.next().is_none(), x.unwrap());
+            let ok: Result<i32, i32> = Ok(6);
+            println!("{}", ok.into_iter().next().unwrap());
+            let err: Result<i32, i32> = Err(2);
+            println!("{} {}", err.into_iter().count(), None::<i32>.into_iter().next().is_none());
+            let total = std::iter::once(4).map(|n| n * 2).sum::<i32>();
+            println!("{}", total);
+        }
+    """,
     "returned_pointer": """
         struct Item(i32);
         fn number()->fn(Item)->i32{|x|x.0}
@@ -501,6 +551,27 @@ fn main() {
 }
 
 REJECTED = {
+    "opaque_iterator_drop": """
+        struct Field { n: i32 }
+        impl Field {
+            fn values(&self) -> impl Iterator<Item = &i32> { std::iter::once(&self.n) }
+        }
+        fn main() {
+            let mut field = Field { n: 7 };
+            let mut it = field.values();
+            println!("{}", it.next().unwrap());
+            field.n = 8;
+        }
+    """,
+    "once_live": """use std::iter::once;fn main(){let mut x=1;let mut it=once(&x);x=2;println!("{}",it.next().unwrap());}""",
+    "once_receiver": """struct Foo{x:i32} impl Foo{fn inside(&self)->impl Iterator<Item=&i32>{std::iter::once(&self.x)}} fn main(){let mut a=Foo{x:3};let mut it=a.inside();a.x=4;println!("{}",it.next().unwrap());}""",
+    "once_next_loan": """use std::iter::once;fn main(){let mut x=1;let mut it=once(&x);let v=it.next().unwrap();x=2;println!("{}",v);}""",
+    "once_local_return": """fn foo<'a>()->impl Iterator<Item=&'a i32>{let x=3;std::iter::once(&x)}fn main(){}""",
+    "once_collect_loan": """use std::iter::once;fn main(){let mut x=1;let v=once(&x).collect::<Vec<_>>();x=2;println!("{}",v[0]);}""",
+    "once_immutable": """fn main(){let it=std::iter::once(3);let x=it.next();}""",
+    "once_static": """fn bad<'a>(x:&'a i32)->impl Iterator<Item=&'static i32>{std::iter::once(x)} fn main(){}""",
+    "once_stored_loop": """fn main(){let mut x=1;let it=std::iter::once(&x);for n in it{x=2;println!("{}",n);}}""",
+    "once_direct_loop": """fn main(){let mut x=1;for n in std::iter::once(&x){x=2;println!("{}",n);}}""",
     "returned_capture": "fn get(x:i32)->fn(i32)->i32{move |n|n+x}fn main(){}",
     "pointer_field_output": "struct S(fn(i32)->i32);fn main(){let s=S(|x|x==1);}",
     "pointer_field_static": "struct S(fn(&i32));fn only(x:&'static i32){}fn main(){let s=S(only);}",

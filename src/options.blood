@@ -365,7 +365,7 @@ priv fn transpose(code: str, types: Vec<str>, at: lex.Token) -> Expr fails { Dia
     fail error_at(at, "transpose expects Option<Result<T, E>> or Result<Option<T>, E>")
 }
 
-priv fn Parser.choice_method(mut p: Parser, recv: Expr, at: lex.Token, types: Vec<str>) -> Expr fails { Diagnostic } {
+priv fn Parser.choice_method(mut p: Parser, recv: Expr, at: lex.Token, types: Vec<str>, expected: str) -> Expr fails { Diagnostic } {
     let name = at.text
     let result = types.len() == 2
     let ty = pointee(recv.ty)
@@ -379,7 +379,9 @@ priv fn Parser.choice_method(mut p: Parser, recv: Expr, at: lex.Token, types: Ve
     let eager = name == "or" || name == "map_or"
     let mapping = name == "map_or" || name == "map_or_else"
     if eager {
-        let value = p.expression(0, if mapping { "" } else { ty.clone() })?
+        let value = p.expression(0, if !mapping { ty.clone() }
+            else if p.at("None") && expected.starts_with("Option<") { expected.clone() }
+            else { "" })?
         if !mapping { require_type(at, ty, value.ty)?; if !value.roots.is_empty() { add_roots(mut roots, value) } }
         output = value.ty.clone()
         // Eager defaults always evaluate, after the receiver and before selection.
@@ -475,7 +477,7 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token, expected: str 
     }
     if name == "or" || name == "or_else" || name == "map_or" || name == "map_or_else" ||
         (!result && name == "ok_or_else") {
-        return p.choice_method(recv, at, types)?
+        return p.choice_method(recv, at, types, expected)?
     }
     if !result && (name == "get_or_insert" || name == "get_or_insert_with") {
         // The return value is a view. Writes through an exclusive reference

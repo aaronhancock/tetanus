@@ -624,6 +624,7 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
             if b.ty == "#StandardFn" {
                 if !p.at("(") && !p.at("::") { continue }
                 if b.code == "min" || b.code == "max" { return p.ordering_call(t, b.code.clone())? }
+                if b.code == "once" { return p.once_item(t, hint)? }
                 if b.code == "repeat" { return p.repeat_items(t, hint)? }
                 if b.code == "unreachable_unchecked" { return p.unreachable_hint(t, hint)? }
                 return p.memory_function(t, b.code.clone())?
@@ -662,6 +663,10 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
             let at = p.take()?
             if !hash_name(at.text) { fail p.error("unknown collection") }
             return p.associated(at, hint)?
+        }
+        if (name == "std" || name == "core") && sequence_at(p.tokens, p.pos, ["::", "iter", "::", "once"]) {
+            p.pos += 4
+            return p.once_item(t, hint)?
         }
         if (name == "std" || name == "core") && sequence_at(p.tokens, p.pos, ["::", "iter", "::", "empty"]) {
             p.pos += 4

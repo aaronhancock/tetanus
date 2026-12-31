@@ -282,10 +282,13 @@ fn Parser.stored_range(mut p: Parser, first: Expr, at: lex.Token) -> Expr fails 
     expr("(${start.code}, ${end.code})", "#Range<${end.ty}>")
 }
 
-fn Parser.iter_body(mut p: Parser, start: lex.Token, base: u64) -> str fails { Diagnostic } {
+fn Parser.iter_body(mut p: Parser, start: lex.Token, base: u64, roots: Vec<str> = []) -> str fails { Diagnostic } {
     p.loops += 1
     p.breaks.push("()")
+    let mark = p.reservations.len()
+    for root in roots { p.reservations.push(root.clone()) }
     let body = p.block("()")?
+    p.reservations.truncate(mark)
     p.loops -= 1
     p.breaks.truncate(p.breaks.len()-1)
     require_type(start, "()", body.ty)?
@@ -441,7 +444,7 @@ fn Parser.stored_iter_loop(mut p: Parser, pattern: IterPattern, first: Expr, at:
     let deref = pattern.deref
     let source = type_args(first.ty)[0]
     let adapted = first.ty.starts_with("#AdaptedLoop<")
-    let borrowed = (first.ty.starts_with("#Iter<") || adapted) && is_ref(source)
+    let borrowed = (first.ty.starts_with("#Iter<") || first.ty.starts_with("#Sequence<") || adapted) && is_ref(source)
     let item = if first.ty.starts_with("#Iter<") { element(pointee(source)) }
         else if borrowed { pointee(source) } else { source.clone() }
     if deref && !borrowed { fail error_at(at, "reference pattern requires borrowed iterator items") }
@@ -449,7 +452,9 @@ fn Parser.stored_iter_loop(mut p: Parser, pattern: IterPattern, first: Expr, at:
     let base = p.locals.len()
     let var = p.bind(pattern.name, if borrowed && !deref { "&$item" } else { item.clone() }, pattern.writable)
     let state = "stored_${p.pos}"
-    let body = p.iter_body(at, base)?
+    let _ = p.consume_sequence(first)
+    let roots = if reference_collection(first.ty) { first.roots.clone() } else { [] }
+    let body = p.iter_body(at, base, roots)?
     if adapted { return "${first.code}let $var = ${first.entry_slot}; $body }" }
     let code = "let $state = move ${first.code}\n${p.indent()}"
     if first.ty.starts_with("#Reverse<") {

@@ -55,6 +55,7 @@ fn scalar_reference(ty: str) -> bool {
 }
 
 fn reference_collection(ty: str) -> bool {
+    if ty.starts_with("#Sequence<&") { return tracked_reference(type_args(ty)[0]) }
     (ty.starts_with("Vec<&") || ty.starts_with("[&")) && tracked_reference(element(ty))
 }
 
@@ -311,6 +312,9 @@ fn Parser.type_lifetimes(p: Parser, start: u64) -> Vec<str> {
     }
     if i > start && p.tokens[i].text == "&" && explicit_lifetime(p.tokens[i+1]) {
         return [p.tokens[i+1].text.clone()]
+    }
+    if sequence_at(p.tokens, i, ["impl", "Iterator", "<", "Item", "=", "&"]) && explicit_lifetime(p.tokens[i+6]) {
+        return [p.tokens[i+6].text.clone()]
     }
     if sequence_at(p.tokens, i, ["[", "&"]) && explicit_lifetime(p.tokens[i+2]) {
         return [p.tokens[i+2].text.clone()]

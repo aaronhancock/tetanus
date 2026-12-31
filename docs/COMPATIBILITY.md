@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 714/987 valid standalone programs (+185 since 0.22), rejected 1,311/1,311 invalid ones and matched 466/572 valid run-pass programs (+123). The [reviewed list](../tests/upstream-runtime.csv) includes 413 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 273 valid programs failed translation or validation. The [performance rerun](#performance-at-709-valid-programs) covers the earlier compiler at 709 valid programs.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 716/987 valid standalone programs (+187 since 0.22), rejected 1,311/1,311 invalid ones and matched 466/572 valid run-pass programs (+123). The [reviewed list](../tests/upstream-runtime.csv) includes 413 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 271 valid programs failed translation or validation. The [performance rerun](#performance-at-709-valid-programs) covers the earlier compiler at 709 valid programs.
+
+Two additional upstream compile checks pass for a borrowed field returned through `std::iter::once` and a vector iterator returned through `Option::map_or`. The [iterator tests](../tests/iterator_cases.py) compare single evaluation, cursor exhaustion, explicit drop, borrowed items and empty or populated `Option` and `Result` iterators with rustc. Returned opaque iterators retain their loans until consumed or dropped. The new stored iterators support scalar items and shared scalar references. Arbitrary adapter chains and general non-Copy items remain incomplete.
 
 Two upstream programs now match Rust at runtime for a generic function selected with explicit type arguments and for methods stored in local variables. [Trait tests](../tests/trait_cases.py) also check that copies of a method share the implementation chosen by the first call, generic mappers respect type bounds and unsafe functions cannot serve as safe mappers. Inference remains limited when a method needs a receiver type from a later callback or a function has a mix of explicit and inferred parameters.
 
@@ -233,7 +235,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | closures | 57/91 | 80/80 | 43/57 | 34 |
 | for-loop-while | 42/51 | 14/14 | 41/50 | 9 |
 | generics | 33/36 | 35/35 | 32/33 | 3 |
-| impl-trait | 67/116 | 150/150 | 13/19 | 49 |
+| impl-trait | 69/116 | 150/150 | 13/19 | 47 |
 | lifetimes | 24/40 | 100/100 | 5/8 | 16 |
 | match | 22/28 | 40/40 | 20/22 | 6 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
@@ -242,7 +244,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 64/88 | 104/104 | 43/63 | 24 |
 | traits | 170/210 | 189/189 | 122/140 | 40 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 714/987 | 1311/1311 | 466/572 | 273 |
+| Total | 716/987 | 1311/1311 | 466/572 | 271 |
 
 ## Language changes in 0.22
 
