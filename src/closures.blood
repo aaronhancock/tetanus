@@ -239,7 +239,7 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
             let arg = p.ident()?
             if by_ref && arg == "_" { fail p.error("expected a named ref binding") }
             let typed = p.eat(":")
-            let lifetime = if typed && p.at("&") && (deref_pattern || p.tokens[p.pos+1].text == "'static") {
+            let lifetime = if typed && p.at("&&") { "#late" } else if typed && p.at("&") {
                 if explicit_lifetime(p.tokens[p.pos+1]) { p.tokens[p.pos+1].text.clone() } else { "#late" }
             } else { "" }
             let ty = if typed { p.read_type()? } else { "" }
@@ -662,11 +662,12 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
             p.closures[index].params[i].roots = borrow_roots(v)
             if !exclusive { for root in borrow_roots(v) { p.reservations.push(root.clone()) } }
         }
-        if param.deref_pattern && param.ref_pattern {
-            param.roots = borrow_roots(v)
-            if param.lifetime != "" && param.lifetime != "#late" {
-                p.regions.require(v, param.lifetime, at)?
-            }
+        if param.deref_pattern && param.ref_pattern { param.roots = borrow_roots(v) }
+        if param.lifetime != "" && param.lifetime != "#late" {
+            let arg = v.clone()
+            arg.roots = borrow_roots(v)
+            p.regions.require(arg, param.lifetime, at)?
+            param.roots = arg.roots.clone()
         }
         param.ty = v.ty.clone()
         p.closures[index].params[i].ty = v.ty.clone()

@@ -172,7 +172,7 @@ fn Parser.repeat_items(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { 
     expr(code, ty)
 }
 
-fn Parser.iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
+fn Parser.iterator(mut p: Parser, recv: Expr, hint: str, statement: bool) -> Expr fails { Diagnostic } {
     let method = p.take()?
     let base = pointee(recv.ty)
     if method.text == "iter" { while is_ref(base) { base = pointee(base) } }
@@ -213,6 +213,14 @@ fn Parser.iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnos
     if p.at("{") {
         // A plain iterator used directly as a for loop's source.
         return expr(recv.code, if borrowed { "&$base" } else { base.clone() })
+    }
+    // Predicate consumers only need a view for the current iteration.
+    // No borrowed aggregate has to be stored in the result.
+    if borrowed && (item.starts_with("Box<") || p.record(item).is_some()) && p.at(".") {
+        let name = p.tokens[p.pos+1].text
+        if name == "find" || name == "position" || name == "any" || name == "all" {
+            return p.lower_chain(recv.code, "&$item", hint, false, "", RangeInput { discard: statement })?
+        }
     }
     if item != "String" && !iter_scalar(item) && !scalar_reference(item) && !option_type(item) && !item.starts_with("JoinHandle<") { fail error_at(method, "unsupported iterator item type '$item'") }
     let ty = if borrowed { "&$item" } else { item.clone() }
@@ -321,6 +329,9 @@ priv fn Parser.iter_closure(mut p: Parser, parameter: str, code: str, expected: 
         if !is_ref(ty) { fail p.error("closure pattern expects a borrowed value") }
         ty = pointee(ty)
         if ty == "String" { fail p.error("cannot move a String through a borrowed closure pattern") }
+        if (ty.starts_with("Box<") || p.record(ty).is_some()) && !p.copy_capture(ty) {
+            fail p.error("cannot move an iterator item through a shared reference")
+        }
     }
     let base = p.locals.len()
     let flat = flat_item ?? ""
@@ -366,6 +377,7 @@ priv fn Parser.iter_closure(mut p: Parser, parameter: str, code: str, expected: 
         fail error_at(p.tokens[start], "cannot move a capture out of a flat_map callback")
     }
     // No jump from an inlined closure may escape into the surrounding Rust function.
+    let initializer = std.u64.MAX
     for i in start..p.pos {
         let t = p.tokens[i]
         if t.kind == "id" && t.text != name && !parameters.contains(t.text) && (i == start || p.tokens[i-1].text != ".") {
@@ -386,7 +398,10 @@ priv fn Parser.iter_closure(mut p: Parser, parameter: str, code: str, expected: 
                 break
             }
         }
-        let binding = t.text == "=" && i >= start + 2 && p.tokens[i-2].text == "let"
+        if t.text == "let" && i+2 < p.pos && p.tokens[i+2].text == ":" {
+            initializer = p.outer_token(i+3, p.outer_token(i+3, p.pos, ";"), "=")
+        }
+        let binding = t.text == "=" && (i == initializer || (i >= start+2 && p.tokens[i-2].text == "let"))
         if t.text == "return" || t.text == "break" || t.text == "continue" || t.text == "?" ||
             t.text == "mut" || (assignment(t.text) && !binding) ||
             (t.text == "." && (p.tokens[i+1].text == "push_str" || p.tokens[i+1].text == "clear")) {
@@ -552,7 +567,7 @@ fn Parser.join_iterator_tail(mut p: Parser) {
     p.pos = name+2
 }
 
-priv struct RangeInput { bounds: str = "", inclusive: bool = false, reverse: bool = false, socket: bool = false, cycle: str = "" }
+priv struct RangeInput { discard: bool = false, bounds: str = "", inclusive: bool = false, reverse: bool = false, socket: bool = false, cycle: str = "" }
 
 fn Parser.socket_lines(mut p: Parser, fd: str, hint: str) -> Expr fails { Diagnostic } {
     p.lower_chain(fd, "Result<String, IoError>", hint, false, "", RangeInput { socket: true })?
@@ -851,6 +866,18 @@ priv fn Parser.chain_body(mut p: Parser, source: str, initial: str, hint: str,
                 steps.push("${inner}index_$input += 1u64\n")
             } else {
                 let string = pointee(ty) == "String"
+                if name == "find" && is_ref(ty) && !iter_scalar(pointee(ty)) {
+                    let discard = range.discard && p.at(";")
+                    let some = sequence_at(p.tokens, p.pos, [".", "is_some", "(", ")"])
+                    let none = sequence_at(p.tokens, p.pos, [".", "is_none", "(", ")"])
+                    if discard || some || none {
+                        if !discard { p.pos += 4 }
+                        output = "bool"
+                        init = if none { "true" } else { "false" }
+                        steps.push("${inner}if ${body.code} { $result = !$init; $exit_loop }\n")
+                        break
+                    }
+                }
                 if !string && !iter_scalar(pointee(ty)) { fail error_at(method, "'$name' expects scalar items") }
                 let borrowed = is_ref(ty)
                 if is_ref(ty) && p.at(".") && (p.tokens[p.pos+1].text == "copied" || p.tokens[p.pos+1].text == "cloned") {

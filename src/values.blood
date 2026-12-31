@@ -364,6 +364,20 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         result.roots = if recv.named_place || is_ref(recv.ty) { borrow_roots(recv) } else { ["#temporary"] }
         return result
     }
+    // Field access autodereferences shared layers such as the &&T
+    // received by find on a borrowed iterator. Keep the borrow roots
+    // and never grant write access through an outer shared reference.
+    if recv.ty.starts_with("&&") && p.pos+1 < p.tokens.len() && p.tokens[p.pos+1].text != "(" && p.tokens[p.pos+1].text != "::" {
+        let base = ty.clone()
+        while is_ref(base) { base = pointee(base) }
+        if base.starts_with("Box<") || base.starts_with("(") || p.record(base).is_some() {
+            let parent = recv.clone()
+            parent.ty = "&$base"
+            parent.writable = false
+            parent.borrowed_place = true
+            return p.member(parent, hint)?
+        }
+    }
     if ty.starts_with("Box<") && p.pos+1 < p.tokens.len() && p.tokens[p.pos+1].text != "::" {
         let inner = type_args(ty)[0]
         let method = p.tokens[p.pos+1].text == "("

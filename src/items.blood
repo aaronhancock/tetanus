@@ -833,7 +833,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
         let name = p.ident()?
         if (part == "iter" && (name == "repeat" || name == "once")) || (part == "hint" && (name == "unreachable_unchecked" || name == "black_box")) ||
             (part == "cmp" && (name == "min" || name == "max")) ||
-            (part == "mem" && (name == "swap" || name == "drop" || name == "zeroed" || name == "size_of" ||
+            (part == "mem" && (name == "swap" || name == "drop" || name == "zeroed" || name == "transmute" || name == "size_of" ||
                 name == "size_of_val" || name == "align_of" || name == "align_of_val")) {
             let local = if p.eat("as") { p.ident()? } else { name.clone() }
             p.imported.push(Binding { name: local, ty: "#StandardFn", code: name })
@@ -1030,7 +1030,58 @@ fn Parser.layout_query(mut p: Parser, at: lex.Token, name: str) -> u64 fails { D
     fail error_at(at, "expected size_of or align_of")
 }
 
+// Only expose the representation of an opaque result after checking
+// the source type. Never turn an integer into a Blood reference.
+priv fn Parser.transmute_value(mut p: Parser, at: lex.Token, hint: str, statement: bool) -> Expr fails { Diagnostic } {
+    if p.unsafe_depth == 0 { fail error_at(at, "mem::transmute requires unsafe") }
+    let source = ""
+    let target = hint.clone()
+    let explicit = false
+    if p.eat("::") {
+        let args = p.type_list()?
+        if args.len() != 2 { fail error_at(at, "transmute expects two type arguments") }
+        if args[0] != "_" { source = args[0].clone() }
+        if args[1] != "_" { target = args[1].clone(); explicit = true }
+    }
+    p.expect("(")?
+    let v = p.expression(0, source)?
+    p.finish_args()?
+    if source != "" { require_type(at, source, v.ty)? }
+    if target == "" || target == "_" || (!explicit && statement && p.at(";")) {
+        fail error_at(at, "transmute needs a destination type")
+    }
+    if is_ref(target) && !target.contains("&mut ") && target == v.ty { return v }
+    // An opaque integer still moves if its signature does not promise Copy.
+    if !p.copy_capture(v.ty) {
+        p.check_move(v, at)?
+        if v.named_place { p.transfer_local(v.code) }
+    }
+    let from = v.ty.clone()
+    while from.starts_with("#Hidden") { from = type_args(from)[0].clone() }
+    let .Some(width) = scalar_width(from) else { fail error_at(at, "expected a scalar transmute source") }
+    let .Some(size) = scalar_width(target) else { fail error_at(at, "expected a scalar transmute destination") }
+    if width != size { fail error_at(at, "transmute requires equal sizes") }
+    if from == target { return expr(v.code, target) }
+    let bits = if is_float(from) {
+        expr("(${v.code}).to_bits()", if width == 4 { "u32" } else { "u64" })
+    } else { expr(v.code, from) }
+    if target == "bool" {
+        let word = scalar_cast(bits, at, "u8")?
+        return expr("({ let byte = ${word.code}; assert byte <= 1u8; byte != 0u8 })", target)
+    }
+    if target == "char" {
+        let word = scalar_cast(bits, at, "u32")?
+        return expr("({ let n = ${word.code}; assert n <= 1114111u32 && (n < 55296u32 || n > 57343u32); n })", target)
+    }
+    if is_float(target) {
+        let word = scalar_cast(bits, at, if width == 4 { "u32" } else { "u64" })?
+        return expr("std.$target.from_bits(${word.code})", target)
+    }
+    scalar_cast(bits, at, target)?
+}
+
 fn Parser.memory_function(mut p: Parser, at: lex.Token, name: str, hint: str = "", statement: bool = false) -> Expr fails { Diagnostic } {
+    if name == "transmute" { return p.transmute_value(at, hint, statement)? }
     if name == "zeroed" {
         if p.unsafe_depth == 0 { fail error_at(at, "mem::zeroed requires unsafe") }
         let ty = hint.clone()

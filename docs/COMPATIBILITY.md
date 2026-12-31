@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 830/987 standalone programs that passed rustc metadata checks (+301 since 0.22), rejected 1,311/1,311 invalid ones and matched 525/572 valid run-pass programs (+182). The [reviewed list](../tests/upstream-runtime.csv) includes 468 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 157 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 833/987 standalone programs that passed rustc metadata checks (+304 since 0.22), rejected 1,311/1,311 invalid ones and matched 525/572 valid run-pass programs (+182). The [reviewed list](../tests/upstream-runtime.csv) includes 468 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 154 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 157 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 154 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Unsafe `std::mem::transmute` and `core::mem::transmute` support equal-width scalar conversions and shared references with the same type. Scalar results behind `impl Trait` use their concrete layout while moves follow the public bounds. Pointer and aggregate reinterpretation remain unsupported. Borrowed iterators over records and boxes support `any`, `all`, `position` and short-circuiting `find` when the result is discarded or tested with `is_some` or `is_none`. Tetanus also checks whether a typed closure parameter escapes through a captured vector.
 
 The `matches!` macro evaluates its subject once and uses the ordinary match compiler for guards and alternatives. An `@` binding can keep the whole record or enum while copying fields, including nested record bindings inside `Some`. Complex refutable subpatterns and guards on mutable whole bindings remain incomplete. Forwarded `stmt` macro fragments retain their statement identity for simple bindings and literal or identifier expressions.
 
@@ -711,8 +713,8 @@ These results cover the current compiler. The runtime denominator includes valid
 | closures | 74/91 | 80/80 | 52/57 | 17 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 35/36 | 35/35 | 33/33 | 1 |
-| impl-trait | 80/116 | 150/150 | 17/19 | 36 |
-| lifetimes | 27/40 | 100/100 | 5/8 | 13 |
+| impl-trait | 82/116 | 150/150 | 17/19 | 34 |
+| lifetimes | 28/40 | 100/100 | 5/8 | 12 |
 | match | 23/28 | 40/40 | 21/22 | 5 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
@@ -720,7 +722,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 76/88 | 104/104 | 54/63 | 12 |
 | traits | 188/210 | 189/189 | 133/140 | 22 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 830/987 | 1311/1311 | 525/572 | 157 |
+| Total | 833/987 | 1311/1311 | 525/572 | 154 |
 
 ## Language changes in 0.22
 

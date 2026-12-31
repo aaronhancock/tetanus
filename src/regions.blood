@@ -711,6 +711,21 @@ fn input_region(b: Binding, i: u64) -> str {
 // An existing vector can retain a new loan through its last use, even
 // when it was declared before the element's owner.
 fn Parser.retain_elements(mut p: Parser, code: str, value: Expr, at: lex.Token) fails { Diagnostic } {
+    // An elided reference in a typed closure parameter is fresh on
+    // every call. A captured collection outlives that argument, even
+    // when the element is a record represented by a Blood value.
+    if value.ty.starts_with("&") || reference_collection(value.ty) {
+        for c in p.closures {
+            if p.pos < c.start || p.pos > c.end { continue }
+            for param in c.params {
+                if param.lifetime != "#late" && !param.ref_pattern { continue }
+                if param.code != value.code && !value.roots.contains(param.code) { continue }
+                for outer in c.captures {
+                    if outer.code == code { fail error_at(at, "borrowed data escapes the closure") }
+                }
+            }
+        }
+    }
     if !scalar_reference(value.ty) && !reference_collection(value.ty) { return }
     for i in 0..p.locals.len() {
         if p.locals[i].code != code { continue }

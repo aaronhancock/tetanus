@@ -75,6 +75,45 @@ DROP_PAIR = ("struct Tag(i32); impl Drop for Tag {fn drop(&mut self){}} struct P
              "fn f(){let pair=Pair(Tag(1),Tag(2));let c=||{let t=pair.1;};c();")
 
 INVALID = {
+    "push_record_escape": (
+        "struct T{n:i32} fn f(){let mut out:Vec<&T> = Vec::new();"
+        "let mut put=|v:&T|{out.push(v);};let t=T{n:3};put(&t);}", "borrowed data escapes"),
+    "push_alias_escape": (
+        "fn f(){let mut out:Vec<&i32> = Vec::new();let mut put=|v:&i32|{let a=v;out.push(a);};put(&3);}",
+        "borrowed data escapes"),
+    "push_str_escape": (
+        'fn f(){let mut out:Vec<&str> = Vec::new();let mut put=|v:&str|{out.push(v);};put("a");}',
+        "borrowed data escapes"),
+    "push_static_short": (
+        "fn f(){let mut out:Vec<&'static i32> = Vec::new();"
+        "let mut put=|v:&'static i32|{out.push(v);};let n=3;put(&n);}", "does not live long enough"),
+    "transmute_safe": (
+        "fn f(){let x=std::mem::transmute::<u32,f32>(1);}", "requires unsafe"),
+    "transmute_size": (
+        "fn f(){let x=unsafe{std::mem::transmute::<_,u32>(10u16)};}", "equal sizes"),
+    "transmute_arg": (
+        "fn f(){let x=unsafe{std::mem::transmute::<u32,f32>(10u64)};}", "expected u32"),
+    "transmute_target": (
+        "fn f(){let x:i32=unsafe{std::mem::transmute::<u32,f32>(10)};}", "expected i32"),
+    "transmute_opaque": (
+        "fn n()->impl Sized{2u8}fn f(){unsafe{std::mem::transmute::<u8,i8>(n());}}", "expected u8"),
+    "transmute_missing": (
+        "fn f(){unsafe{std::mem::transmute(42);}}", "destination type"),
+    "transmute_arity": (
+        "fn f(){unsafe{std::mem::transmute::<u32>(42);}}", "two type arguments"),
+    "find_aggregate_move": (
+        "struct T(i32);fn f(v:Vec<T>){v.iter().find(|&&x| x.0==1);}", "cannot move an iterator item"),
+    "find_aggregate_type": (
+        "struct T(i32);fn f(v:Vec<T>){v.iter().find(|x| x.0);}", "expected bool"),
+    "find_shared_write": (
+        "struct T{n:i32} fn f(x:&&T){x.n=1;}", "mutable binding"),
+    "find_bad_local": (
+        "struct T(i32);fn f(v:Vec<T>){v.iter().find(|x| {let y:&T=**x; true});}", "expected &T"),
+    "transmute_type_bound": (
+        "fn n()->impl Copy{String::from(\"x\")}fn f(){unsafe{std::mem::transmute::<_,u8>(n());}}", "does not implement"),
+    "transmute_moved": (
+        "fn make()->impl Sized{7u32} fn f(){let x=make();unsafe{let a=std::mem::transmute::<_,i32>(x);"
+        "let b=std::mem::transmute::<_,i32>(x);}}", "use after drop"),
     "matches_guard": ("fn f(){let _=matches!(Some(3),Some(n) if n);}", "expected bool"),
     "matches_leak": ("fn f(){let _=matches!(Some(2),Some(t));let a=t;}", "unknown binding"),
     "matches_tail": ("fn f(){let _=matches!(1,1,2);}", "unexpected tokens after matches!"),
@@ -410,6 +449,95 @@ fn main() {
 
 def run(driver, work):
     runtime = {"drop_order": DROP, "inference": INFERENCE, "boxed": BOXED}
+    runtime["push_static"] = """
+        fn main() {
+            let mut out: Vec<&'static i32> = Vec::new();
+            let mut put = |v: &'static i32| { out.push(v); };
+            put(&3);
+            println!("{}", out.len());
+        }
+    """
+    runtime["opaque_bits"] = """
+        use std::mem::transmute as cast;
+        fn number() -> impl Sized {
+            0x80000000u32
+        }
+        fn main() {
+            unsafe {
+                let a: f32 = cast(number());
+                let b = cast::<f32, i32>(a);
+                let c = core::mem::transmute::<_, f64>(0x3ff0000000000000u64);
+                let d = std::mem::transmute::<_, usize>(-1isize);
+                println!("{} {} {} {}", a.to_bits(), b, c.to_bits(), d);
+            }
+        }
+    """
+    runtime["copy_bits"] = """
+        fn source() -> impl Copy {
+            65u32
+        }
+        fn main() {
+            let x = source();
+            unsafe {
+                let a = std::mem::transmute::<_, char>(x);
+                let b = std::mem::transmute::<_, i32>(x);
+                let c = std::mem::transmute::<u8, bool>(1);
+                println!("{} {} {}", a, b, c);
+            }
+        }
+    """
+    runtime["scalar_bits"] = """
+        use core::mem::transmute;
+        fn main() {
+            unsafe {
+                let a = transmute::<u32, f32>(0x7fc00011u32);
+                let b = transmute::<f32, u32>(a);
+                let c = transmute::<i8, u8>(-2);
+                let d = transmute::<i128, u128>(-1);
+                let e = transmute::<bool, u8>(true);
+                let f = transmute::<char, u32>('Z');
+                println!("{} {} {} {} {}", b, c, d, e, f);
+            }
+        }
+    """
+    runtime["boxed_find"] = """
+        struct Item {
+            n: i32,
+        }
+        fn main() {
+            let items = vec![
+                Box::new(Item { n: 2 }),
+                Box::new(Item { n: 5 }),
+                Box::new(Item { n: 7 }),
+            ];
+            let hit = items
+                .iter()
+                .find(|x| {
+                    let y: &&Box<Item> = unsafe { std::mem::transmute(x) };
+                    println!("{}", y.n);
+                    y.n == 5
+                })
+                .is_some();
+            let miss = items.iter().find(|x| x.n == 11).is_none();
+            println!("{} {} {}", hit, miss, items.len());
+        }
+    """
+    runtime["record_predicates"] = """
+        struct Item {
+            n: i32,
+        }
+        fn main() {
+            let values = vec![Item { n: 2 }, Item { n: 3 }];
+            let position = values.iter().position(|x| x.n == 3);
+            let all = values.iter().all(|x| x.n > 0);
+            let any = values.iter().any(|x| x.n == 8);
+            values.iter().find(|x| {
+                println!("{}", x.n);
+                x.n == 2
+            });
+            println!("{} {} {} {}", position.unwrap(), all, any, values[1].n);
+        }
+    """
     runtime["matches_scope"] = """
         fn main() {
             let mut n = 0;
