@@ -274,6 +274,9 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
     if name == "[" { return p.collection(t, hint, false)? }
     if t.kind == "num" {
         if p.at(".") && p.pos+2 < p.tokens.len() && p.tokens[p.pos+2].text == "(" {
+            if p.tokens[p.pos+1].text == "into" && hint.starts_with("Box<") && integer.valid(type_args(hint)[0]) {
+                return number(t, type_args(hint)[0], false)?
+            }
             if p.tokens[p.pos+1].text == "try_into" { return number(t, "", false)? }
             let inferred = p.integer_receiver(p.tokens[p.pos+1].text)
             if inferred != "" { return number(t, inferred, false)? }

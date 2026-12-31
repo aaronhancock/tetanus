@@ -62,7 +62,14 @@ fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fa
     let name = path.name
     let family = path.family
     let args = path.args
-    if args.is_empty() && hint.starts_with("$family<") { args = type_args(hint) }
+    if args.is_empty() && hint.starts_with("$family<") {
+        args = type_args(hint)
+        // map constrains the output, leaving the receiver's item independent.
+        if p.at("(") {
+            let end = p.outer_token(p.pos+1, p.tokens.len(), ")")
+            if end < p.tokens.len() && sequence_at(p.tokens, end+1, [".", "map", "("]) { args[0] = "" }
+        }
+    }
     if args.is_empty() {
         args.push("")
         if family == "Result" {
@@ -265,7 +272,7 @@ fn Parser.callback(mut p: Parser, parameter: str, hint: str, inline: bool) -> Ca
     Callback { arg, body, required_region: input_region }
 }
 
-priv fn Parser.closure_method(mut p: Parser, recv: Expr, at: lex.Token, types: Vec<str>) -> Expr fails { Diagnostic } {
+priv fn Parser.closure_method(mut p: Parser, recv: Expr, at: lex.Token, types: Vec<str>, expected: str) -> Expr fails { Diagnostic } {
     let name = at.text
     let result = types.len() == 2
     let fallback = name == "unwrap_or_else"
@@ -275,6 +282,13 @@ priv fn Parser.closure_method(mut p: Parser, recv: Expr, at: lex.Token, types: V
     let hint = if fallback { types[0].clone() }
         else if result && name == "and_then" { "Result<_, ${types[1]}>" }
         else { "" }
+    if name == "map" && ((result && expected.starts_with("Result<")) || (!result && expected.starts_with("Option<"))) {
+        let item = type_args(expected)[0]
+        let end = p.outer_token(p.pos, p.tokens.len(), ")")
+        if numeric_type(item) && end+1 < p.tokens.len() && p.tokens[end+1].text != "." && p.tokens[end+1].text != "?" {
+            hint = item.clone()
+        }
+    }
     if name == "map_err" && p.at("From") && p.result.starts_with("Result<") { hint = type_args(p.result)[1].clone() }
     let cb = p.callback(parameter, hint, false)?
     let _ = p.eat(",")
@@ -390,7 +404,7 @@ priv fn Parser.choice_method(mut p: Parser, recv: Expr, at: lex.Token, types: Ve
     choice
 }
 
-fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token, expected: str = "") -> Expr fails { Diagnostic } {
     let ty = pointee(recv.ty)
     let types = type_args(ty)
     let result = types.len() == 2
@@ -481,7 +495,7 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails 
     }
     if name == "map" || name == "and_then" || name == "unwrap_or_else" ||
         (result && name == "map_err") {
-        return p.closure_method(recv, at, types)?
+        return p.closure_method(recv, at, types, expected)?
     }
     p.expect(")")?
     if result && (name == "ok" || name == "err") {

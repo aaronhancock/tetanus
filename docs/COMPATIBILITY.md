@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 709/987 valid standalone programs (+180 since 0.22), rejected 1,311/1,311 invalid ones and matched 462/572 valid run-pass programs (+119). The [reviewed list](../tests/upstream-runtime.csv) includes 409 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 278 valid programs failed translation or validation. The [performance rerun](#performance-at-709-valid-programs) covers this compiler snapshot.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 712/987 valid standalone programs (+183 since 0.22), rejected 1,311/1,311 invalid ones and matched 464/572 valid run-pass programs (+121). The [reviewed list](../tests/upstream-runtime.csv) includes 411 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 275 valid programs failed translation or validation. The [performance rerun](#performance-at-709-valid-programs) covers the earlier compiler at 709 valid programs.
+
+Two upstream programs now match Rust at runtime for mutable array callbacks inside `Option::map` and a boxed integer cloned before closure capture. A third passes compilation for a wildcard match that leaves its subject unread. [Collection tests](../tests/collections_cases.py) cover repeated mutable calls, conflicting borrows, chained maps and UTF-8 byte conversions. Mutable arguments require a stable local place. Indexed expressions, temporaries and mutable references returned from these closures remain unsupported.
 
 Two more upstream programs match Rust at runtime. One calls a trait method on a function pointer and the other uses a blanket `FnOnce` implementation for a closure. Two more pass compilation checks for a function item returning an opaque type in a trait obligation and for noncapturing closures passed to an async function. [Trait tests](../tests/trait_cases.py) exercise callback output inference, repeated calls, argument and result mismatches, unsafe functions and static input lifetimes. The new generic closure path handles typed noncapturing closures with owned results. Captures, borrowed results and propagation of I/O requirements through arbitrary trait calls remain incomplete.
 
@@ -226,7 +228,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | array-slice-vec | 40/46 | 17/17 | 38/43 | 6 |
 | async-await | 66/94 | 132/132 | 7/12 | 28 |
 | borrowck | 45/73 | 261/261 | 29/45 | 28 |
-| closures | 54/91 | 80/80 | 41/57 | 37 |
+| closures | 57/91 | 80/80 | 43/57 | 34 |
 | for-loop-while | 42/51 | 14/14 | 41/50 | 9 |
 | generics | 32/36 | 35/35 | 31/33 | 4 |
 | impl-trait | 67/116 | 150/150 | 13/19 | 49 |
@@ -238,7 +240,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 64/88 | 104/104 | 43/63 | 24 |
 | traits | 169/210 | 189/189 | 121/140 | 41 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 709/987 | 1311/1311 | 462/572 | 278 |
+| Total | 712/987 | 1311/1311 | 464/572 | 275 |
 
 ## Language changes in 0.22
 

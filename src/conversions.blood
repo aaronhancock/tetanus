@@ -142,6 +142,7 @@ fn Parser.conversion_bound(p: Parser, ty: str, bound: str) -> bool {
     let src = if into { ty.clone() } else { args[0].clone() }
     let dest = if into { args[0].clone() } else { ty.clone() }
     if src == dest || (dest == "Box<$src>" && sized_type(src)) || lossless_scalar(src, dest) { return true }
+    if dest == "Vec<u8>" && (src == "&str" || src == "String") { return true }
     if dest == "String" && (src == "&str" || src == "&String") { return true }
     for c in p.conversions {
         if c.source == src && c.target == dest && (c.method == "from" || (into && c.method == "into")) { return true }
@@ -177,6 +178,9 @@ fn Parser.convert_value(mut p: Parser, value: Expr, target: str, method: str, at
             return p.convert_call(index, value.code)
         }
     }
+    if !fallible && target == "Box<_>" && integer.valid(value.ty) {
+        return expr("Box.new(${value.code})", "Box<${value.ty}>")
+    }
     if !fallible && target == "Box<${value.ty}>" && sized_type(value.ty) {
         p.check_move(value, at)?
         let mode = if p.copy_capture(value.ty) { "" } else { "move " }
@@ -202,6 +206,12 @@ fn Parser.convert_value(mut p: Parser, value: Expr, target: str, method: str, at
     }
     if !fallible {
         if value.ty == target { return value.clone() }
+        if target == "Vec<u8>" && (value.ty == "&str" || value.ty == "String") {
+            p.check_move(value, at)?
+            let bytes = if value.ty == "String" { "({ let text = move ${value.code}; tt_vec(std.bytes.of_str(text)) })" }
+                else { "tt_vec(std.bytes.of_str(${value.code}))" }
+            return expr(bytes, target)
+        }
         if target == "String" && (value.ty == "&str" || value.ty == "&String") {
             let code = if value.code.starts_with("\"") { value.code.clone() } else { "(${value.code}).clone()" }
             return expr(code, target)

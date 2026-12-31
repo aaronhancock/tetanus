@@ -210,10 +210,11 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         if pointee(inferred).starts_with("#Cell<") && p.at("&") == is_ref(inferred) { hint = inferred }
     }
     if hint == "" && p.cell_mode { hint = p.cell_context(name) }
-    if ((hint == "" || hint == "Box<_>") && p.at("Box")) ||
+    let box_into = at.kind == "num" && sequence_at(p.tokens, p.pos+1, [".", "into", "(", ")"])
+    if ((hint == "" || hint == "Box<_>") && (p.at("Box") || box_into)) ||
         ((hint == "" || hint == "Vec<_>") && p.at("vec")) {
         let inferred = p.next_context(name)
-        if (p.at("Box") && inferred.starts_with("Box<")) || (p.at("vec") && inferred.starts_with("Vec<")) {
+        if ((p.at("Box") || box_into) && inferred.starts_with("Box<")) || (p.at("vec") && inferred.starts_with("Vec<")) {
             hint = inferred
         } else if p.at("vec") { hint = p.vector_context(name) }
     }

@@ -414,8 +414,14 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             if types.len() > 1 && types.len()*2 == i-p.pos+1 { expected = "(${std.text.join(types, ", ")})" }
         }
     }
+    let start = p.pos
     let subject = p.array_subject(expected, true)?
     p.expect("{")?
+    // A wildcard does not read a local place. Keep evaluating arbitrary
+    // scrutinee expressions, including calls with observable effects.
+    if subject.named_place && p.pos == start+2 && sequence_at(p.tokens, p.pos, ["_", "=>"]) {
+        subject.code = "true"
+    }
     // Blood represents a diverging function's return type as unit.
     // Keep the call and its effects before the unreachable continuation.
     if subject.ty == "!" {

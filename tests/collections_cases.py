@@ -352,7 +352,36 @@ fn main() {
 }
 """
 
-ACCEPT = [nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
+mutable_callbacks = """
+fn run<F: Fn(&mut i32)>(f: F, x: &mut i32) { f(x); }
+fn main() {
+    let mut x = 1;
+    let add = |v: &mut i32| *v += 2;
+    let r = &mut x;
+    add(r);
+    add(r);
+    run(|v| *v += 3, &mut x);
+    let mut a = [1i8];
+    let update = |v: &mut [i8; 1]| v[0] += 2;
+    update(&mut a);
+    println!("{} {}", x, a[0]);
+}
+"""
+callback_context = """
+fn main() {
+    let s = String::from("abc");
+    let f = move || match s { _ => 42 };
+    drop(s);
+    let x: Box<_> = 22.into();
+    let a: Option<u64> = Some(3i32).map(|n| n + 1).map(|v| v as u64);
+    let b: Vec<u8> = "é".into();
+    let t = String::from("é");
+    let c: Vec<u8> = t.into();
+    println!("{} {} {} {} {}", f(), *x, a.unwrap(), b[0], c[1]);
+}
+"""
+
+ACCEPT = [mutable_callbacks, callback_context, nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
           reassign, wrappers, sharing, typed, array_keys, large_keys]
 
 REJECT = {
@@ -392,6 +421,13 @@ BAD_WRAPPERS = {
 }
 
 REJECT.update(BAD_WRAPPERS)
+REJECT["callback_capture"] = 'fn main(){let mut x=1;let f=|n:&mut i32|{*n+=x;};f(&mut x);}'
+REJECT["callback_alias"] = 'fn main(){let mut x=1;let f=|n:&mut i32,k:&mut i32|*n+=*k;f(&mut x,&mut x);}'
+REJECT["callback_shared_second"] = 'fn main(){let mut x=1;let f=|n:&mut i32,k:&i32|*n+=*k;f(&mut x,&x);}'
+REJECT["callback_shared_first"] = 'fn main(){let mut x=1;let f=|k:&i32,n:&mut i32|*n+=*k;f(&x,&mut x);}'
+REJECT["boxed_overflow"] = 'fn main(){let x:Box<u8>=300.into();}'
+REJECT["bytes_moved"] = 'fn main(){let s=String::from("abc");let b:Vec<u8>=s.into();println!("{}",s);}'
+REJECT["callback_escape"] = 'fn main(){let mut x=1;let f=|a:&mut i32|a;let _=f(&mut x);}'
 REJECT["nested_array_length"] = "fn main(){match ([1,2],0){([a,b,c],_)=>(),_=>()}}"
 REJECT["nested_array_type"] = "fn main(){match ([1,2],0){([true,_],_)=>(),_=>()}}"
 REJECT["nested_array_duplicate"] = "fn main(){match ([1,2],0){([x,x],_)=>()}}"

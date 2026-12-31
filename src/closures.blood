@@ -130,6 +130,7 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
     let depth = 0u64
     let angles = 0u64
     let identifiers: Vec<str> = []
+    let unread: Vec<str> = []
     let loans: Vec<CaptureLoan> = []
     while depth > 0 || angles > 0 || (!p.at(delimiter) && !(stop != ";" && p.at(","))) {
         let t = p.take()?
@@ -151,7 +152,9 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
             fail error_at(t, "control transfer in a stored closure is unsupported")
         }
         if t.kind == "id" && (p.pos == start+1 || p.tokens[p.pos-2].text != ".") {
-            identifiers.push(t.text.clone())
+            if p.pos >= start+2 && p.tokens[p.pos-2].text == "match" && sequence_at(p.tokens, p.pos, ["{", "_", "=>"]) {
+                unread.push(t.text.clone())
+            } else { identifiers.push(t.text.clone()) }
         }
         if t.kind == "str" && t.text.contains("{") {
             for b in p.locals { if t.text.contains("{${b.name}") { identifiers.push(b.name.clone()) } }
@@ -170,9 +173,14 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
     for i in 0..p.locals.len() { visible.insert(p.locals[i].name.clone(), i) }
     for i in 0..p.locals.len() {
         let b = p.locals[i]
-        if !identifiers.contains(b.name) || visible.lookup(b.name) != .Some(i) { continue }
+        if visible.lookup(b.name) != .Some(i) { continue }
         let shadow = for param in params { if param.name == b.name { break true } } else { false }
         if shadow { continue }
+        if !identifiers.contains(b.name) {
+            // Resolve the wildcard scrutinee without moving or borrowing it.
+            if unread.contains(b.name) { captures.push(b.clone()) }
+            continue
+        }
         if b.ty == "#dropped" { fail error_at(p.tokens[start], "capture of a moved value") }
         let bound = b.clone()
         if owned && !p.copy_capture(b.ty) {
@@ -193,6 +201,7 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
             for j in start..end {
                 let token = p.tokens[j]
                 if token.text == b.name && (j == start || p.tokens[j-1].text != ".") {
+                    if j > start && p.tokens[j-1].text == "match" && sequence_at(p.tokens, j+1, ["{", "_", "=>"]) { continue }
                     if p.pattern_captures(b, start, j, end) is .Some(fields) {
                         for part in fields {
                             if part.name == "_" { continue }
@@ -345,6 +354,20 @@ fn Parser.transfer_closure(mut p: Parser, index: u64, name: str, writable: bool,
     std.text.join(setup, "; ")
 }
 
+// Inline a mutable reference as its caller's place. Re-evaluating an
+// index or a temporary on every use would change Rust's evaluation order.
+priv fn Parser.callback_place(mut p: Parser, value: Expr, at: lex.Token) -> str fails { Diagnostic } {
+    let stable = for b in p.locals {
+        if b.code == value.code && (b.writable || b.ty.starts_with("&mut ")) { break true }
+    } else { false }
+    if !stable || value.projected_slot != "" || value.dynamic_case != std.u64.MAX {
+        fail error_at(at, "mutable callback argument requires a stable local")
+    }
+    if p.reservations.contains(value.code) || p.reservations.contains("#exclusive:${value.code}") { fail error_at(at, "overlapping callback arguments") }
+    p.reservations.push("#exclusive:${value.code}")
+    value.code.clone()
+}
+
 fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
     let f = p.closures[index].clone()
     if f.immutable_fn_mut { fail error_at(at, "FnMut needs a mutable parameter for direct calls") }
@@ -357,16 +380,18 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
     let locals = f.captures.clone()
     if !f.writable && !(f.once && f.owned) { for i in 0..locals.len() { locals[i].writable = false } }
     let code = "({ "
+    let mark = p.reservations.len()
     p.expect("(")?
     for i in 0..f.params.len() {
         let param = f.params[i].clone()
         if i > 0 { p.expect(",")? }
         let v = p.expression(0, param.ty)?
         require_type(at, param.ty, v.ty)?
-        if is_ref(v.ty) && v.ty.starts_with("&mut ") { fail error_at(at, "unsupported mutable closure argument") }
+        let exclusive = v.ty.starts_with("&mut ")
         if is_ref(v.ty) {
             for loan in f.loans {
-                if loan.exclusive && loan.field == "" && borrow_roots(v).contains(loan.owner) {
+                if (loan.exclusive || exclusive) && (overlapping_fields(v.code, "${loan.owner}${loan.field}") ||
+                    (loan.field == "" && borrow_roots(v).contains(loan.owner))) {
                     fail error_at(at, "closure argument overlaps an exclusive capture")
                 }
             }
@@ -383,6 +408,7 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
         if is_ref(v.ty) {
             p.check_pointer_input(f.pointer_contract, i, v, at)?
             p.closures[index].params[i].roots = borrow_roots(v)
+            if !exclusive { for root in borrow_roots(v) { p.reservations.push(root.clone()) } }
         }
         if param.deref_pattern && param.ref_pattern {
             param.roots = borrow_roots(v)
@@ -392,6 +418,12 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
         }
         param.ty = v.ty.clone()
         p.closures[index].params[i].ty = v.ty.clone()
+        if exclusive {
+            if param.ref_pattern || param.deref_pattern { fail error_at(at, "expected a simple mutable reference parameter") }
+            param.code = p.callback_place(v, at)?
+            locals.push(move param)
+            continue
+        }
         // A ref pattern borrows the callee's parameter, not the caller's
         // place. Non-Copy arguments are still transferred at the call.
         if param.ref_pattern { p.check_move(v, at)? }
@@ -404,6 +436,7 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
     }
     if !f.params.is_empty() { let _ = p.eat(",") }
     p.expect(")")?
+    p.reservations.truncate(mark)
     if f.signature_only {
         p.closures[index].used = true
         let source = pointer_source(f.pointer_contract)
@@ -416,7 +449,11 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
         if f.pointer_contract.starts_with("#FnPtrFixed") { fail error_at(at, "unresolved pointer result lifetime") }
         return expr("callback_result", f.result)
     }
-    p.inline_closure(index, move locals, move code, at, hint)?
+    let value = p.inline_closure(index, move locals, move code, at, hint)?
+    if value.ty.starts_with("&mut ") && (for param in f.params { if param.ty.starts_with("&mut ") { break true } } else { false }) {
+        fail error_at(at, "mutable closure results require lifetime tracking")
+    }
+    value
 }
 
 fn Parser.inline_closure(mut p: Parser, index: u64, move locals: Vec<Binding>, move code: str, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
@@ -982,6 +1019,8 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
     let immutable_fn_mut = false
     let call = std.u64.MAX
     let borrowed: Vec<str> = []
+    let exclusive: Vec<str> = []
+    let reserved = p.reservations.len()
     // Evaluate self once before the callback arguments. A shared receiver
     // stays borrowed while the closure runs, including through aliases.
     let first = 0u64
@@ -1030,6 +1069,12 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
                 add_roots(mut borrowed, value)
                 params[i].roots = borrow_roots(value)
             }
+            if value.ty.starts_with("&mut ") {
+                params[i].code = p.callback_place(value, at)?
+                exclusive.push(value.code.clone())
+                continue
+            }
+            if is_ref(value.ty) { for root in borrow_roots(value) { p.reservations.push(root.clone()) } }
             let target = "callback_arg_${p.pos}_$i"
             params[i].code = target.clone()
             code.push("let $target = ${stored_value(value)}; ")
@@ -1055,9 +1100,10 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
     }
     let _ = p.eat(",")
     p.expect(")")?
+    p.reservations.truncate(reserved)
     if call == std.u64.MAX { fail error_at(at, "missing callback argument") }
     for loan in p.closures[call].loans {
-        if loan.exclusive && borrowed.contains(loan.owner) {
+        if exclusive.contains(loan.owner) || (loan.exclusive && borrowed.contains(loan.owner)) {
             fail error_at(at, "callback needs exclusive access to a borrowed argument")
         }
     }
