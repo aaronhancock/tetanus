@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 863/987 standalone programs that passed rustc metadata checks (+334 since 0.22), rejected 1,311/1,311 invalid ones and matched 538/572 valid run-pass programs (+195). The [reviewed list](../tests/upstream-runtime.csv) includes 478 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 124 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 864/987 standalone programs that passed rustc metadata checks (+335 since 0.22), rejected 1,311/1,311 invalid ones and matched 538/572 valid run-pass programs (+195). The [reviewed list](../tests/upstream-runtime.csv) includes 478 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 123 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 124 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 123 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Generic future factories can prove that a shared reference is `Send` from a `Sync` bound on its target. The [async tests](../tests/async_cases.py) exercise a static reference across a nested await and reject a missing `Sync` bound. Upstream issue 64477 passes checking. A boxed factory whose entire body is `unimplemented!()` fails at construction, even when the caller never polls it. Capture checks still conservatively consider all parameters of a returned async block.
 
 A function item can carry explicit early-bound lifetimes through a local copy or a callback. The generated Blood calls share the same function body. The [regression tests](../tests/upstream_cases.py) verify a copied generic function, a callback, invalid lifetime arguments and a borrowed input that cannot satisfy a static requirement. Opaque return types can infer a tuple struct from a constructor with explicit lifetime arguments and check those arguments against a precise capture list. Both new upstream cases are compile checks. General higher-ranked inference and variance remain incomplete.
 
@@ -752,7 +754,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | Rust UI topic | Valid accepted | Invalid rejected | Runtime matched | Valid blocked |
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 44/46 | 17/17 | 41/43 | 2 |
-| async-await | 79/94 | 132/132 | 9/12 | 15 |
+| async-await | 80/94 | 132/132 | 9/12 | 14 |
 | borrowck | 61/73 | 261/261 | 41/45 | 12 |
 | closures | 78/91 | 80/80 | 54/57 | 13 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
@@ -766,7 +768,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 79/88 | 104/104 | 57/63 | 9 |
 | traits | 192/210 | 189/189 | 134/140 | 18 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 863/987 | 1311/1311 | 538/572 | 124 |
+| Total | 864/987 | 1311/1311 | 538/572 | 123 |
 
 ## Language changes in 0.22
 

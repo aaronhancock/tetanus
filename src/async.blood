@@ -19,6 +19,7 @@ priv struct AsyncFunction {
     // Keep the output type's original tokens, including lifetime arguments.
     factory_end: u64 = 0,
     boxed: bool = false,
+    diverges: bool = false,
     send: bool = false,
     send_only: bool = false,
     output_at: u64 = 0,
@@ -477,6 +478,7 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
         let boxed = factory && a.ts[arrow+1].text == "Pin"
         let send_only = factory && a.ts[arrow+2].text == "Send"
         let send = send_only
+        let diverges = false
         if refinement != std.u64.MAX {
             result = a.pollers[refinement].output.clone()
             output_at = arrow+1
@@ -500,18 +502,30 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
                     send = true
                 }
             }
-            if send {
-                if !generic.is_empty() { fail parser.error("generic Send factories require a capture proof") }
-                a.send_roots.push(i)
-            }
             let capture = parser.eat("+")
             if capture { parser.expect("'_")? }
             if boxed {
                 parser.close_type()?
                 parser.close_type()?
             }
+            // A diverging boxed factory never constructs a future. Its
+            // arguments need not outlive the call or be sent to a poller.
+            let macros: Vec<str> = ["unimplemented", "todo", "panic", "unreachable"]
+            diverges = boxed && parser.at("{") && a.mates[parser.pos] == parser.pos+5 &&
+                macros.contains(a.ts[parser.pos+1].text) &&
+                sequence_at(a.ts, parser.pos+2, ["!", "(", ")"])
+            if send && !diverges {
+                for param in params {
+                    if !generic.is_empty() && !parser.prove_bound(param.ty, "Send", generic, []) {
+                        fail parser.error("future is not Send: cannot prove Send for '${param.ty}'")
+                    }
+                }
+                a.send_roots.push(i)
+            }
             let refs = 0u64
-            for param in params { if param.ty.contains("&") { refs += 1 } }
+            for param in params {
+                if !diverges && (capture || param.lifetime != "'static") && param.ty.contains("&") { refs += 1 }
+            }
             if (capture && refs != 1) || (!capture && refs != 0 && (!method || boxed)) {
                 fail parser.error("expected a single captured lifetime on a borrowed future")
             }
@@ -597,7 +611,7 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
             }
         }
         let required = method && container == "trait" && parser.at(";")
-        if factory && !required && refinement == std.u64.MAX {
+        if factory && !diverges && !required && refinement == std.u64.MAX {
             // Any other statements before construction must run eagerly.
             // Only a direct block can use the ordinary async call frame.
             let outer = parser.pos
@@ -629,7 +643,7 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
         else if !required || !a.methods.contains(name) { a.methods.insert(name.clone(), index) }
         a.functions.push(AsyncFunction { name, poll: "", start: i, body: parser.pos, params, bindings, generic, method, result, refinement,
                                          trait_scope: if container == "trait" { trait_scope } else { 0 },
-                                         factory_end, send, send_only, boxed, output_at, output_end, split_end, callback_bound, callback, task_slot, task_bound, task_end, task_split })
+                                         factory_end, send, send_only, boxed, diverges, output_at, output_end, split_end, callback_bound, callback, task_slot, task_bound, task_end, task_split })
     }
     for path in a.sync_methods {
         if a.async_traits.lookup(path) is .Some(pos) { fail error_at(a.ts[pos], "inconsistent synchronous and async method '$path'") }
@@ -899,7 +913,13 @@ priv fn AsyncPass.store_call(mut a: AsyncPass, item: AsyncValue) -> str fails { 
     }
     if names.len()+offset != count { fail error_at(a.ts[item.start], "wrong number of async arguments") }
     if ready { return names[0].clone() }
-    "$callee(${std.text.join(names, ", ")})"
+    let call = "$callee(${std.text.join(names, ", ")})"
+    if !closure && a.functions[item.index].diverges {
+        let value = "${a.prefix}result_${item.start}"
+        a.emit(item.start, "let $value = $call;")
+        return value
+    }
+    call
 }
 
 // Preserve argument evaluation at construction, moving only the delayed

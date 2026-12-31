@@ -24,6 +24,21 @@ pub mod future { pub use super::block_on; }
 """
 
 PASS = {
+    "generic_send": ("""
+use std::future::Future;
+use std::pin::Pin;
+fn read<T: Sync + Copy>(x: &'static T) -> Pin<Box<dyn Future<Output=T> + Send>> {
+    Box::pin(async move { print!("read "); *x })
+}
+fn fetch<T: Sync + Copy>(x: &'static T) -> impl Future<Output=T> + Send {
+    async move { read(x).await }
+}
+fn main() {
+    let future = fetch(&42);
+    print!("start ");
+    println!("{}", pollster::block_on(future));
+}
+""", "start read 42\n"),
     "async_callback_mut": ("""
 async fn twice(mut f: impl AsyncFnMut() -> i32) -> i32 { f().await + f().await }
 fn main() {
@@ -492,6 +507,13 @@ fn main() { println!("{}", futures::executor::block_on(count())); }
 }
 
 REJECT = {
+    "generic_send_without_sync": ("""
+use std::future::Future;
+fn fetch<T: Send + Copy>(x: &'static T) -> impl Future<Output=T> + Send {
+    async move { *x }
+}
+fn main() {}
+""", "future is not Send"),
     "async_callback_result": ("""
 async fn apply(f: impl AsyncFn(i32) -> i32) -> i32 { f(5).await }
 fn main() { apply(async |n| true); }
