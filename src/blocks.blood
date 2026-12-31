@@ -178,6 +178,7 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         if inferred.starts_with("(") { hint = inferred }
     }
     let previous = p.initializer
+    let value_start = p.pos
     p.initializer = p.pos
     let context = if hint == "" && p.at("[") && p.tokens[p.pos+1].kind == "num" {
         let inferred = p.next_context(name)
@@ -217,6 +218,13 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     if !(hint == "Vec<_>" && value.ty.starts_with("Vec<")) { require_type(at, hint, value.ty)? }
     if hint != "" && p.tokens[type_start-1].text == ":" && p.record(hint).is_some() {
         p.check_record_regions(value, p.type_lifetimes(type_start), at)?
+    }
+    if boxed_signature(hint).is_some() && !value.roots.is_empty() && p.tokens[type_start-1].text == ":" {
+        for i in type_start..value_start {
+            if p.tokens[i].text == "+" && p.tokens[i+1].kind == "lifetime" {
+                p.regions.require(value, p.tokens[i+1].text, at)?
+            }
+        }
     }
     if lifetime != "" {
         if !tracked_reference(value.ty) { fail error_at(at, "unsupported local lifetime type") }
@@ -365,6 +373,9 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     if !lhs.writable { fail error_at(op, "assignment requires a mutable binding or field") }
     if op.text == "+=" && lhs.ty == "String" && lhs.entry_setup.is_empty() {
         let append = p.arg_code("&str")?
+        if lhs.projected_slot != "" {
+            return "({ let text = $append; ${lhs.box_setup}${lhs.projected_slot}.push(text) })"
+        }
         return "${lhs.code}.push($append)"
     }
     if op.text != "=" && !integer.valid(lhs.ty) && !is_float(lhs.ty) {
@@ -419,6 +430,9 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     }
     if lhs.cell_guard != "" { return p.assign_cell(lhs, op, rhs)? }
     if cell_type(lhs.ty) { return p.reassign_cell(lhs, op, rhs)? }
+    if lhs.projected_slot != "" {
+        return "({ let assigned = ${stored_value(rhs)}; ${lhs.box_setup}${lhs.projected_slot} ${op.text} assigned })"
+    }
     if !lhs.entry_setup.is_empty() {
         // Rust evaluates the RHS before resolving the destination for
         // assignment and for built-in numeric compound assignment.
@@ -480,6 +494,16 @@ fn Parser.block_tail(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         let at = p.tokens[p.pos].clone()
         if at.kind == "eof" { fail p.error("expected '}'") }
         out.push(pad)
+        if p.at("{") && (p.tokens[p.pos+1].text == "|" || p.tokens[p.pos+1].text == "||") {
+            let end = p.outer_token(p.pos+1, p.tokens.len(), "}")
+            if end+1 < p.tokens.len() && p.tokens[end+1].text == ";" && p.outer_token(p.pos+1, end, ";") == end {
+                p.pos += 1
+                p.discard_closure("}")?
+                p.expect("}")?
+                p.expect(";")?
+                continue
+            }
+        }
         if p.at("let") { p.join_iterator_tail() }
         let revived = p.revive_drop(at)?
         if revived != "" {

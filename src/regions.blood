@@ -354,7 +354,7 @@ fn Parser.record_regions(mut p: Parser) {
             p.regions.inputs[index] = (b.code.clone(), source.clone())
             for bound in b.type_lifetimes { p.regions.edges.push((source.clone(), bound.clone())) }
         }
-        if b.ty.starts_with("Box<dyn ") && !b.type_lifetimes.is_empty() {
+        if (b.ty.starts_with("Box<dyn ") || boxed_signature(b.ty).is_some()) && !b.type_lifetimes.is_empty() {
             // The box is owned, but its erased payload can still borrow
             // for the object lifetime. Keep that bound across moves.
             let place = b.code.clone()
@@ -366,7 +366,7 @@ fn Parser.record_regions(mut p: Parser) {
         let .Some(i) = p.record(pointee(b.ty)) else { continue }
         let record = p.records[i]
         for f in record.fields {
-            if f.lifetime == "" || (!tracked_reference(f.ty) && !f.ty.starts_with("#PhantomData<")) { continue }
+            if f.lifetime == "" || (!tracked_reference(f.ty) && !f.ty.starts_with("#PhantomData<") && boxed_signature(f.ty).is_none()) { continue }
             let source = "'static"
             let parameter = record.lifetimes.len()
             let output = ""
@@ -428,7 +428,7 @@ fn Regions.require_record(r: Regions, value: Expr, at: lex.Token) fails { Diagno
         value.field_borrows.is_empty() && !value.ty.starts_with("Box<") && !value.ty.starts_with("Vec<") {
         r.require(value, r.output_args[0], at)?
     }
-    if value.ty.starts_with("Box<dyn ") && !value.roots.is_empty() {
+    if (value.ty.starts_with("Box<dyn ") || boxed_signature(value.ty).is_some()) && !value.roots.is_empty() {
         let target = if r.output_args.is_empty() { "'static" } else { r.output_args[0].clone() }
         r.require(value, target, at)?
     }
@@ -500,7 +500,7 @@ fn Parser.borrow_argument(p: Parser, f: Function, index: u64, v: Expr, at: lex.T
     }
     if index >= f.regions.inputs.len() { return }
     let label = f.regions.inputs[index].1
-    let output = if f.result.starts_with("Box<dyn ") && !f.regions.output_args.is_empty() {
+    let output = if (f.result.starts_with("Box<dyn ") || boxed_signature(f.result).is_some()) && !f.regions.output_args.is_empty() {
         f.regions.output_args[0].clone()
     } else { f.regions.output.clone() }
     // A result can borrow the contents of a record for longer than
@@ -548,6 +548,11 @@ fn Parser.borrow_argument(p: Parser, f: Function, index: u64, v: Expr, at: lex.T
 }
 
 fn Parser.field_lifetime(p: Parser) -> str {
+    if sequence_at(p.tokens, p.pos, ["Box", "<", "dyn"]) &&
+        (p.tokens[p.pos+3].text == "Fn" || p.tokens[p.pos+3].text == "FnMut" || p.tokens[p.pos+3].text == "FnOnce") {
+        let labels = p.type_lifetimes(p.pos)
+        if !labels.is_empty() { return labels[0].clone() }
+    }
     let i = p.pos
     let width = p.phantom_path(p.peek(), i+1)
     if width > 0 || (for b in p.aliases { if b.name == p.peek() && b.ty == "#PhantomData<T>" { break true } } else { false }) {

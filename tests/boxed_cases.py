@@ -7,6 +7,40 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 CASES = {
+    "disjoint_box_fields": """
+struct Pair { a:i32, b:i32 }
+fn bump(x:&mut i32){*x+=1;}
+fn main(){
+    let mut p=Box::new(Pair{a:2,b:6});
+    let (a,b)=(&mut p.a,&mut p.b);
+    bump(a);
+    *b+=*a;
+    println!("{} {}",p.a,p.b);
+}
+""",
+    "forward_call": """
+fn run(mut f:Box<dyn FnMut(i32)->i32>){ println!("{} {}", f(2), f(4)); let once:Box<dyn FnOnce(i32)->i32> = f; println!("{}",once(8)); }
+fn main(){let n=10;let f:Box<dyn Fn(i32)->i32+Send> = Box::new(move |x| n+x);run(f);}
+""",
+    "shorthand_upcast": """
+struct Task { action: Box<dyn FnMut()->usize> }
+fn main() {
+    let text = String::from("hi");
+    let action:Box<dyn Fn()->usize> = Box::new(move || text.len());
+    let mut task=Task{action};
+    println!("{} {}", (task.action)(),(task.action)());
+}
+""",
+    "mutable_box_fields": """
+struct Counter { n:i32, callback: Box<dyn FnMut(i32)->i32> }
+fn main() {
+    let mut state=1;
+    let mut counter=Box::new(Counter {n:0, callback:Box::new(move |v| {state+=v;state})});
+    counter.n=(counter.callback)(3);
+    counter.n+=(counter.callback)(2);
+    println!("{}", counter.n);
+}
+""",
     "temporary_mutable_callable": """
 fn factory(mut state:i32)->Box<dyn FnMut(i32)->i32> {
     println!("factory {}", state);
@@ -178,6 +212,26 @@ fn main(){
 }
 
 INVALID = {
+    "overlapping_box_fields": """
+struct Pair { a:i32, b:i32 }
+fn main(){
+    let mut p=Box::new(Pair{a:2,b:6});
+    let (a,b)=(&mut p.a,&mut p.a);
+    *b+=*a;
+}
+""",
+    "extend_field": """
+struct Task<'a>{callback:Box<dyn FnMut()+'a>}
+fn escape<'a>(t:Task)->Task<'a>{t}
+fn main(){}
+""",
+    "strengthen_call": "fn main(){let f:Box<dyn FnMut()> =Box::new(||());let g:Box<dyn Fn()> =f;}",
+    "add_send": "fn main(){let f:Box<dyn Fn()> =Box::new(||());let g:Box<dyn FnMut()+Send> =f;}",
+    "signature_mismatch": "fn main(){let f:Box<dyn Fn(u8)> =Box::new(|_|());let g:Box<dyn FnMut(u16)> =f;}",
+    "extend_lifetime": "fn f<'a>(g:Box<dyn Fn()+'a>)->Box<dyn FnMut()+'static>{g} fn main(){}",
+    "extend_local": "fn f<'a>(g:Box<dyn Fn()+'a>){let h:Box<dyn Fn()+'static> =g;} fn main(){}",
+    "undeclared_lifetime": "struct Task{callback:Box<dyn Fn()+'a>} fn main(){}",
+    "immutable_field": "struct S{n:i32} fn main(){let x=Box::new(S{n:1});x.n=2;}",
     "moved_copy": "fn main(){let mut n=0;let f=||n+=1;let a=f;let b=f;}",
     "moved_method": "fn main(){let mut v=vec![1];let f=||v.push(2);let a=f;let b=f;}",
     "moved_field": "fn main(){let mut t=(0,0);let f=||{t.0+=1;};let a=f;let b=f;}",

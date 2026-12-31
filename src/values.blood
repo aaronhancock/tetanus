@@ -219,6 +219,13 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
     fail error_at(at, "unsupported associated item '${at.text}::$name'")
 }
 
+// Keep ordinary reads shared. Materialize a mutable view only when a
+// projected field becomes an assignment target or a mutable callback.
+priv fn Expr.box_field(v: Expr, field: str) -> str {
+    if v.projected_slot == "" { return "" }
+    "${v.projected_slot}.$field"
+}
+
 fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
     let ty = pointee(recv.ty)
@@ -227,8 +234,20 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         let method = p.tokens[p.pos+1].text == "("
         if (!method && (p.record(inner).is_some() || inner.starts_with("("))) ||
             (method && !p.has_trait_method(ty, at.text) && p.has_trait_method(inner, at.text)) {
+            let writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
             let projected = Expr { code: "(${recv.code}).view()", ty: "&$inner", roots: borrow_roots(recv) }
-            return p.member(projected, hint)?
+            if writable && !method {
+                let place = if recv.projected_slot == "" { recv.code.clone() } else { recv.projected_slot.clone() }
+                projected.ty = "&mut $inner"
+                projected.box_setup = "${recv.box_setup}let box_view_${p.pos} = $place.view_of_mut(); "
+                projected.projected_slot = "box_view_${p.pos}[0]"
+            }
+            let result = p.member(projected, hint)?
+            if !method && writable && result.projected_slot != "" && recv.projected_slot == "" {
+                let field = if at.kind == "num" && inner.starts_with("(") { ".${at.text}" } else { ".f_${at.text}" }
+                result.field_loans.push(CaptureLoan { owner: recv.code.clone(), field, exclusive: false })
+            }
+            return result
         }
     }
     if at.kind == "num" {
@@ -237,7 +256,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         let args = type_args(ty)
         let writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
         if ty.starts_with("(") && i < args.len() {
-            return Expr { code: "${recv.code}.$i", ty: args[i].clone(), writable }
+            return Expr { code: "${recv.code}.$i", ty: args[i].clone(), writable, box_setup: recv.box_setup.clone(), projected_slot: recv.box_field("$i") }
         }
         if p.record(ty) is .Some(r) && p.records[r].tuple && i < p.records[r].fields.len() {
             p.records[r].fields[i].visible(at)?
@@ -245,7 +264,8 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
             let code = "${recv.code}.f_$i"
             if shared_slice(f.ty) { code = "$code.view_of()" }
             let roots: Vec<str> = if f.lifetime == "'static" { ["#static"] } else { borrow_roots(recv) }
-            return Expr { code, ty: p.concrete_type(f.ty, p.records[r].types_for(ty), at)?, writable, roots }
+            return Expr { code, ty: p.concrete_type(f.ty, p.records[r].types_for(ty), at)?, writable, roots,
+                          box_setup: recv.box_setup.clone(), projected_slot: recv.box_field("f_$i") }
         }
         fail error_at(at, "invalid tuple field")
     }
@@ -431,6 +451,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
                     }
                     let access = if shared_slice(f.ty) { "$code.f_$field.view_of()" } else { "$code.f_$field" }
                     return Expr { code: access, ty: p.concrete_type(f.ty, p.records[i].types_for(ty), at)?, writable, roots,
+                                  box_setup: recv.box_setup.clone(), projected_slot: recv.box_field("f_$field"),
                                   borrowed_place: recv.borrowed_place || p.destructors.contains(type_name(ty)) }
                 }
             }

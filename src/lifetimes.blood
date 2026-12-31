@@ -11,6 +11,10 @@ fn Parser.field_type(mut p: Parser, declared: Vec<str>, variant: bool) -> str fa
     let ty = p.read_type()?
     for i in begin..p.pos {
         let token = p.tokens[i]
+        if boxed_signature(ty).is_some() && token.kind == "lifetime" && token.late == 0 &&
+            !variant && token.text != "'static" && !declared.contains(token.text) {
+            fail error_at(token, "undeclared lifetime ${token.text}")
+        }
         // References in a function pointer have their own elision rules.
         if token.text == "fn" { break }
         if token.text != "&" { continue }

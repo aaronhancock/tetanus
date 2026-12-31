@@ -157,8 +157,11 @@ struct Parser {
 
 struct Expr {
     temporary_callable: bool = false,
+    box_setup: str = "",
+    projected_slot: str = "",
     temporary_storage: str = "",
     tuple_places: Vec<str> = [],
+    field_loans: Vec<CaptureLoan> = [],
     field_borrows: Vec<(u64, str)> = [],
     borrowed_place: bool = false,
     indexed: bool = false,
@@ -266,6 +269,11 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool) ->
             let writable = b.writable && !borrowed
             let access = b.ty.clone()
             for j in i+1..p.locals.len() {
+                if p.locals[j].loan_end >= p.pos && !p.locals[j].ref_pattern && p.locals[j].pattern_owner != "" &&
+                    overlapping_fields(p.locals[j].pattern_owner, "${b.code}${p.capture_field(p.pos)}") {
+                    if p.locals[j].ty.starts_with("&mut ") { fail error_at(at, "field is already mutably borrowed") }
+                    writable = false
+                }
                 // Pattern conflicts are checked after evaluating the RHS,
                 // which may itself be the last use of the binding.
                 if !p.locals[j].ref_pattern && p.locals[j].loan_end >= p.pos &&

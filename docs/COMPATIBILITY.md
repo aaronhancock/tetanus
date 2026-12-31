@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 592/987 valid standalone programs (+63 since 0.22), rejected 1,311/1,311 invalid ones and matched 377/572 valid run-pass programs (+34). The [reviewed list](../tests/upstream-runtime.csv) includes 327 nonempty and 50 empty entry points. All earlier compile agreements and runtime matches held. The remaining 395 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 598/987 valid standalone programs (+69 since 0.22), rejected 1,311/1,311 invalid ones and matched 382/572 valid run-pass programs (+39). The [reviewed list](../tests/upstream-runtime.csv) includes 332 nonempty and 50 empty entry points. All earlier compile agreements and runtime matches held. The remaining 389 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+
+Five more upstream programs match at runtime. A sixth passes compile checks for disjoint borrows of boxed fields. [Boxed callback tests](../tests/boxed_cases.py) cover conversion from `Fn` to `FnMut` and `FnOnce`, stateful calls through a boxed record, and rejection of stronger auto traits or lifetimes. Boxed closures still require owned captures for nonempty environments. Assignment to nested fields through a mutable box now evaluates the right side before borrowing the destination.
 
 Four additional upstream `impl Trait` programs pass compile checks. [Opaque type tests](../tests/opaque_cases.py) cover conditional and recursive returns, const arguments alongside anonymous type parameters, and shared references passed through generic identity functions. Branch inference still rejects records when it cannot establish a shared lifetime for the hidden result. These four upstream cases are compile-only.
 

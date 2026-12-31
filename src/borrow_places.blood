@@ -98,3 +98,23 @@ fn Parser.check_retained(p: Parser, container: str, value: Expr, at: lex.Token) 
     }
     fail error_at(at, "exclusive borrow retained by a collection across loop iterations")
 }
+
+// Destructuring a tuple of field borrows must retain places, not copy
+// their contents. The normal tuple checker has already verified the types.
+fn Parser.bind_box_fields(mut p: Parser, loans: Vec<CaptureLoan>, names: Vec<str>, types: Vec<str>) -> str {
+    let start = p.pos
+    let views: Vec<str> = []
+    for loan in loans { if !views.contains(loan.owner) { views.push(loan.owner.clone()) } }
+    let code = ""
+    for i in 0..views.len() { code.push("let fields_${start}_$i = ${views[i]}.view_of_mut(); ") }
+    for i in 0..loans.len() {
+        let loan = loans[i]
+        let place = for j in 0..views.len() {
+            if loan.owner == views[j] { break "fields_${start}_$j[0]${loan.field}" }
+        } else { "${loan.owner}${loan.field}" }
+        let last = p.last_local_use(names[i])
+        p.locals.push(Binding { name: names[i].clone(), ty: types[i].clone(), code: place,
+            pattern_owner: "${loan.owner}${loan.field}", loan_end: last })
+    }
+    code
+}

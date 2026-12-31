@@ -499,8 +499,9 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     if p.at("..") || p.at("..=") { return p.iterator_range(v, first, hint)? }
     if p.eat(")") {
         return Expr { code: "(${v.code})", ty: v.ty.clone(), writable: v.writable, indexed: v.indexed, borrowed_place: v.borrowed_place,
+                      box_setup: v.box_setup.clone(), projected_slot: v.projected_slot.clone(),
                       temporary_callable: v.temporary_callable, roots: v.roots.clone(),
-                      tuple_places: v.tuple_places.clone(),
+                      tuple_places: v.tuple_places.clone(), field_loans: v.field_loans.clone(),
                       entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone(),
                       cell_guard: v.cell_guard.clone(), cell_owned: v.cell_owned,
                       static_slot: v.static_slot.clone(), slice_origin: v.slice_origin.clone(), slice_span: v.slice_span.clone() }
@@ -514,6 +515,8 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         v.ty = "&str"
         v.code = "(${v.code}).clone()"
     }
+    let loans: Vec<CaptureLoan> = []
+    if is_ref(v.ty) && v.field_loans.len() == 1 { loans.push(v.field_loans[0].clone()) }
     let values: Vec<str> = [p.by_value(v)]
     let types: Vec<str> = [v.ty.clone()]
     p.expect(",")?
@@ -525,11 +528,20 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             next.ty = "&str"
             next.code = "(${next.code}).clone()"
         }
+        if is_ref(next.ty) && next.field_loans.len() == 1 {
+            let loan = next.field_loans[0]
+            for prior in loans {
+                if prior.owner == loan.owner && prior.field == loan.field && (prior.exclusive || loan.exclusive) {
+                    fail error_at(first, "overlapping field borrows in tuple")
+                }
+            }
+            loans.push(loan.clone())
+        }
         values.push(p.by_value(next))
         types.push(next.ty.clone())
         if !p.eat(",") { p.expect(")")?; break }
     }
-    Expr { code: compound("", values), ty: compound("", types), tuple_places: values }
+    Expr { code: compound("", values), ty: compound("", types), tuple_places: values, field_loans: loans }
 }
 
 fn Parser.tuple_let(mut p: Parser) -> str fails { Diagnostic } {
@@ -576,6 +588,9 @@ fn Parser.tuple_let(mut p: Parser) -> str fails { Diagnostic } {
         types[i] = pointee(types[i])
     }
     if split_result(value.ty) { return p.bind_pair(value, names, at)? }
+    if value.field_loans.len() == types.len() && !writes.contains(true) && !refs.contains("&") && !refs.contains("&mut ") {
+        return p.bind_box_fields(value.field_loans, names, types)
+    }
     let output: Vec<str> = []
     for i in 0..names.len() {
         if names[i] == "_" { output.push("_") }

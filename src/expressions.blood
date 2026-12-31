@@ -191,6 +191,7 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str) -> Expr fails { Di
         } else { left = p.overload(left, op, right)? }
     }
     p.nesting -= 1
+    if hint.starts_with("Box<#Callable") && hint != left.ty { return p.coerce_callable(left, hint, p.tokens[p.pos])? }
     left
 }
 
@@ -330,12 +331,13 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
             return result
         }
         if exclusive {
-            return Expr { code: v.code.clone(), ty: "&mut ${v.ty}", exclusive_root: v.code.clone(),
+            if v.field_loans.len() == 1 { v.field_loans[0].exclusive = true }
+            return Expr { code: v.code.clone(), ty: "&mut ${v.ty}", field_loans: v.field_loans.clone(), exclusive_root: v.code.clone(),
                           temporary_storage: if temporary { v.ty.clone() } else { "" } }
         }
         let ty = "&${v.ty}"
         if tracked_reference(ty) {
-            return Expr { code: v.code.clone(), ty, roots: if v.literal_num != "" { ["#static"] } else { borrow_roots(v) } }
+            return Expr { code: v.code.clone(), ty, field_loans: v.field_loans.clone(), roots: if v.literal_num != "" { ["#static"] } else { borrow_roots(v) } }
         }
         return expr(v.code, ty)
     }

@@ -254,12 +254,13 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
         let ty = substitute(pattern, params)
         let unresolved = for b in params { if b.ty == "" && mentions_parameter(ty, b.name) { break true } } else { false }
         let field_hint = if unresolved { "" } else { p.concrete_type(pattern, params, key)? }
-        let value = if record.tuple || p.eat(":") { p.expression(0, field_hint)? } else { p.local(label, key)? }
+        let value = if record.tuple || p.eat(":") { p.expression(0, field_hint)? } else { p.coerce_callable(p.local(label, key)?, field_hint, key)? }
         infer(mut params, pattern, value.ty, key)?
         require_type(key, p.concrete_type(pattern, params, key)?, value.ty)?
         if !record.lifetimes.is_empty() { p.check_field_regions(field, value, key)? }
         if !is_ref(value.ty) { p.check_move(value, key)? }
-        if lifetime != "" {
+        // A freshly boxed owned callback has no external loan to propagate.
+        if lifetime != "" && !(boxed_signature(value.ty).is_some() && value.roots.is_empty()) {
             if lifetime == "'static" {
                 value.roots = borrow_roots(value)
                 p.regions.require(value, lifetime, key)?

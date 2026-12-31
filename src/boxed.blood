@@ -26,8 +26,8 @@ fn Parser.box_signature(mut p: Parser, kind: str) -> str fails { Diagnostic } {
     while p.eat("+") {
         if p.eat("Send") { send = true }
         else if p.eat("Sync") { sync = true }
-        else if !lifetime && p.eat("'static") { lifetime = true }
-        else { fail p.error("expected Send, Sync or 'static for a boxed closure") }
+        else if !lifetime && p.tokens[p.pos].kind == "lifetime" { lifetime = true; p.pos += 1 }
+        else { fail p.error("expected Send, Sync or one lifetime for a boxed closure") }
     }
     for i in 0..p.boxes.len() {
         let s = p.boxes[i]
@@ -125,6 +125,29 @@ fn Parser.box_callable(mut p: Parser, index: u64, at: lex.Token) -> Expr fails {
     expr("Box.new(TtCallable$index.Case$tag$payload)", "Box<#Callable$index>")
 }
 
+// A callable can lose auto traits or be used through a weaker call
+// interface. Move its existing environment into a forwarding variant.
+fn Parser.coerce_callable(mut p: Parser, value: Expr, hint: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    let .Some(src) = boxed_signature(value.ty) else { return value.clone() }
+    let .Some(dst) = boxed_signature(hint) else { return value.clone() }
+    if src == dst { return value.clone() }
+    let from_sig = p.boxes[src].clone()
+    let to_sig = p.boxes[dst].clone()
+    if from_sig.args != to_sig.args || (to_sig.send && !from_sig.send) || (to_sig.sync && !from_sig.sync) ||
+        (from_sig.kind != to_sig.kind && from_sig.kind != "Fn" && to_sig.kind != "FnOnce") {
+        fail error_at(at, "incompatible boxed callable conversion")
+    }
+    p.check_move(value, at)?
+    let mode = if from_sig.kind == "FnMut" { "mut " } else if from_sig.kind == "FnOnce" { "move " } else { "" }
+    let args: Vec<str> = ["${mode}env0"]
+    for i in 0..from_sig.args.len()-1 { args.push("${mode_for(from_sig.args[i])}arg$i") }
+    let suffix = if p.box_io { "?" } else { "" }
+    let body = "tt_call_$src(${std.text.join(args, ", ")})$suffix"
+    let tag = p.boxes[dst].cases.len()
+    p.boxes[dst].cases.push(CallableCase { fields: [blood_type(value.ty)], body })
+    Expr { code: "Box.new(TtCallable$dst.Case$tag(move ${value.code}))", ty: hint.clone(), roots: value.roots.clone() }
+}
+
 fn Parser.call_boxed(mut p: Parser, value: Expr, index: u64) -> Expr fails { Diagnostic } {
     let at = p.take()?
     let s = p.boxes[index].clone()
@@ -138,7 +161,9 @@ fn Parser.call_boxed(mut p: Parser, value: Expr, index: u64) -> Expr fails { Dia
         fail error_at(at, "FnMut needs a mutable binding or an exclusive reference")
     }
     let mode = if once { "move " } else if mutable { "mut " } else { "" }
-    let receiver = if temporary { "callback_${p.pos}" } else { value.code.clone() }
+    let receiver = if temporary { "callback_${p.pos}" }
+        else if mutable && value.projected_slot != "" { value.projected_slot.clone() }
+        else { value.code.clone() }
     let actual: Vec<str> = ["$mode$receiver"]
     let n = s.args.len()-1
     for j in 0..n {
@@ -153,6 +178,7 @@ fn Parser.call_boxed(mut p: Parser, value: Expr, index: u64) -> Expr fails { Dia
     let suffix = if p.box_io { "?" } else { "" }
     let call = "tt_call_$index(${std.text.join(actual, ", ")})$suffix"
     if temporary { return expr("({ let $receiver = move ${value.code}; $call })", s.args[n]) }
+    if mutable && value.projected_slot != "" { return expr("({ ${value.box_setup}$call })", s.args[n]) }
     expr(call, s.args[n])
 }
 
