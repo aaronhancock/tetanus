@@ -66,7 +66,7 @@ fn Parser.attributes(mut p: Parser, pattern: bool = false) -> Vec<str> fails { D
             while !p.eat(")") {
                 let trait_name = p.ident()?
                 if trait_name != "Copy" && trait_name != "Clone" && trait_name != "Debug" &&
-                    trait_name != "PartialEq" && trait_name != "PartialOrd" && trait_name != "Hash" && trait_name != "Eq" && trait_name != "Default" {
+                    trait_name != "PartialEq" && trait_name != "PartialOrd" && trait_name != "Ord" && trait_name != "Hash" && trait_name != "Eq" && trait_name != "Default" {
                     fail p.error("unsupported derive '$trait_name'")
                 }
                 result.push(trait_name)
@@ -103,27 +103,28 @@ fn Parser.attributes(mut p: Parser, pattern: bool = false) -> Vec<str> fails { D
 
 // Immutable array and tuple literals can contain enum values. Inspect
 // every payload, including inactive variants, before admitting a static.
-priv fn Parser.constant_data(p: Parser, ty: str, depth: u64 = 0) -> bool {
+priv fn Parser.constant_data(p: Parser, ty: str, allow_pointer: bool, depth: u64 = 0) -> bool {
+    if integer_pointer(ty) { return allow_pointer }
     if depth > 32 { return false }
     if copy_scalar(ty) || ty == "()" { return true }
-    if is_ref(ty) && !ty.starts_with("&mut ") { return p.constant_data(pointee(ty), depth+1) }
+    if is_ref(ty) && !ty.starts_with("&mut ") { return p.constant_data(pointee(ty), allow_pointer, depth+1) }
     if p.record(ty) is .Some(i) {
         for field in p.records[i].fields {
-            if !copy_scalar(field.ty) && !(field.ty.starts_with("[") && !slice_type(field.ty) &&
+            if field.ty != "&str" && !copy_scalar(field.ty) && !(field.ty.starts_with("[") && !slice_type(field.ty) &&
                 copy_scalar(element(field.ty))) { return false }
         }
         return true
     }
-    if ty.starts_with("[") && !slice_type(ty) { return p.constant_data(element(ty), depth+1) }
+    if ty.starts_with("[") && !slice_type(ty) { return p.constant_data(element(ty), allow_pointer, depth+1) }
     if ty.starts_with("(") || option_type(ty) {
-        for part in type_args(ty) { if !p.constant_data(part, depth+1) { return false } }
+        for part in type_args(ty) { if !p.constant_data(part, allow_pointer, depth+1) { return false } }
         return true
     }
     if p.enum_index(type_name(ty)) is .Some(i) {
         let e = p.enums[i]
         let args = e.arguments(ty)
         for variant in e.variants {
-            if variant.ty != "" && !p.constant_data(substitute(variant.ty, args), depth+1) { return false }
+            if variant.ty != "" && !p.constant_data(substitute(variant.ty, args), allow_pointer, depth+1) { return false }
         }
         return true
     }
@@ -152,7 +153,7 @@ fn Parser.constant(mut p: Parser, scope: str, interface: str) fails { Diagnostic
         p.validate_type(ty)?
     }
     let borrowed = shared_slice(ty) && copy_scalar(element(pointee(ty)))
-    if !borrowed && !integer_pointer(ty) && !p.constant_data(ty) && ty != "&str" { fail p.error("unsupported constant type '$ty'") }
+    if !borrowed && !integer_pointer(ty) && !p.constant_data(ty, !immutable_static) && ty != "&str" { fail p.error("unsupported constant type '$ty'") }
     p.expect("=")?
     let at = p.tokens[p.pos].clone()
     let const_start = p.pos

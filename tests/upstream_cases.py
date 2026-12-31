@@ -78,6 +78,15 @@ DROP_PAIR = ("struct Tag(i32); impl Drop for Tag {fn drop(&mut self){}} struct P
              "fn f(){let pair=Pair(Tag(1),Tag(2));let c=||{let t=pair.1;};c();")
 
 INVALID = {
+    "ord_float": ("#[derive(PartialEq, Eq, PartialOrd, Ord)] struct X(f32);",
+                  "deriving Ord requires Ord fields"),
+    "ord_missing_eq": ("#[derive(PartialEq, PartialOrd, Ord)] struct X(i32);",
+                       "deriving Ord requires Eq"),
+    "static_pointer_payload": ("enum E{P(*const u8), Empty} static S:E=E::Empty;",
+                               "unsupported constant type"),
+    "constant_no_equality": ("struct N { n:i32 } const C:N=N{n:1};"
+                             "fn f(x:N){match x { C=>(), _=>() }}",
+                             "constant pattern requires derived PartialEq"),
     "branch_read": (
         "fn f(c:bool){let mut a=0;let mut b=1;let p=if c{&mut a}else{&mut b};let v=a;*p+=2;}",
         "while exclusively borrowed"),
@@ -521,6 +530,25 @@ def run(driver, work):
             println!("{}", out.len());
         }
     """
+    runtime["constant_text"] = """
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Name<'a> { source: &'a str }
+const JSON: Name = Name { source: "JSON" };
+fn hit(n:Name)->bool {
+    match (n,None) { (JSON,None) => true, (_,Some(JSON)) => false, _ => false }
+}
+fn main() {
+    let other = Name{source:"text"};
+    println!("{} {} {}", hit(JSON), hit(other), hit(other));
+}
+"""
+    runtime["constant_pointer"] = """
+#[derive(PartialEq, Eq)]
+enum Tag { Empty, Ptr(*const u8) }
+const NULL: Tag = Tag::Ptr(std::ptr::null());
+fn hit(t:Tag)->bool { match t { NULL => true, _ => false } }
+fn main() { println!("{} {}", hit(NULL), hit(Tag::Empty)); }
+"""
     runtime["branch_loan"] = """
         fn pick(count:&mut i32)->bool{*count+=1;*count==1}
         fn add(p:&mut i32){*p+=2;}

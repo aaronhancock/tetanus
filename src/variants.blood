@@ -134,9 +134,23 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
     p.enums.push(Enumeration { name, lifetimes, recursive_borrow, generic: params, variants, multi, tags, derives: derives.clone() })
 }
 
+fn Parser.check_ord(p: Parser, name: str, fields: Vec<str>) fails { Diagnostic } {
+    for bound in ["Eq", "PartialEq", "PartialOrd"] {
+        if !p.supports_bound(name, bound) { fail p.error("deriving Ord requires $bound") }
+    }
+    for ty in fields {
+        if ty != "" && !integer_pointer(ty) && !p.supports_bound(ty, "Ord") {
+            fail p.error("deriving Ord requires Ord fields")
+        }
+    }
+}
+
 fn Parser.enum_code(p: Parser) -> str fails { Diagnostic } {
     let out = ""
     for item in p.enums {
+        if item.derives.contains("Ord") {
+            p.check_ord(item.name, [member.ty.clone() for member in item.variants])?
+        }
         if item.variants.is_empty() { out.push("\nstruct Rs_${item.name} {}\n"); continue }
         let traits: Vec<str> = []
         if item.derives.contains("Copy") { traits.push("Copy") }
@@ -594,6 +608,51 @@ priv fn Parser.variant_loans(mut p: Parser, subject: Expr) -> Vec<(str, str)> fa
     arms
 }
 
+// Use Some(CONST) in a tuple pattern to constrain a bare None in
+// the corresponding column. Leave unrelated expressions unhinted.
+priv fn Parser.option_tuple_hint(p: Parser) -> str {
+    let end = p.outer_token(p.pos+1, p.tokens.len(), ")")
+    if end+2 >= p.tokens.len() || p.tokens[end+1].text != "{" { return "" }
+    let types: Vec<str> = []
+    let missing: Vec<bool> = []
+    let value = p.pos+1
+    while value < end {
+        let next = p.outer_token(value, end, ",")
+        missing.push(next == value+1 && p.tokens[value].text == "None")
+        types.push("")
+        value = next+1
+    }
+    if types.len() < 2 || !missing.contains(true) { return "" }
+    let found = false
+    let arm = end+2
+    let limit = p.outer_token(arm, p.tokens.len(), "}")
+    while arm < limit {
+        let arrow = p.outer_token(arm, limit, "=>")
+        if arrow+1 >= limit { break }
+        if p.tokens[arm].text == "(" {
+            let close = p.outer_token(arm+1, arrow, ")")
+            let pat = arm+1
+            for i in 0..types.len() {
+                if pat >= close { break }
+                let stop = p.outer_token(pat, close, ",")
+                if missing[i] && stop == pat+4 && sequence_at(p.tokens, pat, ["Some", "("]) &&
+                    p.tokens[pat+3].text == ")" {
+                    for b in p.constants {
+                        if b.name == p.tokens[pat+2].text { types[i] = "Option<${b.ty}>"; found = true; break }
+                    }
+                }
+                pat = stop+1
+            }
+        }
+        if p.tokens[arrow+1].text == "{" {
+            arm = p.outer_token(arrow+2, limit, "}")+1
+            if arm < limit && p.tokens[arm].text == "," { arm += 1 }
+        } else { arm = p.outer_token(arrow+1, limit, ",")+1 }
+    }
+    if found { return compound("", types) }
+    ""
+}
+
 fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr fails { Diagnostic } {
     p.expect("match")?
     let expected = p.parse_match_hint(hint)
@@ -621,6 +680,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
             if types.len() > 1 && types.len()*2 == i-p.pos+1 { expected = "(${std.text.join(types, ", ")})" }
         }
     }
+    if expected == "" && p.at("(") { expected = p.option_tuple_hint() }
     let start = p.pos
     let subject = p.array_subject(expected, true)?
     p.expect("{")?

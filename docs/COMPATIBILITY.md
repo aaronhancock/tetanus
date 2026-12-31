@@ -13,9 +13,13 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 842/987 standalone programs that passed rustc metadata checks (+313 since 0.22), rejected 1,311/1,311 invalid ones and matched 530/572 valid run-pass programs (+187). The [reviewed list](../tests/upstream-runtime.csv) includes 471 nonempty and 59 empty entry points. All earlier compile agreements and runtime matches held. The remaining 145 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 844/987 standalone programs that passed rustc metadata checks (+315 since 0.22), rejected 1,311/1,311 invalid ones and matched 530/572 valid run-pass programs (+187). The [reviewed list](../tests/upstream-runtime.csv) includes 471 nonempty and 59 empty entry points. All earlier compile agreements and runtime matches held. The remaining 143 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 145 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 143 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Tuple matches can infer the type of a bare `None` from `Some(CONST)` in the same column. Record constants can contain string slices. For a Rust `Copy` record containing a string slice, Tetanus clones the owned Blood text when passing the record by value. Derived `Ord` checks the required comparison traits and field bounds.
+
+Enum constants can hold null raw pointers and participate in patterns with derived `PartialEq`. The static data check still rejects raw pointer payloads, including inactive variants.
 
 A local can borrow one of two mutable scalars through `if` with a direct borrow in each arm. Tetanus evaluates the condition once, reserves both owners and writes changes back to the selected one. Passing the reference to an inferred by-value type parameter consumes it.
 
@@ -727,14 +731,14 @@ These results cover the current compiler. The runtime denominator includes valid
 | generics | 35/36 | 35/35 | 33/33 | 1 |
 | impl-trait | 84/116 | 150/150 | 17/19 | 32 |
 | lifetimes | 28/40 | 100/100 | 5/8 | 12 |
-| match | 23/28 | 40/40 | 21/22 | 5 |
+| match | 24/28 | 40/40 | 21/22 | 4 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
-| pattern | 49/60 | 133/133 | 28/32 | 11 |
+| pattern | 50/60 | 133/133 | 28/32 | 10 |
 | regions | 78/88 | 104/104 | 56/63 | 10 |
 | traits | 188/210 | 189/189 | 133/140 | 22 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 842/987 | 1311/1311 | 530/572 | 145 |
+| Total | 844/987 | 1311/1311 | 530/572 | 143 |
 
 ## Language changes in 0.22
 

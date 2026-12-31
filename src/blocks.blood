@@ -1,9 +1,15 @@
 namespace tetanus
 
+fn Record.has_text_slice(record: Record) -> bool {
+    for field in record.fields { if field.ty == "&str" { return true } }
+    false
+}
+
 // A conditional Copy implementation applies to the specialized Rust type.
 // Deriving Copy on the entire Blood record would also copy non-Copy instances.
 fn Parser.by_value(p: Parser, v: Expr) -> str {
-    if v.ty.contains("<") && (p.record(v.ty).is_some() || v.ty.starts_with("#Hidden")) && p.copy_capture(v.ty) {
+    let clone_record = p.record(v.ty) is .Some(i) && (v.ty.contains("<") || p.records[i].has_text_slice())
+    if (clone_record || (v.ty.contains("<") && v.ty.starts_with("#Hidden"))) && p.copy_capture(v.ty) {
         return "(${v.code}).clone()"
     }
     v.code.clone()

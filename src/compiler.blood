@@ -999,10 +999,22 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
             if !p.copy_capture(member.ty) { fail p.error("union fields must be Copy") }
         }
         let traits: Vec<str> = []
+        if record.derives.contains("Ord") {
+            p.check_ord(record.name, [field.ty.clone() for field in record.fields])?
+        }
         if record.derives.contains("repr(C)") { out.push("\n@repr(C)") }
         let alignment = record.requested_alignment()
         if alignment > 1 { out.push("\n@align($alignment)") }
-        if record.derives.contains("Copy") { traits.push("Copy") }
+        // Blood owns the text behind a Rust string slice. Clone it at
+        // value transfers instead of asking Blood for a bitwise copy.
+        if record.derives.contains("Copy") {
+            if record.has_text_slice() {
+                if !record.derives.contains("Clone") { fail p.error("Copy requires Clone") }
+                for field in record.fields {
+                    if !p.copy_capture(field.ty) { fail p.error("Copy requires copyable fields") }
+                }
+            } else { traits.push("Copy") }
+        }
         if record.derives.contains("PartialEq") { traits.push("Eq") }
         if record.derives.contains("Hash") { traits.push("Hash") }
         if !traits.is_empty() { out.push("\n@derive(${std.text.join(traits, ", ")})") }

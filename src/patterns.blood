@@ -577,6 +577,10 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>,
                 if b.writable || b.immutable_static { fail error_at(at, "static variable cannot be used as a pattern") }
                 let candidate = "constant_${p.pos}"
                 require_type(at, b.ty, if is_ref(b.ty) { expected } else { ty })?
+                if (p.record(ty) is .Some(r) && !p.records[r].derives.contains("PartialEq")) ||
+                    (p.enum_index(type_name(ty)) is .Some(e) && !p.enums[e].derives.contains("PartialEq")) {
+                    fail error_at(at, "constant pattern requires derived PartialEq")
+                }
                 checks.push("($candidate == ${b.code})")
                 return candidate
             }
