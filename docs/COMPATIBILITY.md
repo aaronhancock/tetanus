@@ -17,6 +17,8 @@ Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 883/987 standalone progr
 
 Four of the 104 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
 
+Rust 2015 and 2018 can omit `dyn` for supported shared and boxed callable types. The boxed callback suite checks equivalent output in both editions and rejection in Rust 2021 and 2024. Nested mutable callable traits and callable objects in some associated bounds remain unsupported.
+
 The upstream `impl-subtyper2` and issue 108580 cases now pass. Tetanus can infer an opaque iterator from a typed `None` and check a trait method’s nested item bound against the iterator returned by its implementation. The [opaque type tests](../tests/opaque_cases.py) also exercise `count()` without exposing the hidden item type. Tetanus rejects unresolved generic iterator returns when it cannot prove the hidden type and item lifetimes. General borrowing through slice iterators and open-ended boxed ranges remain limited.
 
 The upstream `regions-copy-closure` program now matches Rust at runtime. Tetanus specializes direct calls to local boxed `FnMut` closures with borrowed scalar captures, including calls through a single-field record returned by a simple constructor. The [boxed callback tests](../tests/boxed_cases.py) check repeated mutation, moves, receiver mutability and exclusive access through drop. Escaping borrowed boxes and arbitrary record constructors remain unsupported.

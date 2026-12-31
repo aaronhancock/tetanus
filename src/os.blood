@@ -15,7 +15,9 @@ fn runtime_requirements(tokens: Vec<lex.Token>) -> (str, bool, bool) {
         let t = tokens[i]
         if t.kind != "id" { continue }
         if t.text == "Cell" || t.text == "RefCell" || t.text == "Weak" || t.text == "downgrade" || t.text == "weak_count" { cells = true }
-        if t.text == "dyn" && i+1 < tokens.len() && (tokens[i+1].text == "Fn" || tokens[i+1].text == "FnMut" || tokens[i+1].text == "FnOnce") {
+        if i+1 < tokens.len() &&
+            ((t.text == "dyn" && (tokens[i+1].text == "Fn" || tokens[i+1].text == "FnMut" || tokens[i+1].text == "FnOnce")) ||
+             (t.pre2021 && tokens[i+1].text == "(" && (t.text == "Fn" || t.text == "FnMut" || t.text == "FnOnce"))) {
             indirect = true
         }
         if t.text == "File" || t.text == "fs" || t.text == "read_to_string" { files = true }

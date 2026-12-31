@@ -18,6 +18,16 @@ struct Counter { n: i32 }
 impl Source for Counter { type Value = i32; }
 """
 
+BARE_CALLBACK = """
+fn run(f: &Fn(i32) -> i32) -> i32 { f(4) }
+
+fn main() {
+    let mut boxed: Box<FnMut(i32) -> i32> = Box::new(|n| n + 1);
+    let shared: &Fn(i32) -> i32 = &|n| n * 2;
+    println!("{} {}", boxed(2), run(shared));
+}
+"""
+
 CASES = {
     "borrowed_callback": """
 struct Job<'a> { run: Box<dyn FnMut(i32) -> i32 + 'a> }
@@ -463,23 +473,28 @@ def main():
     driver = parser.parse_args().driver.resolve()
     with tempfile.TemporaryDirectory(prefix="tetanus-boxed-") as tmp:
         work = Path(tmp)
-        for name, src in {**CASES, **INVALID}.items():
+        sources = {**CASES, **INVALID,
+                   "bare_2015": BARE_CALLBACK, "bare_2018": BARE_CALLBACK,
+                   "bare_2021": BARE_CALLBACK, "bare_2024": BARE_CALLBACK}
+        for name, src in sources.items():
+            edition = name.removeprefix("bare_") if name.startswith("bare_") else "2021"
+            reject = name in INVALID or name in {"bare_2021", "bare_2024"}
             path = work / (name + ".rs")
             path.write_text(src)
             rust = work / "rust"
             actual = work / "actual"
-            for cmd in (["rustc", "--edition=2021", path, "-o", rust],
-                        [driver, "build", path, "-o", actual]):
+            for cmd in (["rustc", f"--edition={edition}", path, "-o", rust],
+                        [driver, f"--edition={edition}", "build", path, "-o", actual]):
                 result = subprocess.run(cmd, cwd=work, capture_output=True, timeout=60)
-                if result.returncode != int(name in INVALID) or b"blood trap:" in result.stderr:
+                if result.returncode != int(reject) or b"blood trap:" in result.stderr:
                     raise AssertionError((name, cmd[0], result.returncode, result.stderr))
-            if name in CASES:
+            if not reject:
                 ref = subprocess.run([rust], capture_output=True, cwd=work, timeout=5, check=True)
                 for _ in range(3 if name == "queue" else 1):
                     got = subprocess.run([actual], capture_output=True, cwd=work, timeout=5, check=True)
                     assert (ref.stdout, ref.stderr) == (got.stdout, got.stderr), (name, ref, got)
             print("ok", name, flush=True)
-    print(f"Boxed callbacks: {len(CASES)} runtime matches and {len(INVALID)} matching rejections")
+    print(f"Boxed callbacks: {len(CASES) + 2} runtime matches and {len(INVALID) + 2} matching rejections")
 
 
 if __name__ == "__main__":
