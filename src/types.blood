@@ -115,6 +115,7 @@ fn blood_type(ty: str) -> str {
     if ty.starts_with("#Sequence<") { return "(Vec<${blood_type(type_args(ty)[0])}>, u64, bool)" }
     if ty == "()" || ty == "bool" { return ty.clone() }
     if ty == "String" || ty == "&str" || ty == "Formatter" { return "str" }
+    if shared_fn_id(ty) is .Some(id) { return "Box<TtCallable$id>" }
     if ty.starts_with("#Callable") { return "Tt${ty[1..]}" }
     if ty.starts_with("dyn ") { return "Dyn_${type_name(ty[4..])}" }
     if ty == "Utf8Error" { return "(u64, u64)" }
@@ -333,6 +334,10 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
     if p.eat("&") {
         if p.tokens[p.pos].kind == "lifetime" { let _ = p.take()? }
         let exclusive = p.eat("mut")
+        if !exclusive && sequence_at(p.tokens, p.pos, ["dyn", "Fn", "("]) {
+            p.pos += 2
+            return "&${p.box_signature("Fn", true)?}"
+        }
         if !exclusive && p.eat("str") { return "&str" }
         let base = p.read_type(width)?
         if base == "#Error" && !exclusive { return base }
@@ -508,7 +513,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
     if ty.starts_with("#Iter<") || ty.starts_with("#Range<") { return p.validate_type(type_args(ty)[0])? }
     if ty.starts_with("#Sequence<") { return p.validate_type(type_args(ty)[0])? }
     if ty.starts_with("#Callable") {
-        let n = std.num.parse_u64(ty[9..]) ?? std.u64.MAX
+        let n = std.num.parse_u64(ty[9..(ty.find("_") ?? ty.len())]) ?? std.u64.MAX
         if n >= p.boxes.len() { fail p.error("unregistered boxed signature") }
         for arg in p.boxes[n].args { p.validate_type(arg)? }
         return

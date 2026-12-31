@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 794/987 standalone programs that passed rustc metadata checks (+265 since 0.22), rejected 1,311/1,311 invalid ones and matched 513/572 valid run-pass programs (+170). The [reviewed list](../tests/upstream-runtime.csv) includes 456 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 193 programs failed translation or validation. The [performance rerun](#performance-with-integer-formatting-prepared) covers commit `9fb3187`. All five workloads still emit identical Blood source. Timings have not been repeated for this change.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 796/987 standalone programs that passed rustc metadata checks (+267 since 0.22), rejected 1,311/1,311 invalid ones and matched 514/572 valid run-pass programs (+171). The [reviewed list](../tests/upstream-runtime.csv) includes 457 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 191 programs failed translation or validation. The [performance rerun](#performance-with-integer-formatting-prepared) covers commit `9fb3187`. All five workloads still emit identical Blood source. Timings have not been repeated for this change.
 
-Four of the 193 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 191 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Shared `&dyn Fn` bindings can dispatch through function parameters. A callback accepting an arbitrary borrow can be used where the caller promises a static reference. [Callback tests](../tests/boxed_cases.py) check the reverse conversion is rejected, along with short-lived arguments and missing trait implementations. The upstream `trait-object-lifetime-conversion` program now runs. The check-only `deduce-from-object-supertrait` program also passes. Local noncapturing closures can infer their arguments from a custom trait’s `Fn` supertrait. This support does not cover general boxed supertrait dispatch or all borrowed captures.
 
 The upstream `vec-matching-fold` program now runs. Recursive generic functions can pass a noncapturing closure or function item back into the same specialization. Both left and right folds borrow the same array. [Local tests](../tests/upstream_cases.py) compare results for different callbacks and check that direct calls through an immutable `FnMut` parameter are rejected. Recursive callbacks with captured state and `FnOnce` remain unsupported.
 
@@ -530,7 +532,7 @@ The reference is stable Rust with rustc 1.94.1 and Cargo on Apple Silicon macOS.
 | [Trait resolution](../tests/resolution_cases.py) | Partial | Selected blanket implementations, defaults, supertraits, indexing, binary and compound assignment operators, and associated type inference. Some valid implementations fail to resolve. |
 | [Opaque types](../tests/opaque_cases.py) | Partial | Selected `impl Trait` bounds, nested iterator arguments, nested results and precise captures. General hidden type and lifetime solving remain open. |
 | Dynamic dispatch | Partial | Selected shared and mutable methods on borrowed and boxed trait objects, shared methods through `Deref` wrappers and local `Rc` or `Arc` handles to scalars, upcasts through multiple supertraits, formatting and equality. Arbitrary trait object combinations remain open. |
-| [Closures](../tests/boxed_cases.py) | Partial | Local, moving and boxed callbacks, recursive folds with noncapturing callbacks, selected function pointer arrays and matches, and selected `FnMut` and `FnOnce` forms. Boxed captures need supported owned types. |
+| [Closures](../tests/boxed_cases.py) | Partial | Local, moving, shared and boxed callbacks, recursive folds with noncapturing callbacks, selected function pointer arrays and matches, and selected `FnMut` and `FnOnce` forms. Boxed captures need supported owned types. |
 | [Declarative macros and configuration](../tests/cfg_cases.py) | Partial | Token trees, scoped rules, first matching arm, selected repetitions, patterns, `cfg` and built-ins. Cargo supports selected exported rules, reexports, `$crate` and `local_inner_macros`. Full hygiene and arbitrary macro expansion remain open. |
 | [Procedural macros](../tests/build_inputs.py) | External | Trusted Cargo plus cargo-expand can expand a selected target. The resulting Rust still has to translate. |
 
@@ -578,7 +580,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | array-slice-vec | 42/46 | 17/17 | 39/43 | 4 |
 | async-await | 75/94 | 132/132 | 9/12 | 19 |
 | borrowck | 54/73 | 261/261 | 34/45 | 19 |
-| closures | 66/91 | 80/80 | 49/57 | 25 |
+| closures | 67/91 | 80/80 | 49/57 | 24 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 33/36 | 35/35 | 32/33 | 3 |
 | impl-trait | 77/116 | 150/150 | 17/19 | 39 |
@@ -588,9 +590,9 @@ These results cover the current compiler. The runtime denominator includes valid
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 39/60 | 133/133 | 27/32 | 21 |
 | regions | 73/88 | 104/104 | 52/63 | 15 |
-| traits | 184/210 | 189/189 | 131/140 | 26 |
+| traits | 185/210 | 189/189 | 132/140 | 25 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 794/987 | 1311/1311 | 513/572 | 193 |
+| Total | 796/987 | 1311/1311 | 514/572 | 191 |
 
 ## Language changes in 0.22
 

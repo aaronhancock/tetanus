@@ -68,6 +68,60 @@ fn Parser.closure_binding(mut p: Parser, name: str, writable: bool) -> str fails
     p.capture_closure(name, writable, ";")?
 }
 
+// A shared trait object can supply a closure signature through a chain
+// of supertraits. Substitute each edge before comparing candidate signatures.
+priv fn Parser.shared_signature(mut p: Parser, path: str, at: lex.Token) -> str fails { Diagnostic } {
+    let pending: Vec<str> = [path.clone()]
+    let seen: Vec<str> = []
+    let signature = ""
+    let i = 0u64
+    while i < pending.len() {
+        let edge = pending[i].clone()
+        i += 1
+        if seen.contains(edge) { continue }
+        if seen.len() >= 256 || edge.len() > 4096 { fail error_at(at, "supertrait expansion limit exceeded") }
+        seen.push(edge.clone())
+        if edge.starts_with("Fn<") {
+            let candidate = p.concrete_type(edge, p.substitutions, at)?
+            if signature != "" && signature != candidate { fail error_at(at, "ambiguous shared callback signature") }
+            signature = candidate
+            continue
+        }
+        let .Some(j) = p.trait_index(type_name(edge)) else { continue }
+        let context = p.trait_context("Self", edge)
+        for parent in p.traits[j].parents { pending.push(substitute(parent, context)) }
+    }
+    if signature == "" { fail error_at(at, "expected a shared Fn supertrait") }
+    signature
+}
+
+fn Parser.shared_callback(mut p: Parser, name: str, hint: str, at: lex.Token) -> str fails { Diagnostic } {
+    p.expect("&")?
+    if shared_fn_id(hint) is .Some(n) {
+        if n >= p.boxes.len() || p.boxes[n].kind != "Fn" { fail error_at(at, "expected a shared Fn signature") }
+        let value = p.box_callable(n, at, hint)?
+        let slot = p.bind(name, hint, false)
+        return "let $slot = ${value.code}"
+    }
+    let (path, markers) = object_bounds(hint[5..].clone())
+    let signature = p.shared_signature(path, at)?
+    let index = p.closures.len()
+    let setup = p.closure_binding(name, false)?
+    p.constrain_callback(index, signature, at)?
+    for param in p.closures[index].params {
+        if param.lifetime == "'static" { fail error_at(at, "closure requires a static argument") }
+    }
+    let marker = p.closure_marker(index, at)?
+    if !p.prove_bound(marker.ty, path, [], []) {
+        fail error_at(at, "closure does not implement $path")
+    }
+    for marker_bound in markers {
+        if !p.prove_bound(marker.ty, marker_bound, [], []) { fail error_at(at, "closure does not implement $marker_bound") }
+    }
+    p.check_unused_closure(index, false)?
+    setup
+}
+
 fn Parser.discard_closure(mut p: Parser, stop: str) fails { Diagnostic } {
     let base = p.locals.len()
     let index = p.closures.len()

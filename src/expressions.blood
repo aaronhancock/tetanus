@@ -109,6 +109,10 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
             continue
         }
         if p.at("(") && indirect_callable(pointee(left.ty)) { left = p.call_stored(left)?; continue }
+        if p.at("(") && shared_fn_id(left.ty) is .Some(id) {
+            left = p.call_boxed(left, id)?
+            continue
+        }
         if p.at("(") && boxed_signature(pointee(left.ty)) is .Some(index) {
             left = p.call_boxed(left, index)?
             continue
@@ -258,6 +262,8 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
     }
     p.nesting -= 1
     if shared_slice(hint) && (left.ty.starts_with("&Vec<") || left.ty.starts_with("&mut Vec<")) { return left.vector_slice() }
+    if hint != left.ty && hint.starts_with("&") && hint.contains("#Callable") &&
+        shared_fn_subtype(left.ty, hint) { left.ty = hint.clone() }
     if hint.starts_with("Box<#Callable") && hint != left.ty { return p.coerce_callable(left, hint, p.tokens[p.pos])? }
     left
 }
@@ -860,6 +866,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     }
     if p.at("(") && !p.boxes.is_empty() {
         let v = p.local(name, t)?
+        if shared_fn_id(v.ty) is .Some(id) { return p.call_boxed(v, id)? }
         if boxed_signature(pointee(v.ty)) is .Some(i) { return p.call_boxed(v, i)? }
     }
     if p.at("(") { fail error_at(t, "unknown function '$name'") }

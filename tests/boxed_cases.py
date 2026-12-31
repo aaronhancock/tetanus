@@ -7,6 +7,27 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 CASES = {
+    "shared_callback": """
+fn apply(f:&dyn Fn(i32)->i32, x:i32)->i32 { f(x) }
+fn main() {
+    let f:&dyn Fn(i32)->i32 = &|x| x+2;
+    let g:&dyn Fn(i32)->i32 = &|x| x*3;
+    println!("{} {} {}", apply(f,2), apply(g,3), f(7));
+}
+""",
+    "shared_supertrait": """
+trait Op: Fn(i32)->i32 {}
+impl<T:Fn(i32)->i32> Op for T {}
+trait Child: Op {}
+impl<T:Op> Child for T {}
+fn main(){let f:&dyn Child = &|x| x+2; println!("{}", f(7));}
+""",
+    "shared_static_input": """
+fn main(){
+    let f:&dyn Fn(&'static i32) = &|x| assert_eq!(*x,3);
+    f(&3);
+}
+""",
     "generic_callback_order": """
 fn id<A>(x:A)->A{x}
 fn apply<T,U,F:Fn(T)->U>(f:F,x:T)->U{f(x)}
@@ -244,6 +265,14 @@ fn main(){
 }
 
 INVALID = {
+    "missing_shared_impl": "trait Op:Fn(i32) {} fn main(){let f:&dyn Op=&|_|{};}",
+    "shared_result": "fn main(){let f:&dyn Fn(i32)->bool=&|x|x+1;}",
+    "shared_static_escape": "fn main(){let f:&dyn Fn(&'static i32)=&|_|{};let x=4;f(&x);}",
+    "shared_static_parameter": "fn main(){let f:&dyn Fn(&i32)=&|_:&'static i32|{};}",
+    "shared_lifetime_widening": """
+fn bad<'c,'b>(f:&'c &'b dyn Fn(&'static i32))->&'c &'b dyn Fn(&i32){f}
+fn main(){}
+""",
     "inconsistent_function_copy": "fn id<A>(x:A)->A{x} fn main(){let f=id;let g=f;g(1);f(true);}",
     "unknown_function_type": "fn id<A>(x:A)->A{x} fn main(){let f=id;}",
     "return_consumed_callback": "fn ret<F:FnOnce()>(f:F)->F{f();f} fn foo(){} fn main(){ret(foo);}",

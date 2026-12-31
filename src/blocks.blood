@@ -179,6 +179,10 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
             return "let _ = ()"
         }
     }
+    if !by_ref && !reborrow && !delayed && (hint.starts_with("&dyn ") || hint.starts_with("&#Callable")) &&
+        p.at("&") && (p.tokens[p.pos+1].text == "|" || p.tokens[p.pos+1].text == "||" || p.tokens[p.pos+1].text == "move") {
+        return p.shared_callback(name, hint, at)?
+    }
     // A locally inferred Box keeps the concrete closure type. Specialize
     // direct calls as usual but transfer the box on a binding move.
     if hint == "" && !by_ref && !reborrow && sequence_at(p.tokens, p.pos, ["Box", "::", "new", "("]) &&

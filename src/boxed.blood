@@ -16,8 +16,11 @@ struct CallableCase {
     body: str,
 }
 
-fn Parser.box_signature(mut p: Parser, kind: str) -> str fails { Diagnostic } {
-    let signature = p.callback_signature(kind)?
+fn Parser.box_signature(mut p: Parser, kind: str, shared: bool = false) -> str fails { Diagnostic } {
+    // Reuse the function-pointer input lifetime encoding. Static input
+    // requirements affect type compatibility but share the dispatch layout.
+    let signature = p.callback_signature(if shared { "#FnPtr" } else { kind.clone() })?
+    let restrictions = if shared { type_name(signature)["#FnPtr".len()..].clone() } else { "" }
     let args = type_args(signature)
     if args[args.len()-1].contains("&") { fail p.error("borrowed closure outputs require lifetime checking") }
     let send = false
@@ -31,11 +34,11 @@ fn Parser.box_signature(mut p: Parser, kind: str) -> str fails { Diagnostic } {
     }
     for i in 0..p.boxes.len() {
         let s = p.boxes[i]
-        if s.kind == kind && s.args == args && s.send == send && s.sync == sync { return "#Callable$i" }
+        if s.kind == kind && s.args == args && s.send == send && s.sync == sync { return "#Callable$i$restrictions" }
     }
     let index = p.boxes.len()
     p.boxes.push(BoxSignature { kind: kind.clone(), args, send, sync })
-    "#Callable$index"
+    "#Callable$index$restrictions"
 }
 
 fn boxed_signature(ty: str) -> Option<u64> {
@@ -43,7 +46,30 @@ fn boxed_signature(ty: str) -> Option<u64> {
     try std.num.parse_u64(ty[13..ty.len()-1])
 }
 
-fn Parser.box_callable(mut p: Parser, index: u64, at: lex.Token) -> Expr fails { Diagnostic } {
+fn shared_fn_id(ty: str) -> Option<u64> {
+    if !ty.starts_with("&#Callable") { return .None }
+    try std.num.parse_u64(ty[10..(ty.find("_") ?? ty.len())])
+}
+
+// A callback accepting any borrow may serve a caller that only passes
+// static references. The reverse would let a local borrow escape.
+fn shared_fn_subtype(actual: str, expected: str) -> bool {
+    let a = actual.clone()
+    let b = expected.clone()
+    while a.starts_with("&") && b.starts_with("&") {
+        a = a[1..].clone()
+        b = b[1..].clone()
+    }
+    if !a.starts_with("#Callable") || !b.starts_with("#Callable") { return false }
+    let parts = a.split("_")
+    if b.split("_")[0] != parts[0] { return false }
+    for i in 1..parts.len() {
+        if parts[i] != "" && !b.contains("_${parts[i]}_") { return false }
+    }
+    true
+}
+
+fn Parser.box_callable(mut p: Parser, index: u64, at: lex.Token, shared: str = "") -> Expr fails { Diagnostic } {
     let sig = p.boxes[index].clone()
     let count = sig.args.len()-1
     let result = sig.args[count].clone()
@@ -77,7 +103,7 @@ fn Parser.box_callable(mut p: Parser, index: u64, at: lex.Token) -> Expr fails {
             id = i
         } else {
             let base = p.locals.len()
-            let _ = p.capture_closure("#boxed", false, ")")?
+            let _ = p.capture_closure("#boxed", false, if shared == "" { ")" } else { ";" })?
             p.locals.truncate(base)
         }
         let f = p.closures[id].clone()
@@ -98,6 +124,9 @@ fn Parser.box_callable(mut p: Parser, index: u64, at: lex.Token) -> Expr fails {
         }
         for i in 0..count {
             let b = f.params[i]
+            if shared != "" && b.lifetime == "'static" && !pointer_static_input(shared, i) {
+                fail error_at(at, "closure requires a static argument")
+            }
             require_type(at, b.ty, sig.args[i])?
             let ty = if b.ref_pattern { "&${sig.args[i]}" } else { sig.args[i].clone() }
             locals.push(Binding { name: b.name.clone(), code: "arg$i", ty, writable: b.writable })
@@ -117,7 +146,7 @@ fn Parser.box_callable(mut p: Parser, index: u64, at: lex.Token) -> Expr fails {
         p.closures[id].used = true
         p.closures[id].taken = !f.copyable
     }
-    p.finish_args()?
+    if shared == "" { p.finish_args()? }
     let tag = p.boxes[index].cases.len()
     p.boxes[index].cases.push(CallableCase { fields, body })
     let payload = if args.is_empty() { "" } else if args.len() == 1 { "(${args[0]})" }
@@ -171,6 +200,7 @@ fn Parser.call_boxed(mut p: Parser, value: Expr, index: u64) -> Expr fails { Dia
         let t = s.args[j]
         let v = p.expression(0, t)?
         require_type(at, t, v.ty)?
+        if shared_fn_id(value.ty).is_some() { p.check_pointer_input(value.ty, j, v, at)? }
         actual.push("${mode_for(t)}${v.code}")
     }
     if n > 0 { let _ = p.eat(",") }
