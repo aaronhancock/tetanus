@@ -409,8 +409,15 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
             return result
         }
         if exclusive {
+            if v.box_place != "" {
+                let slot = "box_ref_${p.pos}"
+                v.box_setup.push("let $slot = ${v.box_place}.view_of_mut(); ")
+                v.projected_slot = "$slot[0]"
+                v.field_loans = [CaptureLoan { owner: v.box_place.clone(), field: "", exclusive: true }]
+            }
             if v.field_loans.len() == 1 { v.field_loans[0].exclusive = true }
             return Expr { code: v.code.clone(), ty: "&mut ${v.ty}", field_loans: v.field_loans.clone(), exclusive_root: v.code.clone(),
+                          box_setup: v.box_setup.clone(), projected_slot: v.projected_slot.clone(),
                           temporary_storage: if temporary { v.ty.clone() } else { "" } }
         }
         let ty = "&${v.ty}"
@@ -455,6 +462,12 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
         }
         if v.ty.starts_with("#Rc<") { return p.cell_deref(v, t)? }
         if v.ty.starts_with("Box<") {
+            if v.projected_slot != "" {
+                let slot = "box_inner_${p.pos}"
+                return Expr { code: "(${v.code}).view()", ty: type_args(v.ty)[0].clone(), writable: v.writable,
+                              box_setup: "${v.box_setup}let $slot = ${v.projected_slot}.view_of_mut(); ",
+                              projected_slot: "$slot[0]", roots: borrow_roots(v) }
+            }
             return Expr { code: "(${v.code}).view()", ty: type_args(v.ty)[0].clone(), writable: v.writable,
                           box_place: v.code.clone(), named_place: v.named_place, roots: borrow_roots(v) }
         }
@@ -478,6 +491,7 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
         }
         return Expr { code: v.code.clone(), ty: pointee(v.ty), writable: v.ty.starts_with("&mut "),
                       roots: v.roots.clone(), borrowed_place: true, entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone(),
+                      box_setup: v.box_setup.clone(), projected_slot: v.projected_slot.clone(),
                       cell_guard: v.cell_guard.clone(), cell_owned: v.cell_owned }
     }
     if name == "try" && p.eat("!") {

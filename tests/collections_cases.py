@@ -274,6 +274,34 @@ fn main() {
 }
 """
 
+boxed_loans = """
+struct Pair { left: i32, right: i32 }
+struct Outer { pair: Box<Pair>, other: i32 }
+fn add(sum: &mut i32, value: &mut i32) { *sum += *value; *value = 0; }
+fn bump(value: &mut i32) { *value += 1; }
+fn main() {
+    let mut p = Box::new(Pair { left: 2, right: 7 });
+    let x = &mut p.left;
+    let y = &mut p.right;
+    add(x, y);
+    println!("{} {}", p.left, p.right);
+    let r = &p.left;
+    let w = &mut p.right;
+    *w += *r;
+    println!("{} {}", r, p.right);
+    let mut o = Box::new(Outer { pair: p, other: 5 });
+    let a = &mut o.pair.left;
+    let b = &mut *a;
+    bump(b);
+    *a += o.other;
+    println!("{}", o.pair.left);
+    let mut n = Box::new(3);
+    *n += { *n = 10; 2 };
+    bump(&mut *n);
+    println!("{}", *n);
+}
+"""
+
 boxed_index = """
 fn pos()->usize { println!("index"); 1 }
 fn value()->i32 { println!("value"); 5 }
@@ -291,7 +319,7 @@ fn main() {
 }
 """
 
-ACCEPT = [boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
+ACCEPT = [boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
           reassign, wrappers, sharing, typed, array_keys, large_keys]
 
 REJECT = {
@@ -331,6 +359,19 @@ BAD_WRAPPERS = {
 }
 
 REJECT.update(BAD_WRAPPERS)
+REJECT["boxed_live_shared"] = """
+struct Pair { x: i32, y: i32 }
+fn main() { let mut p = Box::new(Pair { x: 1, y: 2 }); let r = &p.x; p.x = 3; println!("{}", r); }
+"""
+REJECT["boxed_alias"] = """
+struct Pair { x: i32, y: i32 }
+fn add(x: &mut i32, y: &mut i32) { *x += *y; }
+fn main() { let mut p = Box::new(Pair { x: 1, y: 2 }); add(&mut p.x, &mut p.x); }
+"""
+REJECT["boxed_moved_reference"] = """
+struct Pair { x: i32, y: i32 }
+fn main() { let mut p = Box::new(Pair { x: 1, y: 2 }); let a = &mut p.x; let b = a; *a += *b; }
+"""
 REJECT["boxed_immutable"] = "fn main(){let b=Box::new([1,2]);b[0]=4;}"
 REJECT["boxed_loan"] = 'fn main(){let mut a=Box::new([1,2]);let b=&a[1];a[1]=4;println!("{}",b);}'
 REJECT["boxed_move"] = 'fn main(){let a=String::from("abc");let b:Box<String>=a.into();println!("{}",a);}'

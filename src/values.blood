@@ -287,9 +287,15 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
                 projected.projected_slot = "box_view_${p.pos}[0]"
             }
             let result = p.member(projected, hint)?
-            if !method && writable && result.projected_slot != "" && recv.projected_slot == "" {
+            if !method && writable && result.projected_slot != "" {
                 let field = if at.kind == "num" && inner.starts_with("(") { ".${at.text}" } else { ".f_${at.text}" }
-                result.field_loans.push(CaptureLoan { owner: recv.code.clone(), field, exclusive: false })
+                if recv.field_loans.len() == 1 {
+                    let loan = recv.field_loans[0].clone()
+                    loan.field.push(field)
+                    result.field_loans.push(loan)
+                } else {
+                    result.field_loans.push(CaptureLoan { owner: recv.code.clone(), field, exclusive: false })
+                }
             }
             return result
         }

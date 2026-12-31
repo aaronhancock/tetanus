@@ -7,6 +7,8 @@ pub struct Diagnostic {
 }
 
 struct Binding {
+    box_setup: str = "",
+    projected_slot: str = "",
     dynamic_case: u64 = std.u64.MAX,
     folded: Option<u64> = .None,
     immutable_static: bool = false,
@@ -301,7 +303,8 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool) ->
                 // Pattern conflicts are checked after evaluating the RHS,
                 // which may itself be the last use of the binding.
                 if !p.locals[j].ref_pattern && p.locals[j].loan_end >= p.pos &&
-                    (p.locals[j].shared_owner == b.code || p.locals[j].roots.contains(b.code)) {
+                    (p.locals[j].shared_owner == b.code || p.locals[j].roots.contains(b.code)) &&
+                    (p.locals[j].pattern_owner == "" || overlapping_fields(p.locals[j].pattern_owner, "${b.code}${p.capture_field(p.pos)}")) {
                     if p.locals[j].drop_writeback != "" {
                         fail error_at(at, "cannot use '$name' while exclusively borrowed by a destructor")
                     }
@@ -325,7 +328,7 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool) ->
                     fail error_at(at, "cannot use '$name' while it is exclusively borrowed")
                 }
             }
-            return Expr { code: b.code.clone(), ty: access, dynamic_case: b.dynamic_case, writable, named_place: true, borrowed_place: borrowed, shared_owner: b.shared_owner.clone(), roots: b.roots.clone(),
+            return Expr { code: b.code.clone(), ty: access, box_setup: b.box_setup.clone(), projected_slot: b.projected_slot.clone(), dynamic_case: b.dynamic_case, writable, named_place: true, borrowed_place: borrowed, shared_owner: b.shared_owner.clone(), roots: b.roots.clone(),
                           field_borrows: b.field_borrows.clone(), static_slot: b.static_slot.clone(), slice_origin: b.slice_origin.clone(), slice_span: b.slice_span.clone() }
         }
     }

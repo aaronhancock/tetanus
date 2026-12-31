@@ -380,6 +380,14 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         p.locals[i].shared_owner = owner
         p.locals[i].roots = borrow_roots(value)
         p.locals[i].loan_end = last
+        if is_ref(value.ty) && value.field_loans.len() == 1 {
+            let loan = value.field_loans[0]
+            p.locals[i].pattern_owner = "${loan.owner}${loan.field}"
+            if !writable && !loan.owner.contains("[") {
+                p.locals[i].code = value.code.clone()
+                return "// shared field $name"
+            }
+        }
     }
     if backed_ptr(value.ty) || value.ty.starts_with("#ArrayPtr<") {
         if writable { fail error_at(at, "reassigning collection pointers is unsupported") }
@@ -583,7 +591,9 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     }
     if lhs.static_slot != "" { return store_static(lhs, op, rhs) }
     if lhs.box_place != "" {
-        if op.text != "=" { fail error_at(op, "compound assignment through a box is unsupported") }
+        if op.text != "=" {
+            return "({ let assigned = ${stored_value(rhs)}; let slot = ${lhs.box_place}.view_of_mut(); slot[0] ${op.text} assigned })"
+        }
         return "${lhs.box_place}.set(${stored_value(rhs)})"
     }
     "${lhs.code} ${op.text} ${stored_value(rhs)}"

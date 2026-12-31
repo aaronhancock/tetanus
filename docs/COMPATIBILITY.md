@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 700/987 valid standalone programs (+171 since 0.22), rejected 1,311/1,311 invalid ones and matched 457/572 valid run-pass programs (+114). The [reviewed list](../tests/upstream-runtime.csv) includes 404 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 287 valid programs failed translation or validation. The [performance rerun](#performance-at-700-valid-programs) covers this compiler snapshot.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 702/987 valid standalone programs (+173 since 0.22), rejected 1,311/1,311 invalid ones and matched 459/572 valid run-pass programs (+116). The [reviewed list](../tests/upstream-runtime.csv) includes 406 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 285 valid programs failed translation or validation. The [performance rerun](#performance-at-700-valid-programs) covers the previous compiler at 700 valid programs.
+
+Two more upstream borrow-checker programs match Rust at runtime. One accumulates integers through a boxed field and the other exercises independent moves and loans of fields in nested boxes. [Collection tests](../tests/collections_cases.py) check the written values, disjoint mutable scalar arguments, reborrows, evaluation order, conflicting loans and reuse of moved references. Blood opens the mutable view at the point of use. Some calls that implicitly reborrow a field and read it in a later argument still fail validation.
 
 Two more upstream programs match Rust at runtime. One passes a mutable trait object to a shared method. The other compares integer conversion results containing `TryFromIntError`. [Trait tests](../tests/trait_cases.py) also check mutable methods on borrowed and boxed receivers, argument order, overlapping borrows and moved references. Mutable dispatch copies the payload and writes back the updated value. Rebinding a mutable trait object to another owner remains unsupported, as do indexed loans and loans of payloads with destructors.
 
@@ -219,7 +221,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 38/46 | 17/17 | 37/43 | 8 |
 | async-await | 65/94 | 132/132 | 7/12 | 29 |
-| borrowck | 43/73 | 261/261 | 27/45 | 30 |
+| borrowck | 45/73 | 261/261 | 29/45 | 28 |
 | closures | 54/91 | 80/80 | 41/57 | 37 |
 | for-loop-while | 42/51 | 14/14 | 41/50 | 9 |
 | generics | 32/36 | 35/35 | 31/33 | 4 |
@@ -232,7 +234,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 64/88 | 104/104 | 43/63 | 24 |
 | traits | 167/210 | 189/189 | 119/140 | 43 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 700/987 | 1311/1311 | 457/572 | 287 |
+| Total | 702/987 | 1311/1311 | 459/572 | 285 |
 
 ## Language changes in 0.22
 

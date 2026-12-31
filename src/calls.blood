@@ -249,9 +249,11 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     let roots: Vec<str> = []
     let object_mark = p.reservations.len()
     let staged = f.params.len() > 1 && (for param in f.params {
-        if param.ty.starts_with("&mut dyn ") { break true }
+        if param.ty.starts_with("&mut dyn ") || (param.ty.starts_with("&mut ") && copy_scalar(pointee(param.ty))) { break true }
     } else { false })
     let object_setup = ""
+    let box_views: Vec<(str, str)> = []
+    let borrowed_fields: Vec<str> = []
     let restore = ""
     let loan_input = pointer_source(pointer_contract)
     let exclusive_root = ""
@@ -326,6 +328,38 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         // Infer T from the slice view, not from the Vec container.
         if unresolved && shared_slice(expected) && value.ty.starts_with("&Vec<") {
             value = value.vector_slice()
+        }
+        if value.ty.starts_with("&mut ") && value.projected_slot != "" {
+            // Disjoint fields of one box must use the same mutable view.
+            let path = if value.field_loans.len() == 1 {
+                let loan = value.field_loans[0]
+                "${loan.owner}${loan.field}"
+            } else {
+                for b in p.locals { if b.projected_slot == value.projected_slot { break b.pattern_owner.clone() } } else { "" }
+            }
+            let parts = path.split(".")
+            if parts.len() == 2 && parts[1].starts_with("f_") && value.projected_slot.ends_with("].${parts[1]}") {
+                let slot = for view in box_views { if view.0 == parts[0] { break view.1.clone() } } else {
+                    let fresh = "fields_${p.pos}"
+                    object_setup.push("let $fresh = ${parts[0]}.view_of_mut(); ")
+                    box_views.push((parts[0].clone(), fresh.clone()))
+                    fresh
+                }
+                if borrowed_fields.contains(path) { fail error_at(at, "field is already mutably borrowed") }
+                borrowed_fields.push(path.clone())
+                let field = "$slot[0].${parts[1]}"
+                // Blood treats projections of the same indexed slot as
+                // aliases. Split scalar fields into distinct call arguments.
+                if f.params.len() > 1 && copy_scalar(pointee(value.ty)) && !expected.starts_with("&mut dyn ") {
+                    let temp = "field_${p.pos}"
+                    object_setup.push("let $temp = $field; ")
+                    restore.push("$field = $temp; ")
+                    value.code = temp.clone()
+                } else { value.code = field.clone() }
+            } else {
+                object_setup.push(value.box_setup)
+                value.code = value.projected_slot.clone()
+            }
         }
         if expected.starts_with("&mut dyn ") {
             value = p.mutable_object(value, expected, at)?
