@@ -24,6 +24,27 @@ pub mod future { pub use super::block_on; }
 """
 
 PASS = {
+    "async_callback_mut": ("""
+async fn twice(mut f: impl AsyncFnMut() -> i32) -> i32 { f().await + f().await }
+fn main() {
+    let mut x = 3;
+    let n = pollster::block_on(twice(async || { x += 1; x }));
+    println!("{} {}", n, x);
+}
+""", "9 5\n"),
+    "async_callback": ("""
+use std::future::Future;
+async fn drive<Fut: Future>(operation: impl Fn() -> Fut) { operation().await; }
+async fn apply(f: impl AsyncFn(i32, i32) -> i32, n: i32) -> i32 { f(5, n).await }
+async fn plus(n: i32) -> i32 { n + 1 }
+fn main() {
+    apply(async |a, b| { print!("never "); a + b }, 1);
+    let future = apply(async |a, b| { print!("poll "); plus(a + b).await }, 2);
+    print!("start ");
+    println!("{}", pollster::block_on(future));
+    pollster::block_on(drive(async || { async {}.await; println!("done"); }));
+}
+""", "start poll 8\ndone\n"),
     "qualified_methods": ("""
 trait Later { async fn value(&self) -> i32; }
 trait Now { fn value(&self) -> i32; }
@@ -471,6 +492,18 @@ fn main() { println!("{}", futures::executor::block_on(count())); }
 }
 
 REJECT = {
+    "async_callback_result": ("""
+async fn apply(f: impl AsyncFn(i32) -> i32) -> i32 { f(5).await }
+fn main() { apply(async |n| true); }
+""", "expected i32, found bool"),
+    "async_callback_sync": ("""
+async fn apply(f: impl AsyncFn(i32) -> i32) -> i32 { f(5).await }
+fn main() { apply(|n| n); }
+""", "expected an async closure argument"),
+    "async_callback_once": ("""
+async fn apply(f: impl AsyncFnOnce() -> i32) -> i32 { f().await + f().await }
+fn main() { apply(async || 3); }
+""", "closure has already been consumed"),
     "unsend_capture": ("fn check(_:impl Send){} fn main(){let p=std::ptr::null::<i32>();"
                        "check(async move { let q=p; });}", "future is not Send"),
     "unsend_parameter": ("fn check(_:impl Send){} async fn use_it(_: *const u8){}"

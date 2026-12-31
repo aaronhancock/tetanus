@@ -24,6 +24,8 @@ priv struct AsyncFunction {
     output_at: u64 = 0,
     output_end: u64 = 0,
     split_end: bool = false,
+    callback_bound: u64 = 0,
+    callback: u64 = std.u64.MAX,
     task_slot: u64 = std.u64.MAX,
     task_bound: u64 = 0,
     task_end: u64 = 0,
@@ -330,7 +332,7 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
     let header = ""
     let trait_name = ""
     for i in 0..last {
-        let t = a.ts[i]
+        let t = a.ts[i].clone()
         // Required methods may belong to a trait local to another
         // function. Track the enclosing item of each individual block.
         if t.text == "impl" || t.text == "trait" {
@@ -405,7 +407,30 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
         let mark = parser.split_tokens.len()
         let generic = parser.generic_params()?
         let arguments = parser.pos
+        // Only invoke the lowered callback when its future is polled.
+        let callback = std.u64.MAX
+        let callback_name = ""
+        if !factory && !method && a.mates[arguments] > arguments+4 {
+            for k in arguments+4..a.mates[arguments] {
+                if !sequence_at(a.ts, k-2, [":", "impl"]) { continue }
+                let bound = match a.ts[k].text {
+                    "AsyncFn" => "Fn", "AsyncFnMut" => "FnMut", "AsyncFnOnce" => "FnOnce",
+                    _ => "",
+                }
+                if bound == "" { continue }
+                if callback_name != "" { fail error_at(a.ts[k], "expected a single async callback") }
+                callback_name = a.ts[k-3].text.clone()
+                parser.tokens[k].text = bound.clone()
+                a.ts[k].text = bound.clone()
+            }
+        }
         let params = parser.params()?
+        if callback_name != "" {
+            for k in 0..params.len() {
+                if params[k].name == callback_name && callable_type(params[k].anonymous) { callback = k }
+            }
+            if callback == std.u64.MAX { fail error_at(t, "expected a named async callback") }
+        }
         let bindings: Vec<str> = []
         let resume = parser.pos
         for arg in params {
@@ -487,6 +512,28 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
         }
         parser.restore_tokens(mark)
         parser.owner = ""
+        // Fn() -> Fut with Fut: Future can use the same poll path if
+        // the opaque future type occurs only as the callback result.
+        let callback_bound = 0u64
+        if !factory && !method && callback == std.u64.MAX && !generic.is_empty() && parser.at("{") {
+            for g in generic {
+                if (a.aliases.lookup(g.code) ?? "") != "future_trait" { continue }
+                let uses = 0u64
+                for m in i+3..a.mates[parser.pos] { if a.ts[m].text == g.name { uses += 1 } }
+                if uses != 2 { continue }
+                for k in 0..params.len() {
+                    if !callable_type(params[k].anonymous) { continue }
+                    let types = type_args(params[k].anonymous)
+                    if types[types.len()-1] != g.name { continue }
+                    for m in i+4..arguments {
+                        if a.ts[m].text != g.name || a.ts[m+1].text != ":" || a.ts[m+2].text != g.code { continue }
+                        if a.ts[m+3].text != ">" && a.ts[m+3].text != "," { continue }
+                        callback = k
+                        callback_bound = m+1
+                    }
+                }
+            }
+        }
         let task_slot = std.u64.MAX
         let task_bound = 0u64
         let task_end = 0u64
@@ -562,7 +609,7 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
         else if !required || !a.methods.contains(name) { a.methods.insert(name.clone(), index) }
         a.functions.push(AsyncFunction { name, poll: "", start: i, body: parser.pos, params, bindings, generic, method, result, refinement,
                                          trait_scope: if container == "trait" { trait_scope } else { 0 },
-                                         factory_end, send, send_only, boxed, output_at, output_end, split_end, task_slot, task_bound, task_end, task_split })
+                                         factory_end, send, send_only, boxed, output_at, output_end, split_end, callback_bound, callback, task_slot, task_bound, task_end, task_split })
     }
     for path in a.sync_methods {
         if a.async_traits.lookup(path) is .Some(pos) { fail error_at(a.ts[pos], "inconsistent synchronous and async method '$path'") }
@@ -767,6 +814,7 @@ priv fn AsyncPass.store_call(mut a: AsyncPass, item: AsyncValue) -> str fails { 
         }
         callee.push(f.poll)
         if item.open > id+1 {
+            if f.callback_bound != 0 { fail error_at(a.ts[id], "callback future type must be inferred") }
             // Resolve explicit types before capturing literals so a u64
             // argument cannot silently fall back to the i32 default.
             let tokens = [a.ts[j].clone() for j in id+2..item.open]
@@ -783,6 +831,12 @@ priv fn AsyncPass.store_call(mut a: AsyncPass, item: AsyncValue) -> str fails { 
     let end = item.end-1
     while i < end {
         let start = i
+        if item.kind == "call" && a.functions[item.index].callback == names.len() {
+            i = a.closure_item(start, end, "", false, true)?
+            if i == start { fail error_at(a.ts[start], "expected an async closure argument") }
+            names.push("${a.prefix}closure_$start")
+            continue
+        }
         while i < end && a.ts[i].text != "," {
             if a.mates[i] != 0 { i = a.mates[i]+1 } else { i += 1 }
         }
@@ -963,7 +1017,7 @@ priv fn AsyncPass.consume(mut a: AsyncPass, source: AsyncValue, discard: bool) f
         a.emit(item.start, "$call })")
         return
     }
-    if item.kind == "call" && a.functions[index].task_slot != std.u64.MAX {
+    if item.kind == "call" && (a.functions[index].task_slot != std.u64.MAX || a.functions[index].callback != std.u64.MAX) {
         a.emit(item.start, "({")
         let call = a.store_call(item)?
         a.emit(item.start, "$call })")
@@ -1020,7 +1074,7 @@ priv fn AsyncPass.operand(a: AsyncPass, start: u64, end: u64) -> Option<AsyncVal
 // A local async closure stores its environment at declaration. Only
 // calls driven by await or an executor can invoke the lowered closure.
 // Its body is an async context even inside a synchronous function.
-priv fn AsyncPass.closure_item(mut a: AsyncPass, start: u64, end: u64, binding: str, writable: bool) -> u64 fails { Diagnostic } {
+priv fn AsyncPass.closure_item(mut a: AsyncPass, start: u64, end: u64, binding: str, writable: bool, argument: bool) -> u64 fails { Diagnostic } {
     if a.ts[start].text != "async" { return start }
     let bar = if a.ts[start+1].text == "move" { start+2 } else { start+1 }
     if bar >= end || (a.ts[bar].text != "||" && a.ts[bar].text != "|") { return start }
@@ -1031,6 +1085,7 @@ priv fn AsyncPass.closure_item(mut a: AsyncPass, start: u64, end: u64, binding: 
             if a.ts[body].text == ";" { fail error_at(a.ts[bar], "unterminated async closure parameter list") }
             body = if a.mates[body] == 0 { body+1 } else { a.mates[body]+1 }
         }
+        if body == end { fail error_at(a.ts[bar], "unterminated async closure parameter list") }
         let header = [a.ts[i].clone() for i in bar+1..body]
         header.push(a.ts[a.ts.len()-1].clone())
         let parser = Parser { tokens: header, functions: [], records: [], enums: [], locals: [] }
@@ -1045,13 +1100,21 @@ priv fn AsyncPass.closure_item(mut a: AsyncPass, start: u64, end: u64, binding: 
     if body < end && a.ts[body].text == "->" {
         while body < end && a.ts[body].text != "{" && a.ts[body].text != ";" { body += 1 }
     }
-    let open = body
-    if body+2 < end && a.ts[body+1].text == "!" { open = body+2 }
-    if open >= end || (body == open && a.ts[body].text != "{") || a.mates[open] == 0 {
-        fail error_at(a.ts[start], "async closure requires an async block or macro body")
+    let after = body
+    if argument {
+        while after < end && a.ts[after].text != "," {
+            after = if a.mates[after] == 0 { after+1 } else { a.mates[after]+1 }
+        }
+        if after == body { fail error_at(a.ts[start], "expected async closure body") }
+    } else {
+        let open = body
+        if body+2 < end && a.ts[body+1].text == "!" { open = body+2 }
+        if open >= end || (body == open && a.ts[body].text != "{") || a.mates[open] == 0 {
+            fail error_at(a.ts[start], "async closure requires an async block or macro body")
+        }
+        after = a.mates[open]+1
+        if after >= end || a.ts[after].text != ";" { fail error_at(a.ts[start], "expected ';' after async closure") }
     }
-    let after = a.mates[open]+1
-    if after >= end || a.ts[after].text != ";" { fail error_at(a.ts[start], "expected ';' after async closure") }
     let name = "${a.prefix}closure_$start"
     let mutable = if writable { "mut " } else { "" }
     a.emit(start, "let $mutable$name =")
@@ -1063,6 +1126,7 @@ priv fn AsyncPass.closure_item(mut a: AsyncPass, start: u64, end: u64, binding: 
     a.blocks -= 1
     a.repeat_floor = prior
     a.emit(after, ";")
+    if argument { return if after == end { end } else { after+1 } }
     a.locals.push(AsyncFrame { name: binding.clone(), poll: name, closure: true, writable, arguments })
     after+1
 }
@@ -1120,6 +1184,9 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
                 else { a.forward(f.output_at, f.output_end) }
                 if f.split_end { a.emit(f.output_end, ">") }
                 a.forward(f.body, f.body+1)
+            } else if f.callback_bound != 0 {
+                a.forward(i+3, f.callback_bound)
+                a.forward(f.callback_bound+2, f.body+1)
             } else if f.task_bound != 0 {
                 a.forward(i+3, f.task_bound)
                 a.emit(f.task_bound, "FnOnce() ->")
@@ -1145,6 +1212,12 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
             a.send_check(i, "#owned")
             let close = a.mates[f.body]
             let outer = a.locals.len()
+            if f.callback != std.u64.MAX {
+                let arg = f.params[f.callback].clone()
+                let arguments = type_args(arg.anonymous)
+                arguments.truncate(arguments.len()-1)
+                a.locals.push(AsyncFrame { name: arg.name.clone(), poll: arg.name.clone(), closure: true, writable: arg.writable, arguments })
+            }
             if f.task_slot != std.u64.MAX {
                 let arg = f.params[f.task_slot].name.clone()
                 a.locals.push(AsyncFrame { name: arg.clone(), poll: "$arg()", block: true })
@@ -1194,7 +1267,7 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
                     i = cx+11
                     continue
                 }
-                let after = a.closure_item(id+2, end, a.ts[id].text.clone(), id == i+2)?
+                let after = a.closure_item(id+2, end, a.ts[id].text.clone(), id == i+2, false)?
                 if after != id+2 { i = after; continue }
                 if a.future(id+2, end)? is .Some(v) {
                     if v.end < end && a.ts[v.end].text == ";" {
@@ -1212,7 +1285,7 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
             }
         }
         if name == "async" && (i == start || a.ts[i-1].text == ";" || a.ts[i-1].text == "}") {
-            let after = a.closure_item(i, end, "_", true)?
+            let after = a.closure_item(i, end, "_", true, false)?
             if after != i { i = after; continue }
         }
         let (kind, open) = a.builtin(i, end)

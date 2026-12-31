@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 797/987 standalone programs that passed rustc metadata checks (+268 since 0.22), rejected 1,311/1,311 invalid ones and matched 514/572 valid run-pass programs (+171). The [reviewed list](../tests/upstream-runtime.csv) includes 457 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 190 programs failed translation or validation. The [performance rerun](#performance-with-integer-formatting-prepared) covers commit `9fb3187`. All five workloads still emit identical Blood source. Timings have not been repeated for this change.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 799/987 standalone programs that passed rustc metadata checks (+270 since 0.22), rejected 1,311/1,311 invalid ones and matched 514/572 valid run-pass programs (+171). The [reviewed list](../tests/upstream-runtime.csv) includes 457 nonempty and 57 empty entry points. All earlier compile agreements and runtime matches held. The remaining 188 programs failed translation or validation. The [performance rerun](#performance-with-integer-formatting-prepared) covers commit `9fb3187`. All five workloads still emit identical Blood source. Timings have not been repeated for this change.
 
-Four of the 190 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 188 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Two more upstream async closure programs pass checking. Free async functions can take an inline async closure through one `impl AsyncFn`, `AsyncFnMut` or `AsyncFnOnce` parameter. The compiler also handles a callback returning an inferred `Fut: Future` when that type appears only in the bound and callback result. [Async tests](../tests/async_cases.py) cover deferred execution, discarded futures, nested awaits, mutable captures and invalid calls. Named callback arguments and general lifetime inference remain open.
 
 The upstream `callback-trait-implementation-73229` program passes checking. Generic structs constructed with explicit type arguments can store noncapturing closures behind a boxed custom trait with an `Fn` supertrait. The compiler resolves associated input types when the caller supplies the concrete type. The upstream program has a deliberately nonterminating helper, so [callback tests](../tests/boxed_cases.py) exercise dispatch with two distinct closures and check output against rustc. Captured environments behind these custom traits remain unsupported.
 
@@ -582,7 +584,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | Rust UI topic | Valid accepted | Invalid rejected | Runtime matched | Valid blocked |
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 42/46 | 17/17 | 39/43 | 4 |
-| async-await | 75/94 | 132/132 | 9/12 | 19 |
+| async-await | 77/94 | 132/132 | 9/12 | 17 |
 | borrowck | 54/73 | 261/261 | 34/45 | 19 |
 | closures | 67/91 | 80/80 | 49/57 | 24 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
@@ -596,7 +598,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 73/88 | 104/104 | 52/63 | 15 |
 | traits | 186/210 | 189/189 | 132/140 | 24 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 797/987 | 1311/1311 | 514/572 | 190 |
+| Total | 799/987 | 1311/1311 | 514/572 | 188 |
 
 ## Language changes in 0.22
 
