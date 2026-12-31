@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 765/987 standalone programs that passed rustc metadata checks (+236 since 0.22), rejected 1,311/1,311 invalid ones and matched 500/572 valid run-pass programs (+157). The [reviewed list](../tests/upstream-runtime.csv) includes 444 nonempty and 56 empty entry points. All earlier compile agreements and runtime matches held. The remaining 222 programs failed translation or validation. The [performance rerun](#performance-at-765-valid-programs) covers this revision.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 768/987 standalone programs that passed rustc metadata checks (+239 since 0.22), rejected 1,311/1,311 invalid ones and matched 501/572 valid run-pass programs (+158). The [reviewed list](../tests/upstream-runtime.csv) includes 445 nonempty and 56 empty entry points. All earlier compile agreements and runtime matches held. The remaining 219 programs failed translation or validation. The [performance rerun](#performance-at-765-valid-programs) covers the 765-program compiler. All five generated Blood files remain byte-identical. Timings were not rerun for these closure changes.
 
-Four of the 222 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 219 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+A program passing returned `FnMut` closures to a generic `Send` consumer now matches Rust at runtime. Two more programs pass checking, covering raw addresses in forwarded callbacks and 96 nested closures. [Callback tests](../tests/iterator_cases.py) check captured state, moves, loan conflicts, wrapper side effects and copied `FnOnce` environments. Direct factory calls support selected non-generic functions returning move closures. Forwarding a closure through a generic wrapper currently requires a single callback parameter and a local result binding. Borrowed captures and captures requiring explicit cleanup remain limited.
 
 Two more programs match Rust at runtime. Immutable local `Rc` and `Arc` handles to supported scalars can now coerce to trait objects and upcast to a supertrait without changing the allocation or strong count. [Trait tests](../tests/trait_cases.py) check dispatch, cloning, dropping, moved handles and invalid downcasts. Reassignment and arbitrary shared payloads remain open.
 
@@ -426,11 +428,11 @@ These results cover the current compiler. The runtime denominator includes valid
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 41/46 | 17/17 | 38/43 | 5 |
 | async-await | 70/94 | 132/132 | 8/12 | 24 |
-| borrowck | 48/73 | 261/261 | 31/45 | 25 |
-| closures | 62/91 | 80/80 | 48/57 | 29 |
+| borrowck | 49/73 | 261/261 | 31/45 | 24 |
+| closures | 63/91 | 80/80 | 48/57 | 28 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 33/36 | 35/35 | 32/33 | 3 |
-| impl-trait | 74/116 | 150/150 | 16/19 | 42 |
+| impl-trait | 75/116 | 150/150 | 17/19 | 41 |
 | lifetimes | 24/40 | 100/100 | 5/8 | 16 |
 | match | 22/28 | 40/40 | 20/22 | 6 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
@@ -439,7 +441,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 70/88 | 104/104 | 49/63 | 18 |
 | traits | 179/210 | 189/189 | 128/140 | 31 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 765/987 | 1311/1311 | 500/572 | 222 |
+| Total | 768/987 | 1311/1311 | 501/572 | 219 |
 
 ## Language changes in 0.22
 

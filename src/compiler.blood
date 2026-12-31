@@ -290,6 +290,7 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
             if !projecting && !b.moved_parts.is_empty() { fail error_at(at, "use of partially moved array '$name'") }
             if b.ty.starts_with("#closure") && b.code == "()" && p.closure_id(name) is .Some(id) {
                 if p.closures[id].taken { fail error_at(at, "closure has already been consumed") }
+                if p.closures[id].target == std.u64.MAX { return expr("()", b.ty) }
                 return expr("()", "#FnItem${p.closures[id].target}")
             }
             if b.ty == "#uninitialized" { fail error_at(at, "use of uninitialized binding '$name'") }

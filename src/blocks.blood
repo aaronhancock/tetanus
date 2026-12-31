@@ -237,7 +237,13 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         p.pos += 2
         return p.transfer_closure(id, name, writable, at)?
     }
-    if p.function(p.peek()) is .Some(i) && callable_type(p.functions[i].result) { return p.closure_factory(i, name, writable)? }
+    if p.tokens[p.pos+1].text == "(" && p.function(p.peek()) is .Some(i) && callable_type(p.functions[i].result) {
+        let close = p.outer_token(p.pos+2, p.tokens.len(), ")")
+        if close+1 < p.tokens.len() && p.tokens[close+1].text == ";" {
+            if by_ref || (hint != "" && hint != "_") { fail error_at(at, "unsupported closure binding type") }
+            return p.closure_factory(i, name, writable)?
+        }
+    }
     if hint == "" && !p.trait_impls.is_empty() && p.record(at.text).is_some() {
         hint = p.integer_container(p.pos, "", name)
     }
@@ -312,6 +318,13 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     if hint.starts_with("&dyn ") && is_ref(value.ty) {
         p.check_upcast_regions(value, hint, p.type_lifetimes(type_start), at)?
         if value.ty != hint { value = p.borrow_object(value, hint, at)? }
+    }
+    if value.ty.starts_with("#Forwarded") {
+        if by_ref || delayed || (hint != "" && hint != "_") { fail error_at(at, "unsupported closure binding type") }
+        p.expect(";")?
+        let id = std.num.parse_u64(value.ty[10..]) ?? std.u64.MAX
+        if id >= p.closures.len() { fail error_at(at, "invalid closure environment") }
+        return "${value.code}${p.transfer_closure(id, name, writable, at)?}"
     }
     if value.ty.contains("#closure") { fail error_at(at, "unsupported closure escape from an expression") }
     if p.at("..") { value = p.stored_range(value, at)? }

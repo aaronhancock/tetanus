@@ -10,7 +10,47 @@ from textwrap import dedent
 
 ROOT = Path(__file__).resolve().parents[1]
 
+FACTORY = """
+    fn make(mut n: i32) -> impl FnMut(i32) -> i32 {
+        move |x| { n += x; n }
+    }
+"""
+
 PROGRAMS = {
+    "discard_nested": """
+        fn main() {
+            let x = 1;
+            || || || { println!("not called"); x };
+            println!("{}", x);
+        }
+    """,
+    "factory_arguments": FACTORY + """
+        fn twice<F: FnMut(i32) -> i32>(mut f: F) -> i32 { f(1) + f(2) }
+        fn send<T: Send>(_: T) {}
+        fn main() {
+            let c = make(3);
+            send(c);
+            let n = make(2)(3);
+            println!("{} {}", n, twice(make(3)));
+        }
+    """,
+    "forward_mut": """
+        fn start<F: FnMut() -> i32>(mut f: F) -> F { f(); f }
+        fn main() {
+            let mut x = 7;
+            let mut c = start(|| { x += 1; x });
+            println!("{}", c());
+            println!("{}", x);
+        }
+    """,
+    "forward_once_copy": """
+        fn wrap<F: FnOnce() -> i32>(f: F) -> F { f }
+        fn main() {
+            let mut x = 7;
+            let c = wrap(move || { x += 1; x });
+            println!("{} {}", c(), c());
+        }
+    """,
     "cast_dyn_argument": """
         use std::hint::black_box as opaque;
         trait A { fn value(&self) -> i32; }
@@ -729,6 +769,30 @@ fn main() {
 }
 
 REJECTED = {
+    "discard_nested_unknown": "fn main(){|| || || missing;}",
+    "discard_nested_mutation": "fn main(){let mut x=1; || || {x+=1;};}",
+    "factory_immutable": FACTORY + "fn main(){let f=make(0); f(1);}",
+    "factory_moved": FACTORY + "fn send<T: Send>(_:T){} fn main(){let f=make(2); send(f); send(f);}",
+    "factory_shared": FACTORY + "fn take<F: Fn(i32)->i32>(f:F){} fn main(){take(make(0));}",
+    "factory_wrong_result": """
+        fn bad() -> impl Fn() -> i32 { move || true }
+        fn send<T: Send>(_: T) {}
+        fn main() { send(bad()); }
+    """,
+    "non_send_capture": """
+        use std::rc::Rc;
+        fn make() -> impl Fn() -> i32 { let x=Rc::new(1); move || *x }
+        fn send<T: Send>(_: T) {}
+        fn main() { send(make()); }
+    """,
+    "forward_borrow": """
+        fn wrap<F: Fn() -> i32>(f: F) -> F { f }
+        fn main() { let mut x=1; let c=wrap(|| x); x=2; println!("{}", c()); }
+    """,
+    "forward_consumed": """
+        fn start<F: FnOnce() -> i32>(f: F) -> F { f(); f }
+        fn main() { let c=start(|| 3); println!("{}", c()); }
+    """,
     "capture_cast": "fn main(){let a=1;let f=(|x|x+a) as fn(i32)->i32;}",
     "cast_static": "fn f(x:&'static i32)->i32{*x} fn main(){let p=f as fn(&i32)->i32;}",
     "wrong_opaque_pointer": "fn f()->impl Into<fn(i32)->bool>{(|x|x+1) as fn(i32)->i32} fn main(){}",

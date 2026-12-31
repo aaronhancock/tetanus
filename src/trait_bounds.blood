@@ -391,6 +391,7 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
         if bound == "ToString" && p.builtin_bound(ty, "Display") { return true }
         if ty.starts_with("#Cell<") && bound == "Clone" { return p.prove_bound(type_args(ty)[0], "Copy", assumptions, path) }
         if bound == "Send" || bound == "Sync" || bound == "Unpin" {
+            if ty.starts_with("#Hidden") { return p.prove_bound(type_args(ty)[0], bound, assumptions, path) }
             if ty.starts_with("#Cell<") || ty.starts_with("RefCell<") {
                 return bound != "Sync" && p.prove_bound(type_args(ty)[0], bound, assumptions, path)
             }
