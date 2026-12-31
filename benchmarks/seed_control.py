@@ -1,4 +1,4 @@
-"""Compare fresh release builds with and without the installed empty Blood store."""
+"""Compare fresh release builds with and without the installed Blood store."""
 
 import argparse
 from hashlib import sha256

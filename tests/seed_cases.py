@@ -1,4 +1,4 @@
-"""Exercise preparation, isolation, invalidation and fallback of the empty Blood store."""
+"""Exercise preparation, isolation, invalidation and fallback of the installation store."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -36,7 +36,8 @@ def exercise(tmp, executable):
 
     def build(n, env=required, invalid=False):
         source = tmp / f"program{n}.rs"
-        source.write_text(f'fn main() {{ println!("input_{n}"); }}\n')
+        source.write_text(f'fn main() {{ println!("input_{n} {{}} {{}}", -17i64, 42u64); }}\n')
+        expected = f"input_{n} -17 42\n".encode()
         program = tmp / f"output{n}"
         program.unlink(missing_ok=True)
         call(driver, "build", source, "-o", program, env=env,
@@ -44,7 +45,7 @@ def exercise(tmp, executable):
         if invalid:
             assert not program.exists()
             return
-        call(program, expected=f"input_{n}\n".encode())
+        call(program, expected=expected)
         return program.read_bytes()
 
     build(0, invalid=True)
@@ -106,7 +107,7 @@ def exercise(tmp, executable):
     persistent = tmp / "persistent"
     build(6, dict(required, TETANUS_STORE=str(persistent)))
     assert any(persistent.iterdir())
-    call(driver, "run", tmp / "program6.rs", env=required, expected=b"input_6\n")
+    call(driver, "run", tmp / "program6.rs", env=required, expected=b"input_6 -17 42\n")
     call(driver, "check", tmp / "program6.rs", env=required)
     call(driver, "--prepare-seed")
     build(7)

@@ -143,7 +143,7 @@ def trial(source, rust, blood, temp, env, options):
             shutil.rmtree(cache)
     # Warm shared toolchain and object caches. Every subsequent build gets
     # a new local store, fresh output, and no rustc incremental state.
-    # Tetanus may start from its installed empty-project check. Direct
+    # Tetanus may start from its installed standard library queries. Direct
     # Blood starts from scratch. seed_control.py isolates the difference.
     measure(commands["emit"], work, env)
     initial = generated.read_bytes()

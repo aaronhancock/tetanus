@@ -108,7 +108,7 @@ With `--trusted --reachable`, Tetanus recognizes selected APIs from four pinned 
 
 ### Repeated builds
 
-During `make`, Tetanus checks and builds a fixed empty program with the local Blood compiler. It saves reusable compiler queries and release scan metadata. Eligible release builds copy these records into a new temporary directory. Each invocation still translates and builds the program. No caller source or executable goes back into the installed store. Use `make seed` to refresh it or set `TETANUS_SEED=off` for a completely empty store. A missing, changed or incompatible seed normally falls back to a regular build. `TETANUS_SEED=required` makes a failed seed load an error on eligible builds. Development builds, custom FFI manifests and explicit persistent stores bypass it.
+During `make`, Tetanus checks and builds a fixed program that formats signed and unsigned integers with the local Blood compiler. It saves reusable compiler queries and release scan metadata. Eligible release builds copy these records into a new temporary directory. Each invocation still translates and builds the program. No caller source or executable goes back into the installed store. Use `make seed` to refresh it or set `TETANUS_SEED=off` for a completely empty store. A missing, changed or incompatible seed normally falls back to a regular build. `TETANUS_SEED=required` makes a failed seed load an error on eligible builds. Development builds, custom FFI manifests and explicit persistent stores bypass it.
 
 Two optional caches address different costs. Point either at a **trusted, private, machine-local directory**. Both may retain sensitive project data and use more disk space as the source changes.
 
