@@ -4,12 +4,18 @@ fn Parser.collection(mut p: Parser, at: lex.Token, hint: str, dynamic: bool) -> 
     let item = element(hint)
     if item == "_" { item = "" }
     let values: Vec<str> = []
+    let roots: Vec<str> = []
     while !p.eat("]") {
         let value = p.expression(0, item)?
         p.check_move(value, at)?
         if item == "" { item = value.ty.clone() }
         require_type(at, item, value.ty)?
-        values.push(value.code.clone())
+        if item == "&str" {
+            // Blood owns the string in the collection. Keep Rust's loan
+            // independently so copying storage cannot extend its lifetime.
+            values.push(stored_value(value))
+            add_roots(mut roots, value)
+        } else { values.push(value.code.clone()) }
         if p.eat(";") {
             if values.len() != 1 { fail p.error("expected one value before ';'") }
             if !copy_scalar(item) && !(item.starts_with("#MaybeUninit<") && p.copy_capture(item)) {
@@ -35,10 +41,10 @@ fn Parser.collection(mut p: Parser, at: lex.Token, hint: str, dynamic: bool) -> 
     if is_ref(item) { fail error_at(at, "collections of references are unsupported") }
     let code = "[${std.text.join(values, ", ")}]"
     if dynamic {
-        return expr("({ let items: Vec<${blood_type(item)}> = $code; items })", "Vec<$item>")
+        return Expr { code: "({ let items: Vec<${blood_type(item)}> = $code; items })", ty: "Vec<$item>", roots }
     }
     if values.is_empty() { return expr("({ let empty: [${blood_type(item)}; 0] = []; empty })", "[$item; 0]") }
-    expr(code, "[$item; ${values.len()}]")
+    Expr { code, ty: "[$item; ${values.len()}]", roots }
 }
 
 // Qualified paths choose a trait explicitly. For an unqualified path,

@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 598/987 valid standalone programs (+69 since 0.22), rejected 1,311/1,311 invalid ones and matched 382/572 valid run-pass programs (+39). The [reviewed list](../tests/upstream-runtime.csv) includes 332 nonempty and 50 empty entry points. All earlier compile agreements and runtime matches held. The remaining 389 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 605/987 valid standalone programs (+76 since 0.22), rejected 1,311/1,311 invalid ones and matched 383/572 valid run-pass programs (+40). The [reviewed list](../tests/upstream-runtime.csv) includes 333 nonempty and 50 empty entry points. All earlier compile agreements and runtime matches held. The remaining 382 valid programs failed translation or validation. The performance figures below still describe the 0.22 release.
+
+Five additional upstream async programs and one closure program pass compilation checks. A seventh program matches at runtime when a closure updates records from a local and a field. [Async tests](../tests/async_cases.py) exercise nested functions, nested implementations, unit keys, derived defaults and evaluation order. They check that dropping an unpolled future skips its body. [Collection tests](../tests/collections_cases.py) check that copying string slices into Blood storage preserves Rust lifetime restrictions. Temporary struct update bases with custom destructors remain unsupported.
 
 Five more upstream programs match at runtime. A sixth passes compile checks for disjoint borrows of boxed fields. [Boxed callback tests](../tests/boxed_cases.py) cover conversion from `Fn` to `FnMut` and `FnOnce`, stateful calls through a boxed record, and rejection of stronger auto traits or lifetimes. Boxed closures still require owned captures for nonempty environments. Assignment to nested fields through a mutable box now evaluates the right side before borrowing the destination.
 

@@ -108,7 +108,20 @@ priv fn local_names(ts: Vec<lex.Token>, items: Vec<LocalItem>, mut output: Vec<l
             if other.kind == "struct" || other.kind == "enum" { owner = true }
         }
         if item.kind == "impl" {
-            if !owner { fail error_at(at, "local impl requires a type declared in the same block") }
+            // An impl has no block scope in Rust. A module-level nominal
+            // type can receive methods from an impl nested inside a function.
+            if !owner {
+                let depth = 0u64
+                for j in 0..ts.len()-1 {
+                    if ts[j].text == "{" { depth += 1 }
+                    if ts[j].text == "}" { depth -= 1 }
+                    if depth == 0 && (ts[j].text == "struct" || ts[j].text == "enum") && ts[j+1].text == name {
+                        owner = true
+                        break
+                    }
+                }
+            }
+            if !owner { fail error_at(at, "local impl requires a declared type") }
         } else if item.kind == "fn" {
             // Outer blocks are visited first. A narrower scope with a function
             // of the same name replaces only references inside that scope.
@@ -181,10 +194,14 @@ test "local item scopes reject collisions and escaped names" {
         "fn main() { fn f() {} fn f() {} }",
         "fn main() { fn f() {} let f = 3; f(); }",
         "fn main() { struct S; } fn other() { let s = S; }",
-        "struct S; fn main() { impl S {} }",
+        "struct S; fn main() { impl Missing {} }",
     ] {
         assert (try lift_items(lex.tokenize(source))).is_err()
     }
+}
+
+test "nested implementations extend module types" {
+    assert (try lift_items(lex.tokenize("struct S; fn main() { impl S {} }"))).is_ok()
 }
 
 test "local functions cannot capture a binding or escape a block" {

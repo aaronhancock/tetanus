@@ -181,6 +181,10 @@ fn Parser.callback(mut p: Parser, parameter: str, hint: str, inline: bool) -> Ca
         }
         return Callback { arg, body: expr("${target_fn(f, i)}($actual)", f.result) }
     }
+    if !arg.is_empty() && p.at("drop") && !p.needs_drop(parameter)? {
+        let _ = p.take()?
+        return Callback { arg, body: expr("()", "()") }
+    }
     let base = p.locals.len()
     let unpack = ""
     if arg.is_empty() { p.expect("||")? }

@@ -296,6 +296,11 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
         let array_temp = p.at("[")
         let start = p.pos
         let v = p.expression(11, pointee(hint))?
+        // A slice of a vector borrows the allocation as well as the
+        // elements. Even static string literals can live in a temporary Vec.
+        if !exclusive && v.ty.starts_with("Vec<") && !v.roots.is_empty() && !v.roots.contains(v.code) {
+            v.roots.push(v.code.clone())
+        }
         if !exclusive && v.ty == "usize" && p.pos > start+1 && p.promotable_integer(start) {
             let end = p.pos
             p.pos = start

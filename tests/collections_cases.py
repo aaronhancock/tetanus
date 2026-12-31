@@ -240,7 +240,12 @@ fn main() {
 }
 """
 
-ACCEPT = [words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
+borrowed_strings = """
+fn keep<'a>(s:&'a str)->Vec<&'a str>{vec![s,"x"]}
+fn main(){let s=String::from("in");let v=keep(&s);println!("{} {}",v[0],s);}
+"""
+
+ACCEPT = [borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
           reassign, wrappers, sharing, typed, array_keys, large_keys]
 
 REJECT = {
@@ -280,6 +285,13 @@ BAD_WRAPPERS = {
 }
 
 REJECT.update(BAD_WRAPPERS)
+REJECT["temporary_string_vector"] = """
+struct Guard<'a> { values: &'a [&'a str] }
+impl<'a> Drop for Guard<'a> { fn drop(&mut self) { println!("{}",self.values[0]); } }
+fn guard<'a>(values:&'a [&'a str])->Guard<'a>{Guard{values}}
+fn main(){let _g=guard(&vec!["hello"]);}
+"""
+REJECT["extend_string_slice"] = "fn leak<'a>(s:&'a str)->Vec<&'static str>{vec![s]} fn main(){}"
 
 
 def run(args, cwd):

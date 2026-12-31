@@ -34,6 +34,11 @@ fn Parser.hash_get_mut(mut p: Parser, code: str, key: str, ty: str, at: lex.Toke
 }
 
 fn Parser.entry_default(p: Parser, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    p.default_inner(ty, at, 0)?
+}
+
+priv fn Parser.default_inner(p: Parser, ty: str, at: lex.Token, depth: u64) -> Expr fails { Diagnostic } {
+    if depth >= 64 || ty.len() > 4096 { fail error_at(at, "default expansion too deep") }
     if integer.valid(ty) { return expr("0${blood_type(ty)}", ty) }
     if is_float(ty) { return expr("0.0$ty", ty) }
     if ty == "char" { return expr("0u32", ty) }
@@ -42,20 +47,30 @@ fn Parser.entry_default(p: Parser, ty: str, at: lex.Token) -> Expr fails { Diagn
     if ty == "()" || ty.starts_with("#PhantomData<") { return expr("()", ty) }
     if ty.starts_with("(") && p.supports_bound(ty, "Default") {
         let fields: Vec<str> = []
-        for item in type_args(ty) { fields.push(p.entry_default(item, at)?.code.clone()) }
+        for item in type_args(ty) { fields.push(p.default_inner(item, at, depth+1)?.code.clone()) }
         return expr(compound("", fields), ty)
     }
     if ty.starts_with("[") && !slice_type(ty) && p.supports_bound(ty, "Default") {
         let count = std.num.parse_u64(array_extent(ty)) ?? std.u64.MAX
         if count == 0 { return expr("({ let empty: ${blood_type(ty)} = []; empty })", ty) }
         // Default constructs each element separately, including non-Copy values.
-        let item = p.entry_default(element(ty), at)?
+        let item = p.default_inner(element(ty), at, depth+1)?
         if count > 32 || item.code.len() * count > 65536 { fail error_at(at, "array default expansion too large") }
         let items = [item.code.clone() for _ in 0..count]
         return expr("[${std.text.join(items, ", ")}]", ty)
     }
-    if p.record(ty) is .Some(i) && p.records[i].unit && p.records[i].derives.contains("Default") {
-        return expr("${blood_type(ty)} { }", ty)
+    if p.record(ty) is .Some(i) && p.records[i].derives.contains("Default") {
+        let record = p.records[i]
+        let params = record.types_for(ty)
+        for b in params {
+            if !b.const_usize && !p.supports_bound(b.ty, "Default") { fail error_at(at, "missing Default bound on '${b.ty}'") }
+        }
+        let fields: Vec<str> = []
+        for field in record.fields {
+            let value = p.default_inner(substitute(field.ty, params), at, depth+1)?
+            fields.push("${field.code}: ${value.code}")
+        }
+        return expr("${p.storage_type(ty)?} { ${std.text.join(fields, ", ")} }", ty)
     }
     if ty.starts_with("Vec<") {
         if ty == "Vec<_>" { return expr("Vec.new()", ty) }

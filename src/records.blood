@@ -230,14 +230,28 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
     let close = if record.tuple { ")" } else { "}" }
     if !record.unit { p.expect(if record.tuple { "(" } else { "{" })? }
     let update = ""
+    let setup = ""
     while !record.unit && !p.eat(close) {
         let key = p.tokens[p.pos].clone()
         if !record.tuple && p.eat("..") {
             if !record.union_members.is_empty() { fail error_at(key, "union update syntax is not allowed") }
-            let source = p.ident()?
-            let other = p.local(source, key)?
+            let target = if params.is_empty() { record.name.clone() }
+                else { compound(record.name, [if b.ty == "" { "_" } else { b.ty.clone() } for b in params]) }
+            let direct = p.tokens[p.pos].kind == "id" && p.tokens[p.pos+1].text == "}"
+            let other = p.expression(0, target)?
             require_type(key, record.name, type_name(other.ty))?
             update = other.code.clone()
+            if !direct {
+                // Evaluate each explicit initializer before the base, even if
+                // every field was supplied or the base has side effects.
+                if p.needs_drop(other.ty)? { fail error_at(key, "temporary update base requires destructor handling") }
+                for j in 0..seen.len() {
+                    setup.push("let init_$j = ${fields[j]}; ")
+                    fields[j] = "init_$j"
+                }
+                update = "base_${p.pos}"
+                setup.push("let $update = ${stored_value(other)}; ")
+            }
             for root in other.roots { roots.push(root.clone()) }
             infer(mut params, compound(record.name, [b.name.clone() for b in params]), other.ty, key)?
             p.expect("}")?
@@ -281,10 +295,11 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
             p.transfer_local(value.code)
             text = "move $text"
         }
-        fields.push("f_$name: $text")
+        fields.push(text.clone())
         seen.push(name.clone())
         if !p.eat(",") { p.expect(close)?; break }
     }
+    for j in 0..seen.len() { fields[j] = "f_${seen[j]}: ${fields[j]}" }
     for field in record.fields {
         if seen.contains(field.name) { continue }
         if update == "" { fail error_at(at, "missing field '${field.name}'") }
@@ -299,5 +314,7 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
         for b in params { p.check_bounds(b, at)? }
         ty = compound(ty, [b.ty.clone() for b in params])
     }
-    Expr { code: "${p.storage_type(ty)?} { ${std.text.join(fields, ", ")} }", ty, roots, field_borrows }
+    let code = "${p.storage_type(ty)?} { ${std.text.join(fields, ", ")} }"
+    if setup != "" { code = "({ $setup$code })" }
+    Expr { code, ty, roots, field_borrows }
 }

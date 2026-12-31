@@ -24,6 +24,47 @@ pub mod future { pub use super::block_on; }
 """
 
 PASS = {
+    "nested_await_in_update": ("""
+use std::collections::HashMap;
+struct Config{ n:i32, text:String }
+fn field()->i32 {println!("field");7}
+fn base()->Config {println!("base"); Config{n:2,text:String::from("ok")}}
+async fn run()->i32 {
+    async fn next(x:i32)->i32{x+1}
+    let c=Config{n:field(),..base()};
+    let mut map:HashMap<(),i32>=HashMap::new();
+    map.insert((),next(c.n).await);
+    println!("{}", c.text);
+    map[&()]
+}
+fn main(){
+    let _ = run();
+    println!("before");
+    println!("{}",pollster::block_on(run()));
+}
+""", "before\nfield\nbase\nok\n8\n"),
+    "async_record_default": ("""
+#[derive(Default)]
+struct Options { retries:u32, data:Option<Box<u8>> }
+async fn request() -> Result<u32, String> {
+    let opts=Options{data:None,..Default::default()};
+    Ok(opts.retries)
+}
+async fn test() {
+    println!("{}", request().await.unwrap());
+    assert!(request().await.map(drop).is_ok());
+}
+fn main(){pollster::block_on(test());}
+""", "0\n"),
+    "nested_impl": ("""
+struct Job;
+fn declare() {
+    impl Job {
+        async fn value() -> u32 { 41 }
+    }
+}
+fn main() { println!("{}", pollster::block_on(Job::value())); }
+""", "41\n"),
     "future_reexport": ("""
 pub use std::future::{Future, ready};
 fn make() -> impl Future<Output = i32> { async { ready(7).await } }

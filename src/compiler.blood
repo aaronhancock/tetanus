@@ -814,6 +814,8 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         if cfg { tokens = resolve_cfg(tokens)? }
     }
     if lifetime_lint { lifetime_lints(mut tokens)? }
+    // Scope nested functions before classifying their calls as futures.
+    if nested && asynchronous && !modules { tokens = lift_items(tokens)?; nested = false }
     if asynchronous { tokens = lower_async(tokens)? }
     if modules { tokens = resolve_modules(expand_groups(tokens)?)? }
     if nested { tokens = lift_items(tokens)? }
