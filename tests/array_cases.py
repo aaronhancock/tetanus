@@ -61,6 +61,30 @@ PATTERN_ERRORS = {
 }
 
 RUNTIME = {
+    "mutable_slice_tail": """
+        fn update(v: &mut [i32]) {
+            match *v {
+                [ref mut head, ref mut tail @ ..] => {
+                    *head += 10;
+                    tail.reverse();
+                }
+                [] => (),
+            }
+        }
+        fn reverse_tail(v: &mut [i32]) {
+            let [_, ref mut tail @ ..] = *v else { return };
+            tail.reverse();
+        }
+        fn main() {
+            let mut a = [1, 2, 3, 4];
+            update(&mut a);
+            println!("{:?}", a);
+            reverse_tail(&mut a);
+            println!("{:?}", a);
+            update(&mut []);
+            reverse_tail(&mut []);
+        }
+    """,
     "wide_pattern": """
         fn main() {
             let xs: [u8; 1 << 20] = [42; 1 << 20];
@@ -383,12 +407,26 @@ def main():
                  "fn f<const N:usize>(a:[u8;N]){} fn main(){f::<2>([1u8;3]);}", "expected 2")
         exercise(driver, work, "const_type",
                  "fn f<const N:usize>(){} fn main(){f::<1u32>();}", "expected usize")
+        exercise(driver, work, "borrowed_slice_tail", """
+            fn update(v: &mut [i32]) {
+                match *v {
+                    [_, ref mut tail @ ..] => {
+                        if let [ref x, ..] = *tail {
+                            tail.reverse();
+                            println!("{}", x);
+                        }
+                    }
+                    [] => (),
+                }
+            }
+            fn main() {}
+        """, "slice is already borrowed")
         for name, (body, reason) in PATTERN_ERRORS.items():
             source = "fn main() { let s: &[i32] = &[1, 2]; " + body + " }"
             exercise(driver, work, name, source, reason)
         for name, source in RUNTIME.items():
             exercise(driver, work, name, source, execute=True)
-    print(f"Arrays and patterns matched Rust on {len(VALID)} valid, {2 * len(INVALID) + 23 + len(PATTERN_ERRORS)} invalid "
+    print(f"Arrays and patterns matched Rust on {len(VALID)} valid, {2 * len(INVALID) + 24 + len(PATTERN_ERRORS)} invalid "
           f"and {len(RUNTIME)} executions")
 
 

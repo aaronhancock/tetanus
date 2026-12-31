@@ -222,14 +222,20 @@ priv fn Parser.array_bind(mut p: Parser, base: u64, subject: Expr,
 fn Parser.array_subject(mut p: Parser, hint: str, matching: bool) -> Expr fails { Diagnostic } {
     let token = p.tokens[p.pos].clone()
     // Projection checks each bound element after the pattern is parsed.
-    if !matching && p.at("*") && p.pos+2 < p.tokens.len() &&
-        (p.tokens[p.pos+2].text == ";" || p.tokens[p.pos+2].text == "{") {
+    let end = p.pos+2
+    let direct = end < p.tokens.len() && match p.tokens[end].text {
+        ";" | "else" => !matching,
+        "{" => !matching || sequence_at(p.tokens, end, ["{", "["]),
+        _ => false,
+    }
+    if p.at("*") && direct {
         let name = p.tokens[p.pos+1].clone()
         let i = p.locals.len()
         while i > 0 {
             i -= 1
             if p.locals[i].name != name.text { continue }
             if !p.locals[i].ty.starts_with("&mut [") && !p.locals[i].ty.starts_with("&[") { break }
+            if p.locals[i].slice_span != "" { break }
             p.pos += 2
             let v = p.local_access(name.text, name, true)?
             return Expr { code: v.code.clone(), ty: pointee(v.ty), writable: v.ty.starts_with("&mut "),

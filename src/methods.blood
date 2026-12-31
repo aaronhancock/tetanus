@@ -325,7 +325,20 @@ fn Parser.standard_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -
             return expr("std.slice.sort_by(mut $code, $compare)", "()")
         }
         if vector { return expr("$code.$name()", "()") }
-        if name == "reverse" { return expr("tt_reverse(mut $code)", "()") }
+        if name == "reverse" {
+            if recv.slice_span != "" && recv.ty.starts_with("&mut [") {
+                p.check_backing(recv.slice_origin, at)?
+                for b in p.locals {
+                    if b.loan_end < p.pos { continue }
+                    if b.array_loan is .Some(loan) {
+                        if loan.owner == recv.code { fail error_at(at, "slice is already borrowed") }
+                    }
+                    if b.shared_owner == recv.code { fail error_at(at, "slice is already borrowed") }
+                }
+                return expr("tt_reverse_span(mut ${recv.slice_origin}, ${recv.slice_span})", "()")
+            }
+            return expr("tt_reverse(mut $code)", "()")
+        }
         return expr("std.slice.$name(mut $code)", "()")
     }
     if name == "retain" || name == "sort_by_key" {
@@ -725,6 +738,9 @@ fn tt_get<T: std.Clone>(v: [T], index: u64, last: bool) -> Option<T> {
     .Some(v[i].clone())
 }
 "#)
+    }
+    if code.contains("tt_reverse_span(") {
+        out.push("\nfn tt_reverse_span<T>(mut v: [T], span: TtSpan) { for i in 0..(span.end - span.start) / 2 { std.slice.swap(mut v, span.start + i, span.end - i - 1) } }\n")
     }
     if code.contains("tt_reverse(") {
         out.push("\nfn tt_reverse<T>(mut v: [T]) { for i in 0..v.len() / 2 { std.slice.swap(mut v, i, v.len() - i - 1) } }\n")
