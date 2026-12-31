@@ -679,7 +679,17 @@ fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
             let body = probe.block(if array { "" } else { f.result.clone() })?
             let ty = if !array { merge_payloads(probe.result, body.ty, p.tokens[f.start])? }
                 else if body.ty == "!" { probe.result.clone() } else { body.ty.clone() }
-            if !p.region_free_result(ty) { fail error_at(p.tokens[f.start], "expected an owned opaque payload") }
+            // A typed None fixes the hidden iterator type without returning
+            // any slice borrow. Other branches still need a region proof.
+            let absent = false
+            if ty.starts_with("Option<#SliceIter<") && option_variant(p.tokens[f.start+1].text) {
+                probe.restore_tokens(p.split_tokens.len())
+                probe.pos = f.start+1
+                let at = probe.take()?
+                let path = probe.variant_path(at)?
+                absent = path.name == "None" && probe.pos == f.end-1
+            }
+            if !absent && !p.region_free_result(ty) { fail error_at(p.tokens[f.start], "expected an owned opaque payload") }
             p.check_return_contract(f, f.result, ty)?
             p.functions[i].nested_return = f.result.clone()
             p.functions[i].result = ty
@@ -697,7 +707,7 @@ fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
         }
         if p.tokens[f.start].deny_overcaptures { p.check_overcaptures(f)? }
         let constrained = p.opaque_constraints(f)?
-        if callable_type(f.result) || f.result.starts_with("#Sequence<") || is_ref(f.result) { continue }
+        if callable_type(f.result) || (f.result.starts_with("#Sequence<") && !f.result.contains("#Opaque<")) || is_ref(f.result) { continue }
         // A function pointer returned as an opaque value must survive
         // the call. Keep a real callable instead of inlining a wrapper.
         let candidate = f.clone()
@@ -738,6 +748,11 @@ fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
                     out_region = "'static"
                 }
             }
+        }
+        // An unspecialized generic body can hide captures in Iterator::Item.
+        // Do not let an unresolved bare iterator escape its defining use.
+        if ty == "" && f.result == "Iterator" {
+            fail error_at(p.tokens[f.start], "cannot prove the hidden iterator type and item lifetimes")
         }
         if ty == "" { continue }
         p.check_hidden(f, ty)?

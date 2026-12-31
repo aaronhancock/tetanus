@@ -67,10 +67,22 @@ fn Parser.opaque_type(mut p: Parser, trait_output: bool) -> str fails { Diagnost
         }
         return std.text.join(bounds, "+")
     }
+    if !double && !p.at("<") {
+        if p.eat("+") {
+            if p.tokens[p.pos].kind != "lifetime" { fail p.error("expected lifetime bound") }
+            p.pos += 1
+        }
+        return "Iterator"
+    }
     p.expect("<")?
     p.expect("Item")?
     p.expect("=")?
+    // A nested impl bound constrains the associated item without
+    // exposing its concrete type to the caller.
+    p.trait_output = trait_output || p.at("impl")
     let ty = p.read_type()?
+    p.trait_output = false
+    if ty.contains("#Return<") { ty = ty.replace("#Return<", "#Opaque<") }
     let _ = p.eat(",")
     p.close_type()?
     if p.eat("+") {

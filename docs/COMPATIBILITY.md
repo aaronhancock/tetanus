@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 881/987 standalone programs that passed rustc metadata checks (+352 since 0.22), rejected 1,311/1,311 invalid ones and matched 544/572 valid run-pass programs (+201). The [reviewed list](../tests/upstream-runtime.csv) includes 484 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 106 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 883/987 standalone programs that passed rustc metadata checks (+354 since 0.22), rejected 1,311/1,311 invalid ones and matched 544/572 valid run-pass programs (+201). The [reviewed list](../tests/upstream-runtime.csv) includes 484 nonempty and 60 empty entry points. All earlier compile agreements and runtime matches held. The remaining 104 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 106 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 104 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The upstream `impl-subtyper2` and issue 108580 cases now pass. Tetanus can infer an opaque iterator from a typed `None` and check a trait method’s nested item bound against the iterator returned by its implementation. The [opaque type tests](../tests/opaque_cases.py) also exercise `count()` without exposing the hidden item type. Tetanus rejects unresolved generic iterator returns when it cannot prove the hidden type and item lifetimes. General borrowing through slice iterators and open-ended boxed ranges remain limited.
 
 The upstream `regions-copy-closure` program now matches Rust at runtime. Tetanus specializes direct calls to local boxed `FnMut` closures with borrowed scalar captures, including calls through a single-field record returned by a simple constructor. The [boxed callback tests](../tests/boxed_cases.py) check repeated mutation, moves, receiver mutability and exclusive access through drop. Escaping borrowed boxes and arbitrary record constructors remain unsupported.
 
@@ -783,7 +785,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | closures | 80/91 | 80/80 | 55/57 | 11 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 35/36 | 35/35 | 33/33 | 1 |
-| impl-trait | 88/116 | 150/150 | 17/19 | 28 |
+| impl-trait | 90/116 | 150/150 | 17/19 | 26 |
 | lifetimes | 31/40 | 100/100 | 6/8 | 9 |
 | match | 25/28 | 40/40 | 21/22 | 3 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
@@ -792,7 +794,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 81/88 | 104/104 | 59/63 | 7 |
 | traits | 194/210 | 189/189 | 134/140 | 16 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 881/987 | 1311/1311 | 544/572 | 106 |
+| Total | 883/987 | 1311/1311 | 544/572 | 104 |
 
 ## Language changes in 0.22
 

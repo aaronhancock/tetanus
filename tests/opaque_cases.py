@@ -10,6 +10,18 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Test each distinction without specializing the unused generic bodies.
 PAIRS = {
+    "typed_none_iterator": (
+        "fn f()->Option<impl Iterator>{None::<std::slice::Iter<()>>}",
+        "fn f()->Option<impl Iterator>{None::<u8>}",
+        "does not implement 'Iterator'",
+    ),
+    "inferred_iterator_contract": (
+        "trait T{fn f(&self)->impl Iterator<Item=impl Sized> + '_;} "
+        "impl T for (){fn f(&self)->impl Iterator + '_{vec![()].into_iter()}}",
+        "trait T{fn f(&self)->impl Iterator<Item=impl std::fmt::Display> + '_;} "
+        "impl T for (){fn f(&self)->impl Iterator + '_{vec![()].into_iter()}}",
+        "wrong item type",
+    ),
     "opaque_into_inference": (
         "fn f()->impl Into<i32>{1i32} fn g(){let v=f().into();}",
         "fn f()->impl Into<i32>+Into<i64>{1i32} fn g(){let v=f().into();}",
@@ -270,6 +282,12 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "bare_iterator": """
+        fn absent()->Option<impl Iterator>{None::<std::slice::Iter<u8>>}
+        fn numbers()->impl Iterator{vec![1,2,3].into_iter()}
+        fn units()->impl Iterator<Item=impl Sized>{vec![()].into_iter()}
+        fn main(){println!("{} {} {}", absent().is_none(), numbers().count(), units().count());}
+    """,
     "generic_array_into": """
         fn pair<T>(a:T,b:T)->impl Into<[T;2]>{[a,b]}
         fn bytes()->impl Into<[u8;2]>{[0,255]}

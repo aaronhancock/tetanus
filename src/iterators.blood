@@ -9,7 +9,8 @@ priv fn iter_scalar(ty: str) -> bool {
 // Keep a cursor next to either an owned collection or a shared view. A
 // short-circuiting consumer advances the cursor past the item it returned.
 fn hidden_iterator(ty: str) -> bool {
-    ty.starts_with("#Hidden") && type_args(ty)[1].starts_with("#Sequence<")
+    ty.starts_with("#Hidden") && type_args(ty)[1].starts_with("#Sequence<") &&
+        !type_args(ty)[1].contains("#Opaque<")
 }
 
 fn double_ended_sequence(ty: str) -> bool {
@@ -250,7 +251,7 @@ fn Parser.iterator(mut p: Parser, recv: Expr, hint: str, statement: bool) -> Exp
     if consume && p.at(".") && p.tokens[p.pos+1].text == "chain" {
         return p.chain_iterators(recv, item)?
     }
-    if p.at(";") || ((p.at(")") || p.at(",") || (hint.starts_with("#Iter<") && p.at("}"))) && (consume || borrowed)) {
+    if p.at(";") || ((p.at(")") || p.at(",") || ((hint.starts_with("#Iter<") || (hint == "" && consume)) && p.at("}"))) && (consume || borrowed)) {
         let source = if borrowed { "&$base" } else { base.clone() }
         let mode = if consume { "move " } else { "" }
         let roots = if borrowed && recv.named_place { borrow_roots(recv) } else { recv.roots.clone() }
