@@ -11,6 +11,29 @@ from textwrap import dedent
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAMS = {
+    "pointer_result_loans": """
+        fn id(x:&i32)->&i32{x}
+        fn apply(f:fn(&i32)->&i32,x:&i32)->&i32{f(x)}
+        fn first<'a>(x:&'a i32,_:&i32)->&'a i32{x}
+        fn main(){
+            let n=3;
+            let f:for<'a,'b> fn(&'a i32,&'b i32)->&'a i32=first;
+            let r=f(&n,&7);
+            println!("{} {} {}", *r, *apply(id,&n), *apply(|x|x,&n));
+        }
+    """,
+    "pointer_shortening": """
+        fn global(_: &i32)->&'static i32{&42}
+        fn main(){
+            let f:fn(&i32)->&'static i32=global;
+            let g:fn(&i32)->&i32=f;
+            let n=5;
+            let a:&'static i32=f(&n);
+            let h:fn(&'static i32)->&'static i32=|x|x;
+            let r=h(&6);
+            println!("{} {} {}",a,g(&n),r);
+        }
+    """,
     "disjoint_pattern_captures": """
         struct Pair { left: i32, right: i32 }
         fn main() {
@@ -435,6 +458,28 @@ fn main() {
 }
 
 REJECTED = {
+    "pointer_return_static": "fn id(x:&i32)->&i32{x} fn main(){let f:fn(&i32)->&'static i32=id;}",
+    "pointer_closure_static": "fn main(){let f:fn(&i32)->&'static i32=|x|x;}",
+    "pointer_undeclared_alias": "type Bad=fn()->&'a i32; fn main(){}",
+    "pointer_ambiguous": "fn f(_:fn(&i32,&i32)->&i32){} fn main(){}",
+    "pointer_wrong_source": """
+        fn first<'a>(a:&'a i32,_:&i32)->&'a i32{a}
+        fn main(){let f:for<'a,'b> fn(&'a i32,&'b i32)->&'b i32=first;}
+    """,
+    "pointer_shortened_escape": """
+        fn global(_:&i32)->&'static i32{&12}
+        fn main(){let f:fn(&i32)->&i32=global;let n=2;let a:&'static i32=f(&n);}
+    """,
+    "pointer_static_argument": """
+        fn id(x:&i32)->&i32{x}
+        fn main(){let f:fn(&'static i32)->&'static i32=id;let n=1;let x=f(&n);}
+    """,
+    "pointer_wrapper_escape": "fn f(a:fn(&i32)->&i32,x:&i32)->&'static i32{a(x)} fn main(){}",
+    "pointer_wrapper_write": """
+        fn id(x:&i32)->&i32{x}
+        fn apply(f:fn(&i32)->&i32,x:&i32)->&i32{f(x)}
+        fn main(){let mut n=3;let v=apply(id,&n);n=4;println!("{}",*v);}
+    """,
     "refutable_field": "fn main(){let mut x=(1,Some(2));match x{(ref mut a,None)=>*a=1}}",
     "constant_field": "const N:i32=3;fn main(){let mut x=(1,2);match x{(ref mut a,N)=>*a=1}}",
     "pattern_before_closure": """

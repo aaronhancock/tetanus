@@ -16,6 +16,7 @@ struct Closure {
     target: u64 = std.u64.MAX,
     pending_item: u64 = std.u64.MAX,
     signature_only: bool = false,
+    pointer_contract: str = "",
     once: bool = false,
     taken: bool = false,
     owned: bool = false,
@@ -351,7 +352,7 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
     if f.once { p.closures[index].taken = true }
     if f.target != std.u64.MAX {
         p.closures[index].used = true
-        return p.invoke(f.target, at, .None, hint)?
+        return p.invoke_interface(f.target, at, .None, hint, "", "", std.u64.MAX, f.pointer_contract)?
     }
     let locals = f.captures.clone()
     if !f.writable && !(f.once && f.owned) { for i in 0..locals.len() { locals[i].writable = false } }
@@ -379,7 +380,10 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
                 }
             }
         }
-        if is_ref(v.ty) { p.closures[index].params[i].roots = borrow_roots(v) }
+        if is_ref(v.ty) {
+            p.check_pointer_input(f.pointer_contract, i, v, at)?
+            p.closures[index].params[i].roots = borrow_roots(v)
+        }
         if param.deref_pattern && param.ref_pattern {
             param.roots = borrow_roots(v)
             if param.lifetime != "" && param.lifetime != "#late" {
@@ -402,6 +406,14 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
     p.expect(")")?
     if f.signature_only {
         p.closures[index].used = true
+        let source = pointer_source(f.pointer_contract)
+        if source < f.params.len() {
+            return Expr { code: "callback_result", ty: f.result.clone(), roots: p.closures[index].params[source].roots.clone() }
+        }
+        if f.pointer_contract.starts_with("#FnPtrStatic") {
+            return Expr { code: "callback_result", ty: f.result.clone(), roots: ["#static"] }
+        }
+        if f.pointer_contract.starts_with("#FnPtrFixed") { fail error_at(at, "unresolved pointer result lifetime") }
         return expr("callback_result", f.result)
     }
     p.inline_closure(index, move locals, move code, at, hint)?
@@ -472,6 +484,22 @@ fn Parser.inline_closure(mut p: Parser, index: u64, move locals: Vec<Binding>, m
     // argument in a capture is diagnosed. Map returned borrows to the caller.
     let roots: Vec<str> = []
     let sources = if is_ref(value.ty) { borrow_roots(value) } else { value.roots.clone() }
+    if f.pointer_contract != "" {
+        let source = pointer_source(f.pointer_contract)
+        for root in sources {
+            if root == "#static" { continue }
+            if for i in 0..f.params.len() { if f.params[i].code == root && pointer_static_input(f.pointer_contract, i) { break true } } else { false } { continue }
+            if source >= f.params.len() || root != f.params[source].code {
+                fail error_at(at, "closure result lifetime mismatch")
+            }
+        }
+        if f.pointer_contract.starts_with("#FnPtrStatic") {
+            return Expr { code, ty: value.ty.clone(), roots: ["#static"], block_like: true }
+        }
+        if source < f.params.len() && !f.params[source].roots.is_empty() {
+            return Expr { code, ty: value.ty.clone(), roots: f.params[source].roots.clone(), block_like: true }
+        }
+    }
     for root in sources {
         let mapped = false
         for param in f.params {
@@ -594,30 +622,79 @@ priv fn Parser.plain_bound(mut p: Parser) -> str fails { Diagnostic } {
 fn Parser.callback_signature(mut p: Parser, name: str) -> str fails { Diagnostic } {
     p.expect("(")?
     let types: Vec<str> = []
+    let inputs: Vec<str> = []
     while !p.eat(")") {
         if name == "#FnPtr" && p.tokens[p.pos].kind == "id" && p.tokens[p.pos+1].text == ":" {
             let _ = p.ident()?
             p.expect(":")?
         }
+        if name == "#FnPtr" {
+            inputs.push(if p.at("&") && explicit_lifetime(p.tokens[p.pos+1]) { p.tokens[p.pos+1].text.clone() }
+                else if p.at("&") { "#input${types.len()}" } else { "" })
+        }
         types.push(p.read_type()?)
         if !p.eat(",") { p.expect(")")?; break }
     }
-    types.push(if p.eat("->") { p.read_type()? } else { "()" })
-    compound(name, types)
+    let arrow = p.eat("->")
+    let start = p.pos
+    let result = if arrow { p.read_type()? } else { "()" }
+    types.push(result.clone())
+    if name != "#FnPtr" || !result.contains("&") { return compound(name, types) }
+    if !p.tokens[start].text.starts_with("&") || !is_ref(result) || pointee(result).contains("&") {
+        fail p.error("expected a direct shared pointer result")
+    }
+    // Keep the source of the result loan through alias expansion. Elision
+    // is valid only with one input lifetime. Explicit binders select a slot.
+    let label = if explicit_lifetime(p.tokens[start+1]) { p.tokens[start+1].text.clone() } else { "" }
+    // The suffix records which argument positions require static data.
+    // Keep it in the type name so normal type substitution preserves it.
+    let static_inputs = ""
+    for i in 0..inputs.len() { if inputs[i] == "'static" { static_inputs.push("_s${i}_") } }
+    if label == "'static" { return compound("#FnPtrStatic$static_inputs", types) }
+    let source = std.u64.MAX
+    for i in 0..inputs.len() {
+        if inputs[i] == "" || (label != "" && label != inputs[i]) { continue }
+        if source != std.u64.MAX { fail p.error("ambiguous pointer result lifetime") }
+        source = i
+    }
+    if source != std.u64.MAX {
+        if inputs[source] == "'static" { return compound("#FnPtrStatic$static_inputs", types) }
+        return compound("#FnPtrFrom${source}$static_inputs", types)
+    }
+    if label == "" { fail p.error("missing lifetime for borrowed pointer result") }
+    // A surrounding lifetime with no matching input needs an independently
+    // valid result. Only accept items that can supply a static reference.
+    compound("#FnPtrFixed$static_inputs", types)
 }
 
 fn Parser.pointer_type(mut p: Parser) -> str fails { Diagnostic } {
     let signature = p.callback_signature("#FnPtr")?
     let args = type_args(signature)
-    if args[args.len()-1].contains("&") { fail p.error("borrowed function pointer results require lifetime checking") }
     for arg in args {
-        if arg.contains("#FnPtr<") || arg.contains("&mut ") { fail p.error("unsupported function pointer signature") }
+        if arg.contains("#FnPtr") || arg.contains("&mut ") { fail p.error("unsupported function pointer signature") }
     }
     signature
 }
 
+fn pointer_source(signature: str) -> u64 {
+    if !signature.starts_with("#FnPtrFrom") { return std.u64.MAX }
+    let name = type_name(signature)
+    std.num.parse_u64(name["#FnPtrFrom".len()..].clone().split("_")[0]) ?? std.u64.MAX
+}
+
+fn pointer_static_input(signature: str, index: u64) -> bool {
+    signature.contains("_s") && type_name(signature).contains("_s${index}_")
+}
+
+fn Parser.check_pointer_input(p: Parser, signature: str, index: u64, value: Expr, at: lex.Token) fails { Diagnostic } {
+    if !pointer_static_input(signature, index) { return }
+    let loan = value.clone()
+    loan.roots = borrow_roots(value)
+    p.regions.require(loan, "'static", at)?
+}
+
 fn pointer_wrapper(f: Function) -> bool {
-    for b in f.params { if b.ty.starts_with("#FnPtr<") { return true } }
+    for b in f.params { if b.ty.starts_with("#FnPtr") { return true } }
     false
 }
 
@@ -638,7 +715,7 @@ priv fn Parser.pointer_instance(mut p: Parser, f: Function, at: lex.Token) -> u6
             if explicit[i] != "_" { args[i].ty = explicit[i].clone() }
         }
     }
-    if f.params[0].ty.starts_with("#FnPtr<") && p.at("(") {
+    if f.params[0].ty.starts_with("#FnPtr") && p.at("(") {
         let name = p.tokens[p.pos+1].text
         if p.closure_id(name) is .Some(i) {
             let target = p.closures[i]
@@ -656,11 +733,11 @@ priv fn Parser.pointer_instance(mut p: Parser, f: Function, at: lex.Token) -> u6
 // Rust type checks the wrapper even if it has no callers. Check each indirect
 // call against a signature-only closure. This pass emits no placeholder code.
 fn Parser.validate_pointer_wrapper(mut p: Parser, f: Function) -> str fails { Diagnostic } {
-    if f.result.contains("&") { fail p.error("borrowed callback wrapper results require lifetime checking") }
+    if f.result.contains("&") && !scalar_reference(f.result) { fail p.error("unsupported borrowed wrapper result") }
     if f.owner != "" || !f.generic.is_empty() || f.unsafe_fn { fail p.error("unsupported function pointer wrapper") }
     for i in 0..f.params.len() {
         let param = f.params[i]
-        if !param.ty.starts_with("#FnPtr<") { p.validate_type(param.ty)?; continue }
+        if !param.ty.starts_with("#FnPtr") { p.validate_type(param.ty)?; continue }
         let args = type_args(param.ty)
         let params: Vec<Binding> = []
         for ty in args { p.validate_type(ty)? }
@@ -669,12 +746,13 @@ fn Parser.validate_pointer_wrapper(mut p: Parser, f: Function) -> str fails { Di
         }
         p.locals[i].ty = "#closure${p.closures.len()}"
         p.closures.push(Closure { captures: [], params, result: args[args.len()-1].clone(),
-                                  start: f.start, end: f.end, signature_only: true })
+                                  start: f.start, end: f.end, signature_only: true, pointer_contract: param.ty.clone() })
     }
     let mark = p.split_tokens.len()
     let body = p.block(f.result)?
     p.restore_tokens(mark)
     require_type(p.tokens[f.end-1], f.result, body.ty)?
+    p.regions.require(body, f.regions.output, p.tokens[f.end-1])?
     ""
 }
 
@@ -703,6 +781,7 @@ priv fn Parser.callback_argument(mut p: Parser, pointer: bool, signature: str, s
         let base = p.locals.len()
         call = p.closures.len()
         let declarations = p.capture_closure("_", false, stop)?
+        if pointer && !signature.starts_with("#FnPtr<") { p.closures[call].stored = false }
         p.locals.truncate(base)
         if !declarations.starts_with("//") { code.push("$declarations; ") }
     } else if p.closure_id(token.text) is .Some(j) {
@@ -754,10 +833,51 @@ priv fn Parser.callback_argument(mut p: Parser, pointer: bool, signature: str, s
                                   start: function.start, end: function.end, target, pending_item })
     }
     if p.closures[call].taken { fail error_at(token, "closure has already been consumed") }
+    if pointer && signature.starts_with("#FnPtr") && !signature.starts_with("#FnPtr<") {
+        // A reborrowed pointer has its own signature. Do not shorten
+        // the original binding when assigning it to a new pointer.
+        if p.closures[call].pointer_contract != "" && p.closures[call].pointer_contract != signature {
+            let copy = p.closures[call].clone()
+            call = p.closures.len()
+            p.closures.push(move copy)
+        }
+        p.check_pointer_regions(call, signature, token)?
+    }
     if pointer && !p.closures[call].captures.is_empty() {
         fail error_at(token, "a capturing closure cannot coerce to a function pointer")
     }
     call
+}
+
+// A function promising a static result can be shortened to an input
+// lifetime. The reverse would let a caller retain a borrow indefinitely.
+priv fn Parser.check_pointer_regions(mut p: Parser, call: u64, signature: str, at: lex.Token) fails { Diagnostic } {
+    let target = p.closures[call].target
+    let source = pointer_source(signature)
+    let prior = p.closures[call].pointer_contract
+    if prior != "" && prior != signature && !prior.starts_with("#FnPtrStatic") {
+        fail error_at(at, "function pointer result lifetime mismatch")
+    }
+    if target == std.u64.MAX {
+        if p.closures[call].stored || p.closures[call].signature_only {
+            fail error_at(at, "expected an inline closure or named function")
+        }
+        p.closures[call].pointer_contract = signature.clone()
+        return
+    }
+    let f = p.functions[target]
+    let r = f.regions
+    for i in 0..r.inputs.len() {
+        if pointer_static_input(signature, i) { continue }
+        if r.outlives(r.inputs[i].1, "'static") || pointer_static_input(prior, i) { fail error_at(at, "function requires a static input") }
+        if r.output != "'static" && r.outlives(r.inputs[i].1, r.output) && i != source {
+            fail error_at(at, "function pointer result lifetime mismatch")
+        }
+    }
+    if r.output == "" || (r.output != "'static" && !r.edges.is_empty()) {
+        fail error_at(at, "unsupported constrained pointer lifetime")
+    }
+    p.closures[call].pointer_contract = signature.clone()
 }
 
 fn Parser.pointer_binding(mut p: Parser, name: str, signature: str, writable: bool) -> str fails { Diagnostic } {
@@ -767,6 +887,7 @@ fn Parser.pointer_binding(mut p: Parser, name: str, signature: str, writable: bo
     let call = p.callback_argument(true, signature, ";", mut code)?
     if !literal { p.expect(";")? }
     p.constrain_callback(call, signature, at)?
+    if literal && p.closures[call].pointer_contract != "" { p.check_unused_closure(call, false)? }
     let _ = p.bind(name, "#closure$call", writable)
     "${code}// function pointer $name"
 }
@@ -809,7 +930,7 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
         }
     }
     let bound = if pointer {
-        let sig = for b in f.params { if b.ty.starts_with("#FnPtr<") { break b.ty.clone() } } else { "" }
+        let sig = for b in f.params { if b.ty.starts_with("#FnPtr") { break b.ty.clone() } } else { "" }
         Binding { name: sig.clone(), code: sig, ty: "" }
     } else { types[slot].clone() }
     let params = f.params.clone()
@@ -845,7 +966,7 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
         if i > first { p.expect(",")? }
         // Pointer signatures are concrete after pointer_instance. Constrain
         // each extra argument independently, even for repeated signatures.
-        if pointer && call != std.u64.MAX && params[i].ty.starts_with("#FnPtr<") {
+        if pointer && call != std.u64.MAX && params[i].ty.starts_with("#FnPtr") {
             let token = p.tokens[p.pos].clone()
             let id = p.callback_argument(true, params[i].ty, ")", mut code)?
             p.constrain_callback(id, params[i].ty, token)?

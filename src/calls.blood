@@ -201,7 +201,7 @@ fn Parser.fix_function_item(mut p: Parser, item: u64, target: u64, at: lex.Token
 }
 
 fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr>, hint: str,
-                           owner: str, interface: str, item: u64 = std.u64.MAX) -> Expr fails { Diagnostic } {
+                           owner: str, interface: str, item: u64 = std.u64.MAX, pointer_contract: str = "") -> Expr fails { Diagnostic } {
     let f = p.functions[index].clone()
     if p.const_context && !f.const_fn { fail error_at(at, "non-const call in const function") }
     if f.unsafe_fn && p.unsafe_depth == 0 { fail error_at(at, "unsafe function call outside unsafe block") }
@@ -244,6 +244,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     let args: Vec<str> = []
     let slice_origin = ""
     let roots: Vec<str> = []
+    let loan_input = pointer_source(pointer_contract)
     let exclusive_root = ""
     if receiver is .Some(v) {
         if f.params.is_empty() || f.params[0].name != "self" { fail error_at(at, "expected a method with self") }
@@ -393,6 +394,10 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             value.roots.push("#statement")
         }
         p.borrow_argument(f, i, value, at, mut roots)?
+        // A pointer can shorten a static return to an argument loan.
+        // Callers see the pointer's promise, even for a known target.
+        if pointer_contract != "" { p.check_pointer_input(pointer_contract, i, value, at)? }
+        if i == loan_input { add_roots(mut roots, value) }
         if cell_type(ty) { value.code = p.move_handle(value)? }
         args.push("${mode_for(ty)}${p.by_value(value)}")
         if !p.eat(",") { p.expect(")")?; break }
@@ -455,7 +460,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         return Expr { code: "({ let part = $span; tt_view($slice_origin, part) })", ty: result.clone(),
                       slice_origin: slice_origin.clone(), slice_span: span, slice_parent: slice_origin.clone() }
     }
-    if f.regions.output == "'static" { roots = ["#static"] }
+    if pointer_contract.starts_with("#FnPtrStatic") || (f.regions.output == "'static" && loan_input == std.u64.MAX) { roots = ["#static"] }
     Expr { code: "$code(${std.text.join(args, ", ")})$suffix", ty: result.clone(), roots, slice_origin, exclusive_root,
            temporary_callable: result.starts_with("Box<#Callable") }
 }

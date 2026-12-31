@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 687/987 valid standalone programs (+158 since 0.22), rejected 1,311/1,311 invalid ones and matched 449/572 valid run-pass programs (+106). The [reviewed list](../tests/upstream-runtime.csv) includes 396 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 300 valid programs failed translation or validation. The [performance rerun](#performance-at-687-valid-programs) covers this compiler snapshot.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 689/987 valid standalone programs (+160 since 0.22), rejected 1,311/1,311 invalid ones and matched 450/572 valid run-pass programs (+107). The [reviewed list](../tests/upstream-runtime.csv) includes 397 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 298 valid programs failed translation or validation. The [performance rerun](#performance-at-687-valid-programs) covers the preceding compiler snapshot.
+
+Two more upstream programs compile. One checks that a function returning a static reference can satisfy a higher-ranked pointer type with a shorter result lifetime. The other creates and drops an async future with three function pointer arguments. Its runtime match covers construction and drop only. [Callback tests](../tests/iterator_cases.py) also execute calls through pointers, distinguish input loans from static results and reject invalid lifetime extensions. Mutable returns, nested reference results and general lifetime constraints on function pointers remain open.
 
 Four additional pattern programs match Rust at runtime. A top-level `name @ pattern` can retain an enum, struct or tuple while matching its fields. Alternatives must bind the same names with consistent types and binding modes. [Pattern tests](../tests/upstream_cases.py) check single evaluation, shadowing, conflicting moves, borrowed fields and equality for Option and Result. Nested whole-value bindings and mutable whole-value bindings in match arms remain incomplete.
 
@@ -154,7 +156,7 @@ The reference is stable Rust with rustc 1.94.1 and Cargo on Apple Silicon macOS.
 | Patterns and matching | Partial | Enum payloads, guards, alternatives, top-level `@` bindings, tuple rest, shared slice patterns and explicit `ref mut` bindings on scalar arrays and dereferenced mutable slices. General mutable destructuring and full exhaustiveness checking remain open. |
 | [Arrays and slices](../tests/array_cases.py) | Partial | Fixed arrays, shared slice coercions from vectors, selected const lengths and indexing. Arbitrary const evaluation remains open. |
 | Records, enums and unions | Partial | Named and tuple structs, payload enums, explicit discriminants, selected derives and same-type union fields. General layout equivalence is unverified. |
-| Functions and methods | Partial | Forward calls, recursion, inherent methods and known function pointers. Complex inference can require annotations. |
+| Functions and methods | Partial | Forward calls, recursion, inherent methods and known function pointers, including selected shared reference results. Complex inference can require annotations. |
 | Modules and visibility | Partial | Inline and file modules, aliases, reexports and selected grouped imports. Module globs support chained reexports, visibility checks, explicit overrides and selected standard library paths. Enum variant globs and general macro imports remain incomplete. |
 | Generics and constraints | Partial | Specialization, selected defaults, associated types, const parameters and where clauses. General inference and coherence remain open. |
 | [Trait resolution](../tests/resolution_cases.py) | Partial | Selected blanket implementations, defaults, supertraits, binary and compound assignment operators, and associated type inference. Some valid implementations fail to resolve. |
@@ -206,7 +208,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | Rust UI topic | Valid accepted | Invalid rejected | Runtime matched | Valid blocked |
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 33/46 | 17/17 | 32/43 | 13 |
-| async-await | 64/94 | 132/132 | 6/12 | 30 |
+| async-await | 65/94 | 132/132 | 7/12 | 29 |
 | borrowck | 43/73 | 261/261 | 27/45 | 30 |
 | closures | 54/91 | 80/80 | 41/57 | 37 |
 | for-loop-while | 42/51 | 14/14 | 41/50 | 9 |
@@ -217,10 +219,10 @@ These results cover the current compiler. The runtime denominator includes valid
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 26/27 | 2/2 | 26/27 | 1 |
 | pattern | 30/60 | 133/133 | 26/32 | 30 |
-| regions | 63/88 | 104/104 | 43/63 | 25 |
+| regions | 64/88 | 104/104 | 43/63 | 24 |
 | traits | 163/210 | 189/189 | 117/140 | 47 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 687/987 | 1311/1311 | 449/572 | 300 |
+| Total | 689/987 | 1311/1311 | 450/572 | 298 |
 
 ## Language changes in 0.22
 

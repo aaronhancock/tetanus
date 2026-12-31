@@ -138,10 +138,15 @@ fn Parser.constant(mut p: Parser, scope: str, interface: str) fails { Diagnostic
 
 fn Parser.alias(mut p: Parser) fails { Diagnostic } {
     let name = p.ident()?
+    let generic = p.pos
     let params = p.generic_params()?
     let names = [param.name.clone() for param in params]
     p.expect("=")?
+    let start = p.pos
     let ty = p.read_type()?
+    if ty.starts_with("#FnPtr") {
+        p.check_type_regions(Regions { declared: p.declared_lifetimes(generic) }, start, p.pos)?
+    }
     p.expect(";")?
     for alias in p.aliases { if alias.name == name { fail p.error("duplicate type alias '$name'") } }
     p.aliases.push(Binding { name, code: std.text.join(names, ","), ty })
