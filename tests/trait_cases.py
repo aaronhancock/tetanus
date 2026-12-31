@@ -35,7 +35,42 @@ impl<F: Fn(i32) -> i32> Apply for F {
 fn run<T: Apply>(f: T) { println!("{} {}", f.apply(3), f.apply(5)); }
 """
 
+READ_IMPLS = """
+trait Read { fn read(&self) -> i32; }
+impl Read for i32 { fn read(&self) -> i32 { *self } }
+impl Read for u8 { fn read(&self) -> i32 { *self as i32 + 1 } }
+"""
+IDENTITY = "fn id<T>(x: T) -> T { x }\n"
+
 VALID = {
+    "method_item_inference": READ_IMPLS + """
+fn main() {
+    let f = Read::read;
+    let g = f;
+    let h = Read::read;
+    println!("{} {} {}", g(&3i32), f(&4i32), h(&5u8));
+}
+""",
+    "specialized_items": IDENTITY + """
+struct S;
+impl S { fn wrap<T>(x: T) -> T { x } }
+fn main() {
+    let f = id::<_>;
+    let g = f;
+    let h = S::wrap::<u32>;
+    let ptr: fn(u32) -> u32 = id::<u32>;
+    println!("{} {} {} {}", g(2u32), f(3), h(4), ptr(5));
+}
+""",
+    "function_item_map": IDENTITY + """
+fn main() {
+    let f = id::<u32>;
+    let a = Some(3u32).map(f);
+    let b = Some(4u32).map(id::<u32>);
+    let c = Some(5u32).map(id);
+    println!("{} {} {}", a.unwrap(), b.unwrap(), c.unwrap());
+}
+""",
     "callable_receivers": CALLABLE + """
 fn double(x: i32) -> i32 { x * 2 }
 fn main() {
@@ -645,6 +680,14 @@ fn main() {
 }
 
 INVALID = {
+    "method_item_ambiguous": READ_IMPLS + "fn main() { let f = Read::read; }",
+    "method_item_conflict": READ_IMPLS + "fn main() { let f = Read::read; let g = f; f(&3i32); g(&4u8); }",
+    "item_arg_type": IDENTITY + "fn main() { let f = id::<u32>; f(2i32); }",
+    "item_type_count": IDENTITY + "fn main() { let f = id::<u32, i32>; }",
+    "item_bound": "fn copy<T: Copy>(x: T) -> T { x } fn main() { let f = copy::<String>; }",
+    "item_no_inference": IDENTITY + "fn main() { let _ = id::<_>; }",
+    "item_alias_conflict": IDENTITY + "fn main() { let f = id::<_>; let g = f; f(2u32); g(3i32); }",
+    "unsafe_mapper": "unsafe fn f(n: u32) -> u32 { n } fn main() { let _ = Some(3u32).map(f); }",
     "unsafe_callable": CALLABLE + "unsafe fn f(x:i32)->i32{x} fn main(){run(f);}",
     "wrong_callable_input": CALLABLE + "fn main(){run(|x:bool| 1i32);}",
     "wrong_callable_result": CALLABLE + "fn f(x:i32)->u32{0} fn main(){run(f);}",

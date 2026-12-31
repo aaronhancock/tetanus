@@ -245,6 +245,18 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             if explicit[i] != "_" { types[offset+i].ty = explicit[i].clone() }
         }
     }
+    // A path can select a function without calling it. Keep its concrete
+    // identity so later calls use the same specialization and receiver type.
+    if receiver.is_none() && !p.at("(") && lifetimes.is_empty() &&
+        (!f.generic.is_empty() || f.owner != "") {
+        if f.owner == "" && p.at(";") && p.initializer < p.pos && p.tokens[p.initializer].text == at.text &&
+            (for param in types { if param.ty != "" { break false } } else { true }) {
+            return expr("()", "#PendingFn$index:${p.locals.len()}")
+        }
+        if !types.is_empty() { p.resolve_bounds(mut types, at)? }
+        let target = if types.is_empty() { index } else { p.specialize(f, types, at)? }
+        return expr("()", "#FnItem$target")
+    }
     let args: Vec<str> = []
     let slice_origin = ""
     let roots: Vec<str> = []

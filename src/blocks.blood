@@ -163,6 +163,18 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
     if reborrow && (p.at("|") || p.at("||") || p.at("move") || p.closure_id(at.text).is_some()) {
         fail error_at(at, "expected a shared reference")
     }
+    // Trait::method may need the first call's receiver to choose an impl.
+    // Keep copies linked until that call fixes one target for all of them.
+    if hint == "" && !by_ref && p.tokens[p.pos+1].text == "::" && p.trait_index(at.text) is .Some(id) &&
+        p.pos+3 < p.tokens.len() && p.tokens[p.pos+3].text == ";" {
+        let member = p.tokens[p.pos+2].text.clone()
+        if (for m in p.traits[id].methods { if m.name == member { break true } } else { false }) &&
+            (try p.resolve_method("", at.text, member, at)).is_err() {
+            p.pos += 4
+            let code = p.bind(name, "#PendingFntrait:${at.text}:$member:${p.locals.len()}", writable)
+            return "let $code = ()"
+        }
+    }
     if hint == "" && !by_ref && at.kind == "id" && p.tokens[p.pos+1].text == ";" {
         // Copies of the same function binding share one inference variable.
         let local = p.locals.len()
@@ -325,6 +337,11 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         !value.borrowed_place && at.text == "[" && p.needs_drop(value.ty)? {
         let cleanup = p.drop_call(value.ty, "discarded", at)?
         return "({ let discarded = ${value.code}; $cleanup })"
+    }
+    if value.ty.starts_with("#PendingFn") {
+        if name == "_" || by_ref { fail error_at(at, "cannot infer function item type") }
+        let code = p.bind(name, value.ty, writable)
+        return "let $code = ()"
     }
     if name == "_" { return "let _ = ${value.code}" }
     if by_ref {

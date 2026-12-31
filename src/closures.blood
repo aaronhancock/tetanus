@@ -844,6 +844,12 @@ fn Parser.constrain_callback(mut p: Parser, index: u64, signature: str, at: lex.
     p.closures[index].result = result.clone()
 }
 
+fn Parser.callback_path(mut p: Parser, at: lex.Token) -> u64 fails { Diagnostic } {
+    let item = p.prefix("")?
+    if !item.ty.starts_with("#FnItem") || item.code != "()" { fail error_at(at, "expected a function path") }
+    std.num.parse_u64(item.ty[7..]) ?? std.u64.MAX
+}
+
 fn Parser.callback_argument(mut p: Parser, pointer: bool, signature: str, stop: str, mut code: str) -> u64 fails { Diagnostic } {
     let call = std.u64.MAX
     let token = p.tokens[p.pos].clone()
@@ -865,6 +871,7 @@ fn Parser.callback_argument(mut p: Parser, pointer: bool, signature: str, stop: 
             local -= 1
             if p.locals[local].name != token.text { continue }
             let ty = p.locals[local].ty.clone()
+            if ty.starts_with("#PendingFntrait:") { fail error_at(token, "cannot infer callback receiver") }
             if ty.starts_with("#PendingFn") {
                 pending_item = local
                 target = std.num.parse_u64(ty[10..].clone().split(":")[0]) ?? std.u64.MAX
@@ -873,7 +880,9 @@ fn Parser.callback_argument(mut p: Parser, pointer: bool, signature: str, stop: 
             } else { fail error_at(token, "expected a callable argument") }
             break
         }
-        if p.tokens[p.pos+1].text == "(" && p.function(token.text).is_some() {
+        if p.tokens[p.pos+1].text == "::" {
+            target = p.callback_path(token)?
+        } else if p.tokens[p.pos+1].text == "(" && p.function(token.text).is_some() {
             let value = p.expression(0, "")?
             if !value.ty.starts_with("#FnItem") { fail error_at(token, "expected a function item") }
             code.push("let _ = ${value.code}; ")

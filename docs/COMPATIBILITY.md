@@ -13,7 +13,9 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 712/987 valid standalone programs (+183 since 0.22), rejected 1,311/1,311 invalid ones and matched 464/572 valid run-pass programs (+121). The [reviewed list](../tests/upstream-runtime.csv) includes 411 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 275 valid programs failed translation or validation. The [performance rerun](#performance-at-709-valid-programs) covers the earlier compiler at 709 valid programs.
+Against rustc 1.94.1 on Apple Silicon, the current compiler accepted 714/987 valid standalone programs (+185 since 0.22), rejected 1,311/1,311 invalid ones and matched 466/572 valid run-pass programs (+123). The [reviewed list](../tests/upstream-runtime.csv) includes 413 nonempty and 53 empty entry points. All earlier compile agreements and runtime matches held. The remaining 273 valid programs failed translation or validation. The [performance rerun](#performance-at-709-valid-programs) covers the earlier compiler at 709 valid programs.
+
+Two upstream programs now match Rust at runtime for a generic function selected with explicit type arguments and for methods stored in local variables. [Trait tests](../tests/trait_cases.py) also check that copies of a method share the implementation chosen by the first call, generic mappers respect type bounds and unsafe functions cannot serve as safe mappers. Inference remains limited when a method needs a receiver type from a later callback or a function has a mix of explicit and inferred parameters.
 
 Two upstream programs now match Rust at runtime for mutable array callbacks inside `Option::map` and a boxed integer cloned before closure capture. A third passes compilation for a wildcard match that leaves its subject unread. [Collection tests](../tests/collections_cases.py) cover repeated mutable calls, conflicting borrows, chained maps and UTF-8 byte conversions. Mutable arguments require a stable local place. Indexed expressions, temporaries and mutable references returned from these closures remain unsupported.
 
@@ -230,7 +232,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | borrowck | 45/73 | 261/261 | 29/45 | 28 |
 | closures | 57/91 | 80/80 | 43/57 | 34 |
 | for-loop-while | 42/51 | 14/14 | 41/50 | 9 |
-| generics | 32/36 | 35/35 | 31/33 | 4 |
+| generics | 33/36 | 35/35 | 32/33 | 3 |
 | impl-trait | 67/116 | 150/150 | 13/19 | 49 |
 | lifetimes | 24/40 | 100/100 | 5/8 | 16 |
 | match | 22/28 | 40/40 | 20/22 | 6 |
@@ -238,9 +240,9 @@ These results cover the current compiler. The runtime denominator includes valid
 | numbers-arithmetic | 26/27 | 2/2 | 26/27 | 1 |
 | pattern | 31/60 | 133/133 | 26/32 | 29 |
 | regions | 64/88 | 104/104 | 43/63 | 24 |
-| traits | 169/210 | 189/189 | 121/140 | 41 |
+| traits | 170/210 | 189/189 | 122/140 | 40 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 712/987 | 1311/1311 | 464/572 | 275 |
+| Total | 714/987 | 1311/1311 | 466/572 | 273 |
 
 ## Language changes in 0.22
 

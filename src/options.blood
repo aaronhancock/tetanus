@@ -184,13 +184,34 @@ fn Parser.callback(mut p: Parser, parameter: str, hint: str, inline: bool) -> Ca
         require_type(at, hint, body.ty)?
         return Callback { arg, body }
     }
-    if at.kind == "id" && p.function(at.text) is .Some(i) {
-        let _ = p.take()?
-        let f = p.functions[i]
-        let arity = if arg.is_empty() { 0u64 } else { 1u64 }
-        if f.params.len() != arity || !f.generic.is_empty() || f.io {
-            fail error_at(at, "expected a non-generic function without I/O taking $arity argument(s)")
+    if at.kind == "id" && at.text != "drop" && at.text != "move" {
+        let i = std.u64.MAX
+        if p.tokens[p.pos+1].text == "::" { i = p.callback_path(at)? }
+        else {
+            let _ = p.take()?
+            if for b in p.locals { if b.name == at.text { break true } } else { false } {
+                let local = p.local(at.text, at)?
+                if local.ty.starts_with("#FnItem") { i = std.num.parse_u64(local.ty[7..]) ?? std.u64.MAX }
+            } else { i = p.function(at.text) ?? std.u64.MAX }
         }
+        if i >= p.functions.len() { fail error_at(at, "expected a function or closure") }
+        let f = p.functions[i].clone()
+        let arity = if arg.is_empty() { 0u64 } else { 1u64 }
+        if f.params.len() != arity || f.io || f.unsafe_fn {
+            fail error_at(at, "expected a safe function without I/O taking $arity argument(s)")
+        }
+        if f.private_scope != "" && f.private_scope != "crate" && at.scope != f.private_scope && !at.scope.starts_with("${f.private_scope}::") {
+            fail error_at(at, "private function")
+        }
+        if !f.generic.is_empty() {
+            let types = f.generic.clone()
+            if arity == 1 { infer(mut types, f.params[0].ty, parameter, at)? }
+            if hint != "" { infer(mut types, f.result, hint, at)? }
+            p.resolve_bounds(mut types, at)?
+            i = p.specialize(f, types, at)?
+            f = p.functions[i].clone()
+        }
+        require_type(at, hint, f.result)?
         let actual = ""
         if arity == 1 {
             require_type(at, f.params[0].ty, parameter)?
