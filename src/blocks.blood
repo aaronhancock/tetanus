@@ -147,7 +147,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         p.expect("=")?
         return p.pointer_binding(name, hint, writable)?
     }
-    if hint != "" && !hint.contains("_") { p.validate_type(hint)? }
+    if hint != "" && !hint.contains("_") && !wide_ptr(hint) { p.validate_type(hint)? }
     // A typed, never accessed local needs no storage or initialization.
     // Keep used locals on the definite-initialization path.
     if p.at(";") && !by_ref && !hint.contains("_") &&
@@ -347,6 +347,9 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     }
     if value.ty.contains("#closure") { fail error_at(at, "unsupported closure escape from an expression") }
     if p.at("..") { value = p.stored_range(value, at)? }
+    if wide_ptr(hint) && (is_ref(value.ty) || wide_ptr(value.ty)) {
+        value = p.slice_pointer(value, hint, at)?
+    }
     if hint.starts_with("#Const<") && is_ref(value.ty) && copy_scalar(pointee(value.ty)) {
         scalar_pointer(mut value, hint, at)?
     }
@@ -516,7 +519,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
             }
         }
     }
-    if backed_ptr(value.ty) || value.ty.starts_with("#ArrayPtr<") {
+    if backed_ptr(value.ty) || wide_ptr(value.ty) || value.ty.starts_with("#ArrayPtr<") {
         if writable { fail error_at(at, "reassigning collection pointers is unsupported") }
         let i = p.locals.len()-1
         let last = p.last_local_use(name)

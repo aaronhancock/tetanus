@@ -277,6 +277,10 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
         let mutable = p.eat("mut")
         if !mutable { p.expect("const")? }
         let inner = p.read_type()?
+        if !p.layout_context && slice_type(inner) && copy_scalar(element(inner)) && element(inner) != "()" {
+            let tag = if mutable { "#WideMut" } else { "#WideConst" }
+            return "$tag<${element(inner)}>"
+        }
         // Layout queries can describe a wide pointer without providing
         // any way to construct it or dereference memory in the output.
         if !copy_scalar(inner) && (mutable || (inner != "[u8]" && inner != "[#MaybeUninit<u8>]")) {

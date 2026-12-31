@@ -7,6 +7,29 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 VALID = {
+    "slice_pointer_window": """
+let mut a = [11u8, 22, 33, 44];
+let wide = &mut a[1..3] as *mut [u8];
+let thin: *mut u8 = wide as *mut u8;
+unsafe { thin.add(1).write(9); }
+let shared: *const [u8] = &a[1..];
+println!("{} {} {:?}", shared.len(), unsafe { shared.cast::<u8>().read() }, a);
+""",
+    "slice_pointer_metadata": """
+fn alter(xs: &mut [i32]) {
+    let wide: *mut [i32] = xs;
+    if !wide.is_empty() {
+        unsafe { (*wide)[0] = 8; }
+    }
+    println!("{} {}", wide.len(), wide.is_null());
+}
+fn main() {
+    let mut a = [1, 2, 3];
+    alter(&mut a);
+    alter(&mut a[1..1]);
+    println!("{:?}", a);
+}
+""",
     "reassign_target": """
 let a = 1;
 let b = 2;
@@ -290,6 +313,9 @@ fn main() {
 """,
 }
 INVALID = {
+    "slice_mut_from_shared": "let a=[1u8];let _p=&a as *mut [u8];",
+    "slice_wrong_element": "let a=[1u8];let _p=&a as *const [u16];",
+    "slice_safe_deref": "let a=[1u8];let p=&a as *const [u8];let _s=&*p;",
     "borrowed_pointer_slot": "let a=1;let b=2;let mut p:*const i32=&a;let r=&p;p=&b;let _x=unsafe{**r};",
     "wrong_pointer_target": "let a=1;let mut p:*const i32=&a;p=&2u32;",
     "pointer_static": "static P:*const u8=1 as *const u8;",
@@ -338,6 +364,7 @@ INVALID = {
 # The following would violate Rust pointer preconditions. Never run those
 # Rust programs. Invoke only the bounded translations with no native pointers.
 GUARDS = {
+    "past_window": "let a=[1u8,2,3];let p=&a[1..2] as *const [u8];unsafe { let _v=p.cast::<u8>().add(1).read(); }",
     "window_past_end": "let mut a = [1u8; 3]; let p = a.as_mut_ptr().cast::<[u8;4]>(); unsafe { let _ = &mut *p; }",
     "bad_utf8": "unsafe { let _ = std::str::from_utf8_unchecked(&[255u8]); }",
     "unwritten_bytes": """

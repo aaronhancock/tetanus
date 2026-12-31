@@ -493,6 +493,23 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
             return p.invoke(i, at, .Some(value), hint)?
         }
     }
+    if wide_ptr(recv.ty) {
+        if name == "cast" && p.eat("::") {
+            let args = p.type_list()?
+            if args.len() != 1 { fail error_at(at, "expected one pointer target type") }
+            p.expect("(")?
+            p.expect(")")?
+            return thin_pointer(recv, args[0], recv.ty.starts_with("#WideMut<"), at)?
+        }
+        p.expect("(")?
+        p.expect(")")?
+        if name == "is_null" { return expr("({ let _ = ${recv.code}; false })", "bool") }
+        if name == "len" || name == "is_empty" {
+            let suffix_check = if name == "is_empty" { " == 0u64" } else { "" }
+            return expr("({ let span = ${recv.code}; (span.end - span.start)$suffix_check })", if suffix_check == "" { "usize" } else { "bool" })
+        }
+        fail error_at(at, "unsupported raw slice pointer method")
+    }
     if name == "cast" && recv.ty.starts_with("#BoundMut<") && p.eat("::") {
         let args = p.type_list()?
         p.expect("(")?

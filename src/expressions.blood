@@ -214,17 +214,22 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
                 if left.ty != ty { left = p.borrow_object(left, ty, op)? }
                 continue
             }
+            if wide_ptr(ty) {
+                if left.ty == "#Const<[#MaybeUninit<u8>]>" && ty == "#WideConst<u8>" {
+                    left.ty = "#InitBytes"
+                } else { left = p.slice_pointer(left, ty, op)? }
+                continue
+            }
+            if wide_ptr(left.ty) && (ty.starts_with("#Const<") || ty.starts_with("#AddrMut<")) {
+                left = thin_pointer(left, type_args(ty)[0], ty.starts_with("#AddrMut<"), op)?
+                continue
+            }
             if is_ref(left.ty) && ty == "#AddrConst<_>" { ty = "#Const<${pointee(left.ty)}>" }
             if integer_pointer(left.ty) || ty.starts_with("#Const<") || integer_pointer(ty) {
-                if ty == "#Const<[u8]>" || ty == "#Const<[#MaybeUninit<u8>]>" {
-                    // Only a slice supplies both the backing bytes and their length.
-                    if left.ty == "#Const<[#MaybeUninit<u8>]>" && ty == "#Const<[u8]>" {
-                        left.ty = "#InitBytes"
-                    } else {
-                        if !shared_slice(left.ty) { fail error_at(op, "expected a shared byte slice") }
-                        require_type(op, type_args(ty)[0], pointee(left.ty))?
-                        left.ty = ty.clone()
-                    }
+                if ty == "#Const<[#MaybeUninit<u8>]>" {
+                    if !shared_slice(left.ty) { fail error_at(op, "expected a shared byte slice") }
+                    require_type(op, type_args(ty)[0], pointee(left.ty))?
+                    left.ty = ty.clone()
                     continue
                 }
                 if is_ref(left.ty) && (ty.starts_with("#Const<") || ty.starts_with("#AddrMut<")) {
@@ -543,13 +548,19 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             if scalar_reference(ty) && v.shared_owner != "" {
                 return Expr { code: v.code.clone(), ty, roots: borrow_roots(v), shared_owner: v.shared_owner.clone() }
             }
-            return Expr { code: v.code.clone(), ty, temporary_storage: storage, field_loans: v.field_loans.clone(), roots: if v.literal_num != "" { ["#static"] } else { borrow_roots(v) } }
+            return Expr { code: v.code.clone(), ty, temporary_storage: storage, slice_origin: v.slice_origin.clone(), slice_span: v.slice_span.clone(), field_loans: v.field_loans.clone(), roots: if v.literal_num != "" { ["#static"] } else { borrow_roots(v) } }
         }
         return expr(v.code, ty)
     }
     if name == "*" {
         let v = p.expression(11, "")?
         if integer_pointer(v.ty) { fail error_at(t, "cannot dereference an integer address without a backing allocation") }
+        if wide_ptr(v.ty) {
+            if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
+            return Expr { code: "tt_view(${v.slice_origin}, ${v.code})", ty: "[${type_args(v.ty)[0]}]",
+                          writable: v.ty.starts_with("#WideMut<"), slice_origin: v.slice_origin.clone(),
+                          slice_span: v.code.clone(), slice_parent: v.code.clone(), roots: [v.slice_origin.clone()] }
+        }
         if v.ty.starts_with("#ArrayPtr<") {
             if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
             let array = type_args(v.ty)[0].clone()
@@ -1072,13 +1083,13 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str) -> Expr fails { Diagnost
     if close == ")" { p.finish_args()? } else { p.expect(close)? }
     let source = if ty.starts_with("Vec<") { "(${v.code}).view_of()" } else { v.code.clone() }
     let slice = if text { "str" } else { "[$item]" }
-    if writable && !text {
+    if !text {
         let span = slice_bounds(v)
         if last != "" {
             let lo = if first == "" { "0u64" } else { first.clone() }
             span = "tt_subrange($span, $lo, $last)"
         } else if first != "" { span = "tt_advance($span, $first)" }
-        return Expr { code: "$source[$first..$last]", ty: slice, writable: true,
+        return Expr { code: "$source[$first..$last]", ty: slice, writable, roots: borrow_roots(v),
                       slice_origin: slice_root(v), slice_span: span, slice_parent: v.code.clone() }
     }
     Expr { code: "$source[$first..$last]", ty: slice, roots: borrow_roots(v) }

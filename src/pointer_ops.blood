@@ -7,6 +7,37 @@ fn backed_ptr(ty: str) -> bool {
     ty.starts_with("#BoundMut<") || ty.starts_with("#BoundConst<")
 }
 
+fn wide_ptr(ty: str) -> bool {
+    ty.starts_with("#WideMut<") || ty.starts_with("#WideConst<")
+}
+
+// Keep the slice metadata until an explicit conversion to a thin pointer.
+// Only same-element casts can reuse the checked cursor without rescaling.
+fn Parser.slice_pointer(p: Parser, source: Expr, target: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    let item = type_args(target)[0]
+    let mutable = target.starts_with("#WideMut<")
+    if wide_ptr(source.ty) {
+        require_type(at, item, type_args(source.ty)[0])?
+        if mutable && !source.ty.starts_with("#WideMut<") { fail error_at(at, "expected writable slice storage") }
+        return Expr { code: source.code.clone(), ty: target.clone(), slice_origin: source.slice_origin.clone() }
+    }
+    if !is_ref(source.ty) || !pointee(source.ty).starts_with("[") {
+        fail error_at(at, "slice pointer requires an array or slice reference")
+    }
+    if mutable && !source.ty.starts_with("&mut ") { fail error_at(at, "mutable pointer requires a mutable reference") }
+    require_type(at, item, element(pointee(source.ty)))?
+    let root = slice_root(source)
+    p.check_backing(root, at)?
+    Expr { code: "tt_cursor(${slice_bounds(source)})", ty: target.clone(), slice_origin: root }
+}
+
+fn thin_pointer(source: Expr, item: str, mutable: bool, at: lex.Token) -> Expr fails { Diagnostic } {
+    require_type(at, type_args(source.ty)[0], item)?
+    if mutable && !source.ty.starts_with("#WideMut<") { fail error_at(at, "expected writable slice storage") }
+    let tag = if mutable { "#BoundMut" } else { "#BoundConst" }
+    Expr { code: source.code.clone(), ty: "$tag<$item>", slice_origin: source.slice_origin.clone() }
+}
+
 // Select the numeric ABI for a parameter whose address is inspected.
 // A view only carries the pointee. Treating its contents as an address
 // would compare unrelated values and permit invalid loads.

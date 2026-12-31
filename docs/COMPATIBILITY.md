@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 853/987 standalone programs that passed rustc metadata checks (+324 since 0.22), rejected 1,311/1,311 invalid ones and matched 532/572 valid run-pass programs (+189). The [reviewed list](../tests/upstream-runtime.csv) includes 473 nonempty and 59 empty entry points. All earlier compile agreements and runtime matches held. The remaining 134 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 854/987 standalone programs that passed rustc metadata checks (+325 since 0.22), rejected 1,311/1,311 invalid ones and matched 532/572 valid run-pass programs (+189). The [reviewed list](../tests/upstream-runtime.csv) includes 473 nonempty and 59 empty entry points. All earlier compile agreements and runtime matches held. The remaining 133 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 134 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 133 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Local raw slice pointers can retain the length and offset of a named array or slice, including a subslice. A same-element cast such as `&mut array as *mut [u8] as *mut u8` keeps that backing storage for checked reads and writes. Tests cover length, empty slices, element access, mutability and bounds. Cross-element reinterpretation, arbitrary addresses and raw slice pointers crossing function boundaries remain outside this support.
 
 A function can return an exclusive borrow of a whole input when the compiler identifies one matching source and verifies the body returns that place. Writes through the result update the caller’s value. For nested references such as `&'a mut &'static i32`, Tetanus checks the inner lifetime separately when passing, returning and writing the reference. Selecting between multiple possible backing inputs remains unsupported.
 
@@ -750,9 +752,9 @@ These results cover the current compiler. The runtime denominator includes valid
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 50/60 | 133/133 | 28/32 | 10 |
 | regions | 79/88 | 104/104 | 57/63 | 9 |
-| traits | 190/210 | 189/189 | 133/140 | 20 |
+| traits | 191/210 | 189/189 | 133/140 | 19 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 853/987 | 1311/1311 | 532/572 | 134 |
+| Total | 854/987 | 1311/1311 | 532/572 | 133 |
 
 ## Language changes in 0.22
 
