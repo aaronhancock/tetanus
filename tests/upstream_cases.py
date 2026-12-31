@@ -10,7 +10,14 @@ SLOT = "struct Slot<'r>{value:&'r i32} "
 ITEM = "struct Item(i32); "
 LEASE = "struct Lease<'a>(&'a i32); "
 
+DROP = ("struct Guard { value: String, n: i32 } "
+        "impl Drop for Guard {fn drop(&mut self){}} ")
+OUTPUT = ("struct Wrap<T>(T); trait Like{type Output;} "
+          "impl<T> Like for Wrap<T>{type Output=T;} trait Family{type Item;} ")
+
 VALID = {
+    "copy_update": DROP + "fn copy(g:Guard){let _x=Guard{value:String::new(),..g};}",
+    "opaque_wrap": OUTPUT + "fn wrap<T:Family>(x:T::Item)->impl Like<Output=T::Item>{Wrap(x)}",
     "module_mut_ref": ("mod m { pub struct Key(i32); "
                        "pub fn read<'a>(x:&'a mut Key)->i32{x.0} }"),
     "projected_marker": ("use std::marker::PhantomData; trait Family{type Item;} "
@@ -46,6 +53,10 @@ VALID = {
     "field_static": SLOT + "fn set<'r>(mut s:Slot<'r>, x:&'static i32){s.value=x;}",
 }
 INVALID = {
+    "move_update": (DROP + "fn take(g:Guard){let _x=Guard{n:1,..g};}", "implementing Drop"),
+    "move_field": (DROP + "fn take(g:Guard){let _x=Guard{n:1,value:g.value};}", "cannot move"),
+    "opaque_wrap_mismatch": (OUTPUT + "fn wrap<T:Family>()->impl Like<Output=T::Item>{Wrap(())}",
+                             "does not implement"),
     "bad_transparent": ("#[repr(transparent)] struct Pair(i32,i32);", "transparent layout"),
     "borrowed_destructor": ("struct Guard<'a>(&'a i32); impl Drop for Guard<'_>{fn drop(&mut self){}} "
                             "fn bad(){let mut x=0;let guard=Guard(&x);x=1;}", "mutable binding"),

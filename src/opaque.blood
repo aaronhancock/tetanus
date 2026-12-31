@@ -344,6 +344,24 @@ priv fn Parser.hidden_candidate(p: Parser, f: Function) -> str fails { Diagnosti
         }
         if fields.len() > 1 { return compound("", fields) }
     }
+    if begin+3 < end && p.tokens[begin+1].text == "(" && p.tokens[end-1].text == ")" &&
+        p.record(p.tokens[begin].text) is .Some(index) {
+        let record = p.records[index]
+        if record.tuple && record.fields.len() == 1 {
+            let arg = p.hidden_atom(f, begin+2, end-1)?
+            if arg == "" { return "" }
+            let params = record.generic.clone()
+            if params.is_empty() { return record.name.clone() }
+            infer(mut params, record.fields[0].ty, arg, p.tokens[begin])?
+            for b in params { if b.ty == "" { return "" } }
+            return compound(record.name, [b.ty.clone() for b in params])
+        }
+    }
+    p.hidden_atom(f, begin, end)?
+}
+
+priv fn Parser.hidden_atom(p: Parser, f: Function, start: u64, end: u64) -> str fails { Diagnostic } {
+    let begin = start
     let prefix = ""
     if p.tokens[begin].text == "&" { begin += 1; prefix = "&" }
     if begin+2 == end && p.tokens[begin].text == "(" && p.tokens[begin+1].text == ")" { return "${prefix}()" }

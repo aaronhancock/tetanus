@@ -177,6 +177,7 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
         let value = if record.tuple || p.eat(":") { p.expression(0, field_hint)? } else { p.local(label, key)? }
         infer(mut params, pattern, value.ty, key)?
         require_type(key, substitute(pattern, params), value.ty)?
+        if !is_ref(value.ty) { p.check_move(value, key)? }
         if lifetime != "" {
             if lifetime == "'static" {
                 value.roots = borrow_roots(value)
@@ -205,6 +206,9 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
     for field in record.fields {
         if seen.contains(field.name) { continue }
         if update == "" { fail error_at(at, "missing field '${field.name}'") }
+        if p.destructors.contains(record.name) && !p.copy_capture(substitute(field.ty, params)) {
+            fail error_at(at, "cannot move a non-Copy field out of a type implementing Drop")
+        }
         fields.push("${field.code}: $update.${field.code}")
     }
     let ty = record.name.clone()

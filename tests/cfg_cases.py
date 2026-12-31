@@ -275,7 +275,34 @@ fn main() {
 }
 """)
     compare(src)
+    write(src, """
+mod consumer {
+    use super::*;
+    pub fn read() -> usize { cmp::max(value(), mem::size_of::<u32>()) + extra() }
+}
+use facade::*;
+mod second { pub use crate::inner::extra; }
+use second::*;
+use explicit::value;
+mod explicit { pub fn value() -> usize { 12 } }
+mod facade {
+    mod base { pub use std::*; }
+    pub use self::base::{mem, cmp};
+    pub use crate::inner::*;
+}
+mod inner {
+    pub fn value() -> usize { 33 }
+    pub fn extra() -> usize { 6 }
+}
+fn main() { println!("{}", consumer::read()); }
+""")
+    compare(src)
     for invalid in [
+        "mod a{pub fn f(){}} mod b{pub fn f(){}} use a::*; use b::*; fn main(){f();}",
+        "mod a{fn hidden(){}} use a::*; fn main(){hidden();}",
+        "mod a{mod b{pub(super) fn f(){}} pub use self::b::*;} fn main(){a::f();}",
+        "mod a{pub fn f(){}} use a::f::*; fn main(){}",
+        "mod a{use self::*;} fn main(){}",
         "mod t {} use t::missing as _; fn main(){}",
         "mod t { fn hidden(){} } use t::hidden as _; fn main(){}",
         "extern crate std; extern crate std; fn main(){}",
