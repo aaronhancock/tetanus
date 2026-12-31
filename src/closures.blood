@@ -1124,6 +1124,54 @@ fn Parser.validate_pointer_wrapper(mut p: Parser, f: Function) -> str fails { Di
     ""
 }
 
+// Follow supertraits to find a unary callback whose own trait
+// implementation determines its input. Keep the projection symbolic.
+fn Parser.projected_callback(p: Parser, arg: Binding) -> str {
+    if arg.code == "" || arg.code.starts_with("#FnPtr") { return "" }
+    let work = arg.code.split("+")
+    let seen: Vec<str> = []
+    let i = 0u64
+    while i < work.len() && i < 256 {
+        let path = work[i].clone()
+        i += 1
+        if seen.contains(path) || path.len() > 4096 { continue }
+        seen.push(path.clone())
+        if callable_type(path) {
+            let signature = type_args(path)
+            if signature.len() != 2 || !signature[0].starts_with("#Projection") { continue }
+            let input = signature[0]
+            if type_args(input)[0] != arg.name { continue }
+            return path
+        } else if p.trait_index(type_name(path)) is .Some(j) {
+            let context = p.trait_context(arg.name, path)
+            for parent in p.traits[j].parents { work.push(substitute(parent, context)) }
+        }
+    }
+    ""
+}
+
+// A blanket implementation can break the inference cycle when its
+// associated type is independent of the closure. This is only a hint.
+// The concrete signature must still satisfy every declared obligation.
+priv fn Parser.projected_input_hint(p: Parser, signature: str) -> str {
+    if signature == "" { return "" }
+    let input = type_args(signature)[0]
+    let parts = type_args(input)
+    if parts.len() != 2 { return "" }
+    let field = "Self::${type_name(input)[11..]}"
+    let hint = ""
+    for rule in p.trait_impls {
+        if rule.name != parts[1] || !rule.accepts("#FieldFn") { continue }
+        for assoc in rule.associated {
+            if assoc.name != field { continue }
+            if assoc.ty.contains("#Projection") || (hint != "" && hint != assoc.ty) { return "" }
+            for t in rule.generic { if mentions_parameter(assoc.ty, t.name) { return "" } }
+            hint = assoc.ty.clone()
+        }
+    }
+    hint
+}
+
 fn callback_function(f: Function) -> bool {
     if pointer_wrapper(f) { return true }
     // Callable bounds on impl parameters describe the receiver. They
@@ -1387,6 +1435,9 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
         let sig = for b in f.params { if b.ty.starts_with("#FnPtr") { break b.ty.clone() } } else { "" }
         Binding { name: sig.clone(), code: sig, ty: "" }
     } else { types[slot].clone() }
+    let projected = p.projected_callback(bound)
+    let input_hint = p.projected_input_hint(projected)
+    if projected != "" { bound.code = projected.clone() }
     let params = f.params.clone()
     let code = ""
     let immutable_fn_mut = false
@@ -1433,11 +1484,12 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
         }
         if params[i].ty != bound.name {
             let pattern = params[i].ty.clone()
-            let expected = substitute(pattern, types)
+            let input = projected != "" && pattern == type_args(projected)[0]
+            let expected = if input { input_hint.clone() } else { substitute(pattern, types) }
             for arg in types { if arg.ty == "" && expected.contains(arg.name) { expected = ""; break } }
             let value = p.expression(0, expected)?
             infer(mut types, pattern, value.ty, at)?
-            params[i].ty = substitute(pattern, types)
+            params[i].ty = if input { value.ty.clone() } else { substitute(pattern, types) }
             require_type(at, params[i].ty, value.ty)?
             if is_ref(value.ty) {
                 add_roots(mut borrowed, value)
@@ -1502,6 +1554,25 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
     let signature = type_args(bound.code)
     let arity = p.closures[call].params.len()
     if signature.len() != arity+1 { fail error_at(at, "callback argument count mismatch") }
+    if projected != "" {
+        // Associate a signature with the closure while its captured
+        // environment stays in the caller. Check the impl and its
+        // projected input before lowering the wrapper body.
+        for i in first..params.len() {
+            if f.params[i].ty != signature[0] { continue }
+            require_type(at, p.closures[call].params[0].ty, params[i].ty)?
+            p.closures[call].params[0].ty = params[i].ty.clone()
+        }
+        if p.closures[call].params[0].ty == "" { p.closures[call].params[0].ty = input_hint.clone() }
+        let output = substitute(signature[1], types)
+        require_type(at, p.closures[call].result, output)?
+        p.closures[call].result = output
+        let callback = p.closures[call]
+        types[slot].ty = if callback.target == std.u64.MAX { "#FieldFn${callback.start}" }
+            else { "#FnItem${callback.target}" }
+        p.resolve_bounds(mut types, at)?
+        p.check_bounds(types[slot], at)?
+    }
     // A generic item and its wrapper have distinct type parameters.
     // Wait for arguments on both sides of the callback before specializing
     // the item. In particular the wrapper's result may still be unknown.

@@ -435,6 +435,24 @@ priv fn Parser.check_generic_arguments(p: Parser, f: Function) fails { Diagnosti
             continue
         }
         if t.kind != "id" || shadowed.contains(t.text) { continue }
+        if p.tokens[i-1].text != "." && p.tokens[i+1].text == "(" && p.tokens[i+3].text == ")" {
+            let literal = p.tokens[i+2]
+            if literal.kind == "num" || literal.kind == "float" || literal.kind == "str" ||
+                literal.kind == "char" || literal.text == "true" || literal.text == "false" {
+                for param in f.params {
+                    if param.name != t.text { continue }
+                    for arg in f.generic {
+                        if arg.name != param.ty { continue }
+                        let signature = p.projected_callback(arg)
+                        if signature == "" { continue }
+                        let key = type_name(type_args(signature)[0])[11..]
+                        if !arg.code.contains("#Assoc$key<") {
+                            fail error_at(literal, "literal requires an associated type equality")
+                        }
+                    }
+                }
+            }
+        }
         if sequence_at(p.tokens, i+1, ["(", "(", ")", ")"]) && p.tokens[i-1].text != "." {
             let .Some(index) = p.function(t.text) else { continue }
             let called = p.functions[index]

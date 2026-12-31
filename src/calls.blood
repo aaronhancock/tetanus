@@ -232,6 +232,13 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     if f.private_scope != "" && f.private_scope != "crate" && at.scope != f.private_scope && !at.scope.starts_with("${f.private_scope}::") {
         fail error_at(at, "private method '${f.source_name}'")
     }
+    for i in f.owner_params..f.generic.len() {
+        let arg = f.generic[i]
+        if arg.code == "" || callable_type(arg.code) { continue }
+        if !(for param in f.params { if param.ty == arg.name { break true } } else { false }) { continue }
+        let projected = p.projected_callback(arg)
+        if projected != "" { f.generic[i].code = "$projected+${arg.code}" }
+    }
     if callback_function(f) { return p.invoke_callback(f, at, receiver)? }
     if callable_type(f.result) && receiver.is_none() && p.at("(") { return p.factory_value(index, at, hint)? }
     let types = f.generic.clone()

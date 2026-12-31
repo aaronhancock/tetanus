@@ -160,7 +160,13 @@ fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>, impl_owner: str 
             }
             let start = p.pos
             if !names.is_empty() && p.at("for") { fail p.error("nested higher-ranked binder") }
+            // Resolve Self inside the bound using the impl receiver.
+            // Restore the declaration context before classifying the
+            // predicate as an impl constraint or a method constraint.
+            let previous = p.owner.clone()
+            if impl_owner != "" { p.owner = impl_owner.clone() }
             let bound = p.bound_name()?
+            p.owner = previous
             p.bind_late(names, start)?
             if prefix == "" {
                 p.check_callback_regions(mut params[i].callback_bounds, bound, start)?

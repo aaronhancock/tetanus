@@ -17,7 +17,13 @@ OUTPUT = ("struct Wrap<T>(T); trait Like{type Output;} "
 WIDTH = ("trait Width: Copy { const N: usize; } impl Width for u8 { const N: usize = 5; } "
          "const fn width<T: Width>(_: T) -> usize { <T as Width>::N } ")
 
+CALL_INPUT = ("trait Source<'a>{type Input;} "
+              "impl<F: Fn(u32)> Source<'_> for F {type Input=u32;} ")
+CALL_SUPER = (CALL_INPUT + "trait Action: for<'a> Source<'a> + for<'a> Fn(<Self as Source<'a>>::Input) {} "
+              "impl<T> Action for T where T: for<'a> Fn(<Self as Source<'a>>::Input) + for<'a> Source<'a> {} ")
+
 VALID = {
+    "projected_inferred": (CALL_SUPER + "fn needs(_: impl Action){} fn f(){needs(|_| {});}"),
     "reverse_lifetimes": ("fn seq<'a,'b>(v:Vec<(&'a u32,&'b u32)>) -> "
                           "impl DoubleEndedIterator<Item=(&'a u32,&'b u32)> {v.into_iter()}"),
     "boxed_invariant_same": (
@@ -80,6 +86,13 @@ DROP_PAIR = ("struct Tag(i32); impl Drop for Tag {fn drop(&mut self){}} struct P
              "fn f(){let pair=Pair(Tag(1),Tag(2));let c=||{let t=pair.1;};c();")
 
 INVALID = {
+    "projected_wrong_input": (CALL_SUPER + "fn needs(_: impl Action){} fn f(){needs(|_:u16| {});}",
+                              "no matching associated type"),
+    "projected_wrong_literal": (CALL_SUPER + "fn needs(f: impl Action){f(1);}",
+                                "literal requires an associated type equality"),
+    "projected_mutable": (CALL_SUPER + "fn needs<F: Action>(f:F, x:<F as Source<'static>>::Input){f(x);}"
+                          "fn g(){let mut n=0u32; needs(|v| {n+=v;},1u32);}",
+                          "assignment requires a mutable binding"),
     "array_double_mut": ("fn f(){let mut a=1;let refs=[&mut a,&mut a];*refs[0]=3;}",
                          "cannot borrow the same local mutably"),
     "array_mut_read": ("fn f(){let mut a=1;let refs=[&mut a];let c=a;*refs[0]=3;}",
@@ -557,6 +570,21 @@ def run(driver, work):
             println!("{}", out.len());
         }
     """
+    runtime["projected_callback"] = """
+trait Source<'a> { type Input; }
+impl<F: Fn(u32)> Source<'_> for F { type Input = u32; }
+trait Action: for<'a> Source<'a> + for<'a> Fn(<Self as Source<'a>>::Input) {}
+impl<T> Action for T where T: for<'a> Fn(<Self as Source<'a>>::Input) + for<'a> Source<'a> {}
+fn inherited<F: Action>(f: F, value: <F as Source<'static>>::Input) { f(value); }
+fn direct<F: for<'a> Fn(<F as Source<'a>>::Input) + for<'a> Source<'a>>(
+    f: F, value: <F as Source<'static>>::Input
+) { f(value); }
+fn main() {
+    let offset = 7u32;
+    inherited(|x| { println!("{}", x + offset); }, 42);
+    direct(|x: u32| { println!("{}", x); }, 12u32);
+}
+"""
     runtime["mutable_record_array"] = """
 struct Counter { value: i32 }
 impl Counter { fn add(&mut self, n: i32) { self.value += n; } }

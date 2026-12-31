@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 846/987 standalone programs that passed rustc metadata checks (+317 since 0.22), rejected 1,311/1,311 invalid ones and matched 531/572 valid run-pass programs (+188). The [reviewed list](../tests/upstream-runtime.csv) includes 472 nonempty and 59 empty entry points. All earlier compile agreements and runtime matches held. The remaining 141 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 848/987 standalone programs that passed rustc metadata checks (+319 since 0.22), rejected 1,311/1,311 invalid ones and matched 531/572 valid run-pass programs (+188). The [reviewed list](../tests/upstream-runtime.csv) includes 472 nonempty and 59 empty entry points. All earlier compile agreements and runtime matches held. The remaining 139 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 141 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four of the 139 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Unary callbacks can take an associated type from a trait they implement, including through a higher-ranked supertrait. Tetanus can infer the input from a matching argument or an unambiguous blanket implementation, then checks the callback signature and trait bounds. A generic body cannot pass a literal directly to an unconstrained associated input. Nested projections on the left side of an impl predicate still have gaps. For example, both compilers reject `traits/issue-52893.rs`, but Tetanus stops at `Self` in the predicate before reaching the argument mismatch reported by rustc.
 
 A local fixed array can borrow distinct mutable scalars or records with scalar fields and no destructor. Indexing can reborrow an element for a function or method call even when the array binding is immutable. The owners stay reserved until the final use, when the updated values are written back. Rust rejects moving an exclusive reference out of an indexed slot. Tetanus also cannot yet reassign a slot to a different owner. A generic function returning its argument type can infer the numeric type of an unsuffixed argument from the expected result, including `usize` for an index.
 
@@ -732,7 +734,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | array-slice-vec | 43/46 | 17/17 | 40/43 | 3 |
 | async-await | 77/94 | 132/132 | 9/12 | 17 |
 | borrowck | 58/73 | 261/261 | 38/45 | 15 |
-| closures | 75/91 | 80/80 | 53/57 | 16 |
+| closures | 77/91 | 80/80 | 53/57 | 14 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 35/36 | 35/35 | 33/33 | 1 |
 | impl-trait | 85/116 | 150/150 | 17/19 | 31 |
@@ -744,7 +746,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 78/88 | 104/104 | 56/63 | 10 |
 | traits | 188/210 | 189/189 | 133/140 | 22 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 846/987 | 1311/1311 | 531/572 | 141 |
+| Total | 848/987 | 1311/1311 | 531/572 | 139 |
 
 ## Language changes in 0.22
 
