@@ -257,7 +257,7 @@ fn Parser.borrowed_pattern(mut p: Parser, r: u64) -> str fails { Diagnostic } {
     std.text.join(out, "; ")
 }
 
-fn Parser.field_bindings(mut p: Parser) -> str fails { Diagnostic } {
+fn Parser.field_names(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
     let at = p.take()?
     let positional = at.text == "("
     let close = if positional { ")" } else { "}" }
@@ -274,14 +274,37 @@ fn Parser.field_bindings(mut p: Parser) -> str fails { Diagnostic } {
             writable = p.eat("mut")
             name = p.ident()?
         }
+        // A constant or a unit variant tests a value. Treating its
+        // spelling as a fresh binding would lose the exhaustiveness check.
+        if name == "None" || name == "true" || name == "false" ||
+            (for b in p.constants { if b.name == name { break true } } else { false }) ||
+            (for b in p.imported { if b.name == name { break true } } else { false }) {
+            fail error_at(at, "expected an irrefutable field binding")
+        }
+        if by_ref && p.eat("@") { p.expect("_")? }
+        if name == "_" && (by_ref || writable) { fail error_at(at, "expected a named binding") }
+        for b in bindings { if name != "_" && b.name == name { fail error_at(at, "duplicate pattern binding") } }
         if names.contains(key) { fail error_at(at, "duplicate field") }
         names.push(key.clone())
         bindings.push(Binding { name, code: key, ty: if by_ref { "&" } else { "" }, writable })
         if !p.eat(",") { p.expect(close)?; break }
     }
-    p.expect("=")?
-    let source = p.expression(0, "")?
-    p.expect(";")?
+    bindings
+}
+
+fn Parser.field_bindings(mut p: Parser, subject: Option<Expr> = .None) -> str fails { Diagnostic } {
+    let at = p.tokens[p.pos].clone()
+    let positional = at.text == "("
+    let bindings = p.field_names()?
+    let source = if subject is .Some(value) {
+        p.expect("=>")?
+        value.clone()
+    } else {
+        p.expect("=")?
+        let value = p.expression(0, "")?
+        p.expect(";")?
+        value
+    }
     let fields: Vec<Binding> = []
     if positional {
         if !source.ty.starts_with("(") { fail error_at(at, "expected tuple") }
@@ -292,6 +315,7 @@ fn Parser.field_bindings(mut p: Parser) -> str fails { Diagnostic } {
     } else {
         require_type(at, at.text, type_name(source.ty))?
         let .Some(index) = p.record(source.ty) else { fail error_at(at, "unknown record") }
+        if !p.records[index].union_members.is_empty() { fail error_at(at, "borrowing union pattern fields is unsupported") }
         fields = p.records[index].fields.clone()
     }
     if fields.len() != bindings.len() { fail error_at(at, "wrong field count") }
@@ -304,13 +328,15 @@ fn Parser.field_bindings(mut p: Parser) -> str fails { Diagnostic } {
         if b.ty == "&" {
             if b.writable && !source.writable { fail error_at(at, "immutable binding") }
             let mode = if b.writable { "&mut " } else { "&" }
-            p.locals.push(Binding { name: b.name.clone(), code: place, ty: "$mode${field.ty}" })
+            let last = p.last_local_use(b.name)
+            let path = "${source.code}.f_${field.name}"
+            p.locals.push(Binding { name: b.name.clone(), code: place, ty: "$mode${field.ty}", pattern_owner: path, loan_end: last })
         } else {
             let target = p.bind(b.name, field.ty, b.writable)
             out.push("let $target = ${stored_value(expr(place, field.ty))}")
         }
     }
-    if out.is_empty() { return "// borrowed fields" }
+    if out.is_empty() { return "let _ = ()" }
     std.text.join(out, "; ")
 }
 

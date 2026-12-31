@@ -11,6 +11,48 @@ from textwrap import dedent
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAMS = {
+    "disjoint_pattern_captures": """
+        struct Pair { left: i32, right: i32 }
+        fn main() {
+            let mut pair = (3, 4);
+            let mut a = || { let (ref mut x, _) = pair; *x += 2; };
+            let mut b = || { match pair { (_, ref mut y @ _) => *y *= 3 } };
+            a();
+            b();
+            a();
+            println!("{} {}", pair.0, pair.1);
+
+            let mut data = Pair { left: 7, right: 8 };
+            let mut edit = || {
+                match data { Pair { left: ref mut x, right: _ } => *x += 2 }
+            };
+            data.right = 1;
+            edit();
+            println!("{} {}", data.left, data.right);
+        }
+    """,
+    "restore_option": """
+        fn replace(mut value: Option<String>) {
+            match value {
+                Some(s) => { value = Some(s.to_string()); }
+                None => {}
+            }
+            println!("{}", value.unwrap_or(String::from("empty")));
+        }
+        fn main() {
+            replace(Some(String::from("text")));
+            replace(None);
+            let mut item = Some(Box::new(8));
+            let take = move || {
+                match item {
+                    Some(n) => { item = Some(n); }
+                    None => {}
+                }
+                item.unwrap()
+            };
+            println!("{}", *take());
+        }
+    """,
     "nested_loop_result": """
         fn answer() -> u8 { loop { break 7; } }
         fn main() {
@@ -393,6 +435,43 @@ fn main() {
 }
 
 REJECTED = {
+    "refutable_field": "fn main(){let mut x=(1,Some(2));match x{(ref mut a,None)=>*a=1}}",
+    "constant_field": "const N:i32=3;fn main(){let mut x=(1,2);match x{(ref mut a,N)=>*a=1}}",
+    "pattern_before_closure": """
+        fn main(){
+            let mut x=(1,2);
+            let (ref mut a,_)=x;
+            let mut f=||{x.0+=1;};
+            *a=2;
+            f();
+        }
+    """,
+    "overlapping_pattern_captures": """
+        fn main() {
+            let mut pair = (1, 2);
+            let mut a = || { let (ref mut x, _) = pair; *x += 1; };
+            let mut b = || { match pair { (ref mut x, _) => *x += 1 } };
+            a();
+            b();
+        }
+    """,
+    "immutable_match_field": "fn main(){let x=(1,2);match x{(ref mut a,_)=>*a=4}}",
+    "aliased_field": "fn main(){let mut x=(1,2);let (ref mut a,_)=x;x.0=4;*a=1;}",
+    "read_moved_option": """
+        fn main(){
+            let mut x=Some(String::from("s"));
+            match x { Some(s)=>{ x=x; }, None=>{} }
+            println!("{}", x.unwrap());
+        }
+    """,
+    "consumed_option_closure": """
+        fn main() {
+            let x=Some(String::from("s"));
+            let take=move || x.unwrap();
+            take();
+            take();
+        }
+    """,
     "bad_loop_result": "fn f() -> i32 { loop { break; } } fn main() {}",
     "break_argument_outside_loop": "fn f(_: i32) {} fn main() { f(break); }",
     "reuse_map_iterator": """

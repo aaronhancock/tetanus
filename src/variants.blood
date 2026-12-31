@@ -416,6 +416,21 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         return p.array_match(subject, hint)?
     }
     if p.at("}") { fail p.error("expected at least one match arm") }
+    // An irrefutable field pattern borrows the original places. Blood
+    // match bindings themselves are read-only and cannot serve as aliases.
+    if subject.named_place && ((p.at("(") && subject.ty.starts_with("(")) ||
+        (p.at(type_name(subject.ty)) && p.record(subject.ty).is_some() && p.tokens[p.pos+1].text == "{")) {
+        let end = p.outer_token(p.pos, p.tokens.len(), "=>")
+        if for j in p.pos..end { if sequence_at(p.tokens, j, ["ref", "mut"]) { break true } } else { false } {
+            let base = p.locals.len()
+            let setup = p.field_bindings(.Some(subject))?
+            let arm = p.match_arm(hint)?
+            p.locals.truncate(base)
+            let _ = p.eat(",")
+            p.expect("}")?
+            return Expr { code: "({ $setup; ${arm.code} })", ty: arm.ty.clone(), block_like: true, roots: arm.roots.clone() }
+        }
+    }
     if !singleton && p.eat("ref") {
         let exclusive = p.eat("mut")
         if exclusive && !subject.writable { fail p.error("ref mut requires a mutable value") }
@@ -442,6 +457,7 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let code = ""
     let ty = "!"
     let consume = false
+    let restore = subject.ty.starts_with("Option<") && subject.named_place && subject.writable && !p.copy_capture(subject.ty)
     let roots: Vec<str> = []
     let exhaustive = false
     let prefix = ""
@@ -463,6 +479,29 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             p.expect("]")?
             for i in base..p.locals.len() {
                 if !copy_scalar(p.locals[i].ty) || p.locals[i].ref_pattern { fail p.error("expected a scalar enum payload") }
+            }
+        }
+        // A match that restores the payload immediately can take the
+        // option. The None path retains its original, empty state.
+        if restore && pattern != ".None" {
+            restore = pattern.starts_with(".Some(") && checks.is_empty() && p.at("=>") && p.locals.len() == base+1 &&
+                !p.locals[base].ref_pattern && !p.locals[base].writable
+            if restore {
+                let i = p.pos+1
+                if p.tokens[i].text == "{" { i += 1 }
+                let name = for j in 0..base { if p.locals[j].code == subject.code { break p.locals[j].name.clone() } } else { "" }
+                restore = name != "" && name != p.locals[base].name && sequence_at(p.tokens, i, [name.clone(), "="])
+                if restore {
+                    // Do not expose the placeholder to the RHS or permit
+                    // a control transfer that skips reinitialization.
+                    let close = p.outer_token(i+2, p.tokens.len(), "}")
+                    let end = p.outer_token(i+2, close, ";")
+                    for j in i+2..end {
+                        let t = p.tokens[j]
+                        if t.text == name || t.text == "break" || t.text == "continue" ||
+                            (t.kind == "str" && t.text.contains("{$name")) { restore = false; break }
+                    }
+                }
             }
         }
         // Blood sees constant and range patterns as guards. A final open
@@ -568,6 +607,7 @@ fn Parser.match_expr(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     }
     p.depth -= 1
     let mode = if consume && !is_ref(subject.ty) { "move " } else { "" }
+    if restore && consume { subject.code.push(".take()") }
     code = "match $mode(${subject.code}) {\n$code${p.indent()}}"
     if prefix != "" { code = "({ $prefix$code$suffix })" }
     Expr { code, ty, block_like: true, roots }

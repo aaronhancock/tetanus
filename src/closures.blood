@@ -61,6 +61,28 @@ fn Parser.discard_closure(mut p: Parser, stop: str) fails { Diagnostic } {
     p.check_unused_closure(index, true)?
 }
 
+// Use the same field list for capture analysis and for the eventual
+// bindings. A wildcard does not borrow its field. Fall back to the whole
+// owner when the pattern is not a flat tuple or record.
+priv fn Parser.pattern_captures(mut p: Parser, b: Binding, start: u64, j: u64, end: u64) -> Option<Vec<Binding>> {
+    if j <= start || (!b.ty.starts_with("(") && p.record(b.ty).is_none()) { return .None }
+    let pattern = if p.tokens[j-1].text == "match" && j+2 < end && p.tokens[j+1].text == "{" { j+2 }
+        else if j >= start+3 && p.tokens[j-1].text == "=" && (p.tokens[j-2].text == ")" || p.tokens[j-2].text == "}") {
+            let k = j-2
+            while k > start && p.tokens[k].text != "let" && p.tokens[k].text != ";" { k -= 1 }
+            if p.tokens[k].text != "let" { return .None }
+            k+1
+        } else { return .None }
+    if p.tokens[pattern].text != "(" && p.tokens[pattern].text != type_name(b.ty) { return .None }
+    let saved = p.pos
+    p.pos = pattern
+    let fields = try p.field_names()
+    let after = p.peek()
+    p.pos = saved
+    if fields is .Ok(parts) && (after == "=" || after == "=>") { return .Some(parts) }
+    .None
+}
+
 fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -> str fails { Diagnostic } {
     let owned = p.eat("move")
     let params: Vec<Binding> = []
@@ -120,6 +142,7 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
     let captures: Vec<Binding> = []
     let declarations: Vec<str> = []
     let copyable = true
+    let once = false
     // Resolve the same innermost binding as Parser.local. Older bindings
     // with the same name must remain untouched by a move closure.
     let visible = Map.new<str, u64>()
@@ -131,11 +154,33 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
         if shadow { continue }
         if b.ty == "#dropped" { fail error_at(p.tokens[start], "capture of a moved value") }
         let bound = b.clone()
-        if owned && !p.copy_capture(b.ty) { copyable = false }
+        if owned && !p.copy_capture(b.ty) {
+            copyable = false
+            // Unwrapping an owned non-Copy option consumes the capture.
+            // The closure can therefore mutate it even on a by-value call.
+            if b.ty.starts_with("Option<") {
+                for j in start..end {
+                    if p.tokens[j].text != b.name { continue }
+                    if j > start && (p.tokens[j-1].text == "let" || p.tokens[j-1].text == "mut") { break }
+                    if (j == start || p.tokens[j-1].text != ".") && sequence_at(p.tokens, j+1, [".", "unwrap", "(", ")"]) {
+                        once = true
+                    }
+                }
+            }
+        }
         if !owned {
             for j in start..end {
                 let token = p.tokens[j]
                 if token.text == b.name && (j == start || p.tokens[j-1].text != ".") {
+                    if p.pattern_captures(b, start, j, end) is .Some(fields) {
+                        for part in fields {
+                            if part.name == "_" { continue }
+                            let exclusive = part.ty == "&" && part.writable
+                            if exclusive { copyable = false }
+                            loans.push(CaptureLoan { owner: b.code.clone(), field: ".f_${part.code}", exclusive })
+                        }
+                        continue
+                    }
                     let loan = p.capture_loan(b.code, start, j+1)
                     if j+3 < end && p.tokens[j+1].text == "." && p.tokens[j+3].text == "(" &&
                         (b.ty.starts_with("Vec<") || b.ty == "String") {
@@ -156,11 +201,14 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
         // when collecting captures, including captures of the whole owner.
         for j in i+1..p.locals.len() {
             let pending = p.locals[j]
-            if pending.loan_end < p.pos || !pending.ty.starts_with("&mut ") ||
-                !pending.code.starts_with("${b.code}.f_") { continue }
-            if owned { fail error_at(p.tokens[start], "cannot move a record with a borrowed field") }
+            if pending.loan_end < p.pos { continue }
+            let exclusive = pending.ty.starts_with("&mut ")
+            let place = if pending.pattern_owner != "" { pending.pattern_owner.clone() }
+                else if exclusive { pending.code.clone() } else { continue }
+            if !place.starts_with("${b.code}.f_") { continue }
+            if owned && (exclusive || !p.copy_capture(b.ty)) { fail error_at(p.tokens[start], "cannot move a record with a borrowed field") }
             for loan in loans {
-                if loan.owner == b.code && overlapping_fields(pending.code, "${b.code}${loan.field}") {
+                if loan.owner == b.code && (exclusive || loan.exclusive) && overlapping_fields(place, "${b.code}${loan.field}") {
                     fail error_at(p.tokens[start], "closure captures an exclusively borrowed field")
                 }
             }
@@ -178,8 +226,21 @@ fn Parser.capture_closure(mut p: Parser, name: str, writable: bool, stop: str) -
         if stop == "}" && !owned { fail p.error("returned closures must capture by move") }
         captures.push(move bound)
     }
+    for prior in p.locals {
+        if prior.loan_end < p.pos || !prior.ty.starts_with("#closure") { continue }
+        let index = std.num.parse_u64(prior.ty[8..]) ?? std.u64.MAX
+        if index >= p.closures.len() { continue }
+        for old in p.closures[index].loans {
+            for loan in loans {
+                if old.owner == loan.owner && (old.exclusive || loan.exclusive) &&
+                    overlapping_fields(old.field, loan.field) {
+                    fail error_at(p.tokens[start], "overlapping closure captures require exclusive access")
+                }
+            }
+        }
+    }
     let id = p.closures.len()
-    p.closures.push(Closure { captures, loans, params, result, start, end, writable, owned, copyable,
+    p.closures.push(Closure { captures, loans, params, result, start, end, writable, owned, copyable, once,
                               unsafe_depth: p.unsafe_depth, stored: stop == ";" })
     let _ = p.bind(name, "#closure$id", writable)
     if stop == ";" && !owned {
@@ -273,7 +334,7 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
         return p.invoke(f.target, at, .None, hint)?
     }
     let locals = f.captures.clone()
-    if !f.writable { for i in 0..locals.len() { locals[i].writable = false } }
+    if !f.writable && !(f.once && f.owned) { for i in 0..locals.len() { locals[i].writable = false } }
     let code = "({ "
     p.expect("(")?
     for i in 0..f.params.len() {
@@ -413,6 +474,7 @@ fn Parser.check_unused_closure(mut p: Parser, index: u64, mutable: bool) fails {
 // Moving a non-Copy capture into an argument, binding or result consumes
 // the environment. A reusable callback must preserve it for the next call.
 fn Parser.reusable_captures(p: Parser, c: Closure) fails { Diagnostic } {
+    if c.once && c.owned { fail error_at(p.tokens[c.start], "reusable callback cannot move a captured value") }
     for b in c.captures {
         if p.copy_capture(b.ty) { continue }
         let shadow = false
