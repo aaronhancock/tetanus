@@ -912,7 +912,9 @@ priv fn Parser.rust_alignment(p: Parser, ty: str, at: lex.Token, depth: u64) -> 
     if ty.starts_with("#MaybeUninit<") {
         return p.rust_alignment(type_args(ty)[0], at, depth+1)?
     }
-    if ty == "()" || ty.starts_with("#PhantomData<") { return 1 }
+    if stored_fn(ty) { return 8 }
+    if ty.starts_with("#Hidden") { return p.rust_alignment(type_args(ty)[0], at, depth+1)? }
+    if ty == "()" || ty.starts_with("#FnItem") || ty.starts_with("#PhantomData<") { return 1 }
     if ty == "&str" || ty == "String" || ty.starts_with("#NonNull<") || ty.starts_with("Box<") || ty.starts_with("#Const<") || integer_pointer(ty) || is_ref(ty) { return 8 }
     if p.record(ty) is .Some(i) {
         let record = p.records[i]
@@ -936,7 +938,9 @@ priv fn Parser.rust_alignment(p: Parser, ty: str, at: lex.Token, depth: u64) -> 
 // to equal-width scalar fields, for which field reordering adds no padding.
 fn Parser.rust_width(p: Parser, ty: str, at: lex.Token, depth: u64) -> u64 fails { Diagnostic } {
     if depth > 32 { fail error_at(at, "recursive layout") }
-    if ty.starts_with("#PhantomData<") { return 0 }
+    if stored_fn(ty) { return 8 }
+    if ty.starts_with("#Hidden") { return p.rust_width(type_args(ty)[0], at, depth+1)? }
+    if ty.starts_with("#FnItem") || ty.starts_with("#PhantomData<") { return 0 }
     if ty.starts_with("#MaybeUninit<") {
         return p.rust_width(type_args(ty)[0], at, depth+1)?
     }

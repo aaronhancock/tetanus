@@ -67,6 +67,7 @@ fn infer(mut params: Vec<Binding>, pattern: str, actual: str, at: lex.Token) fai
 }
 
 fn Parser.builtin_bound(p: Parser, ty: str, bound: str) -> bool {
+    if ty.starts_with("#FnItem") { return bound == "Copy" || bound == "Clone" }
     if ty.starts_with("#Hidden") { return p.bound_includes(ty, type_args(ty)[1], bound) }
     if bound.starts_with("Into<") || bound.starts_with("From<") {
         return p.conversion_bound(ty, bound)
@@ -298,7 +299,9 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             }
         }
         let first = p.tokens[p.pos].clone()
-        let value = p.expression(0, suggestion)?
+        let value = if stored_fn(expected) && p.choice_value(expected, ")")? is .Some(callback) {
+            callback.clone()
+        } else { p.expression(0, suggestion)? }
         if p.at("..") { value = p.stored_range(value, first)? }
         // With an unresolved element type there was no expression hint.
         // Infer T from the slice view, not from the Vec container.

@@ -513,6 +513,11 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
         while i > 0 {
             i -= 1
             if p.locals[i].name != name { continue }
+            if p.locals[i].ty.starts_with("#FnItem") {
+                let index = std.num.parse_u64(p.locals[i].ty[7..]) ?? std.u64.MAX
+                if index >= p.functions.len() { fail error_at(t, "unknown function item") }
+                return p.invoke(index, t, .None, hint)?
+            }
             if stored_fn(pointee(p.locals[i].ty)) { return p.local(name, t)? }
             break
         }
@@ -661,6 +666,16 @@ fn Parser.prefix(mut p: Parser, expected: str) -> Expr fails { Diagnostic } {
     }
     if p.at("(") { fail error_at(t, "unknown function '$name'") }
     if p.at("{") && p.record(name).is_some() { return p.construct(t, hint)? }
+    // A Rust function item is a distinct zero-sized value. Its identity
+    // determines the call target and is never a run-time function address.
+    if p.function(name) is .Some(index) && p.functions[index].generic.is_empty() &&
+        !(for b in p.locals { if b.name == name { break true } } else { false }) {
+        let scope = p.functions[index].private_scope
+        if scope != "" && scope != "crate" && t.scope != scope && !t.scope.starts_with("${scope}::") {
+            fail error_at(t, "private function")
+        }
+        return expr("()", "#FnItem$index")
+    }
     p.local(name, t)?
 }
 

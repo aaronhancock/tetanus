@@ -101,7 +101,7 @@ fn blood_type(ty: str) -> str {
     if ty.starts_with("#SmallVec<") { return "Vec<${blood_type(element(ty))}>" }
     if ty.starts_with("#OneTx<") { return "std.sync.Sink<${blood_type(type_args(ty)[0])}>" }
     if ty.starts_with("#OneRx<") { return "std.sync.Channel<${blood_type(type_args(ty)[0])}>" }
-    if ty == "!" || ty.starts_with("#PhantomData<") { return "()" }
+    if ty == "!" || ty.starts_with("#FnItem") || ty.starts_with("#PhantomData<") { return "()" }
     if ty.starts_with("#Range<") {
         let item = blood_type(type_args(ty)[0])
         return "($item, $item)"
@@ -437,12 +437,11 @@ fn Parser.type_inner(mut p: Parser) -> str fails { Diagnostic } {
 
 fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
     if stored_fn(ty) {
-        for part in type_args(ty) {
-            if !copy_scalar(part) { fail p.error("stored functions require scalar arguments and results") }
-            p.validate_type(part)?
-        }
+        if !storable_signature(ty) { fail p.error("stored functions require scalar arguments and results") }
+        for part in type_args(ty) { p.validate_type(part)? }
         return
     }
+    if ty.starts_with("#FnItem") { return }
     if ty.starts_with("#Hidden") { return p.validate_type(type_args(ty)[0])? }
     if ty == "#Layout" || ty == "#LayoutError" || ty == "#JsonError" || ty == "#TryRecvError" { return }
     if ty.starts_with("#SmallVec<") || oneshot(ty) { return p.validate_type(type_args(ty)[0])? }

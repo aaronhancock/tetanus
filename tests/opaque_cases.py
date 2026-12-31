@@ -10,6 +10,41 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Test each distinction without specializing the unused generic bodies.
 PAIRS = {
+    "recursive_reference": (
+        "fn f<'a:'a>()->impl Sized {let _:&'a i32=f::<'a>();loop{}}",
+        "fn f<'a:'a>()->impl Sized {let _:&'a i32=f::<'a>();let n=1;&n}",
+        "borrow escapes",
+    ),
+    "recursive_array": (
+        "fn f()->impl Copy {let _: [i32;2]=f(); loop{}}",
+        "fn f()->impl Copy {let _: [String;2]=f(); loop{}}",
+        "does not implement",
+    ),
+    "recursive_composite": (
+        "fn f()->impl Copy {let _: (i32, u8)=f(); loop{}}",
+        "fn f()->impl Copy {let _: (String, u8)=f(); loop{}}",
+        "does not implement",
+    ),
+    "recursive_invariant": (
+        "fn f<'a:'a>()->impl Sized+'a {let _: *mut &'a ()=f::<'a>(); loop{}}",
+        "fn f<'a:'a>()->impl Sized {let _: *mut &'a ()=f::<'a>(); loop{}}",
+        "unlisted lifetime",
+    ),
+    "recursive_static": (
+        "fn f<'a:'static>()->impl Sized+'static {let _: *mut &'a ()=f::<'a>(); loop{}}",
+        "fn f<'a:'a>()->impl Sized+'static {let _: *mut &'a ()=f::<'a>(); loop{}}",
+        "must outlive",
+    ),
+    "function_item_bound": (
+        "fn f()->impl Copy {f}",
+        "fn f()->impl std::fmt::Debug {f}",
+        "does not implement",
+    ),
+    "function_item_visibility": (
+        "fn f()->impl Copy {f} fn use_it(){let item=f; item();}",
+        "fn f()->impl Copy {f} fn use_it(){let item=f(); item();}",
+        "unknown function",
+    ),
     "iterable_item": (
         "fn f(xs:impl IntoIterator<Item=impl std::fmt::Display>){} fn run(){f(&[1]);}",
         "fn f(xs:impl IntoIterator<Item=impl std::fmt::Display>){} fn run(){f(&[()]);}",
@@ -210,6 +245,29 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "function_item_layout": """
+        fn hide() -> impl Copy { hide }
+        fn inc(x: i32) -> i32 { x + 1 }
+        fn main() {
+            let a = hide();
+            let b = a;
+            let f = inc;
+            let g = f;
+            println!("{} {} {} {}", std::mem::size_of_val(&a), std::mem::align_of_val(&b), f(4), g(6));
+        }
+    """,
+    "opaque_callback_choice": """
+        fn inc(x: &i32) -> i32 { *x + 1 }
+        fn dec(x: &i32) -> i32 { *x - 1 }
+        fn select(x: fn(&i32)->i32, y: fn(&i32)->i32, b: bool) -> impl Copy {
+            if b { x } else { y }
+        }
+        fn apply(f: fn(&i32)->i32) -> impl std::fmt::Display { f(&7) }
+        fn main() {
+            let item = select(inc, dec, false);
+            println!("{} {} {}", std::mem::size_of_val(&item), apply(inc), apply(dec));
+        }
+    """,
     "iterable_sources": """
         use std::fmt::Display;
         fn show(xs: impl IntoIterator<Item = impl Display + Copy>) {

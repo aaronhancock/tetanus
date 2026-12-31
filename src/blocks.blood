@@ -3,7 +3,7 @@ namespace tetanus
 // A conditional Copy implementation applies to the specialized Rust type.
 // Deriving Copy on the entire Blood record would also copy non-Copy instances.
 fn Parser.by_value(p: Parser, v: Expr) -> str {
-    if v.ty.contains("<") && p.record(v.ty).is_some() && p.copy_capture(v.ty) {
+    if v.ty.contains("<") && (p.record(v.ty).is_some() || v.ty.starts_with("#Hidden")) && p.copy_capture(v.ty) {
         return "(${v.code}).clone()"
     }
     v.code.clone()
@@ -12,6 +12,7 @@ fn Parser.by_value(p: Parser, v: Expr) -> str {
 // Blood may infer a view for a local initialized from another local. A Rust
 // binding of an owned value transfers ownership, even if the new name is dead.
 fn stored_value(v: Expr) -> str {
+    if v.ty.starts_with("#FnItem") { return v.code.clone() }
     if v.ty == "&str" || v.ty.starts_with("&[u8;") { return "(${v.code}).clone()" }
     if integer_pointer(v.ty) { return v.code.clone() }
     if (!v.ty.starts_with("&mut ") && copy_scalar(pointee(v.ty))) || v.ty.starts_with("[") {
@@ -417,7 +418,7 @@ fn Parser.let_statement(mut p: Parser) -> str fails { Diagnostic } {
         }
         return "let $code: view ${p.storage_type(value.ty)?} = ${value.code}"
     }
-    if p.record(value.ty).is_some() && p.copy_capture(value.ty) {
+    if (p.record(value.ty).is_some() || value.ty.starts_with("#Hidden")) && p.copy_capture(value.ty) {
         return "let $code: ${p.storage_type(value.ty)?} = (${value.code}).clone()"
     }
     "let $code: ${p.storage_type(value.ty)?} = ${stored_value(value)}"
