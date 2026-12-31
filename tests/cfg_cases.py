@@ -276,6 +276,8 @@ fn main() {
 """)
     compare(src)
     write(src, """
+macro_rules! first { ($x:expr) => { $x + 1 }; ($x:ident) => { $x + 2 } }
+macro_rules! second { ($x:ident) => { $x + 2 }; ($x:expr) => { $x + 1 } }
 mod consumer {
     use super::*;
     pub fn read() -> usize { cmp::max(value(), mem::size_of::<u32>()) + extra() }
@@ -294,10 +296,25 @@ mod inner {
     pub fn value() -> usize { 33 }
     pub fn extra() -> usize { 6 }
 }
-fn main() { println!("{}", consumer::read()); }
+fn main() { let n = 2; println!("{} {} {}", consumer::read(), first!(n), second!(n)); }
+""")
+    compare(src)
+    write(src, """
+mod api {
+    pub use self::imp::{Result as Outcome, Error};
+    use std::io as imp;
+    pub fn read() -> Outcome<i32> { Ok(42) }
+}
+use std::io::Result as IoResult;
+fn main() {
+    let result: api::Outcome<i32> = api::read();
+    let other: IoResult<i32> = api::read();
+    println!("{} {}", result.unwrap(), other.unwrap());
+}
 """)
     compare(src)
     for invalid in [
+        "mod a{use std::io as imp; pub use self::imp::Missing;} fn main(){}",
         "mod a{pub fn f(){}} mod b{pub fn f(){}} use a::*; use b::*; fn main(){f();}",
         "mod a{fn hidden(){}} use a::*; fn main(){hidden();}",
         "mod a{mod b{pub(super) fn f(){}} pub use self::b::*;} fn main(){a::f();}",

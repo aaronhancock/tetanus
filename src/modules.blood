@@ -28,6 +28,7 @@ priv struct ModuleTable {
     names: Map<str, ModuleName> = Map.new<str, ModuleName>(),
     items: Vec<ModuleItem> = [],
     globs: Vec<ModuleName> = [],
+    macro_scope: bool = false,
     prefix: str = "__tt_",
 }
 
@@ -235,6 +236,16 @@ priv fn ModuleTable.scan(mut m: ModuleTable, ts: Vec<lex.Token>, mates: Vec<u64>
             m.scan(ts, mates, mut i, child, depth + 1)?
             continue
         }
+        if m.macro_scope && kind != "use" {
+            // An item macro may create declarations needed by the ordinary
+            // item pass. Only module boundaries matter until it expands.
+            while i < last && ts[i].text != ";" && ts[i].text != "}" {
+                if ts[i].text == "{" { i = mates[i]+1; break }
+                if mates[i] > i { i = mates[i]+1 } else { i += 1 }
+            }
+            m.items.push(ModuleItem { scope: scope.clone(), visible, start, keyword, identifier, end: i, kind: kind.clone() })
+            continue
+        }
         let import = kind == "use" && ts[i].text != "std" && ts[i].text != "core" && ts[i].text != "alloc"
         if kind == "fn" || kind == "struct" || kind == "union" || kind == "enum" || kind == "type" ||
             kind == "const" || kind == "static" || kind == "trait" {
@@ -261,6 +272,9 @@ priv fn ModuleTable.scan(mut m: ModuleTable, ts: Vec<lex.Token>, mates: Vec<u64>
         if !closed { fail error_at(ts[keyword], "unterminated module item") }
         if import {
             m.read_use(ts, scope, visible, keyword + 1, i - 1)?
+            if m.macro_scope {
+                m.items.push(ModuleItem { scope: scope.clone(), visible, start, keyword, identifier, end: i, kind: "use" })
+            }
         } else {
             m.items.push(ModuleItem { scope: scope.clone(), visible, start, keyword, identifier, end: i, kind: kind.clone() })
         }
@@ -318,6 +332,11 @@ priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: 
         } else { entry.clone() }
         i += 1
         if i == path.len() { return target }
+        if target.kind == "standard" && target.target == "std::io" && i+1 == path.len() {
+            if !io_import(path[i]) { fail error_at(at, "unsupported std::io import") }
+            // A private alias can still name public items for a reexport.
+            return ModuleName { owner: "std::io", visible: "", kind: "io", target: path[i].clone() }
+        }
         if target.kind != "mod" { fail error_at(at, "'$key' is not a module") }
         current = target.target.clone()
     }
@@ -521,6 +540,11 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
         if target.kind == "mod" && item.kind == "impl" && before == "for" {
             fail error_at(t, "expected a type, found a module")
         }
+        if target.kind == "io" && (target.target == "Result" || target.target == "Error") {
+            append_fragment(mut output, "std::io::${target.target}")
+            i = j+1
+            continue
+        }
         if target.kind == "standard" {
             if ts[j+1].text == "::" {
                 let path = target.target.split("::")
@@ -584,7 +608,12 @@ fn resolve_modules(tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic 
     m.items = []
     for item in move pending {
         let root = tokens[item.keyword+1].text
-        if item.kind == "use" && (root == "std" || root == "core") &&
+        if item.kind == "use" && root == "std" && item.end == item.keyword+7 &&
+            sequence_at(tokens, item.keyword+2, ["::", "io", "as"]) &&
+            !m.names.contains("${item.scope}::std") && m.dependency(item.scope, root) == "" {
+            m.register_name(tokens[item.keyword+5], ModuleName { owner: item.scope.clone(),
+                visible: item.visible.clone(), kind: "standard", target: "std::io" })?
+        } else if item.kind == "use" && (root == "std" || root == "core") &&
             sequence_at(tokens, item.keyword+2, ["::", "*", ";"]) &&
             !m.names.contains("${item.scope}::$root") && m.dependency(item.scope, root) == "" {
             // Standard module names share normal glob visibility and priority.
@@ -667,4 +696,50 @@ fn Binding.visible(field: Binding, at: lex.Token) fails { Diagnostic } {
     if scope != "" && scope != "crate" && at.scope != scope && !at.scope.starts_with("$scope::") {
         fail error_at(at, "private field '${field.name}'")
     }
+}
+
+fn expand_exports(ts: Vec<lex.Token>, exports: Vec<MacroExport>) -> Vec<lex.Token> fails { Diagnostic } {
+    let m = ModuleTable { macro_scope: true }
+    let out: Vec<lex.Token> = []
+    for e in exports {
+        m.register_name(e.name, ModuleName { owner: "crate::${e.owner}", visible: "", kind: "macro",
+                                            target: "${e.owner}_macro_${e.name.text}" })?
+        e.emit(mut out)
+    }
+    let cursor = 0u64
+    m.scan(ts, local_delimiters(ts)?, mut cursor, "crate", 0)?
+    m.expand_globs(ts)?
+    cursor = 0
+    for item in m.items {
+        if item.kind == "use" {
+            let path: Vec<str> = []
+            for j in item.keyword+1..item.end-1 {
+                if ts[j].text == "as" { break }
+                if ts[j].text != "::" { path.push(ts[j].text.clone()) }
+            }
+            if !path.is_empty() && (try m.lookup_name(item.scope, path, ts[item.keyword], 0, false)) is .Ok(entry) &&
+                entry.kind == "macro" {
+                while cursor < item.start { out.push(ts[cursor].clone()); cursor += 1 }
+                cursor = item.end
+            }
+            continue
+        }
+        for j in item.start..item.end {
+            if ts[j].kind != "id" || ts[j+1].text != "!" { continue }
+            let start = j
+            while start >= item.start+2 && ts[start-1].text == "::" && ts[start-2].kind == "id" { start -= 2 }
+            let path: Vec<str> = []
+            let k = start
+            while k <= j { path.push(ts[k].text.clone()); k += 2 }
+            if (try m.lookup_name(item.scope, path, ts[j], 0, false)) is .Ok(entry) && entry.kind == "macro" {
+                while cursor < start { out.push(ts[cursor].clone()); cursor += 1 }
+                let name = ts[j].clone()
+                name.text = entry.target.clone()
+                out.push(move name)
+                cursor = j+1
+            }
+        }
+    }
+    while cursor < ts.len() { out.push(ts[cursor].clone()); cursor += 1 }
+    expand_macros(out)?
 }

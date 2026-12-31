@@ -329,6 +329,70 @@ def exercise(root, driver, env):
         print(f"ok {label}", flush=True)
         return rust
 
+    rules = root / "rules"
+    write(rules / "Cargo.toml", """
+        [package]
+        name = "rules"
+        version = "0.1.0"
+        edition = "2021"
+    """)
+    write(rules / "src/lib.rs", """
+        pub fn offset(n:i32) -> i32 { n + 5 }
+        mod hidden {
+            #[macro_export]
+            macro_rules! add { ($n:expr) => { $crate::offset($n) } }
+            #[macro_export(local_inner_macros)]
+            macro_rules! twice { ($n:expr) => { add!($n) + add!($n) } }
+            #[macro_export]
+            macro_rules! define { ($id:ident) => { pub fn $id() -> i32 { $crate::add!(3) } } }
+            #[macro_export]
+            macro_rules! function {
+                ($v:vis fn $id:ident) => { $v fn $id() -> i32 { 7 } }
+            }
+            macro_rules! private_rule { () => { 100 } }
+        }
+    """)
+    write(root / "facade/Cargo.toml", """
+        [package]
+        name = "facade"
+        version = "0.1.0"
+        edition = "2021"
+        [dependencies]
+        renamed = { package = "rules", path = "../rules" }
+    """)
+    write(root / "facade/src/lib.rs", """
+        pub use renamed::{define, twice as scale, add};
+        mod inner { renamed::function!(pub(crate) fn seven); }
+        pub fn get() -> i32 { inner::seven() }
+    """)
+    caller = package(root, "macro-client", """
+        use facade::{scale as calc, define};
+        fn offset(n:i32) -> i32 { n - 1 }
+        macro_rules! add { ($n:expr) => { $n - 4 } }
+        mod via_glob {
+            use facade::*;
+            pub fn get() -> i32 { scale!(4) }
+        }
+        define!(value);
+        fn main() {
+            println!("{} {} {} {} {} {}", calc!(1+2), facade::add!(7), value(), add!(5), offset(2), via_glob::get() + facade::get());
+        }
+    """, '[dependencies]\nfacade = { path = "../facade" }')
+    compare("exported macro paths and helpers", "run", file=caller, expected=b"16 12 8 1 1 25\n")
+    write(caller.parent / "Cargo.toml", caller.read_text().replace('facade = { path = "../facade" }',
+                                                                'rules = { path = "../rules" }'))
+    write(caller.parent / "src/main.rs", """
+        use rules::twice;
+        fn main() { println!("{}", twice!(9)); }
+    """)
+    compare("direct macro from private module", "run", file=caller, expected=b"28\n")
+    if driver:
+        direct = invoke([driver, "cargo", "run", "--trusted", "--reachable", "--manifest-path", caller], root, env)
+        if direct.stdout != b"28\n":
+            raise AssertionError("reachable macro output differs")
+    write(caller.parent / "src/main.rs", "use rules::private_rule; fn main() { private_rule!(); }")
+    compare("private macro stays private", "check", file=caller, reject=True)
+
     compare("workspace check", "check", "--workspace")
     compare("multiple package names", "test", *select, "--package", "score-base", "--lib",
             "--features", "verify_shared,score-base/bonus", test_name="shared_member_feature")

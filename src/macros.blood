@@ -430,7 +430,14 @@ priv fn Parser.fragment(mut p: Parser, kind: str, end: u64) -> bool fails { Diag
     let start = p.pos
     if kind == "vis" {
         if p.eat("pub") && p.eat("(") {
+            let restricted = p.eat("in")
             if !p.eat("crate") && !p.eat("self") && !p.eat("super") { return false }
+            if restricted {
+                while p.eat("::") {
+                    if p.pos >= end || p.tokens[p.pos].kind != "id" { return false }
+                    p.pos += 1
+                }
+            }
             if !p.eat(")") { return false }
         }
         return true
@@ -684,9 +691,10 @@ priv fn Parser.expand_call(mut p: Parser, at: lex.Token, definition: MacroDef, t
         let matched = p.macro_matches(definition.arms[i], end, std.u64.MAX, ids, mut captures)?
         p.restore_tokens(splits)
         if matched && p.pos == end {
-            if found.is_some() { fail error_at(at, "macro arms with overlapping arities are unsupported") }
+            // Rust commits to the first complete match, even if its expansion fails.
             found = .Some(i)
             args = move captures
+            break
         }
     }
     p.pos = end+1
@@ -856,9 +864,14 @@ fn expand_pass(tokens: Vec<lex.Token>, retain_definitions: bool) -> Vec<lex.Toke
     out
 }
 
-test "macro matchers reject ambiguity, mis-scoped names and unbalanced tokens" {
+test "macro selection commits before resolving identifiers in the expansion" {
+    let source = r#"macro_rules! f { ($x:expr) => { $x }; ($y:ident) => { $y } } fn main(){ f!(v); }"#
+    assert (try expand_macros(lex.tokenize(source))).is_ok()
+    assert (try translate(source)).is_err()
+}
+
+test "macro matchers reject mis-scoped names and unbalanced tokens" {
     let invalid = [
-        r#"macro_rules! f { ($x:expr) => { $x }; ($y:ident) => { $y } } fn main(){ f!(v); }"#,
         r#"macro_rules! f { () => { hidden } } fn main(){ let hidden = 1; f!(); }"#,
         r#"macro_rules! f { () => { println!("{hidden}") } } fn main(){ let hidden = 1; f!(); }"#,
         r#"macro_rules! f { ($x:expr) => { $other } } fn main(){ f!(1); }"#,

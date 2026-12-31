@@ -42,6 +42,13 @@ fn os_module(name: str) -> bool {
     }
 }
 
+fn io_import(name: str) -> bool {
+    match name {
+        "Read" | "Write" | "BufRead" | "BufReader" | "Error" | "ErrorKind" | "Result" => true,
+        _ => false,
+    }
+}
+
 fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
     let module = p.ident()?
     if p.eat(";") { return }
@@ -62,7 +69,6 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
         let allowed: Vec<str> = match module {
             "fs" => ["File", "OpenOptions", "read_to_string", "read", "write"],
             "path" => ["Path", "PathBuf"],
-            "io" => ["Read", "Write", "BufRead", "BufReader", "Error", "ErrorKind"],
             "process" => ["Command", "Stdio", "Child", "Output", "ExitStatus"],
             "os" => ["unix"],
             "rc" => ["Rc", "Weak"],
@@ -73,7 +79,17 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
             "net" => ["TcpListener", "TcpStream", "IpAddr", "SocketAddr", "AddrParseError"],
             _ => [],
         }
-        if !allowed.contains(t.text) && !(group && t.text == "self") { fail error_at(t, "unsupported standard library import") }
+        let known = if module == "io" { io_import(t.text) } else { allowed.contains(t.text) }
+        if !known && !(group && t.text == "self") { fail error_at(t, "unsupported standard library import") }
+        if module == "io" && (t.text == "Result" || t.text == "Error") {
+            let local = if p.eat("as") { p.ident()? } else { t.text.clone() }
+            for alias in p.aliases { if alias.name == local { fail error_at(t, "duplicate import '$local'") } }
+            if t.text == "Error" {
+                p.aliases.push(Binding { name: local, code: "", ty: "IoError" })
+            } else {
+                p.aliases.push(Binding { name: local, code: "T", ty: "Result<T, IoError>" })
+            }
+        }
         if module == "path" { p.path_imports.push(t.text.clone()) }
         if module == "net" && network_name(t.text) != t.text {
             p.aliases.push(Binding { name: t.text.clone(), code: "", ty: network_name(t.text) })
