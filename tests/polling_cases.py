@@ -509,6 +509,70 @@ fn main() {
     println!("{}", pollster::block_on(f));
 }
 """, "2\n"),
+    "nested_driver_waker_identity": ("""
+use std::future::poll_fn;
+use std::task::{Context, Poll, Waker};
+
+fn with_waker<F, R>(waker: &Waker, f: F) -> R where F: FnOnce(&Waker) -> R {
+    f(waker)
+}
+
+fn outer(cx: &mut Context<'_>) -> Poll<(bool, bool, bool)> {
+    let noop = Waker::noop().clone();
+    let same = with_waker(&noop, |waker| waker.will_wake(cx.waker()));
+    let nested = pollster::block_on(poll_fn(|inner| {
+        Poll::Ready(inner.waker().will_wake(cx.waker()))
+    }));
+    Poll::Ready((same, nested, cx.waker().will_wake(cx.waker())))
+}
+
+fn main() {
+    let result = pollster::block_on(poll_fn(outer));
+    println!("{} {} {}", result.0, result.1, result.2);
+}
+""", "false false true\n"),
+    "forwarded_poll_waker_identity": ("""
+use std::future::{poll_fn, Future};
+use std::task::{Poll, Waker};
+async fn run<F: Future<Output = bool>>(future: F) -> bool { future.await }
+fn main() {
+    let input = poll_fn(|cx| Poll::Ready(Waker::noop().will_wake(cx.waker())));
+    println!("{}", pollster::block_on(run(input)));
+}
+""", "false\n"),
+    "manual_waker_identity": ("""
+use std::future::{poll_fn, Future};
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
+
+struct Watch(u32);
+impl Future for Watch {
+    type Output = bool;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<bool> {
+        Poll::Ready(Waker::noop().will_wake(cx.waker()))
+    }
+}
+
+fn main() {
+    let mut cx = Context::from_waker(Waker::noop());
+    let callback = poll_fn(|cx| Poll::Ready(Waker::noop().will_wake(cx.waker())));
+    let mut callback = Box::pin(callback);
+    let found = loop {
+        match callback.as_mut().poll(&mut cx) {
+            Poll::Ready(same) => break same,
+            Poll::Pending => {}
+        }
+    };
+    let mut future = Box::pin(Watch(1));
+    let explicit = loop {
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(same) => break same,
+            Poll::Pending => {}
+        }
+    };
+    println!("{} {} {}", found, explicit, pollster::block_on(Watch(2)));
+}
+""", "true true false\n"),
     "ready": (IMPORTS + """
 fn main() {
     let first = poll_fn(|_| Poll::Ready(21));
@@ -521,6 +585,14 @@ fn main() {
 # Some of these are valid Rust that requires an external wake or ownership
 # rules outside the supported subset. They must never become a busy loop.
 REJECT = {
+    "poll_waker_cannot_escape": ("""
+use std::future::poll_fn;
+use std::task::{Context, Poll, Waker};
+fn escape(cx: &mut Context<'_>) -> Poll<&'static Waker> {
+    Poll::Ready(cx.waker())
+}
+fn main() { let _ = pollster::block_on(poll_fn(escape)); }
+""", "a poll context cannot escape its callback"),
     "move_pinned_option": (
         OPTION_PROJECTION.replace("state.field.as_ref().is_some()", "{ let moved = state.field; moved.is_some() }"),
         "moving a pinned field requires Copy"),

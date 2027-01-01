@@ -28,13 +28,19 @@ fn Parser.waker_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails {
     let noop = recv.ty == "#NoopWakerRef"
     let code = recv.code
     if at.text == "will_wake" {
-        let other = p.expression(0, "")?
+        let other = p.expression(0, "#WakerComparison")?
         p.finish_args()?
-        if other.ty != "&#Waker" && other.ty != "&mut #Waker" && other.ty != "#NoopWakerRef" {
+        if other.ty != "#LocalPollWaker" && other.ty != "&#Waker" && other.ty != "&mut #Waker" && other.ty != "#NoopWakerRef" {
             fail error_at(at, "will_wake requires a shared Waker")
         }
-        let left = if noop { "0u64" } else { "tt_waker_identity($code)" }
-        let right = if other.ty == "#NoopWakerRef" { "0u64" } else { "tt_waker_identity(${other.code})" }
+        let local_left = recv.ty == "#LocalPollWaker"
+        let local_right = other.ty == "#LocalPollWaker"
+        let left = if local_left { code.clone() } else if noop { "0u64" } else { "tt_waker_identity($code)" }
+        let right = if local_right { other.code.clone() } else if other.ty == "#NoopWakerRef" { "0u64" } else { "tt_waker_identity(${other.code})" }
+        if local_left != local_right {
+            // Only the noop may be shared with a different waker representation.
+            return expr("({ let left = $left; let right = $right; left == 0u64 && right == 0u64 })", "bool")
+        }
         return expr("($left == $right)", "bool")
     }
     p.expect(")")?

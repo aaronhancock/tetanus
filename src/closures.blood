@@ -1913,6 +1913,10 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
             if is_ref(value.ty) { for root in borrow_roots(value) { p.reservations.push(root.clone()) } }
             let target = "callback_arg_${p.pos}_$i"
             params[i].code = target.clone()
+            if params[i].ty == "&#Waker" {
+                code.push("let $target: view TtWaker = ${value.code}; ")
+                continue
+            }
             // Retain a shared slice view when the caller reuses its array.
             let input = if shared_slice(params[i].ty) { "(${value.code})[0u64..]" } else { stored_value(value) }
             code.push("let $target = $input; ")
