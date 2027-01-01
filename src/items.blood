@@ -791,11 +791,20 @@ fn Parser.params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
             let ty = "$mode${p.owner}"
             if p.eat(":") {
                 if borrow { fail p.error("explicit receiver type requires self") }
+                let start = p.pos
                 let receiver = p.read_type()?
-                let inner = if receiver.starts_with("Pin<") { type_args(receiver)[0].clone() } else { receiver.clone() }
+                let pinned = pin_reference(receiver)
+                let inner = if pinned != "" { pinned } else { receiver.clone() }
                 if receiver != "Box<${p.owner}>" &&
-                    (pointee(inner) != p.owner || (receiver.starts_with("Pin<") && !is_ref(inner))) {
+                    pointee(inner) != p.owner {
                     fail p.error("expected a receiver based on Self")
+                }
+                if is_ref(inner) {
+                    for n in start..p.pos {
+                        if p.tokens[n].text != "&" { continue }
+                        if explicit_lifetime(p.tokens[n+1]) { lifetime = p.tokens[n+1].text.clone() }
+                        break
+                    }
                 }
                 ty = receiver
             }
@@ -1127,7 +1136,13 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             p.expect(";")?
             return
         }
-        if (part == "pin" && name == "Pin") || (part == "task" && name == "Poll") ||
+        if part == "pin" && name == "Pin" {
+            let local = if p.eat("as") { p.ident()? } else { "Pin" }
+            p.expect(";")?
+            if local != "_" { p.aliases.push(Binding { name: local, code: "P", ty: "#Pin<P>" }) }
+            return
+        }
+        if (part == "task" && name == "Poll") ||
             (part == "iter" && (name == "FromIterator" || name == "Extend" || name == "IntoIterator" || name == "FusedIterator")) ||
             (part == "ops" && (name == "RangeBounds" || name == "Range")) ||
             (part == "slice" && name == "SliceIndex") ||

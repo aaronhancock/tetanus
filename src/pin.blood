@@ -1,0 +1,73 @@
+namespace tetanus
+
+// A borrowed Pin retains its ordinary borrow in the native ABI. Its Rust
+// type stays distinct until an operation proves it can expose that borrow.
+fn Parser.pin_constructor(mut p: Parser, at: lex.Token, hint: str) -> Option<Expr> fails { Diagnostic } {
+    if !p.at("::") { return .None }
+    let at_method = p.pos
+    if (at.text == "std" || at.text == "core") &&
+        sequence_at(p.tokens, at_method, ["::", "pin", "::", "Pin"]) { at_method += 4 }
+    else if !(for alias in p.aliases {
+        if alias.name == at.text && alias.ty == "#Pin<P>" { break true }
+    } else { false }) { return .None }
+    if p.tokens[at_method].text != "::" { return .None }
+    let method = p.tokens[at_method+1].text
+    if method != "new" && method != "new_unchecked" { return .None }
+    let checked = method == "new"
+    if !checked && p.unsafe_depth == 0 {
+        fail error_at(at, "Pin::new_unchecked requires unsafe")
+    }
+    p.pos = at_method+2
+    p.expect("(")?
+    let value = p.expression(0, pin_reference(hint))?
+    p.finish_args()?
+    if !is_ref(value.ty) || value.entry_setup != "" || value.scalar_loan != "" {
+        fail error_at(at, "Pin construction requires a reference with native backing")
+    }
+    if checked && !p.prove_bound(pointee(value.ty), "Unpin", [], []) {
+        fail error_at(at, "Pin::new requires an Unpin referent")
+    }
+    value.roots = borrow_roots(value)
+    value.ty = "#Pin<${value.ty}>"
+    value.named_place = false
+    value.borrowed_place = false
+    value.indexed = false
+    .Some(move value)
+}
+
+fn Parser.pin_projection(mut p: Parser, move recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let reference = pin_reference(recv.ty)
+    let mutable = reference.starts_with("&mut ")
+    if mutable {
+        if at.text == "get_unchecked_mut" {
+            if p.unsafe_depth == 0 { fail error_at(at, "Pin::get_unchecked_mut requires unsafe") }
+        } else if at.text == "get_mut" {
+            if !p.prove_bound(pointee(reference), "Unpin", [], []) {
+                fail error_at(at, "Pin::get_mut requires an Unpin referent")
+            }
+        } else { fail error_at(at, "unsupported mutable pin operation '${at.text}'") }
+        p.check_move(recv, at)?
+        if recv.named_place { p.transfer_local(recv.code) }
+    } else if at.text != "get_ref" { fail error_at(at, "unsupported shared pin operation '${at.text}'") }
+    p.pos += 1
+    p.expect("(")?
+    p.expect(")")?
+    recv.roots = borrow_roots(recv)
+    recv.ty = reference
+    recv.named_place = false
+    recv.writable = mutable
+    recv
+}
+
+fn Parser.hold_pin_argument(mut p: Parser, ty: str, value: Expr, result: str, roots: Vec<str>) -> str {
+    let pointer = pin_reference(ty)
+    if pointer == "" { return "" }
+    let exclusive = ""
+    let mutable = pointer.starts_with("&mut ")
+    for root in borrow_roots(value) {
+        p.reservations.push(if mutable { "#exclusive:$root" } else { root.clone() })
+        if mutable && result.starts_with("&") && roots.contains(root) { exclusive = root.clone() }
+    }
+    if mutable && value.named_place { p.transfer_local(value.code) }
+    exclusive
+}

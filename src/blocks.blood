@@ -466,6 +466,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         return "let $code = ()"
     }
     if name == "_" { return "let _ = ${value.code}" }
+    if value.ty.starts_with("#Pin<") { fail error_at(at, "local pin storage is unsupported") }
     if by_ref {
         if writable && !value.writable { fail error_at(at, "expected mutable value") }
         value.ty = if writable { "&mut ${value.ty}" } else { "&${value.ty}" }
@@ -577,6 +578,9 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         p.locals[i].shared_owner = owner
         p.locals[i].roots = borrow_roots(value)
         p.locals[i].loan_end = last
+        if value.exclusive_root != "" && is_ref(value.ty) {
+            for root in value.roots { p.reserve_slice(root.split(".")[0], last) }
+        }
         if is_ref(value.ty) && value.field_loans.len() == 1 {
             let loan = value.field_loans[0]
             p.locals[i].pattern_owner = "${loan.owner}${loan.field}"

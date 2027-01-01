@@ -11,7 +11,33 @@ LONG = "fn choose<'a>(x:&'a str,y:&'a str,b:bool)->&'a str{if b{x}else{y}}"
 DATA = 'let mut x=String::from("x"); let mut y=String::from("yy");'
 VIEW = "fn view<T>(v:&[T])->&[T]{v} "
 CONSTRUCTORS = "struct Pair<'a,'b>(&'a u8,&'b u8); enum Pick<'a,'b>{First(&'a u8),Last(&'b u8)} "
+PINNED = """
+mod shim { pub use std::pin::Pin as Held; }
+mod data {
+    use super::shim::Held;
+    pub struct Input { pub bytes: [u8; 2] }
+    impl Input {
+        pub fn read(self: Held<&mut Self>, other: &[u8]) -> &[u8] {
+            assert_eq!(other.len(), 1);
+            &self.get_mut().bytes
+        }
+        pub fn explicitly<'a>(self: Held<&'a Self>, other: &[u8]) -> &'a [u8] {
+            assert_eq!(other.len(), 1);
+            &self.get_ref().bytes
+        }
+    }
+}
+fn main() {
+    let mut input = data::Input { bytes: [4, 2] };
+    let other = [0u8];
+    let borrowed = data::Input::read(shim::Held::new(&mut input), &other);
+    println!("{}{}", borrowed[0], borrowed[1]);
+    let shared = shim::Held::new(&input).explicitly(&other);
+    println!("{}{}", shared[0], shared[1]);
+}
+"""
 CASES = {
+    "pinned_receiver": PINNED,
     "constructor_arguments": CONSTRUCTORS + """
         fn main() {
             let n=4u8;
@@ -488,13 +514,24 @@ INVALID.update({
 
 
 def run(driver, work):
-    for name, source in {**CASES, **INVALID}.items():
+    pinned_invalid = {
+        "pinned_receiver_elision": PINNED.replace("&self.get_mut().bytes", "other"),
+        "pinned_receiver_explicit": PINNED.replace("&self.get_ref().bytes", "other"),
+        "pinned_arguments_overlap": PINNED.replace("new(&mut input), &other", "new(&mut input), &input.bytes"),
+        "pinned_output_stays_exclusive": PINNED.replace('println!("{}{}", borrowed[0], borrowed[1]);',
+            'println!("{}", input.bytes[0]); println!("{}", borrowed[0]);'),
+        "pinned_projection_needs_unsafe": PINNED.replace("self.get_mut()", "self.get_unchecked_mut()"),
+        "pinned_projection_consumes_receiver": PINNED.replace("&self.get_mut().bytes",
+            "let _ = self.get_mut(); &self.get_mut().bytes"),
+    }
+    invalid = {**INVALID, **pinned_invalid}
+    for name, source in {**CASES, **invalid}.items():
         path = work / f"{name}.rs"
         path.write_text(source)
         outputs = []
         for tool in ("rust", "translated"):
             binary = work / tool
-            check = name in INVALID
+            check = name in invalid
             cmd = (["rustc", "--edition=2021", "-Awarnings", path, "-o", binary] if tool == "rust"
                    else [driver, "check", path] if check else [driver, "build", path, "-o", binary])
             result = subprocess.run(cmd, cwd=work, capture_output=True, timeout=60)
@@ -505,7 +542,7 @@ def run(driver, work):
                 outputs.append((native.stdout, native.stderr))
         if outputs and outputs[0] != outputs[1]:
             raise AssertionError((name, outputs))
-    print(f"lifetimes: {len(CASES)} runtime matches and {len(INVALID)} matching rejections")
+    print(f"lifetimes: {len(CASES)} runtime matches and {len(invalid)} matching rejections")
 
 
 if __name__ == "__main__":

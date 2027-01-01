@@ -282,7 +282,7 @@ fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, param
     }
     for i in 0..params.len() {
         let b = params[i]
-        let lifetime = if b.ty.starts_with("&") || b.ty.starts_with("Option<&") { "#input$i" } else { "" }
+        let lifetime = if b.ty.starts_with("&") || b.ty.starts_with("Option<&") || pin_reference(b.ty) != "" { "#input$i" } else { "" }
         if reference_collection(b.ty) {
             lifetime = if b.type_lifetimes.is_empty() { "#input$i" } else { b.type_lifetimes[0].clone() }
         }
@@ -317,7 +317,7 @@ fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, param
                     if input.1 == "" { continue }
                     if r.output != "" { fail p.error("ambiguous lifetime for borrowed result") }
                     r.output = input.1.clone()
-                    if !params.is_empty() && params[0].name == "self" && is_ref(params[0].ty) { break }
+                    if borrowed_receiver(params) { break }
                 }
                 if r.output == "" { fail p.error("missing lifetime for borrowed result") }
             }
@@ -374,7 +374,7 @@ fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, param
 // lifetime of the borrow itself. Apply the supertrait's substitution
 // before comparing the target path with the source.
 priv fn elided_output_region(params: Vec<Binding>, r: Regions, at: lex.Token) -> str fails { Diagnostic } {
-    if !params.is_empty() && params[0].name == "self" && is_ref(params[0].ty) { return r.inputs[0].1.clone() }
+    if borrowed_receiver(params) { return r.inputs[0].1.clone() }
     let candidates: Vec<str> = []
     for i in 0..r.inputs.len() {
         let input = r.inputs[i].1

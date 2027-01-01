@@ -479,8 +479,9 @@ fn is_ref(ty: str) -> bool { ty.starts_with("&") && ty != "&str" }
 // Rust string slices are Copy. Pass them by shared borrow and clone into
 // owned Blood storage only at a boundary where they need to outlive a borrow.
 fn mode_for(ty: str) -> str {
-    if ty.starts_with("&mut ") { return "mut " }
-    if ty.starts_with("&") { return "" }
+    let pin = pin_reference(ty)
+    if ty.starts_with("&mut ") || pin.starts_with("&mut ") { return "mut " }
+    if ty.starts_with("&") || pin != "" { return "" }
     "move "
 }
 
@@ -931,6 +932,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     p.closures.clear()
     p.split_origin = p.split_parameter(sig, p.tokens[sig.start])?
     p.validate_type(sig.result)?
+    if sig.result.starts_with("#Pin<") { fail p.error("returning a pin is unsupported") }
     if pointer_wrapper(sig) { return p.validate_pointer_wrapper(sig)? }
     let args: Vec<str> = []
     if p.cell_mode && sig.name != "main" { args.push("heap: TtHeap") }
@@ -941,14 +943,17 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
         let mode = mode_for(b.ty)
         // A Rust array borrow may point into a larger allocation. Use a
         // Blood view for this parameter and enforce its Rust extent.
-        let ty = pointee(b.ty)
+        let pinned = pin_reference(b.ty)
+        if b.ty.starts_with("#Pin<") && pinned == "" { fail p.error("pinned parameters need borrowed storage") }
+        let pointer = if pinned != "" { pinned } else { b.ty.clone() }
+        let ty = pointee(pointer)
         if p.locals[i].scalar_loan != "" {
             args.push("${b.code}: ${scalar_loan_type(b.ty)}")
         } else if hidden_borrow_payload(b.ty) {
             args.push("${b.code}: view ${p.parameter_storage(b.ty)?}")
         } else {
-            args.push("$mode${b.code}: ${p.parameter_storage(b.ty)?}")
-            if is_ref(b.ty) && ty.starts_with("[") && !slice_type(ty) {
+            args.push("$mode${b.code}: ${p.parameter_storage(pointer)?}")
+            if is_ref(pointer) && ty.starts_with("[") && !slice_type(ty) {
                 prelude.push("assert ${b.code}.len() == ${array_extent(ty)}u64; ")
             }
         }

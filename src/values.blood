@@ -360,6 +360,19 @@ priv fn Expr.box_field(v: Expr, field: str) -> str {
 
 fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
+    let pinned = pin_reference(recv.ty)
+    if pinned != "" {
+        if at.text != "get_ref" && at.text != "get_mut" && at.text != "get_unchecked_mut" &&
+            p.tokens[p.pos+1].text == "(" {
+            let owner = type_name(pointee(pinned))
+            if p.function("$owner::${at.text}") is .Some(i) && !p.functions[i].params.is_empty() &&
+                pin_reference(p.functions[i].params[0].ty) != "" {
+                p.pos += 1
+                return p.invoke(i, at, .Some(recv.clone()), hint)?
+            }
+        }
+        return p.pin_projection(recv.clone(), at)?
+    }
     if at.kind == "poll_value" { return p.poll_value(recv.clone(), at, hint)? }
     if at.kind == "poll_child" { return p.poll_child(recv.clone(), at, hint)? }
     if at.async_method != "" {

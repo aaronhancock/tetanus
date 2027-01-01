@@ -580,13 +580,14 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
                 fail error_at(t, "duplicate or ambiguous async import '$name'")
             }
             imported.push(key)
+            let retained_pin = kind == "pin_type"
             if kind == "future_trait" { a.future_import = true }
             if kind == "task_glob" {
                 a.aliases.insert(async_alias_key("Poll", t.scope), "poll_type")
                 a.aliases.insert(async_alias_key("Waker", t.scope), "waker")
                 a.aliases.insert(async_alias_key("Context", t.scope), "context")
             } else { a.aliases.insert(async_alias_key(name, t.scope), kind) }
-            a.imports.insert(first, j+1)
+            if !retained_pin { a.imports.insert(first, j+1) }
         }
     }
     for i in 0..last {

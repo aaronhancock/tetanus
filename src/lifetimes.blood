@@ -6,6 +6,17 @@ fn explicit_lifetime(t: lex.Token) -> bool {
     t.kind == "lifetime" && t.text != "'_"
 }
 
+fn pin_reference(ty: str) -> str {
+    if !ty.starts_with("#Pin<") { return "" }
+    let pointer = type_args(ty)[0]
+    if is_ref(pointer) { pointer.clone() } else { "" }
+}
+
+fn borrowed_receiver(params: Vec<Binding>) -> bool {
+    !params.is_empty() && params[0].name == "self" &&
+        (is_ref(params[0].ty) || pin_reference(params[0].ty) != "")
+}
+
 fn Parser.field_type(mut p: Parser, declared: Vec<str>, variant: bool) -> str fails { Diagnostic } {
     let begin = p.pos
     let ty = p.read_type()?
@@ -58,7 +69,7 @@ fn Parser.declared_lifetimes(p: Parser, begin: u64) -> Vec<str> {
 }
 
 fn Parser.check_elision(p: Parser, begin: u64, arrow: u64, params: Vec<Binding>) fails { Diagnostic } {
-    if !params.is_empty() && params[0].name == "self" && is_ref(params[0].ty) { return }
+    if borrowed_receiver(params) { return }
     let output = for i in arrow..p.pos {
         if p.tokens[i].text == "fn" { return }
         if p.tokens[i].text == "&" && !explicit_lifetime(p.tokens[i+1]) { break i }

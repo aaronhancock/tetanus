@@ -375,6 +375,8 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             v.roots.push("#temporary")
         }
         p.borrow_argument(f, 0, v, at, mut roots)?
+        let pinned_exclusive = p.hold_pin_argument(ty, v, f.result, roots)
+        if pinned_exclusive != "" { exclusive_root = pinned_exclusive.clone() }
         if ty.starts_with("&mut ") && f.result.starts_with("Option<") {
             let payload = type_args(f.result)[0]
             if p.needs_drop(payload)? && p.record(payload) is .Some(r) && !p.records[r].lifetimes.is_empty() {
@@ -622,6 +624,9 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             add_roots(mut roots, value)
         }
         p.borrow_argument(f, i, value, at, mut roots)?
+        let pinned = pin_reference(ty)
+        let pinned_exclusive = p.hold_pin_argument(ty, value, f.result, roots)
+        if pinned_exclusive != "" { exclusive_root = pinned_exclusive.clone() }
         if region_receiver is .Some(owner) {
             p.check_recursive_receiver_loan(f, owner, value, i, at)?
         } else if i == 0 && f.params[0].name == "self" {
@@ -654,7 +659,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             let slot = "loan_arg_${p.pos}"
             object_setup.push("let $slot = ${value.code}; defer ${value.scalar_loan}.set($slot); ")
             args.push("mut $slot")
-        } else if staged && !is_ref(ty) {
+        } else if staged && !is_ref(ty) && pinned == "" {
             let slot = "argument_${p.pos}"
             object_setup.push("let $slot = ${mode_for(ty)}${p.by_value(value)}; ")
             args.push("${mode_for(ty)}$slot")

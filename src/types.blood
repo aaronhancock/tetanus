@@ -534,6 +534,11 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
         if sequence_at(p.tokens, p.pos+1, ["::", "fmt", "::"]) &&
             (name == "Formatter" || name == "Result" || name == "Display" || name == "Debug") {
             p.pos += 2
+        } else if sequence_at(p.tokens, p.pos+1, ["::", "pin", "::", "Pin"]) {
+            p.pos += 5
+            let args = p.type_list()?
+            if args.len() != 1 { fail p.error("Pin needs one pointer type") }
+            return compound("#Pin", args)
         } else if sequence_at(p.tokens, p.pos+1, ["::", "result", "::", "Result"]) ||
             sequence_at(p.tokens, p.pos+1, ["::", "option", "::", "Option"]) ||
             sequence_at(p.tokens, p.pos+1, ["::", "str", "::", "ParseBoolError"]) ||
@@ -607,6 +612,7 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
 }
 
 fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
+    if ty.starts_with("#Pin<") { return p.validate_type(type_args(ty)[0])? }
     if stored_fn(ty) || ty.starts_with("#FnPtr") {
         if stored_fn(ty) && !p.storable_signature(ty)? { fail p.error("unsupported stored function signature") }
         for part in type_args(ty) { p.validate_type(part)? }
