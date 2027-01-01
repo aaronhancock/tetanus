@@ -577,6 +577,19 @@ fn main(){
     println!("{} {} {}", a, unsafe { w.first }, std::mem::size_of::<Words>());
 }
 """,
+    "union_scalar_reinterpretation": """
+#[repr(C)]
+#[derive(Clone, Copy)]
+union Word { bytes: [u8; 4], word: u32 }
+fn main() {
+    let mut w = Word { bytes: [3, 2, 1, 0] };
+    let previous = w;
+    w.word = 0x10203040;
+    let bytes = unsafe { w.bytes };
+    println!("{} {} {} {}", unsafe { previous.word }, bytes[0],
+        std::mem::size_of::<Word>(), std::mem::align_of::<Word>());
+}
+""",
     "allocation_layout": """
 use std::alloc::Layout;
 fn main() {
@@ -831,6 +844,7 @@ fn append(""",
     "safe_union_read": "union U{a:u32} fn main(){ let u=U{a:1}; let _x=u.a; }",
     "safe_union_modify": "union U{a:u32} fn main(){ let mut u=U{a:1}; u.a+=1; }",
     "two_union_fields": "union U{a:u32,b:u32} fn main(){ let u=U{a:1,b:2}; }",
+    "two_c_union_fields": "#[repr(C)] union U{a:u32,b:[u8;4]} fn main(){ let u=U{a:1,b:[0;4]}; }",
     "union_drop_field": "union U{a:String} fn main(){ let u=U{a:String::new()}; }",
     "bad_reborrow": "let p = std::ptr::null::<i32>(); let _a = &raw mut *p;",
     "wrong_reborrow": "let p = 33u32; let _a = &raw const *p;",

@@ -867,7 +867,7 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
             if p.records[n].fields.is_empty() || p.records[n].tuple || !p.records[n].generic.is_empty() ||
                 !p.records[n].lifetimes.is_empty() { fail error_at(at, "expected a nonempty, concrete union") }
             p.records[n].union_members = p.records[n].fields.clone()
-            p.records[n].fields.truncate(1)
+            if !p.records[n].native_union() { p.records[n].fields.truncate(1) }
         }
         else if p.eat("use") {
             if p.at("crate") || (p.tokens[p.pos].kind == "id" && p.peek() != "std" && p.peek() != "core" && p.tokens[p.pos+1].text == "::") {
@@ -1455,7 +1455,8 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         if record.derives.contains("Ord") {
             p.check_ord(record.name, [field.ty.clone() for field in record.fields])?
         }
-        if record.derives.contains("repr(C)") { out.push("\n@repr(C)") }
+        if record.native_union() { out.push("\n@repr(C, union)") }
+        else if record.derives.contains("repr(C)") { out.push("\n@repr(C)") }
         let alignment = record.requested_alignment()
         if alignment > 1 { out.push("\n@align($alignment)") }
         // Blood owns the text behind a Rust string slice. Clone it at

@@ -276,11 +276,24 @@ fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>, impl_owner: str 
     }
 }
 
+// Blood permits access to native union fields whose every bit pattern is valid.
+priv fn native_union_field(ty: str) -> bool {
+    if ty.starts_with("[") && !slice_type(ty) { return native_union_field(element(ty)) }
+    (integer.valid(ty) && !integer.wide(ty)) || is_float(ty)
+}
+
+fn Record.native_union(record: Record) -> bool {
+    if record.union_members.is_empty() || !record.derives.contains("repr(C)") { return false }
+    for field in record.union_members { if !native_union_field(field.ty) { return false } }
+    true
+}
+
 fn Record.union_field(record: Record, name: str, at: lex.Token) -> str fails { Diagnostic } {
     if record.union_members.is_empty() { return name.clone() }
     for member in record.union_members {
         if member.name == name {
             member.visible(at)?
+            if record.native_union() { return name.clone() }
             if member.ty != record.fields[0].ty { fail error_at(at, "union field requires a different storage type") }
             return record.fields[0].name.clone()
         }
@@ -354,6 +367,9 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
             break
         }
         let label = if record.tuple { "${fields.len()}" } else { p.ident()? }
+        if !record.union_members.is_empty() && !seen.is_empty() {
+            fail error_at(key, "a union constructor initializes one field")
+        }
         let name = record.union_field(label, key)?
         if seen.contains(name) { fail error_at(key, "duplicate field '$name'") }
         let field = for candidate in record.fields {
@@ -473,7 +489,11 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
         if !p.eat(",") { p.expect(close)?; break }
     }
     for j in 0..seen.len() { fields[j] = "f_${seen[j]}: ${fields[j]}" }
+    if !record.union_members.is_empty() && seen.is_empty() {
+        fail error_at(at, "a union constructor initializes one field")
+    }
     for field in record.fields {
+        if record.native_union() { break }
         if seen.contains(field.name) { continue }
         if field.bounded_input { fail error_at(at,"initialize all borrowed cursors together") }
         if update == "" { fail error_at(at, "missing field '${field.name}'") }

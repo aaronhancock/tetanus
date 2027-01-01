@@ -1472,7 +1472,8 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                         fail error_at(at, "temporary value dropped while borrowed")
                     }
                 } else if p.record(value.ty).is_some() || p.enum_index(value.ty).is_some() || value.ty.starts_with("Option<&") ||
-                    reference_collection(value.ty) || value.ty.starts_with("Box<") || value.ty.starts_with("#HiddenView") {
+                    reference_collection(value.ty) || p.result_slice_value(value.ty) ||
+                    value.ty.starts_with("Box<") || value.ty.starts_with("#HiddenView") {
                     roots = value.roots.clone()
                 } else if p.defining_function is .Some(n) && p.functions[n].opaque_view_return && value.ty == p.result {
                     for field in value.tuple_roots { for root in field { if !roots.contains(root) { roots.push(root.clone()) } } }
