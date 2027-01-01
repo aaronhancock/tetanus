@@ -1,0 +1,120 @@
+namespace tetanus
+
+// A tail pointer is a write-only capability until the corresponding set_len.
+// Do not change the bounds or representation of ordinary raw pointers.
+priv fn Parser.spare_start(p: Parser, start: u64, owner: str) -> bool {
+    sequence_at(p.tokens, start, [owner.clone(), ".", "as_mut_ptr", "(", ")", ".", "add", "(",
+                                 owner.clone(), ".", "len", "(", ")", ")", ";"])
+}
+
+// For an untracked Vec (e.g. &mut Vec<T>), the immediately preceding
+// reserve guarantees this much spare space. Evaluate its argument once.
+fn Parser.spare_reserve(mut p: Parser, at: lex.Token) -> Option<str> fails { Diagnostic } {
+    if at.kind != "id" || !sequence_at(p.tokens, p.pos+1, [".", "reserve", "("]) { return .None }
+    let end = p.outer_token(p.pos+4, p.tokens.len(), ")")
+    if !sequence_at(p.tokens, end+1, [";"]) { return .None }
+    let start = end+2
+    if sequence_at(p.tokens, start, ["unsafe", "{"]) { start += 2 }
+    if !sequence_at(p.tokens, start, ["let"]) || !sequence_at(p.tokens, start+2, ["="]) ||
+        !p.spare_start(start+3, at.text) { return .None }
+    start += 3
+    p.pos += 1
+    let v = p.local(at.text, at)?
+    if !pointee(v.ty).starts_with("Vec<") || (v.vec_capacity != "" && v.vec_capacity != "#unknown") {
+        p.pos -= 1
+        return .None
+    }
+    spare_mutable(v, at)?
+    p.pos += 3
+    p.reservations.push(v.code.clone())
+    let extra = p.arg_code("usize")?
+    p.reservations.truncate(p.reservations.len()-1)
+    p.finish_args()?
+    p.expect(";")?
+    let limit = "extra_$start"
+    p.locals.push(Binding { name: "", code: limit.clone(), ty: "#SpareReserve", slice_origin: v.code.clone(), loan_end: start })
+    .Some("let $limit = $extra; ${v.code}.reserve($limit)")
+}
+
+priv fn spare_mutable(v: Expr, at: lex.Token) fails { Diagnostic } {
+    let mutable = if is_ref(v.ty) { v.ty.starts_with("&mut ") } else { v.writable }
+    if !mutable || v.guard_frozen || !v.named_place { fail error_at(at, "spare writes require a mutable named vector") }
+}
+
+fn Parser.spare_binding(mut p: Parser, name: str, at: lex.Token) -> Option<str> fails { Diagnostic } {
+    if at.kind != "id" || !p.spare_start(p.pos, at.text) { return .None }
+    let end = p.pos+15
+    let stop = p.outer_token(end, p.tokens.len(), "}")
+    let commit = end
+    loop {
+        commit = p.outer_token(commit, stop, at.text)
+        if commit >= stop { return .None }
+        if sequence_at(p.tokens, commit+1, [".", "set_len", "("]) { break }
+        commit += 1
+    }
+    let close = p.outer_token(commit+4, stop, ")")
+    for i in end..close {
+        if i == commit { continue }
+        if p.tokens[i].text == at.text && !sequence_at(p.tokens, i+1, [".", "len", "(", ")"]) {
+            fail error_at(p.tokens[i], "cannot access the vector while writing spare capacity")
+        }
+    }
+    if p.unsafe_depth == 0 { fail error_at(at, "raw pointer arithmetic requires unsafe") }
+    let start = p.pos
+    p.pos += 1
+    let v = p.local(at.text, at)?
+    let ty = pointee(v.ty)
+    if !ty.starts_with("Vec<") { p.pos -= 1; return .None }
+    spare_mutable(v, at)?
+    let item = element(ty)
+    if !integer.valid(item) && !is_float(item) && item != "bool" && item != "char" {
+        fail error_at(at, "spare writes require scalar elements")
+    }
+    let limit = v.vec_capacity.clone()
+    if limit == "" || limit == "#unknown" {
+        limit = for b in p.locals {
+            if b.ty == "#SpareReserve" && b.loan_end == start && b.slice_origin == v.code {
+                break "${v.code}.len() + ${b.code}"
+            }
+        } else { fail error_at(at, "spare writes require a known capacity or adjacent reserve") }
+    }
+    p.pos = end
+    let slot = p.bind(name, "#SparePtr<$item>", false)
+    let idx = p.locals.len()-1
+    p.locals[idx].slice_origin = v.code.clone()
+    p.locals[idx].loan_end = commit
+    .Some("let old_$slot = ${v.code}.len(); let $slot = Vec.filled<Option<${blood_type(item)}>>($limit - old_$slot, .None)")
+}
+
+fn Parser.spare_write(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    if p.unsafe_depth == 0 { fail error_at(at, "raw writes require unsafe") }
+    let index = "0u64"
+    if p.eat("add") {
+        p.expect("(")?
+        index = p.arg_code("usize")?
+        p.finish_args()?
+        p.expect(".")?
+    }
+    p.expect("write")?
+    p.expect("(")?
+    let value = p.arg_code(type_args(recv.ty)[0])?
+    p.finish_args()?
+    expr("({ let idx = $index; assert idx < ${recv.code}.len(); let stored = $value; ${recv.code}[idx] = .Some(stored) })", "()")
+}
+
+fn Parser.commit_spare(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    if p.unsafe_depth == 0 { fail error_at(at, "set_len requires unsafe") }
+    spare_mutable(recv, at)?
+    let slot = for b in p.locals {
+        if b.ty.starts_with("#SparePtr<") && b.loan_end+2 == p.pos && b.slice_origin == recv.code {
+            break b.code.clone()
+        }
+    } else { fail error_at(at, "set_len requires checked writes to the vector tail") }
+    p.pos += 1
+    p.expect("(")?
+    p.reservations.push(recv.code.clone())
+    let n = p.arg_code("usize")?
+    p.reservations.truncate(p.reservations.len()-1)
+    p.finish_args()?
+    expr("({ let target = $n; assert ${recv.code}.len() == old_$slot; tt_commit_spare(mut ${recv.code}, $slot, target) })", "()")
+}

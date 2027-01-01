@@ -336,7 +336,7 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
     if name == "from_str" || name == "from" || name == "try_from" {
         let origin = at.clone()
         origin.text = owner
-        return p.convert_associated(origin, name, hint)?
+        return p.convert_associated(origin, name, ty_hint)?
     }
     if integer.valid(concrete) && (name == "from_le_bytes" || name == "from_be_bytes") {
         return p.integer_from_bytes(at, concrete, name == "from_be_bytes")?
@@ -558,6 +558,8 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         p.pos -= 1
     }
     let ty = pointee(recv.ty)
+    if recv.ty.starts_with("#SparePtr<") { return p.spare_write(recv, at)? }
+    if ty.starts_with("Vec<") && at.text == "set_len" { return p.commit_spare(recv, at)? }
     if ty.starts_with("Vec<") && at.text == "capacity" && recv.named_place && recv.vec_capacity != "" {
         p.pos += 1
         p.expect("(")?

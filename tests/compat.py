@@ -35,6 +35,22 @@ if untested:
 
 
 REJECT = {
+    "invalid_macro_expression_follower": (
+        "macro_rules! invalid { ($value:expr [ $index:expr ]) => { () }; } "
+        "fn main() {}"
+    ),
+    "nested_temporary_borrow_through_deref": (
+        "fn value() -> i32 { 42 } "
+        "fn main() { let &ref borrowed = *&&value(); let _ = *borrowed; }"
+    ),
+    "temporary_borrow_as_async_block_result": (
+        "fn value() -> i32 { 42 } "
+        "fn main() { let future = async { &value() }; let _ = future; }"
+    ),
+    "temporary_borrow_as_match_result": (
+        "fn value() -> i32 { 42 } "
+        "fn main() { let borrowed = match &value() { bound => bound }; let _ = *borrowed; }"
+    ),
     "mutable_tree_item_retains_map_borrow": (
         "use std::collections::BTreeMap; fn main() { "
         "let mut map = BTreeMap::new(); map.insert(1, 2); "

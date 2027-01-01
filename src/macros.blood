@@ -107,6 +107,72 @@ priv fn Parser.macro_name(mut p: Parser) -> str fails { Diagnostic } {
     token.text
 }
 
+priv fn check_macro_follower(from: MacroParam, to: MacroParam, at: lex.Token) fails { Diagnostic } {
+    if to.kind == "exact" && closing(to.prefix) { return }
+    let next = to.prefix
+    let allowed = next == "=>" || next == "," ||
+        (match from.kind {
+            "expr" | "stmt" => next == ";",
+            "pat" | "pat_param" => next == "=" || next == "if" || next == "in" ||
+                (next == "|" && (from.kind == "pat_param" || at.pre2021)),
+            "path" | "ty" => next == "=" || next == "|" || next == ";" || next == ":" ||
+                next == ">" || next == ">>" || next == "[" || next == "{" || next == "as" ||
+                next == "where" || to.kind == "block",
+            _ => true,
+        })
+    if !allowed {
+        let following = if to.kind == "exact" { next.clone() } else { "${to.kind} capture ${to.name}" }
+        fail error_at(at, "macro ${from.kind} fragment cannot be followed by '$following'")
+    }
+}
+
+// Check every first instruction that can follow a fragment. Only an
+// optional or empty repetition can also reach the next instruction.
+priv fn macro_first_follow(arm: MacroArm, from: MacroParam, start: u64, end: u64,
+                           parent: u64, at: lex.Token) -> bool fails { Diagnostic } {
+    let i = start
+    while i < end {
+        let nested: Option<u64> = for j in 0..arm.matcher.len() {
+            if arm.matcher[j].start == i && arm.matcher[j].parent == parent { break .Some(j) }
+        } else { .None }
+        if nested is .Some(j) {
+            let group = arm.matcher[j]
+            let empty = macro_first_follow(arm, from, group.start, group.end, j, at)?
+            if group.required && !empty { return false }
+            i = group.end
+        } else {
+            check_macro_follower(from, arm.params[i], at)?
+            return false
+        }
+    }
+    true
+}
+
+priv fn check_macro_follow(arm: MacroArm, at: lex.Token) fails { Diagnostic } {
+    for i in 0..arm.params.len() {
+        let from = arm.params[i]
+        if from.kind != "expr" && from.kind != "stmt" && from.kind != "pat" &&
+            from.kind != "pat_param" && from.kind != "ty" && from.kind != "path" { continue }
+        let parent = std.u64.MAX
+        for j in 0..arm.matcher.len() {
+            if arm.matcher[j].start <= i && i < arm.matcher[j].end { parent = j }
+        }
+        let start = i+1
+        while parent != std.u64.MAX {
+            let group = arm.matcher[parent]
+            if !macro_first_follow(arm, from, start, group.end, parent, at)? { break }
+            if group.separator != "" {
+                check_macro_follower(from, MacroParam { name: "", kind: "exact", prefix: group.separator.clone() }, at)?
+            }
+            start = group.end
+            parent = group.parent
+        }
+        if parent == std.u64.MAX {
+            let _ = macro_first_follow(arm, from, start, arm.params.len(), parent, at)?
+        }
+    }
+}
+
 // Keep matcher punctuation and delimiters as literal instructions. Each
 // capture owns its source spans, including zero spans for an absent option.
 priv fn Parser.macro_matcher(mut p: Parser, mut arm: MacroArm) fails { Diagnostic } {
@@ -144,6 +210,7 @@ priv fn Parser.macro_matcher(mut p: Parser, mut arm: MacroArm) fails { Diagnosti
         arm.params.push(MacroParam { name, kind, depth })
     }
     if p.pos != end { fail p.error("invalid macro matcher") }
+    check_macro_follow(arm, p.tokens[start-1])?
     p.pos = end+1
 }
 

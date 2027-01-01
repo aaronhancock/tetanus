@@ -418,6 +418,9 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
         i -= 1
         let b = p.locals[i]
         if b.name == name && name != "_" {
+            if b.ty.starts_with("#SparePtr<") && (p.pos >= b.loan_end || !p.at(".")) {
+                fail error_at(at, "spare pointer requires a direct write before set_len")
+            }
             if b.ty.starts_with("[&mut ") && !b.roots.is_empty() && !p.at("[") && !sequence_at(p.tokens, p.pos, [".", "len"]) {
                 fail error_at(at, "index an array of mutable borrows directly")
             }

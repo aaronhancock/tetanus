@@ -705,9 +705,12 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         return expr("($name${v.code})", v.ty)
     }
     if name == "&&" {
+        let start = p.pos
         let v = p.expression(11, pointee(pointee(hint)))?
         let roots: Vec<str> = if v.literal_num != "" { ["#static"] } else { borrow_roots(v) }
-        return Expr { code: v.code.clone(), ty: "&&${v.ty}", roots }
+        let storage = if copy_scalar(v.ty) && p.tokens[start].kind == "id" &&
+            p.tokens[p.pos-1].text == ")" && !v.named_place { v.ty.clone() } else { v.temporary_storage.clone() }
+        return Expr { code: v.code.clone(), ty: "&&${v.ty}", roots, temporary_storage: storage }
     }
     if name == "&" {
         if p.at("raw") && (p.tokens[p.pos+1].text == "const" || p.tokens[p.pos+1].text == "mut") {
@@ -1040,7 +1043,9 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         if !shared_mutable && v.ty.starts_with("&&") && !v.roots.is_empty() && v.roots[v.roots.len()-1].starts_with("#binding:") {
             v.roots.truncate(v.roots.len()-1)
         }
-        return Expr { code: v.code.clone(), ty: pointee(v.ty),
+        let item = pointee(v.ty)
+        if tracked_reference(item) && v.temporary_storage != "" { v.roots.push("#temporary") }
+        return Expr { code: v.code.clone(), ty: item,
                       writable: v.ty.starts_with("&mut ") && !v.guard_frozen && !(v.scalar_loan != "" && v.borrowed_place),
                       scalar_loan: v.scalar_loan.clone(), selector: v.selector.clone(),
                       roots: v.roots.clone(), borrowed_place: true, entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone(),

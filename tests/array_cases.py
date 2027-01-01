@@ -67,6 +67,26 @@ PATTERN_ERRORS = {
 }
 
 RUNTIME = {
+    "inferred_constant_table_and_box": """
+        const fn make_table() -> [i16; 8] {
+            let mut table = [0; 8];
+            let mut index = 0;
+            while index < 8 {
+                table[index] = if index == 1 { -1 } else { (index as i16) * 4 };
+                _ = &mut index;
+                index += 1;
+            }
+            table
+        }
+        static TABLE: [i16; 8] = make_table();
+        fn main() {
+            let mut boxed: Box<[u16; 256]> = Box::from([0; 256]);
+            boxed[255] = u16::MAX;
+            let pair = Box::<[u8; 2]>::from([124, 255]);
+            println!("{} {} {} {} {} {}", TABLE[0], TABLE[1], TABLE[7],
+                     boxed[255], pair[0], pair[1]);
+        }
+    """,
     "slice_chunks_and_byte_arrays": """
 struct Reader<'a> { bytes: &'a [u8], position: usize }
 impl<'a> Reader<'a> {

@@ -368,6 +368,10 @@ fn Parser.convert_associated(mut p: Parser, at: lex.Token, name: str, hint: str)
         }
     }
     p.expect("(")?
+    if source == "" && name == "from" && target.starts_with("Box<") && p.at("[") {
+        let item = type_args(target)[0].clone()
+        if item.starts_with("[") && !slice_type(item) { source = item }
+    }
     let value = p.expression(0, source)?
     let _ = p.eat(",")
     p.expect(")")?

@@ -256,6 +256,28 @@ println!("{} {} {} {}", unsafe { slots[0].assume_init() },
 """
 
 VALID = {
+    "commit_initialized_vector_tail": """
+        fn append(v: &mut Vec<u8>, class: u8) {
+            v.reserve(4);
+            unsafe {
+                let tail = v.as_mut_ptr().add(v.len());
+                let width = match class {
+                    0..=20 => { tail.write(12); 2 },
+                    21..=189 => { tail.add(1).write(19); tail.write(13); 3 },
+                    190..=255 => { tail.write(23); tail.add(1).write(35); tail.add(2).write(43); 4 },
+                };
+                tail.add(width - 1).write(55);
+                v.set_len(v.len() + width);
+            }
+        }
+        fn main() {
+            let mut data = vec![89u8];
+            append(&mut data, 0);
+            append(&mut data, 21);
+            append(&mut data, 255);
+            println!("{:?}", data);
+        }
+    """,
     "pointer_offsets_constrain_branch_integers": """
 fn forward(data: &[u8], flag: bool) -> u8 {
     let ptr = data.as_ptr();
@@ -985,6 +1007,15 @@ fn main() { let state = State(UnsafeCell::new(AtomicUsize::new(1))); state.into_
 # The following would violate Rust pointer preconditions. Never run those
 # Rust programs. Invoke only the bounded translations with no native pointers.
 GUARDS = {
+    "vector_tail_hole": """
+        let mut bytes = Vec::<u8>::with_capacity(3);
+        bytes.push(7);
+        unsafe {
+            let tail = bytes.as_mut_ptr().add(bytes.len());
+            tail.add(1).write(42);
+            bytes.set_len(3);
+        }
+    """,
     "byte_copy_checks_destination_range": SLOT_COPY.replace(
         "slots[1..3].as_mut_ptr()", "slots[1..2].as_mut_ptr()",
     ),

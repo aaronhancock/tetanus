@@ -455,6 +455,19 @@ fn Parser.standard_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -
 // Only emit the helpers referenced by this translation unit.
 fn method_support(code: str) -> str {
     let out = ""
+    if code.contains("tt_commit_spare(") {
+        out.push(r#"
+fn tt_commit_spare<T: std.Clone>(mut v: Vec<T>, pending: Vec<Option<T>>, n: u64) {
+    let old = v.len()
+    assert n >= old && n-old <= pending.len()
+    for i in 0u64..(n-old) { assert pending[i].is_some() }
+    for i in 0u64..(n-old) {
+        let .Some(x) = pending[i] else { assert false }
+        v.push(x.clone())
+    }
+}
+"#)
+    }
     if code.contains("Rs_ParseIntError") || code.contains("tt_parse_i") || code.contains("tt_parse_u") {
         out.push(r#"
 @derive(Copy, Eq)
