@@ -895,6 +895,12 @@ priv fn Parser.guard_first_write(mut p: Parser, start: u64, base: u64) -> str fa
     "let $code: $mode${blood_type(pointee(value.ty))} = ${value.code}; "
 }
 
+priv fn Parser.match_arm_value(mut p: Parser, expected: str, initializing: str, base: u64) -> Expr fails { Diagnostic } {
+    if initializing != "" { return p.initializing_arm(initializing, expected, base)? }
+    if p.choice_value(expected, "}")? is .Some(value) { return value.clone() }
+    p.match_arm(expected)?
+}
+
 fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr fails { Diagnostic } {
     p.expect("match")?
     let expected = p.parse_match_hint(hint)
@@ -934,6 +940,9 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
     let start = p.pos
     let subject = p.array_subject(expected, true)?
     p.expect("{")?
+    let lending = hint.starts_with("#NonNull<") && subject.ty.starts_with("&mut ") &&
+        subject.code == p.split_origin && p.slot_variant(pointee(subject.ty), type_args(hint)[0]) != ""
+    let pointer_hint = if lending { "#BoundNonNull<${type_args(hint)[0]}>" } else { "" }
     let projecting = mutable_slice(hint) && subject.ty.starts_with("&mut ") && subject.code == p.split_origin &&
         p.storage_enum(pointee(subject.ty), element(pointee(hint)), p.tokens[start])?.is_some()
     let split_item = optional_split_item(subject.ty)
@@ -1189,7 +1198,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
                 if p.pos == start+2 && p.tokens[start+1].text == ".." && lower <= covered { checks.clear() }
             }
         }
-        if projecting {
+        if projecting || (lending && p.locals.len() > base && p.locals[base].ty.starts_with("#MaybeUninit<")) {
             if p.locals.len() != base+1 || !p.at("=>") || !checks.is_empty() {
                 fail error_at(p.tokens[start], "expected a single borrowed slice payload")
             }
@@ -1335,9 +1344,17 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
             copies.push("let copy_$original = $original; ")
             p.locals[i].code = "copy_$original"
         }
-        let expected_arm = if ty != "!" { ty } else if choice != "" { choice } else { hint }
-        let arm = if initializing != "" { p.initializing_arm(initializing, expected_arm, base)? }
-            else if p.choice_value(expected_arm, "}")? is .Some(v) { v.clone() } else { p.match_arm(expected_arm)? }
+        let arm = if lending { p.match_arm_value(pointer_hint, initializing, base)? } else {
+            let expected_arm = if ty != "!" { ty } else if choice != "" { choice } else { hint }
+            p.match_arm_value(expected_arm, initializing, base)?
+        }
+        if lending && arm.ty != "!" {
+            if p.locals.len() != base+1 || arm.ty != "#BoundNonNull<${type_args(hint)[0]}>" ||
+                arm.slice_origin != "${p.locals[base].code}.0" {
+                fail error_at(at, "pointer must borrow the matched array payload")
+            }
+            arm.ty = hint.clone()
+        }
         if projecting {
             if arm.ty != hint || arm.slice_origin != p.locals[base].code || arm.slice_span == "" {
                 fail error_at(at, "returned slice must borrow this variant's payload")
@@ -1471,6 +1488,9 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
     } else if restore && consume { subject.code.push(".take()") }
     code = "match $mode(${subject.code}) {\n$code$guard_ends${p.indent()}}"
     if prefix != "" { code = "({ $prefix$code$suffix })" }
+    if lending {
+        return Expr { code, ty, block_like: true, slice_origin: subject.code.clone() }
+    }
     if projecting {
         return Expr { code: code.clone(), ty, block_like: true, slice_origin: subject.code.clone(),
                       slice_span: "($code)", roots: [subject.code.clone()] }

@@ -814,9 +814,18 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             }
         }
     }
+    let lends_slots = p.slot_provider(p.functions[target])
+    if lends_slots {
+        if !args[0].starts_with("mut ") { fail error_at(at, "missing mutable enum receiver") }
+        slice_origin = args[0][4..].clone()
+        if p.slot_owner(slice_origin, type_args(p.functions[target].result)[0]) == "" {
+            fail error_at(at, "expected a stable enum backing")
+        }
+    }
     if p.cell_mode { args.insert(0, "heap") catch { std.NotFound {} => assert false } }
     let code = target_fn(p.functions[target], target)
     let result = p.functions[target].result.clone()
+    if lends_slots { result = "#BoundNonNull<${type_args(result)[0]}>" }
     let hidden = p.functions[target].hidden.clone()
     // Specialization knows the concrete impl, but a caller parameterized
     // over the trait sees only the bounds promised by its declaration.

@@ -153,7 +153,8 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         p.expect(",")?
         let len = p.arg_code("usize")?
         p.finish_args()?
-        return expr("tt_view(${base.slice_origin}, tt_take(${base.code}, $len))", "&[${type_args(base.ty)[0]}]")
+        let span = p.initialized_span(base.slice_origin, "tt_take(${base.code}, $len)")
+        return expr("tt_view(${base.slice_origin}, $span)", "&[${type_args(base.ty)[0]}]")
     }
     if at.text == "str" && (p.at("from_utf8") || p.at("from_utf8_unchecked")) {
         let unchecked = p.take()?.text == "from_utf8_unchecked"
@@ -684,6 +685,12 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         place.roots = borrow_roots(recv)
         return place
     }
+    if ty.starts_with("#BoundNonNull<") && name == "as_ptr" {
+        p.expect("(")?
+        p.expect(")")?
+        if recv.slice_origin == "" { fail error_at(at, "missing allocation backing") }
+        return Expr { code: recv.code.clone(), ty: "#BoundMut<${type_args(ty)[0]}>", slice_origin: recv.slice_origin.clone() }
+    }
     if ty.starts_with("#NonNull<") && name == "as_ptr" {
         p.expect("(")?
         p.expect(")")?
@@ -995,7 +1002,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         return expr("($code).$name(${value.code})", "bool")
     }
     p.expect(")")?
-    if recv.slice_span != "" && (name == "len" || name == "is_empty") && p.slice_enum(recv.slice_origin, element(ty), at)?.is_some() {
+    if recv.slice_span != "" && (name == "len" || name == "is_empty") && (p.slot_owner(recv.slice_origin, element(ty)) != "" || p.slice_enum(recv.slice_origin, element(ty), at)?.is_some()) {
         let result = if name == "len" { "part.end - part.start" } else { "part.end == part.start" }
         return expr("({ let part = ${recv.slice_span}; $result })", if name == "len" { "usize" } else { "bool" })
     }

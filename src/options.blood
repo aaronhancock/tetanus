@@ -676,6 +676,7 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token, expected: str 
         let owned = if is_ref(recv.ty) || recv.borrowed_place || recv.indexed ||
             (!result && tracked_reference(types[0]) && recv.named_place) { "($code).clone()" } else { code.clone() }
         let output = expr("({ let .$variant(value) = move ($owned) else { $failure }; value })", types[i])
+        if output.ty.starts_with("#BoundNonNull<") { output.slice_origin = recv.slice_origin.clone() }
         if borrowed_tuple(output.ty) {
             for part in type_args(output.ty) {
                 output.tuple_roots.push(if tracked_reference(part) { recv.roots.clone() } else { [] })

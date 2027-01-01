@@ -677,7 +677,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         if writable { fail error_at(at, "mutable IoSlice storage is unsupported") }
         return "let $code = ${value.code}"
     }
-    if backed_ptr(value.ty) || wide_ptr(value.ty) || value.ty.starts_with("#ArrayPtr<") || byte_slot_pointer(value.ty) {
+    if value.ty.starts_with("#BoundNonNull<") || value.ty.starts_with("Option<#BoundNonNull<") || value.ty.starts_with("#SlotMut<") || value.ty.starts_with("#SlotConst<") || backed_ptr(value.ty) || wide_ptr(value.ty) || value.ty.starts_with("#ArrayPtr<") || byte_slot_pointer(value.ty) {
         if writable { fail error_at(at, "reassigning collection pointers is unsupported") }
         let i = p.locals.len()-1
         let last = p.last_local_use(name)
@@ -941,6 +941,17 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     if op.text != "=" && integer.valid(lhs.ty) { require_type(op, lhs.ty, pointee(rhs.ty))? }
     else { require_type(op, expected, rhs.ty)? }
     if lhs.vec_capacity != "" { p.forget_vec_capacity(lhs.code) }
+    if lhs.indexed && lhs.slice_span == "" && lhs.element_index != "" && p.inline_mask(lhs.slice_origin) != "" {
+        let mask = p.inline_mask(lhs.slice_origin)
+        let check = if op.text == "=" { "" } else { "assert $mask[i]; " }
+        return "({ let operand = ${rhs.code}; let i = tt_index(${lhs.element_index}, 0u64); $check${lhs.slice_origin}[i] ${op.text} operand; $mask[i] = true })"
+    }
+    if lhs.indexed && lhs.slice_span != "" && p.slot_owner(lhs.slice_origin, lhs.ty) != "" {
+        let tag = p.slot_owner(lhs.slice_origin, lhs.ty)
+        let root = lhs.slice_origin
+        let check = if op.text == "=" { "" } else { "assert slots.1[i]; " }
+        return "({ let operand = ${rhs.code}; let i = tt_index(${lhs.slice_span}, ${lhs.element_index}); let .$tag(slots) = move $root else { assert false }; defer $root = .$tag(move slots); ${check}slots.0[i] ${op.text} operand; slots.1[i] = true })"
+    }
     if lhs.indexed && lhs.slice_span != "" && p.slice_enum(lhs.slice_origin, lhs.ty, op)? is .Some(i) {
         return enum_access(p.enums[i], lhs.slice_origin, lhs.slice_span, lhs.element_index, op.text, rhs.code)
     }
@@ -1246,6 +1257,9 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                 value.code = stored_value(value)
             }
             out.push("return")
+            if p.result.starts_with("#NonNull<") && p.split_origin != "" && value.ty != "!" && value.slice_origin != p.split_origin {
+                fail error_at(at, "pointer must borrow the input array")
+            }
             if p.result.starts_with("&mut ") && value.ty != "!" {
                 out.push(" ${p.return_span(value, at)?}")
             } else if shared_slice(p.result) && p.regions.output == "'static" && value.ty != "!" {
@@ -1370,6 +1384,9 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                     value.code = stored_value(value)
                 }
                 returns_span = value.ty.starts_with("&mut [") && value.slice_span != ""
+                if p.depth == 1 && p.result.starts_with("#NonNull<") && p.split_origin != "" && value.ty != "!" && value.slice_origin != p.split_origin {
+                    fail error_at(at, "pointer must borrow the input array")
+                }
                 if p.depth == 1 && p.result.starts_with("&mut ") && value.ty != "!" {
                     returns_span = false
                     out.push(p.return_span(value, at)?)

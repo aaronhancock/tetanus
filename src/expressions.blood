@@ -757,6 +757,18 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         }
         if backed_ptr(v.ty) {
             if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
+            let tag = p.slot_owner(v.slice_origin, type_args(v.ty)[0])
+            if tag != "" {
+                let read = "({ let i = tt_index(${v.code}, 0u64); let .$tag(slots) = ${v.slice_origin} else { assert false }; assert slots.1[i]; slots.0[i] })"
+                return Expr { code: read, ty: type_args(v.ty)[0].clone(), writable: v.ty.starts_with("#BoundMut<"),
+                    indexed: true, slice_origin: v.slice_origin.clone(), slice_span: v.code.clone(), element_index: "0u64" }
+            }
+            let mask = p.inline_mask(v.slice_origin)
+            if mask != "" {
+                let read = "({ let i = tt_index(${v.code}, 0u64); assert $mask[i]; ${v.slice_origin}[i] })"
+                return Expr { code: read, ty: type_args(v.ty)[0].clone(), writable: v.ty.starts_with("#BoundMut<"),
+                    indexed: true, slice_origin: v.slice_origin.clone(), element_index: v.code.clone() }
+            }
             return Expr { code: "${v.slice_origin}[tt_index(${v.code}, 0u64)]",
                           ty: type_args(v.ty)[0].clone(), writable: v.ty.starts_with("#BoundMut<") }
         }
@@ -1329,6 +1341,12 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str, mut_place: bool = false)
             if !p.at(".") { fail error_at(at, "initialized byte slots require a storage method") }
             return Expr { code: "${v.slice_origin}[tt_index(${v.slice_span}, $first)]", ty: item, writable,
                 indexed: true, initialized_byte: true, roots: borrow_roots(v) }
+        }
+        if v.slice_span != "" && p.slot_owner(v.slice_origin, item) != "" {
+            let tag = p.slot_owner(v.slice_origin, item)
+            let read = "({ let i = tt_index(${v.slice_span}, $first); let .$tag(slots) = ${v.slice_origin} else { assert false }; assert slots.1[i]; slots.0[i] })"
+            return Expr { code: read, ty: item, writable, indexed: true, slice_origin: v.slice_origin.clone(),
+                          slice_span: v.slice_span.clone(), element_index: first, roots: v.roots.clone() }
         }
         if v.slice_span != "" && p.slice_enum(v.slice_origin, item, at)? is .Some(i) {
             let read = enum_access(p.enums[i], v.slice_origin, v.slice_span, first)

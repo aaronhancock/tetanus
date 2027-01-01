@@ -181,6 +181,11 @@ fn Parser.non_null(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     p.expect("(")?
     let value = p.expression(0, if target == "" { "" } else { "#AddrMut<$target>" })?
     p.finish_args()?
+    if value.ty.starts_with("#BoundMut<") {
+        let item = type_args(value.ty)[0]
+        if target != "" && item != target { fail p.error("incorrect NonNull pointee type") }
+        return Expr { code: "Option.Some<TtSpan>(${value.code})", ty: "Option<#BoundNonNull<$item>>", slice_origin: value.slice_origin.clone() }
+    }
     if !value.ty.starts_with("#AddrMut<") { fail p.error("NonNull::new requires a mutable raw address") }
     let item = type_args(value.ty)[0]
     if target != "" && item != target { fail p.error("incorrect NonNull pointee type") }
@@ -240,6 +245,12 @@ fn Parser.ptr_free_call(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     if !backed_ptr(source.ty) && !place_ptr(source.ty) {
         fail error_at(op, "expected a pointer backed by a known place")
     }
+    if op.text == "drop_in_place" && source.ty.starts_with("#BoundMut<") && p.inline_mask(source.slice_origin) != "" {
+        if p.unsafe_depth == 0 { fail error_at(op, "drop_in_place requires unsafe") }
+        if target != "_" { require_type(op, target, type_args(source.ty)[0])? }
+        p.finish_args()?
+        return expr("({ let i = tt_index(${source.code}, 0u64); assert ${p.inline_mask(source.slice_origin)}[i] })", "()")
+    }
     if op.text == "copy" || op.text == "copy_nonoverlapping" {
         p.expect(",")?
         return p.ptr_copy(source, op, false)?
@@ -291,9 +302,30 @@ priv fn Parser.ptr_access(mut p: Parser, ptr: Expr, at: lex.Token) -> Expr fails
     let name = at.text
     let item = type_args(ptr.ty)[0]
     if !copy_scalar(item) || item == "()" { fail error_at(at, "expected a scalar pointer") }
+    let tag = p.slot_owner(ptr.slice_origin, item)
+    if tag != "" {
+        let owner = ptr.slice_origin
+        let setup = "let i = tt_index(${ptr.code}, 0u64); "
+        if name == "read" || name == "read_unaligned" {
+            p.finish_args()?
+            return expr("({ ${setup}let .$tag(slots) = $owner else { assert false }; assert slots.1[i]; slots.0[i] })", item)
+        }
+        if !mutable_ptr(ptr.ty) || (name != "write" && name != "write_unaligned" && name != "replace") {
+            fail error_at(at, "expected a writable element pointer")
+        }
+        let operand = p.arg_code(item)?
+        p.finish_args()?
+        setup.push("let operand = $operand; let .$tag(slots) = move $owner else { assert false }; defer $owner = .$tag(move slots); ")
+        if name == "replace" { setup.push("assert slots.1[i]; let previous = slots.0[i]; ") }
+        setup.push("slots.0[i] = operand; slots.1[i] = true")
+        if name == "replace" { setup.push("; previous") }
+        return expr("({ $setup })", if name == "replace" { item.clone() } else { "()" })
+    }
+    let mask = p.inline_mask(ptr.slice_origin)
     let storage = ptr.code.clone()
     if name == "read" || name == "read_unaligned" {
         p.finish_args()?
+        if mask != "" { return expr("({ let i = tt_index(${ptr.code}, 0u64); assert $mask[i]; ${ptr.slice_origin}[i] })", item) }
         if backed_ptr(ptr.ty) { storage = "${ptr.slice_origin}[tt_index(${ptr.code}, 0u64)]" }
         return expr(storage, item)
     }
@@ -307,9 +339,11 @@ priv fn Parser.ptr_access(mut p: Parser, ptr: Expr, at: lex.Token) -> Expr fails
         storage = "${ptr.slice_origin}[index]"
     }
     sequence.push("let operand = $value; ")
+    if name == "replace" && mask != "" { sequence.push("assert $mask[index]; ") }
     if name == "replace" { sequence.push("let previous = $storage; ") }
     if ptr.static_slot != "" { sequence.push("TtStatics.set_${ptr.static_slot}(operand)") }
     else { sequence.push("$storage = operand") }
+    if mask != "" { sequence.push("; $mask[index] = true") }
     if name == "replace" { sequence.push("; previous") }
     sequence.push(" })")
     expr(sequence, if name == "replace" { item.clone() } else { "()" })
@@ -374,6 +408,11 @@ priv fn Parser.ptr_copy(mut p: Parser, first: Expr, at: lex.Token, from_other: b
     let setup = "let $a = ${first.code}; let $b = ${second.code}; let count = $count"
     let single = src.slice_origin == dst.slice_origin
     let strict = at.text.ends_with("nonoverlapping")
+    let from_mask = p.inline_mask(src.slice_origin)
+    let to_mask = p.inline_mask(dst.slice_origin)
+    if from_mask != "" && to_mask == "" {
+        setup.push("; let valid = tt_take(source, count); for i in valid.start..valid.end { assert $from_mask[i] }")
+    }
     if slot_copy {
         let .Some(backing) = dst.byte_backing else { fail error_at(at, "missing byte slot backing") }
         let copy = if single { "tt_ptr_within(mut ${backing.bytes}, source, to, count, $strict)" }
@@ -388,10 +427,14 @@ priv fn Parser.ptr_copy(mut p: Parser, first: Expr, at: lex.Token, from_other: b
         }
         return expr("({ $setup; $copy })", "()")
     }
+    let validity = if to_mask == "" { "" }
+        else if from_mask == "" { "; for i in 0..count { $to_mask[to.start+i] = true }" }
+        else if single { "; tt_ptr_within(mut $to_mask, source, to, count, $strict)" }
+        else { "; tt_ptr_between($from_mask, source, mut $to_mask, to, count)" }
     if single {
-        return expr("({ $setup; tt_ptr_within(mut ${src.slice_origin}, source, to, count, $strict) })", "()")
+        return expr("({ $setup; tt_ptr_within(mut ${src.slice_origin}, source, to, count, $strict)$validity })", "()")
     }
-    expr("({ $setup; tt_ptr_between(${src.slice_origin}, source, mut ${dst.slice_origin}, to, count) })", "()")
+    expr("({ $setup; tt_ptr_between(${src.slice_origin}, source, mut ${dst.slice_origin}, to, count)$validity })", "()")
 }
 
 fn pointer_support(code: str) -> str {

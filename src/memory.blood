@@ -12,6 +12,16 @@ fn pointer_cast(v: Expr, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
         // to unit needs no load and exposes no numeric address.
         return expr("()", ty)
     }
+    if v.ty.starts_with("#SlotMut<") || v.ty.starts_with("#SlotConst<") {
+        let item = element(type_args(v.ty)[0])
+        let mutable = ty.starts_with("#AddrMut<")
+        if !(mutable || ty.starts_with("#Const<")) || (mutable && !v.ty.starts_with("#SlotMut<")) {
+            fail error_at(at, "expected an element pointer preserving storage access")
+        }
+        require_type(at, item, type_args(ty)[0])?
+        let tag = if mutable { "#BoundMut" } else { "#BoundConst" }
+        return Expr { code: v.code.clone(), ty: "$tag<$item>", slice_origin: v.slice_origin.clone() }
+    }
     if backed_ptr(v.ty) || place_ptr(v.ty) {
         if !ty.starts_with("#Const<") && !ty.starts_with("#AddrMut<") {
             fail error_at(at, "backed pointers cannot be converted to integer addresses")
@@ -76,7 +86,55 @@ fn Function.returns_input(f: Function) -> bool {
     false
 }
 
+// Project only an unambiguous MaybeUninit array payload. Its backing
+// stays at the caller, while the method returns checked element offsets.
+fn Parser.slot_variant(p: Parser, ty: str, item: str) -> str {
+    let .Some(i) = p.enum_index(type_name(ty)) else { return "" }
+    let e = p.enums[i]
+    if p.destructors.contains(e.name) { return "" }
+    let tag = ""
+    for v in e.variants {
+        if !v.ty.starts_with("#MaybeUninit<") { continue }
+        let a = type_args(substitute(v.ty, e.arguments(ty)))[0]
+        if !inline_array(a) || (item != "" && element(a) != item) { continue }
+        if tag != "" { return "" }
+        tag = v.code.clone()
+    }
+    tag
+}
+
+fn Parser.slot_provider(p: Parser, f: Function) -> bool {
+    if !f.result.starts_with("#NonNull<") || f.params.len() != 1 || !f.params[0].ty.starts_with("&mut ") ||
+        p.slot_variant(pointee(f.params[0].ty), type_args(f.result)[0]) == "" { return false }
+    // Other methods on the same enum can return unrelated NonNull
+    // values. Reserve the span ABI for a match that lends array storage.
+    let matches = false
+    let exposes_array = false
+    for i in f.start..f.end {
+        if p.tokens[i].text == "match" { matches = true }
+        if sequence_at(p.tokens, i, ["as_mut_ptr", "(", ")"]) { exposes_array = true }
+    }
+    matches && exposes_array
+}
+
+fn Parser.slot_owner(p: Parser, root: str, item: str) -> str {
+    if root == "" || p.enums.is_empty() { return "" }
+    for b in p.locals {
+        if b.code == root { return p.slot_variant(pointee(b.ty), item) }
+        if root.starts_with("${b.code}.f_") && p.record(pointee(b.ty)) is .Some(i) {
+            let rec = p.records[i]
+            for field in rec.fields {
+                if root == "${b.code}.${field.code}" {
+                    return p.slot_variant(substitute(field.ty, rec.types_for(pointee(b.ty))), item)
+                }
+            }
+        }
+    }
+    ""
+}
+
 fn Parser.split_parameter(p: Parser, f: Function, at: lex.Token) -> str fails { Diagnostic } {
+    if p.slot_provider(f) { return f.params[0].code.clone() }
     if f.result.starts_with("&mut ") {
         let origin = ""
         for i in 0..f.params.len() {
@@ -100,10 +158,13 @@ fn Parser.split_parameter(p: Parser, f: Function, at: lex.Token) -> str fails { 
             if p.byte_slice_lender(b.ty, f.result) {
                 if origin != "" { fail error_at(at, "ambiguous mutable slice origin") }
                 origin = "raw_${b.code}"
+            } else if pointee(b.ty).starts_with("#MaybeUninit<[") && element(type_args(pointee(b.ty))[0]) == item {
+                if origin != "" { fail error_at(at, "ambiguous mutable slice origin") }
+                origin = "${b.code}.0"
             } else if b.ty == f.result || element(pointee(b.ty)) == item || byte_slot_reborrow(b.ty, f.result) {
                 if origin != "" { fail error_at(at, "ambiguous mutable slice origin") }
                 origin = b.code.clone()
-            } else if mutable_slice(f.result) && p.storage_enum(pointee(b.ty), item, at)?.is_some() {
+            } else if mutable_slice(f.result) && (p.storage_enum(pointee(b.ty), item, at)?.is_some() || p.slot_variant(pointee(b.ty), item) != "") {
                 if origin != "" { fail error_at(at, "ambiguous mutable slice origin") }
                 origin = b.code.clone()
             } else if p.record(pointee(b.ty)) is .Some(index) {
@@ -111,7 +172,7 @@ fn Parser.split_parameter(p: Parser, f: Function, at: lex.Token) -> str fails { 
                 for field in record.fields {
                     let ty = p.concrete_type(field.ty, record.types_for(pointee(b.ty)), at)?
                     if !(ty.starts_with("[") && !slice_type(ty) && element(ty) == item) &&
-                        !(mutable_slice(f.result) && p.storage_enum(ty, item, at)?.is_some()) { continue }
+                        !(mutable_slice(f.result) && (p.storage_enum(ty, item, at)?.is_some() || p.slot_variant(ty, item) != "")) { continue }
                     if origin != "" { fail error_at(at, "ambiguous mutable slice origin") }
                     origin = "${b.code}.${field.code}"
                 }
@@ -195,14 +256,14 @@ fn slice_bounds(v: Expr) -> str {
 fn Parser.check_backing(p: Parser, root: str, at: lex.Token) fails { Diagnostic } {
     for b in p.locals {
         if b.name == "" { continue }
-        if b.code == root { return }
+        if b.code == root || (root == "${b.code}.0" && pointee(b.ty).starts_with("#MaybeUninit<[")) { return }
         if b.byte_backing is .Some(pair) && root != "" && byte_backing_root(pair) == root { return }
         if root.starts_with("${b.code}.f_") && p.record(pointee(b.ty)) is .Some(index) {
             let record = p.records[index]
             for f in record.fields {
                 if root != "${b.code}.${f.code}" { continue }
                 let ty = p.concrete_type(f.ty, record.types_for(pointee(b.ty)), at)?
-                if (ty.starts_with("[") && !slice_type(ty)) || p.storage_enum(ty, "", at)?.is_some() { return }
+                if (ty.starts_with("[") && !slice_type(ty)) || p.storage_enum(ty, "", at)?.is_some() || p.slot_variant(ty, "") != "" { return }
             }
         }
     }
@@ -274,8 +335,13 @@ fn Parser.raw_slice(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
         let address = if p.raw_vectors { "(${ptr.code}).addr" } else { ptr.code.clone() }
         return expr("tt_no_storage<${blood_type(item)}>($address, $len)", ty)
     }
-    let span = "tt_take(${ptr.code}, $len)"
+    let span = p.initialized_span(ptr.slice_origin, "tt_take(${ptr.code}, $len)")
     let root = ptr.slice_origin
+    let tag = p.slot_owner(root, item)
+    if tag != "" {
+        if !mutable_slice(ty) { fail error_at(at, "cannot expose a shared enum-backed view") }
+        span = "({ let r = $span; let .$tag(slots) = $root else { assert false }; for i in r.start..r.end { assert slots.1[i] }; r })"
+    }
     Expr { code: "tt_view($root, $span)", ty, slice_span: span, slice_origin: root.clone(), raw_slice: true }
 }
 
@@ -599,8 +665,31 @@ priv fn Parser.empty_storage(p: Parser, ty: str, at: lex.Token, depth: u64) -> s
     fail error_at(at, "uninitialized read requires an inhabited zero-sized type")
 }
 
+// Preserve initialization independently for each slot. Payload storage
+// is contiguous so an initialized subrange can lend a native Blood view.
+fn inline_array(ty: str) -> bool {
+    if !ty.starts_with("[") || slice_type(ty) { return false }
+    let item = element(ty)
+    integer.valid(item) && !integer.wide(item)
+}
+
+fn Parser.inline_mask(p: Parser, root: str) -> str {
+    if !root.ends_with(".0") { return "" }
+    for b in p.locals {
+        if root == "${b.code}.0" && pointee(b.ty).starts_with("#MaybeUninit<[") { return "${b.code}.1" }
+    }
+    ""
+}
+
+fn Parser.initialized_span(p: Parser, root: str, span: str) -> str {
+    let mask = p.inline_mask(root)
+    if mask == "" { return span.clone() }
+    "({ let r = $span; for i in r.start..r.end { assert $mask[i] }; r })"
+}
+
 fn Parser.uninit_value(mut p: Parser, at: lex.Token, hint: str, wrapped: bool) -> Expr fails { Diagnostic } {
     let ty = if wrapped && hint.starts_with("#MaybeUninit<") { type_args(hint)[0].clone() } else { hint.clone() }
+    let inferred = wrapped && !p.at("<")
     if (wrapped && p.at("<")) || (!wrapped && p.eat("::")) {
         let args = p.type_list()?
         if args.len() != 1 { fail error_at(at, "expected a single storage type") }
@@ -617,6 +706,9 @@ fn Parser.uninit_value(mut p: Parser, at: lex.Token, hint: str, wrapped: bool) -
             if v.named_place { p.transfer_local(v.code) }
             return expr("Option.Some<TtWaker>(move (${v.code}))", "#MaybeUninit<#Waker>")
         }
+        if inline_array(v.ty) {
+            return expr("(${v.code}, [true; ${array_extent(v.ty)}])", "#MaybeUninit<${v.ty}>")
+        }
         if !copy_scalar(v.ty) { fail error_at(at, "expected a scalar storage type") }
         return expr("Option.Some<${blood_type(v.ty)}>(${v.code})", "#MaybeUninit<${v.ty}>")
     }
@@ -624,6 +716,10 @@ fn Parser.uninit_value(mut p: Parser, at: lex.Token, hint: str, wrapped: bool) -
     p.expect("(")?
     p.expect(")")?
     if wrapped && !sequence_at(p.tokens, p.pos, [".", "assume_init"]) {
+        if inline_array(ty) {
+            let n = array_extent(ty)
+            return expr("([0${blood_type(element(ty))}; $n], [false; $n])", "#MaybeUninit<$ty>")
+        }
         if !copy_scalar(ty) && ty != "#Waker" { fail error_at(at, "expected a scalar storage type or Waker") }
         return expr("Option.None<${blood_type(ty)}>", "#MaybeUninit<$ty>")
     }
@@ -634,6 +730,12 @@ fn Parser.uninit_value(mut p: Parser, at: lex.Token, hint: str, wrapped: bool) -
         p.expect("(")?
         p.expect(")")?
     }
+    if inferred && hint.starts_with("#MaybeUninit<[") { ty = hint.clone() }
+    if ty.starts_with("#MaybeUninit<[") && inline_array(type_args(ty)[0]) {
+        let a = type_args(ty)[0]
+        let n = array_extent(a)
+        return expr("([0${blood_type(element(a))}; $n], [false; $n])", ty)
+    }
     p.validate_type(ty)?
     expr(p.empty_storage(ty, at, 0)?, ty)
 }
@@ -643,6 +745,23 @@ fn Parser.uninit_value(mut p: Parser, at: lex.Token, hint: str, wrapped: bool) -
 fn Parser.storage_member(mut p: Parser, value: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
     let ty = type_args(pointee(value.ty))[0]
     p.expect("(")?
+    if inline_array(ty) {
+        p.expect(")")?
+        let n = array_extent(ty)
+        if at.text == "as_mut_ptr" || at.text == "as_ptr" {
+            let mutable = at.text == "as_mut_ptr"
+            if mutable && !(if is_ref(value.ty) { value.ty.starts_with("&mut ") } else { value.writable }) {
+                fail error_at(at, "storage must be mutable")
+            }
+            p.check_backing(value.code, at)?
+            let kind = if mutable { "#SlotMut" } else { "#SlotConst" }
+            return Expr { code: "tt_cursor(tt_full(${n}u64))", ty: "$kind<$ty>", slice_origin: "${value.code}.0" }
+        }
+        if (at.text == "assume_init" || at.text == "assume_init_read") && p.unsafe_depth > 0 {
+            return expr("({ let s = ${value.code}; for i in 0..${n}u64 { assert s.1[i] }; s.0 })", ty)
+        }
+        fail error_at(at, "unsupported array storage operation")
+    }
     if ty == "#Waker" {
         if at.text != "assume_init" || is_ref(value.ty) {
             fail error_at(at, "stored Waker requires a consuming assume_init")

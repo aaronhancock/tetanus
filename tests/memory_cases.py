@@ -201,6 +201,77 @@ impl<T, I: SliceIndex<[T]>> IndexMut<I> for Buffer<T> {
 """
 
 POSITIVE = {
+    "maybe_uninit_enum_returns_initialized_prefix": """
+use std::mem::MaybeUninit;
+use std::ptr::NonNull;
+use std::slice;
+
+trait Array { type Item; }
+impl<T> Array for [T; 4] { type Item = T; }
+enum Store<A: Array> {
+    Inline(MaybeUninit<A>),
+    Heap { ptr: NonNull<A::Item>, len: usize },
+}
+impl<A: Array> Store<A> {
+    fn empty() -> Self { Store::Inline(unsafe { MaybeUninit::uninit().assume_init() }) }
+    unsafe fn inline_mut(&mut self) -> NonNull<A::Item> {
+        match self {
+            Store::Inline(storage) => NonNull::new(storage.as_mut_ptr() as *mut A::Item).unwrap(),
+            _ => unreachable!(),
+        }
+    }
+    unsafe fn prefix(&mut self, len: usize) -> &mut [A::Item] {
+        let pointer = self.inline_mut();
+        slice::from_raw_parts_mut(pointer.as_ptr(), len)
+    }
+}
+fn main() {
+    let mut data: Store<[i32; 4]> = Store::empty();
+    unsafe {
+        let pointer = data.inline_mut().as_ptr();
+        pointer.write(40);
+        pointer.add(1).write(2);
+        let prefix = data.prefix(2);
+        prefix[0] += 1;
+        println!("{} {}", prefix[0], prefix[1]);
+        std::ptr::drop_in_place(prefix);
+        println!("{}", data.inline_mut().as_ptr().read());
+    }
+}
+""",
+    "maybe_uninit_array_exposes_only_live_prefix": """
+use std::mem::MaybeUninit;
+use std::ptr::NonNull;
+use std::slice;
+fn main() {
+    let mut data: MaybeUninit<[i32; 4]> = MaybeUninit::uninit();
+    let pointer = NonNull::new(data.as_mut_ptr() as *mut i32).unwrap();
+    unsafe {
+        pointer.as_ptr().write(21);
+        pointer.as_ptr().add(1).write(22);
+        println!("{} {}", pointer.as_ptr().read(), pointer.as_ptr().add(1).read());
+        let prefix = slice::from_raw_parts_mut(pointer.as_ptr(), 2);
+        prefix[0] += 1;
+        println!("{} {} {}", prefix.len(), prefix[0], prefix[1]);
+        std::ptr::drop_in_place(prefix);
+    }
+}
+""",
+    "maybe_uninit_copy_moves_validity": """
+use std::mem::MaybeUninit;
+use std::{ptr, slice};
+fn main() {
+    let mut data: MaybeUninit<[i32; 4]> = MaybeUninit::uninit();
+    let pointer = data.as_mut_ptr() as *mut i32;
+    unsafe {
+        pointer.write(21);
+        pointer.add(1).write(22);
+        ptr::copy(pointer, pointer.add(1), 3);
+        let prefix = slice::from_raw_parts(pointer, 3);
+        println!("{} {} {}", prefix.len(), prefix[1], prefix[2]);
+    }
+}
+""",
     "mutable_slice_projects_either_enum_variant": ENUM_SLICE_BACKING + """
 fn bump(values: &mut [i32]) {
     values[0] += 1;
@@ -751,6 +822,14 @@ fn main() {
 }
 
 INVALID = {
+    "cannot_write_through_const_pointer_to_inline_storage": """
+use std::mem::MaybeUninit;
+fn main() {
+    let mut data: MaybeUninit<[i32; 4]> = MaybeUninit::uninit();
+    let pointer = data.as_mut_ptr() as *const i32;
+    unsafe { pointer.write(21); }
+}
+""",
     "cannot_change_variant_while_borrowing_its_slice": ENUM_SLICE_BACKING + """
 fn main() {
     let mut buffer: Buffer<i32> = Buffer { data: Store::Inline([10, 20, 30, 40]), len: 2 };
@@ -1054,7 +1133,26 @@ fn main() {
     result = subprocess.run([driver, "run", path], cwd=work, capture_output=True, timeout=60)
     if result.returncode == 0 or b"assertion_failed" not in result.stderr:
         raise AssertionError(("double_raw_vec_recovery", result))
-    print(f"memory: {len(POSITIVE)} matching runs, {len(INVALID)} rejections, 5 guard checks")
+    # A slice of integers may only cover initialized elements. Compile
+    # the Rust fixture, then run only the translation's checked path.
+    path = work / "uninitialized_inline_prefix.rs"
+    path.write_text("""
+use std::{mem::MaybeUninit, slice};
+fn main() {
+    let mut data: MaybeUninit<[i32; 4]> = MaybeUninit::uninit();
+    let pointer = data.as_mut_ptr() as *mut i32;
+    unsafe {
+        pointer.write(21);
+        let values = slice::from_raw_parts(pointer, 2);
+        println!("{}", values.len());
+    }
+}
+""")
+    invoke(*rustc, path, "--emit=metadata")
+    result = subprocess.run([driver, "run", path], cwd=work, capture_output=True, timeout=60)
+    if result.returncode == 0 or b"assertion_failed" not in result.stderr:
+        raise AssertionError(("uninitialized_inline_prefix", result))
+    print(f"memory: {len(POSITIVE)} matching runs, {len(INVALID)} rejections, 6 guard checks")
 
 
 def main():
