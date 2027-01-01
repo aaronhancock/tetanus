@@ -801,6 +801,14 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
             locals.push(move param)
             continue
         }
+        if param.ty == "#Const<u8>" && v.ty == "#BoundConst<u8>" && !param.ref_pattern && !param.deref_pattern && v.slice_origin != "" {
+            param.ty = v.ty.clone()
+            param.bounded_input = true
+            param.slice_origin = v.slice_origin.clone()
+            code.push("let ${param.code} = ${v.code}; ")
+            locals.push(move param)
+            continue
+        }
         require_type(at, param.ty, v.ty)?
         let exclusive = v.ty.starts_with("&mut ")
         if is_ref(v.ty) {
@@ -896,6 +904,21 @@ fn Parser.inline_closure(mut p: Parser, index: u64, move locals: Vec<Binding>, m
     let f = p.closures[index].clone()
     let resume = p.pos
     let saved = p.locals.clone()
+    let previous_bytes = p.byte_output.clone()
+    let projected = false
+    if f.result == "Option<#Const<u8>>" {
+        let origin = ""
+        for j in f.captures.len()..locals.len() {
+            if locals[j].ty != "#BoundConst<u8>" { continue }
+            if origin != "" && origin != locals[j].slice_origin { fail error_at(at,"closure cursors require a common slice") }
+            origin = locals[j].slice_origin.clone()
+        }
+        if origin != "" {
+            p.byte_output = origin.clone()
+            f.result = "Option<#BoundConst<u8>>"
+            projected = true
+        }
+    }
     // The callback receives T by value. Only the binding in its body
     // sees &T, so argument inference and the Fn signature still use T.
     let borrowed_arguments: Vec<str> = []
@@ -954,7 +977,10 @@ fn Parser.inline_closure(mut p: Parser, index: u64, move locals: Vec<Binding>, m
         }
     }
     require_type(at, f.result, value.ty)?
-    p.closures[index].result = value.ty.clone()
+    if projected {
+        value.slice_origin = p.byte_output.clone()
+        p.byte_output = previous_bytes
+    } else { p.closures[index].result = value.ty.clone() }
     p.closures[index].used = true
     // Dropping a captured handle consumes the closure even when it was
     // called directly. A body checked only for diagnostics never runs.
@@ -1032,7 +1058,7 @@ fn Parser.inline_closure(mut p: Parser, index: u64, move locals: Vec<Binding>, m
         }
         if !mapped { roots.push(root.clone()) }
     }
-    Expr { code, ty: value.ty.clone(), roots, callable_environment: value.callable_environment }
+    Expr { code, ty: value.ty.clone(), roots, slice_origin: if projected { value.slice_origin.clone() } else { "" }, callable_environment: value.callable_environment }
 }
 
 // Check an unused closure using its definition-site locals and parameter
@@ -1096,9 +1122,10 @@ fn Parser.reusable_captures(p: Parser, c: Closure, shared: bool = false) fails {
             let ty = b.ty.clone()
             if after+1 < c.end && p.tokens[after].text == "." {
                 let field = p.tokens[after+1].text
-                if p.record(ty) is .Some(i) {
+                let owner = pointee(ty)
+                if p.record(owner) is .Some(i) {
                     for slot in p.records[i].fields {
-                        if slot.name == field { ty = slot.ty.clone(); break }
+                        if slot.name == field { ty = substitute(slot.ty,p.records[i].types_for(owner)); break }
                     }
                 }
                 if p.reusable_copy(ty, c.substitutions) { continue }
@@ -1789,7 +1816,9 @@ priv fn Parser.prepare_callback(mut p: Parser, cb: CallbackArgument, f: Function
     let projected = if pointer { "" } else { p.projected_callback(types[slot]) }
     let input_hint = p.projected_input_hint(projected)
     for loan in p.closures[call].loans {
-        if exclusive.contains(loan.owner) || (loan.exclusive && borrowed.contains(loan.owner)) {
+        let captured = "${loan.owner}${loan.field}"
+        if (for place in exclusive { if overlapping_fields(place,captured) { break true } } else { false }) ||
+            (loan.exclusive && borrowed.contains(loan.owner)) {
             fail error_at(at, "callback needs exclusive access to a borrowed argument")
         }
     }
@@ -1919,11 +1948,17 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
             types[i+f.owner_params].ty = explicit[i].clone()
         }
     }
+    let early = false
+    let propagate = false
+    let nested = false
     for i in f.start..f.end {
-        if (i != f.start+1 && p.tokens[i].text == "return") || p.tokens[i].text == "?" {
-            fail error_at(p.tokens[i], "early return in inlined callback wrapper is unsupported")
-        }
+        let t = p.tokens[i].text
+        if t == "?" { propagate = true }
+        if t == "fn" || t == "|" || t == "||" || t == "async" { nested = true }
+        if i != f.start+1 && t == "return" { early = true }
     }
+    if (early || propagate) && nested { fail error_at(at,"nested return in callback wrapper") }
+    if early && propagate { fail error_at(at,"mixed early return and propagation in callback wrapper") }
     let bound = if pointer {
         let sig = for b in f.params { if b.ty.starts_with("#FnPtr") { break b.ty.clone() } } else { "" }
         Binding { name: sig.clone(), code: sig, ty: "" }
@@ -1942,6 +1977,7 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
     // Evaluate self once before the callback arguments. A shared receiver
     // stays borrowed while the closure runs, including through aliases.
     let first = 0u64
+    let byte_origin = ""
     if receiver is .Some(v) {
         if params.is_empty() || params[0].name != "self" {
             fail error_at(at, "expected callback method receiver")
@@ -1959,7 +1995,12 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
             add_roots(mut borrowed, v)
             exclusive.push(v.code.clone())
             for root in params[0].roots {
-                if root != v.code { p.reservations.push("#exclusive:$root"); exclusive.push(root.clone()) }
+                // callback_place proves this is a stable, owned record field.
+                // A disjoint field capture does not borrow the receiver.
+                if root != v.code && !v.code.starts_with("$root.f_") {
+                    p.reservations.push("#exclusive:$root")
+                    exclusive.push(root.clone())
+                }
             }
         } else {
             if is_ref(ty) { add_roots(mut borrowed, v) }
@@ -2017,6 +2058,17 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
                 expr("Box.new(${marker.code})", "Box<${marker.ty}>")
             } else if expected == "&#Waker" { p.expression(0, "#WakerBorrowArgument")? }
             else { p.expression(0, expected)? }
+            if params[i].range_input != "" {
+                if value.ty != "#BoundConst<u8>" || value.slice_origin == "" || (byte_origin != "" && byte_origin != value.slice_origin) {
+                    fail error_at(at,"expected byte cursors with one backing")
+                }
+                byte_origin = value.slice_origin.clone()
+                params[i].ty = value.ty.clone()
+                params[i].slice_origin = byte_origin.clone()
+                params[i].code = "callback_arg_${p.pos}_$i"
+                code.push("let ${params[i].code} = ${value.code}; ")
+                continue
+            }
             infer(mut types, pattern, value.ty, at)?
             params[i].ty = if input { value.ty.clone() } else { substitute(pattern, types) }
             require_type(at, params[i].ty, value.ty)?
@@ -2208,7 +2260,31 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
     let mark = p.split_tokens.len()
     let caller_depth = p.unsafe_depth
     p.unsafe_depth = if f.unsafe_fn { 1 } else { 0 }
-    let body = if p.tokens[f.start+1].text == "return" {
+    let output = p.byte_output.clone()
+    if byte_origin != "" && result == "Option<#Const<u8>>" {
+        result = "Option<#BoundConst<u8>>"
+        if p.byte_output != "" && byte_origin != p.byte_output { fail error_at(at,"callback result uses another backing") }
+        p.byte_output = byte_origin.clone()
+    }
+    let previous_exit = p.closure_exit
+    let previous_result = p.result.clone()
+    if propagate {
+        if !option_type(result) || !p.region_free_result(result) { fail error_at(at,"wrapper propagation needs an owned Option or Result") }
+        p.closure_exit = .Some(p.loops)
+        p.result = result.clone()
+    }
+    let body = if early {
+        if result != "Option<#BoundConst<u8>>" && !copy_scalar(result) && !(option_type(result) && copy_scalar(type_args(result)[0])) {
+            fail error_at(at,"early callback returns require a scalar or scalar option")
+        }
+        for i in f.start..f.end {
+            if p.tokens[i].text != "return" { continue }
+            p.split_tokens.push((i,p.tokens[i].clone()))
+            p.tokens[i].kind = "wrapper_exit"
+            p.tokens[i].text = "break"
+        }
+        p.loop_value(result,true)?
+    } else if p.tokens[f.start+1].text == "return" {
         // A single return is a tail expression. Never emit a Blood return
         // into the enclosing function at a wrapper's call site.
         p.pos += 2
@@ -2217,6 +2293,12 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
         p.expect("}")?
         tail
     } else { p.block(result)? }
+    if propagate {
+        p.closure_exit = previous_exit
+        p.result = move previous_result
+        body.code = "loop { break (${body.code}); }"
+    }
+    p.byte_output = output
     p.unsafe_depth = caller_depth
     p.restore_tokens(mark)
     require_type(at, result, body.ty)?
@@ -2258,6 +2340,7 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
         return expr("${code}let _ = ${body.code}; ", "#Forwarded$call")
     }
     code.push("${body.code} })")
+    if result == "Option<#BoundConst<u8>>" { return Expr { code, ty:result, slice_origin:byte_origin } }
     if tracked_reference(result) || p.scalar_loan_record(result) {
         return Expr { code, ty: result, roots: body.roots.clone(), block_like: true }
     }

@@ -256,6 +256,61 @@ println!("{} {} {} {}", unsafe { slots[0].assume_init() },
 """
 
 VALID = {
+    "integer_bit_counts": """
+fn main() {
+    let narrow = -3i8;
+    println!("{} {} {} {} {} {}", narrow.count_ones(), narrow.count_zeros(),
+        narrow.leading_ones(), narrow.leading_zeros(), narrow.trailing_ones(), narrow.trailing_zeros());
+    let high = 1u128 << 127;
+    let mid = 1i128 << 64;
+    println!("{} {} {} {}", high.leading_zeros(), high.trailing_zeros(),
+        u128::count_ones(high), mid.leading_zeros());
+    let negative = -1i128;
+    let zero = 0u128;
+    println!("{} {} {} {} {} {}", negative.count_ones(), negative.leading_ones(),
+        negative.trailing_ones(), zero.count_zeros(), zero.leading_zeros(), zero.trailing_zeros());
+}
+""",
+    "borrowed_cursor_callback": """
+use core::marker::PhantomData;
+struct Scan<'a> {
+    origin: *const u8,
+    start: *const u8,
+    end: *const u8,
+    marker: PhantomData<&'a [u8]>,
+}
+impl<'a> Scan<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            origin: bytes.as_ptr(),
+            start: bytes.as_ptr(),
+            end: bytes.as_ptr().wrapping_add(bytes.len()),
+            marker: PhantomData,
+        }
+    }
+    unsafe fn next(&mut self, mut search: impl FnMut(*const u8, *const u8) -> Option<*const u8>) -> Option<usize> {
+        let found = search(self.start, self.end)?;
+        let index = found.offset_from(self.origin) as usize;
+        self.start = found.add(1);
+        Some(index)
+    }
+}
+unsafe fn search(mut start: *const u8, end: *const u8) -> Option<*const u8> {
+    while start < end {
+        if *start == b'a' { return Some(start); }
+        start = start.add(1);
+    }
+    None
+}
+fn main() {
+    let bytes = b"xabcaba";
+    let mut scan = Scan::new(&bytes[1..]);
+    for _ in 0..5 {
+        let next = unsafe { scan.next(|start, end| search(start, end)) };
+        println!("{}", next.unwrap_or(9));
+    }
+}
+""",
     "byte_copy_updates_initialized_ranges": BORROWED_BYTE_COPY,
     "byte_copy_updates_option_backed_ranges": SLOT_COPY.replace(
         "[MaybeUninit::<u8>::uninit(); 4]",
@@ -667,6 +722,18 @@ fn main() {
 """,
 }
 INVALID = {
+    "borrowed_cursor_cannot_outlive_slice": """
+use core::marker::PhantomData;
+struct Cursor<'a> { start: *const u8, marker: PhantomData<&'a [u8]> }
+impl<'a> Cursor<'a> {
+    fn new(bytes: &'a [u8]) -> Self { Self { start: bytes.as_ptr(), marker: PhantomData } }
+}
+fn escape<'a>() -> Cursor<'a> {
+    let bytes = [1u8, 2, 3];
+    Cursor::new(&bytes)
+}
+fn main() { let _ = escape(); }
+""",
     "byte_copy_requires_unsafe": SLOT_COPY.replace(
         "unsafe { std::ptr::copy_nonoverlapping(source[1..3].as_ptr(), target, 2); }",
         "std::ptr::copy_nonoverlapping(source[1..3].as_ptr(), target, 2);",

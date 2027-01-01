@@ -321,6 +321,7 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
     let close = if record.tuple { ")" } else { "}" }
     if !record.unit { p.expect(if record.tuple { "(" } else { "{" })? }
     let update = ""
+    let cursor_origin = ""
     let setup = ""
     while !record.unit && !p.eat(close) {
         let key = p.tokens[p.pos].clone()
@@ -377,6 +378,17 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
             (p.tokens[p.pos+1].text == close || p.tokens[p.pos+1].text == ",") {
             p.closure_marker(id, p.take()?)?
         } else { p.expression(0, field_hint)? }
+        if field.bounded_input {
+            let root = value.slice_origin
+            if value.ty != "#BoundConst<u8>" || !(for b in p.locals {
+                if b.code == root && b.ty == "&[u8]" { break true }
+            } else { false }) { fail error_at(key,"expected pointer into a borrowed byte slice") }
+            if cursor_origin != "" && cursor_origin != root { fail error_at(key,"cursor fields require one backing slice") }
+            cursor_origin = root.clone()
+            value.roots = [root.clone()]
+            value.ty = field.ty.clone()
+            value.code = "($root,${value.code})"
+        }
         // A destructuring pattern provides a length, leaving the element type open.
         if field_hint.starts_with("[_; ") {
             for j in 0..params.len() {
@@ -463,6 +475,7 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
     for j in 0..seen.len() { fields[j] = "f_${seen[j]}: ${fields[j]}" }
     for field in record.fields {
         if seen.contains(field.name) { continue }
+        if field.bounded_input { fail error_at(at,"initialize all borrowed cursors together") }
         if update == "" { fail error_at(at, "missing field '${field.name}'") }
         if p.destructors.contains(record.name) && !p.copy_capture(substitute(field.ty, params)) {
             fail error_at(at, "cannot move a non-Copy field out of a type implementing Drop")

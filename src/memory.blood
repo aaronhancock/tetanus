@@ -400,11 +400,13 @@ fn Parser.check_backing(p: Parser, root: str, at: lex.Token) fails { Diagnostic 
     for b in p.locals {
         if b.name == "" { continue }
         if b.bounded_input && root == "bytes_${b.code}" { return }
+        if b.bounded_input && b.ty == "#BoundConst<u8>" && b.slice_origin == root && root != "" { return }
         if b.code == root || (root == "${b.code}.0" && pointee(b.ty).starts_with("#MaybeUninit<[")) { return }
         if b.byte_backing is .Some(pair) && root != "" && byte_backing_root(pair) == root { return }
         if root.starts_with("${b.code}.f_") && p.record(pointee(b.ty)) is .Some(index) {
             let record = p.records[index]
             for f in record.fields {
+                if f.bounded_input && root == "${b.code}.${f.code}.0" { return }
                 if root != "${b.code}.${f.code}" { continue }
                 let ty = p.concrete_type(f.ty, record.types_for(pointee(b.ty)), at)?
                 if (ty.starts_with("[") && !slice_type(ty)) || p.storage_enum(ty, "", at)?.is_some() || p.slot_variant(ty, "") != "" { return }

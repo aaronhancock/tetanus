@@ -598,6 +598,12 @@ priv fn Parser.let_guard(mut p: Parser) -> (str, str, str) fails { Diagnostic } 
             p.locals[i].loan_end = p.last_local_use(p.locals[i].name)
         }
         p.bind_slice_result_pattern(subject, i)
+        if subject.ty == "Option<#BoundConst<u8>>" && p.locals[i].ty == "#BoundConst<u8>" {
+            if subject.slice_origin == "" { fail error_at(p.tokens[begin],"missing byte cursor origin") }
+            p.locals[i].slice_origin = subject.slice_origin.clone()
+            p.locals[i].shared_owner = subject.slice_origin.split(".")[0].clone()
+            p.locals[i].loan_end = p.last_local_use(p.locals[i].name)
+        }
         if p.locals[i].subpattern == "" { continue }
         let b = p.locals[i].clone()
         if !p.copy_capture(b.ty) {

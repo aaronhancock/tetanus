@@ -122,6 +122,12 @@ fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fa
         } else if is_ref(value.ty) && !value.ty.starts_with("&RefCell<") { fail error_at(at, "borrowed payloads are unsupported") }
         if view { exclusive_root = value.exclusive_root.clone() }
         if name == "Err" && value.ty == "&str" { roots = borrow_roots(value) }
+        if value.ty == "#BoundConst<u8>" {
+            if args[index] != value.ty || p.byte_output == "" || value.slice_origin != p.byte_output {
+                fail error_at(at,"pointer result requires the input byte range")
+            }
+            split_origin = value.slice_origin.clone()
+        }
         if name == "Some" && value.ty.starts_with("Arc<") {
             p.check_move(value, at)?
             if value.named_place { p.transfer_local(value.code) }
@@ -181,7 +187,8 @@ fn Parser.propagate(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
     let types = type_args(ty)
     let code = "(${value.code})?"
     if p.closure_exit is .Some(depth) {
-        if p.loops != depth || !p.region_free_result(ty) {
+        let cursor = ty == "Option<#BoundConst<u8>>" && value.slice_origin != ""
+        if p.loops != depth || (!cursor && !p.region_free_result(ty)) {
             fail error_at(at, "closure propagation across a loop or a borrow is unsupported")
         }
         let dest = type_args(p.result)
@@ -189,7 +196,9 @@ fn Parser.propagate(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
         p.check_move(value, at)?
         if types.len() == 1 {
             let none = "Option.None<${blood_type(dest[0])}>"
-            return expr("(match ${stored_value(value)} { .Some(v) => v, .None => { break $none } })", types[0])
+            let answer = expr("(match ${stored_value(value)} { .Some(v) => v, .None => { break $none } })", types[0])
+            if cursor { answer.slice_origin = value.slice_origin.clone() }
+            return answer
         }
         let err = if dest[1] == types[1] { expr("err", types[1]) }
             else { p.convert_value(expr("err", types[1]), dest[1], "from", at)? }
@@ -217,6 +226,7 @@ fn Parser.propagate(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
         }
     }
     let output = expr(code, types[0])
+    if ty == "Option<#BoundConst<u8>>" { output.slice_origin = value.slice_origin.clone() }
     if result_slice(ty) {
         output.roots = borrow_roots(value)
         output.exclusive_root = value.exclusive_root.clone()

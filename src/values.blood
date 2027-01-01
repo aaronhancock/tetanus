@@ -283,6 +283,13 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         origin.text = owner
         return p.convert_associated(origin, name, hint)?
     }
+    if bit_count_method(at.text,name) {
+        p.expect("(")?
+        let recv = p.expression(0,at.text)?
+        require_type(at,at.text,recv.ty)?
+        p.finish_args()?
+        return bit_count(recv,name)
+    }
     if native_checked_method(at.text, name) {
         p.expect("(")?
         let recv = p.expression(0, at.text)?
@@ -830,6 +837,24 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         return expr("({ $body; order })", "Option<TtOrdering>")
     }
     if recv.ty == "&mut Formatter" && (name == "debug_tuple" || name == "debug_struct") { return p.debug_builder(recv, at)? }
+    if method_call && name == "rev" && p.user_iterator(ty) {
+        if is_ref(recv.ty) || !p.supports_bound(ty,"DoubleEndedIterator") || p.needs_drop(ty)? {
+            fail error_at(at,"rev requires an owned double-ended iterator without custom drop")
+        }
+        p.expect("(")?
+        p.expect(")")?
+        p.check_move(recv,at)?
+        if recv.named_place && !p.copy_capture(ty) { p.transfer_local(recv.code) }
+        return Expr { code: stored_value(recv), ty:"#Rev<$ty>",roots:recv.roots.clone() }
+    }
+    if method_call && ty.starts_with("#Rev<") && (name == "next" || name == "next_back" || name == "size_hint") {
+        let child = type_args(ty)[0]
+        let target = if name == "next" { "next_back" } else if name == "next_back" { "next" } else { "size_hint" }
+        let .Some(n) = p.function("${type_name(child)}::$target") else { fail error_at(at,"missing iterator operation") }
+        let inner = recv.clone()
+        inner.ty = if recv.ty.starts_with("&mut ") { "&mut $child" } else if is_ref(recv.ty) { "&$child" } else { child.clone() }
+        return p.invoke(n,at,.Some(inner),hint)?
+    }
     if method_call && ty.starts_with("#Hidden") && p.opaque_method(recv, at, hint)? is .Some(value) { return value }
     if method_call && p.has_trait_method(ty, name) { return p.trait_method(recv, at, hint)? }
     if method_call && p.shared_method(recv, at, hint)? is .Some(value) { return value }
@@ -962,6 +987,13 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
                         }
                     }
                     let roots: Vec<str> = if f.lifetime == "'static" { ["#static"] } else { borrow_roots(recv) }
+                    if f.bounded_input {
+                        if !recv.named_place { fail error_at(at,"expected a named cursor record") }
+                        let origin = for member in p.records[i].fields {
+                            if member.bounded_input { break "$code.${member.code}.0" }
+                        } else { fail error_at(at,"missing byte cursor storage") }
+                        return Expr { code:"$code.f_$field.1", ty:"#BoundConst<u8>", slice_origin:origin, roots, writable }
+                    }
                     if f.code == p.byte_record_field(ty) {
                         return p.byte_record_slice(recv, "$code.f_$field", at)?
                     }
@@ -1040,6 +1072,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         p.expect(")")?
         return expr("($code).$name(${value.code})", "bool")
     }
+    if bit_count_method(ty,name) { p.finish_args()?; return bit_count(recv,name) }
     if native_checked_method(ty, name) { return p.native_checked_call(recv, at)? }
     p.expect(")")?
     if recv.slice_span != "" && (name == "len" || name == "is_empty") && (p.slot_owner(recv.slice_origin, element(ty)) != "" || p.slice_enum(recv.slice_origin, element(ty), at)?.is_some()) {

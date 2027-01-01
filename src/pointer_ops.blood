@@ -56,7 +56,7 @@ fn thin_pointer(source: Expr, item: str, mutable: bool, at: lex.Token) -> Expr f
 // would compare unrelated values and permit invalid loads.
 fn Parser.pointer_inputs(p: Parser, mut params: Vec<Binding>, start: u64, end: u64) {
     for j in 0..params.len() {
-        if !params[j].ty.starts_with("#Const<") || params[j].name == "_" { continue }
+        if params[j].bounded_input || !params[j].ty.starts_with("#Const<") || params[j].name == "_" { continue }
         let item = type_args(params[j].ty)[0]
         if !copy_scalar(item) { continue }
         for i in start..end {
@@ -87,6 +87,10 @@ fn place_ptr(ty: str) -> bool {
 // Address equality for local places whose identities survive lowering.
 // Allocation identities are never exposed as numeric addresses.
 fn Parser.address_comparison(p: Parser, x: Expr, op: str, y: Expr, at: lex.Token) -> str fails { Diagnostic } {
+    if x.ty == "#BoundConst<u8>" && y.ty == x.ty && precedence(op) == 3 {
+        if x.slice_origin == "" || x.slice_origin != y.slice_origin { fail error_at(at,"expected pointers into the same backing") }
+        return "((${x.code}).start $op (${y.code}).start)"
+    }
     if op != "==" && op != "!=" { return "" }
     if p.raw_vectors && integer_pointer(x.ty) && integer_pointer(y.ty) {
         require_type(at, x.ty, y.ty)?
@@ -291,6 +295,23 @@ fn Parser.ptr_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { D
     }
     if name == "copy_to" || name == "copy_to_nonoverlapping" || name == "copy_from" ||
         name == "copy_from_nonoverlapping" { return p.ptr_copy(recv, at, name.starts_with("copy_from"))? }
+    if recv.ty == "#BoundConst<u8>" && sequence_at(p.tokens,p.pos,[")",".","saturating_sub","("]) {
+        return p.cursor_difference(recv,at)?
+    }
+    if name == "wrapping_add" && backed_ptr(recv.ty) {
+        // Only the original slice's one-past pointer is known not to wrap.
+        let root = recv.slice_origin
+        if recv.code != "tt_cursor(tt_full(($root).len()))" ||
+            !sequence_at(p.tokens,p.pos+1,[".","len","(",")"]) {
+            fail error_at(at,"wrapping_add requires a known in-bounds slice extent")
+        }
+        let arg = p.take()?
+        let slice = p.local(arg.text,arg)?
+        if slice.code != root || !shared_slice(slice.ty) { fail error_at(at,"expected the same slice") }
+        p.pos += 4
+        p.finish_args()?
+        return Expr { code:"tt_advance(${recv.code},($root).len())", ty:recv.ty.clone(), slice_origin:root.clone() }
+    }
     if name == "add" || name == "sub" || name == "offset" || name == "offset_from" {
         if p.unsafe_depth == 0 || !backed_ptr(recv.ty) { fail error_at(at, "pointer arithmetic requires unsafe and a backed collection") }
         if name == "offset_from" {
@@ -306,6 +327,21 @@ fn Parser.ptr_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { D
         p.finish_args()?
         let helper = if name == "add" { "tt_advance" } else if name == "sub" { "tt_retreat" } else { "tt_offset" }
         return Expr { code: "$helper(${recv.code}, $amount)", ty: recv.ty.clone(), slice_origin: recv.slice_origin.clone() }
+    }
+    if recv.ty == "#BoundConst<u8>" && p.unsafe_depth > 0 {
+        let owner = if p.has_trait_method("#Const<u8>",name) { "#Const<u8>" } else { "#AddrConst<u8>" }
+        if p.has_trait_method(owner,name) {
+            let index = p.resolve_call(owner,"",name,at,"",false)?
+            let f = p.functions[index]
+            if f.params.len() == 2 && f.params[0].name == "self" && f.params[0].ty == f.owner && f.params[1].ty == f.owner &&
+                f.result == "usize" && sequence_at(p.tokens,f.start,["{","usize","::","try_from","(","self",".","offset_from","(",f.params[1].name.clone(),")",")",".","unwrap_unchecked","(",")","}"]) {
+                if !f.unsafe_fn { fail error_at(at,"offset_from requires unsafe") }
+                let other = p.expression(0,"")?
+                p.finish_args()?
+                if other.ty != recv.ty || other.slice_origin != recv.slice_origin { fail error_at(at,"expected pointers into one allocation") }
+                return expr("({ let hi = (${recv.code}).start; let lo = (${other.code}).start; assert hi >= lo; hi-lo })","usize")
+            }
+        }
     }
     p.ptr_access(recv, at)?
 }
@@ -681,4 +717,41 @@ fn Parser.copy_allocation(p: Parser, src: Expr, dst: Expr, at: lex.Token) -> str
         return "match $cursor { .Inline($cursor) => { $code }, .Allocation($cursor) => $direct }"
     }
     code
+}
+
+// A difference of two addresses in the same allocation is independent
+// of the allocation's numeric base. Admit an extension method only when
+// its resolved body is exactly the side-effect-free pointer cast.
+priv fn Parser.cursor_difference(mut p:Parser, recv:Expr, at:lex.Token) -> Expr fails { Diagnostic } {
+    let name = at.text
+    if name != "addr" {
+        let owner = if p.has_trait_method("#Const<u8>",name) { "#Const<u8>" } else { "#AddrConst<u8>" }
+        let index = p.resolve_call(owner,"",name,at,"",false)?
+        let f = p.functions[index]
+        if f.unsafe_fn || f.params.len() != 1 || f.params[0].name != "self" || f.params[0].ty != f.owner ||
+            f.result != "usize" || !sequence_at(p.tokens,f.start,["{","self","as","usize","}"]) {
+            fail error_at(at,"expected an address projection")
+        }
+    }
+    p.pos += 4
+    let root = p.take()?
+    let src = p.local(root.text,root)?
+    let .Some(i) = p.record(pointee(src.ty)) else { fail error_at(root,"expected a borrowed cursor record") }
+    p.expect(".")?
+    let rhs = p.take()?
+    let same = false
+    let other = ""
+    for field in p.records[i].fields {
+        if !field.bounded_input { continue }
+        let code = "${src.code}.${field.code}"
+        if recv.slice_origin.starts_with("${src.code}.f_") && recv.code == "$code.1" { same = true }
+        if field.name == rhs.text { field.visible(rhs)?; other = "$code.1" }
+    }
+    if !same || other == "" { fail error_at(rhs,"expected cursors from one borrowed slice") }
+    p.expect(".")?
+    p.expect(name)?
+    p.expect("(")?
+    p.expect(")")?
+    p.finish_args()?
+    expr("({ let upper = ${recv.code}.start; let lower = $other.start; if upper > lower { upper-lower } else { 0u64 } })","usize")
 }

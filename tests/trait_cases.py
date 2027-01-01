@@ -299,6 +299,11 @@ fn endpoints<T>() -> (Writer<T>, Reader<T>) {
 """
 
 VALID = {
+    "standard_string_group": """
+use std::string::{String, ToString};
+fn text<T: ToString>(value: T) -> String { value.to_string() }
+fn main() { println!("{}", text(42i32)); }
+""",
     "qualified_read_bound": """
 use std::fs::File;
 fn read<R: std::io::Read>(mut input: R) -> usize {
@@ -1523,6 +1528,15 @@ fn main() {
 }
 
 INVALID = {
+    "duplicate_string_import": """
+use std::string::{String, ToString, ToString};
+fn main() {}
+""",
+    "string_import_conflicts_with_type": """
+use std::string::{String, ToString};
+struct String;
+fn main() {}
+""",
     "qualified_read_bound_is_distinct": """
 trait Read {}
 impl Read for bool {}

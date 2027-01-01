@@ -1014,6 +1014,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
     if standard && sequence_at(p.tokens, p.pos, ["sync", "::", "atomic", "::", "{"]) { return p.standard_group()? }
     if standard && sequence_at(p.tokens, p.pos, ["sync", "::", "atomic"]) { return p.atomic_import()? }
     if standard && sequence_at(p.tokens, p.pos, ["sync", "::", "{"]) { return p.standard_group()? }
+    if origin == "std" && sequence_at(p.tokens, p.pos, ["string", "::", "{"]) { return p.standard_group()? }
     if standard && (p.at("{") || ((p.at("io") || p.at("hash") || p.at("ptr") || p.at("cmp") || p.at("mem") || p.at("ops") || p.at("borrow") || p.at("hint") || p.at("panic")) && p.pos+2 < p.tokens.len() &&
         p.tokens[p.pos+2].text == "{")) { return p.standard_group()? }
     if origin == "core" && p.at("cell") { return p.os_import()? }
@@ -1096,7 +1097,16 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             p.expect(";")?
             return
         }
-        if origin == "std" && ((part == "boxed" && name == "Box") || (part == "string" && name == "String") ||
+        if origin == "std" && part == "string" && (name == "String" || name == "ToString") {
+            let scope = p.tokens[p.pos-1].scope.clone()
+            for import in p.imported {
+                if import.ty == "#StringPrelude" && import.name == name && import.private_scope == scope &&
+                    import.scope_depth == p.depth { fail p.error("duplicate import '$name'") }
+            }
+            p.imported.push(Binding { name, code: "", ty: "#StringPrelude", private_scope: scope, scope_depth: p.depth })
+            return p.expect(";")?
+        }
+        if origin == "std" && ((part == "boxed" && name == "Box") ||
             (part == "vec" && name == "Vec")) { p.expect(";")?; return }
         if origin == "std" && part == "alloc" && (name == "Layout" || name == "LayoutError" || name == "LayoutErr") {
             let local = if p.eat("as") { p.ident()? } else { name.clone() }
@@ -1201,6 +1211,12 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             p.expect(";")?
             return
         }
+        if part == "iter" && name == "Rev" {
+            let local = if p.eat("as") { p.ident()? } else { "Rev" }
+            p.expect(";")?
+            if local != "_" { p.aliases.push(Binding { name: local, code: "I", ty: "#Rev<I>" }) }
+            return
+        }
         if part == "pin" && name == "Pin" {
             let local = if p.eat("as") { p.ident()? } else { "Pin" }
             p.expect(";")?
@@ -1208,7 +1224,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             return
         }
         if (part == "task" && name == "Poll") ||
-            (part == "iter" && (name == "Rev" || name == "FromIterator" || name == "Extend" || name == "IntoIterator" || name == "FusedIterator")) ||
+            (part == "iter" && (name == "FromIterator" || name == "Extend" || name == "IntoIterator" || name == "FusedIterator")) ||
             (part == "ops" && (name == "RangeBounds" || name == "Range")) ||
             (part == "slice" && name == "SliceIndex") ||
             (part == "arch" && name == "asm") || (part == "error" && name == "Error") ||

@@ -740,7 +740,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         return "let $code: TtStorageCursor = .Inline(${value.code})"
     }
     if value.ty.starts_with("#SelectedConst<") || value.ty.starts_with("#BoundNonNull<") || value.ty.starts_with("Option<#BoundNonNull<") || value.ty.starts_with("#SlotMut<") || value.ty.starts_with("#SlotConst<") || backed_ptr(value.ty) || wide_ptr(value.ty) || value.ty.starts_with("#ArrayPtr<") || byte_slot_pointer(value.ty) {
-        if writable { fail error_at(at, "reassigning collection pointers is unsupported") }
+        if writable && value.ty != "#BoundConst<u8>" { fail error_at(at, "reassigning collection pointers is unsupported") }
         let i = p.locals.len()-1
         let last = p.last_local_use(name)
         p.locals[i].slice_origin = value.slice_origin.clone()
@@ -908,6 +908,14 @@ fn assignment(op: str) -> bool {
 fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     let op = p.take()?
     if !lhs.writable { fail error_at(op, "assignment requires a mutable binding or field") }
+    if lhs.ty == "#BoundConst<u8>" {
+        if op.text != "=" { fail error_at(op,"expected a byte pointer assignment") }
+        let next = p.expression(0,lhs.ty)?
+        if next.ty != lhs.ty || next.slice_origin != lhs.slice_origin || lhs.slice_origin == "" {
+            fail error_at(op,"byte pointer reassignment requires the same backing")
+        }
+        return "${lhs.code} = ${next.code}"
+    }
     if lhs.ty == "#MaybeUninit<u8>" && lhs.byte_backing is .Some(backing) {
         if op.text != "=" || backing.initialized != "false" || backing.legacy != "false" || backing.valid == "" {
             fail error_at(op, "use write to update a borrowed byte slot")
@@ -1827,11 +1835,15 @@ fn Parser.break_hint_at(p: Parser, index: u64) -> str {
     if expected == "#statement" { "()" } else if expected.starts_with("?") { expected[1..].clone() } else { expected.clone() }
 }
 
-fn Parser.loop_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
+fn Parser.loop_value(mut p: Parser, hint: str, wrapper: bool = false) -> Expr fails { Diagnostic } {
     if p.labels.is_empty() && p.recursive_cursor(hint)? is .Some(value) { return value }
     let labels = p.labels.len()
     let setup = ""
-    if p.tokens[p.pos].kind == "lifetime" {
+    if wrapper {
+        let code = "exit_${p.pos}"
+        p.labels.push(Binding { name:"#wrapper", code:code.clone(), ty:"${p.loops+1}" })
+        setup = "let $code = 0u8; "
+    } else if p.tokens[p.pos].kind == "lifetime" {
         let label = p.take()?
         p.expect(":")?
         let code = "jump_${p.pos}"

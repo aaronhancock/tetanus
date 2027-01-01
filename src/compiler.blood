@@ -14,6 +14,7 @@ struct ScalarPlace {
 
 struct Binding {
     bounded_input: bool = false,
+    range_input: str = "",
     targets: Vec<ScalarPlace> = [],
     member: str = "",
     range_reservation: bool = false,
@@ -207,6 +208,7 @@ struct Parser {
     block_targets: Vec<BlockTarget> = [],
     value_loops: Vec<u64> = [],
     split_origin: str = "",
+    byte_output: str = "",
     unsafe_depth: u64 = 0,
     const_context: bool = false,
     view_result: bool = false,
@@ -673,6 +675,28 @@ fn Parser.signature(mut p: Parser, inherited: Vec<(str, str)> = []) fails { Diag
             t.text == "eprint" || t.text == "eprintln" || t.text == "dbg" || t.text == "panic" ||
             t.text == "unreachable" || t.text == "unimplemented" || t.text == "todo") { io = true }
     }
+    if lifetime_start >= 3 && p.tokens[lifetime_start-3].text == "unsafe" {
+        let pointers = [j for j in 0..params.len() if params[j].ty == "#Const<u8>" && params[j].name != "_"]
+        if pointers.len() == 1 && result == "Option<#Const<u8>>" {
+            let j = pointers[0]
+            params[j].bounded_input = true
+            params[j].range_input = params[j].code.clone()
+        }
+        if pointers.len() == 2 && (for k in start+1..p.pos-1 {
+            let t = p.tokens[k].text
+            if t != params[pointers[0]].name && t != params[pointers[1]].name { continue }
+            if k+2 < p.pos && p.tokens[k+1].text == "," && p.tokens[k+2].text == params[pointers[1]].name &&
+                t == params[pointers[0]].name && (p.tokens[k-1].text == "(" || p.tokens[k-1].text == ",") { break true }
+            if p.tokens[k+1].text == "." || p.tokens[k-1].text == "*" ||
+                (k >= start+4 && p.tokens[k-1].text == "=" && sequence_at(p.tokens,k-4,["let","mut"])) { break true }
+        } else { false }) {
+            let first = params[pointers[0]].code.clone()
+            for j in pointers {
+                params[j].bounded_input = true
+                params[j].range_input = first.clone()
+            }
+        }
+    }
     p.pointer_inputs(mut params, start, p.pos)
     for j in 0..params.len() {
         if params[j].ty != "#Const<u8>" { continue }
@@ -780,6 +804,17 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>, variant: bool
     }
     p.regions = previous_regions
     if fields.is_empty() && !generic.is_empty() { fail p.error("unused type parameter on empty struct") }
+    // A lifetime marker for an immutable byte slice lets a record retain
+    // a shared view and a checked cursor instead of an integer address.
+    if !variant && generic.is_empty() && lifetimes.len() == 1 &&
+        (for f in fields { if f.ty == "#PhantomData<&[u8]>" && f.lifetime == lifetimes[0] { break true } } else { false }) {
+        for j in 0..fields.len() {
+            if fields[j].ty == "#AddrConst<u8>" {
+                fields[j].bounded_input = true
+                fields[j].lifetime = lifetimes[0].clone()
+            }
+        }
+    }
     p.records.push(Record { name: name.clone(), generic, lifetimes, invariant_lifetimes, callback_regions, fields, derives: derives.clone() })
 }
 
@@ -951,6 +986,15 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
 
 fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     let sig = p.functions[index].clone()
+    p.byte_output = ""
+    if sig.result == "Option<#Const<u8>>" {
+        for param in sig.params {
+            if param.range_input == "" { continue }
+            sig.result = "Option<#BoundConst<u8>>"
+            p.byte_output = "bytes_${param.range_input}"
+            break
+        }
+    }
     if !sig.regions.output_args.is_empty() && p.enum_index(type_name(sig.result)).is_some() {
         p.check_generic_exit(sig)?
     }
@@ -1056,9 +1100,13 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
         let pointer = if pinned != "" { pinned } else { b.ty.clone() }
         let ty = pointee(pointer)
         if b.bounded_input {
-            args.push("${b.code}: TtSpan, bytes_${b.code}: [u8]")
+            let first = b.range_input == "" || b.range_input == b.code
+            let cursor = if b.writable { "input_${b.code}" } else { b.code.clone() }
+            if b.writable { prelude.push("let ${b.code} = $cursor; ") }
+            if first { args.push("$cursor: TtSpan, bytes_${b.code}: [u8]") }
+            else { args.push("$cursor: TtSpan") }
             p.locals[i].ty = "#BoundConst<u8>"
-            p.locals[i].slice_origin = "bytes_${b.code}"
+            p.locals[i].slice_origin = if first { "bytes_${b.code}" } else { "bytes_${b.range_input}" }
         } else if p.locals[i].scalar_loan != "" {
             args.push("${b.code}: ${scalar_loan_type(b.ty)}")
         } else if hidden_borrow_payload(b.ty) {
@@ -1099,12 +1147,18 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     }
     else if projection { out.push(" -> view ${p.storage_type(pointee(sig.result))?}") }
     else if sig.result != "()" { out.push(" -> ${p.storage_type(sig.result)?}") }
-    if !shared_slots && (projection || p.result_slice_value(sig.result) || sig.opaque_view_return || native_option_view(sig.result) || p.record_option_view(sig.result) || sig.result == "#IoSlice" ||
+    let cursor_result = if p.record(sig.result) is .Some(id) {
+        for field in p.records[id].fields { if field.bounded_input { break true } } else { false }
+    } else { false }
+    if !shared_slots && (projection || cursor_result || p.result_slice_value(sig.result) || sig.opaque_view_return || native_option_view(sig.result) || p.record_option_view(sig.result) || sig.result == "#IoSlice" ||
         sig.result.starts_with("#TreeCursor<") || shared_slice_cursor(sig.result) || (shared_slice(sig.result) && !promoted)) {
         let origins: Vec<str> = []
         for i in 0..sig.regions.inputs.len() {
             let input = sig.regions.inputs[i]
-            if !sig.regions.outlives(input.1, sig.regions.output) { continue }
+            if cursor_result {
+                if !((sig.regions.output_args.is_empty() && sig.regions.inputs.len() == 1) ||
+                    (for label in sig.regions.output_args { if sig.regions.outlives(input.1,label) { break true } } else { false })) { continue }
+            } else if !sig.regions.outlives(input.1, sig.regions.output) { continue }
             if !byte_slots_view_input(sig.params[i].ty, sig.result) { origins.push(input.0.clone()) }
             if p.locals[i].byte_backing is .Some(backing) { origins.push(backing.bytes.clone()) }
         }
@@ -1426,6 +1480,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
             }
             let storage = if !record.generic.is_empty() && p.storage_field(field.ty) { "Storage_${field.code}" }
                 else if p.scalar_loan_field(record, field) { scalar_loan_type(field.ty) }
+                else if field.bounded_input { "([u8], TtSpan)" }
                 else if field.code == byte_field { "TtSpan" }
                 else if shared_slice(field.ty) || mutable_slice(field.ty) { "Vec<${blood_type(element(pointee(field.ty)))}>" }
                 else { p.storage_type(field.ty)? }

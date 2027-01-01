@@ -671,6 +671,14 @@ fn Parser.check_projection_method(p: Parser, f: Function, site: u64) -> str fail
 }
 
 fn Parser.check_declarations(p: Parser) fails { Diagnostic } {
+    for import in p.imported {
+        if import.ty != "#StringPrelude" || (import.private_scope != "" && import.private_scope != "crate") { continue }
+        let name = import.name
+        if p.record(name).is_some() || p.enum_index(name).is_some() || p.trait_index(name).is_some() ||
+            (for alias in p.aliases { if alias.name == name { break true } } else { false }) {
+            fail p.error("duplicate type name '$name'")
+        }
+    }
     for rule in p.trait_impls {
         if rule.name == "Ord" && p.trait_index("Ord").is_none() &&
             (!p.prove_bound(rule.owner, "Eq", rule.generic, []) || !p.prove_bound(rule.owner, "PartialOrd", rule.generic, [])) {

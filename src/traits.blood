@@ -873,7 +873,7 @@ priv fn Parser.call_mixed_method(mut p: Parser, recv: Expr, method: MixedMethod,
     output
 }
 
-priv fn Parser.resolve_call(p: Parser, owner: str, interface: str, name: str, at: lex.Token, arg: str, infer_interface: bool) -> u64 fails { Diagnostic } {
+fn Parser.resolve_call(p: Parser, owner: str, interface: str, name: str, at: lex.Token, arg: str, infer_interface: bool) -> u64 fails { Diagnostic } {
     let result: Option<u64> = .None
     let preferred = false
     let ambiguous = false
@@ -1182,6 +1182,13 @@ fn Parser.qualified_call(mut p: Parser, at: lex.Token, hint: str) -> Expr fails 
         if p.constant_index(ty, "", method.text, method)? is .Some(i) {
             let c = p.constants[i]
             return Expr { code: c.code.clone(), ty: c.ty.clone(), roots: ["#static"] }
+        }
+        if p.has_trait_method(ty,method.text) {
+            let idx = p.resolve_method(ty,"",method.text,method)?
+            if p.at("(") || p.at("::") { return p.invoke_owner(idx, method, .None, hint, ty)? }
+            let f = p.functions[idx]
+            if !f.generic.is_empty() || f.unsafe_fn { fail error_at(method,"expected a concrete safe method") }
+            return expr("()","#FnItem$idx")
         }
         fail error_at(method, "unknown associated item on '$ty'")
     }

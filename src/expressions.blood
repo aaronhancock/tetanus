@@ -477,6 +477,12 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     let name = t.text
     if t.kind == "id" {
         let (neon,extra) = p.neon_path(t,p.pos)
+        if neon_type(neon) && sequence_at(p.tokens,p.pos+extra,["::"]) {
+            p.pos += extra
+            let owner = t.clone()
+            owner.text = "#$neon"
+            return p.associated(owner,hint)?
+        }
         if neon_op(neon) && (extra != 0 || (p.function(name).is_none() &&
             !(for b in p.locals { if b.name == name { break true } } else { false }))) {
             p.pos += extra
@@ -504,7 +510,10 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         let ty = if hint == "" || hint == "_" { "()" } else { hint.clone() }
         return expr("({ if true { break }; tt_abort<${blood_type(ty)}>() })", ty)
     }
-    if name == "<" { return p.qualified_call(t, hint)? }
+    if name == "<" || name == "<<" {
+        if name == "<<" { p.pos -= 1; p.open_type()? }
+        return p.qualified_call(t, hint)?
+    }
     if name == "(" && (p.at("||") || p.at("|") || p.at("move")) {
         return p.immediate_closure(t, hint)?
     }

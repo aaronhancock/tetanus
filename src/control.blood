@@ -64,7 +64,8 @@ fn loop_result_write(index: u64, payload: str, ty: str) -> str {
 }
 
 fn Parser.label_jump(mut p: Parser, kind: lex.Token) -> (str, u64) fails { Diagnostic } {
-    let token = p.take()?
+    let token = if kind.kind == "wrapper_exit" { kind.clone() } else { p.take()? }
+    if kind.kind == "wrapper_exit" { token.text = "#wrapper" }
     let i = p.labels.len()
     while i > 0 {
         i -= 1
@@ -88,10 +89,10 @@ fn Parser.loop_jump(mut p: Parser) -> str fails { Diagnostic } {
     let out = ""
     if p.loops == 0 { fail p.error("'${at.text}' outside a loop") }
     let kind = p.take()?
-    if p.tokens[p.pos].kind != "lifetime" && p.block_target(p.breaks.len()-1).is_some() {
+    if kind.kind != "wrapper_exit" && p.tokens[p.pos].kind != "lifetime" && p.block_target(p.breaks.len()-1).is_some() {
         fail error_at(kind, "unlabeled jump in a labeled block")
     }
-    let (jump, index) = if p.tokens[p.pos].kind == "lifetime" { p.label_jump(kind)? }
+    let (jump, index) = if kind.kind == "wrapper_exit" || p.tokens[p.pos].kind == "lifetime" { p.label_jump(kind)? }
         else { (kind.text.clone(), p.breaks.len()-1) }
     if kind.text == "continue" { p.check_loop_drops(index, kind)? }
     if kind.text == "break" {

@@ -154,6 +154,42 @@ fn scalar_method(recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
     }
 }
 
+fn bit_count_method(ty: str, name: str) -> bool {
+    integer.valid(ty) && (name == "count_ones" || name == "count_zeros" ||
+        name == "leading_ones" || name == "leading_zeros" || name == "trailing_ones" || name == "trailing_zeros")
+}
+
+priv fn wide_bit_count(recv: Expr, ty: str, name: str) -> Expr {
+    let value = if ty == "i128" { "tt_i128_bits(${recv.code})" } else { recv.code.clone() }
+    let invert = name == "count_zeros" || name == "leading_ones" || name == "trailing_ones"
+    let hi = if invert { "n.hi ^ std.u64.MAX" } else { "n.hi" }
+    let lo = if invert { "n.lo ^ std.u64.MAX" } else { "n.lo" }
+    let operation = if name.starts_with("count") {
+        "std.u64.popcount(hi) + std.u64.popcount(lo)"
+    } else if name.starts_with("leading") {
+        "if hi == 0u64 { 64u64 + std.u64.leading_zeros(lo) } else { std.u64.leading_zeros(hi) }"
+    } else {
+        "if lo == 0u64 { 64u64 + std.u64.trailing_zeros(hi) } else { std.u64.trailing_zeros(lo) }"
+    }
+    expr("({ let n = $value; let hi = $hi; let lo = $lo; ($operation).to_u32() })", "u32")
+}
+
+fn bit_count(recv: Expr, name: str) -> Expr {
+    let ty = pointee(recv.ty)
+    if integer.wide(ty) { return wide_bit_count(recv, ty, name) }
+    let native = integer.target(ty)
+    let target = native.replace("i","u")
+    let value = if native == target { recv.code.clone() } else { "(${recv.code}).to_$target()" }
+    let operand = if name == "count_zeros" || name == "leading_ones" || name == "trailing_ones" {
+        "(($value) ^ std.$target.MAX)"
+    } else { value }
+    let operation = if name.starts_with("count") { "popcount" }
+        else if name.starts_with("leading") { "leading_zeros" } else { "trailing_zeros" }
+    let code = "std.$target.$operation($operand)"
+    if target == "u32" { return expr(code, "u32") }
+    expr("($code).to_u32()", "u32")
+}
+
 fn native_checked_method(ty: str, name: str) -> bool {
     if !integer.valid(ty) || integer.wide(ty) { return false }
     name == "checked_add" || name == "checked_sub" || name == "checked_mul" ||
