@@ -1015,6 +1015,14 @@ fn enum_access(e: Enumeration, root: str, span: str, index: str, op: str = "", v
     "({ ${head}let offset = tt_index($span, $index); match $mode$root { ${std.text.join(arms, ", ")} } })"
 }
 
+// A full string slice can delegate directly to a str method. This is
+// only an ABI candidate. Check the resolved call and owner in expression.
+fn Parser.enum_slot_delegate(p: Parser, f: Function) -> bool {
+    f.params.len() == 2 && f.params[0].ty == "&String" && f.end == f.start+11 &&
+        sequence_at(p.tokens, f.start, ["{", f.params[0].name.clone(), "[", "..", "]", "."]) &&
+        sequence_at(p.tokens, f.start+7, ["(", f.params[1].name.clone(), ")", "}"])
+}
+
 fn Parser.enum_element_projection(p: Parser, f: Function) -> Option<Binding> {
     if f.params.len() != 2 || !f.params[1].ty.starts_with("&mut ") { return .None }
     let reference = if f.result.starts_with("Option<") { type_args(f.result)[0].clone() } else { f.result.clone() }
@@ -1033,14 +1041,15 @@ fn Parser.enum_element_projection(p: Parser, f: Function) -> Option<Binding> {
             entry = for i in start..f.end { if sequence_at(p.tokens, i, [".", "entry", "("]) { break true } } else { false }
         }
     }
-    if !entry {
+    let delegate = p.enum_slot_delegate(f)
+    if !entry && !delegate {
         if !sequence_at(p.tokens,f.start,["{","match",f.params[1].name.clone(),"{"]) { return .None }
         if !(for i in f.start..f.end { if sequence_at(p.tokens,i,[".","get_mut","("]) { break true } } else { false }) { return .None }
     }
     let selected: Option<Binding> = .None
     for variant in p.enums[e].variants {
         let vector = pointee(f.params[0].ty) == "usize" && variant.ty == "Vec<$item>"
-        let map = f.params[0].ty == "&str" && (entry || f.result.starts_with("Option<")) &&
+        let map = (delegate || (f.params[0].ty == "&str" && (entry || f.result.starts_with("Option<")))) &&
             p.enum_map_field(variant.ty, item).is_some()
         if vector || map {
             if selected.is_some() { return .None }

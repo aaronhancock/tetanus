@@ -705,7 +705,8 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             value = p.borrow_object(value, expected, at)?
         }
         if is_ref(expected) && !expected.starts_with("&mut ") && value.ty == "&mut ${pointee(expected)}" &&
-            p.enum_index(pointee(expected)).is_some() && value.named_place && value.entry_slot == "" {
+            p.enum_index(pointee(expected)).is_some() && value.entry_slot == "" &&
+            (value.named_place || (value.borrowed_place && !value.writable && !value.roots.is_empty())) {
             value.roots = borrow_roots(value)
             value.ty = expected.clone()
             value.writable = false

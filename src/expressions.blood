@@ -115,6 +115,23 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
         else { p.prefix(hint, statement)? }
     let compared = false
     while true {
+        if statement && p.depth == 1 && p.at("}") && p.locals.len() == 2 &&
+            p.locals[1].enum_vector_variant != "" && p.defining_function is .Some(index) {
+            let f = p.functions[index]
+            if start == f.start+1 && p.pos == f.end-1 && p.enum_slot_delegate(f) {
+                if !left.tree_index || left.ty != f.result || left.exclusive_root != f.params[1].code ||
+                    left.enum_vector_variant != p.locals[1].enum_vector_variant {
+                    fail p.error("expected a mutable enum slot from the backing input")
+                }
+                if left.ty.starts_with("&mut ") {
+                    let call = "({ ${left.entry_setup}; ${left.entry_slot} })"
+                    left.code = call.clone()
+                    left.slice_origin = left.exclusive_root.clone()
+                    left.element_index = call
+                }
+                break
+            }
+        }
         if left.tree_index {
             let optional = left.ty.starts_with("Option<")
             let method = optional && (sequence_at(p.tokens,p.pos,[".","unwrap","("]) ||
@@ -269,7 +286,8 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
             if ty.starts_with("#FnPtr<") && (left.ty == ty || (left.ty.starts_with("#StoredFn<") && type_args(left.ty) == type_args(ty))) {
                 continue
             }
-            if ty == "_" && (hint.starts_with("Box<dyn ") || shared_slice(hint) || integer.valid(hint) || is_float(hint)) {
+            if ty == "_" && (hint.starts_with("Box<dyn ") || shared_slice(hint) || integer.valid(hint) ||
+                scalar_type(hint) || hint == "bool") {
                 ty = hint.clone()
             }
             if shared_slice(ty) && left.ty.starts_with("&[") {
@@ -1008,12 +1026,17 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             return Expr { code: p.tagged(v), ty: pointee(v.ty), roots: borrow_roots(v), borrowed_place: true,
                           writable: v.ty.starts_with("&mut dyn "), dynamic_case: v.dynamic_case, exclusive_root: v.code.clone() }
         }
-        if (v.ty.starts_with("&&") || v.ty.starts_with("&mut &")) && v.roots.is_empty() {
+        // A shared view through a stored mutable reference borrows the
+        // outer place. It cannot keep the inner mutable reference's loan.
+        let shared_mutable = v.ty.starts_with("&&mut ")
+        if shared_mutable {
+            if v.roots.is_empty() { v.roots = [v.code.clone()] }
+        } else if (v.ty.starts_with("&&") || v.ty.starts_with("&mut &")) && v.roots.is_empty() {
             for field in p.regions.fields {
                 if field.place == "#inner:${v.code}" { v.roots.push(field.place.clone()); break }
             }
         }
-        if v.ty.starts_with("&&") && !v.roots.is_empty() && v.roots[v.roots.len()-1].starts_with("#binding:") {
+        if !shared_mutable && v.ty.starts_with("&&") && !v.roots.is_empty() && v.roots[v.roots.len()-1].starts_with("#binding:") {
             v.roots.truncate(v.roots.len()-1)
         }
         return Expr { code: v.code.clone(), ty: pointee(v.ty),

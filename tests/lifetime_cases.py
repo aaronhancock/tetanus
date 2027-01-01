@@ -143,6 +143,32 @@ fn main() {
 }
 """
 CASES = {
+    "shared_reborrow_through_nested_mutable_enum": """
+        enum Item { Num(i64), Empty }
+        fn equals(value: &Item, n: i64) -> bool {
+            match value { Item::Num(x) => *x == n, _ => false }
+        }
+        impl<'a> PartialEq<i64> for &'a mut Item {
+            fn eq(&self, other: &i64) -> bool {
+                equals(*self, *other)
+            }
+        }
+        fn main() {
+            let mut value = Item::Num(42);
+            let x = &mut value;
+            println!("{}", x.eq(&42));
+        }
+    """,
+    "infer_boolean_and_char_cast_targets": """
+        fn check_bool(value: bool) -> bool { value }
+        fn get_char(value: char) -> char { value }
+
+        fn main() {
+            let flag = true;
+            let inferred: bool = flag as _;
+            println!("{} {} {}", inferred, check_bool(*&flag as _), get_char(65u8 as _));
+        }
+    """,
     "trait_receiver_borrows_string_range": """
         trait Index {
             fn test(&self) -> usize;
@@ -578,6 +604,24 @@ BAD_DECL = {
 }
 INVALID = {name: code+" fn main(){}" for name, code in BAD_DECL.items()}
 INVALID.update({
+    "nested_mutable_enum_view_cannot_outlive_outer_loan": """
+        enum Data { Empty, Number(i32) }
+        fn share<'a>(item: &'a Data) -> &'a Data { item }
+        fn invalid<'a, 'b>(item: &'a &'b mut Data) -> &'b Data {
+            share(*item)
+        }
+        fn main() {}
+    """,
+    "cannot_write_through_shared_reference_to_mutable_enum": """
+        enum Data { Empty, Number(i32) }
+        fn write(item: &mut Data) { *item = Data::Empty; }
+        fn invalid(item: &&mut Data) { write(*item); }
+        fn main() {}
+    """,
+    "inferred_cast_does_not_convert_integer_to_boolean": """
+        fn check_bool(value: bool) -> bool { value }
+        fn main() { println!("{}", check_bool(1u8 as _)); }
+    """,
     "ordered_map_get_mut_reserves_owner_during_assignment": """
         use std::collections::BTreeMap;
         fn main() {

@@ -724,7 +724,58 @@ fn main() {
 }
 """
 
-ACCEPT = [ordered_set, wrapped_map_entries, enum_map_entries, owned_and_mutable_map_iterators, typed_btree_iterators, btree_method_borrow_predicate, borrowed_key_index_mut, opaque_ordered_range, ordered_range_forward_return, ordered_map, ordered_map_borrow, ordered_map_lookup, nested_reborrow, disjoint_update, heap, temporary_conditions, mutable_callbacks, callback_context, nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
+enum_slot_forwarding = enum_map_entries.split("fn insert", 1)[0] + """trait Selector {
+    fn insert<'a>(&self, data: &'a mut Item) -> &'a mut Item;
+    fn lookup<'a>(&self, data: &'a mut Item) -> Option<&'a mut Item>;
+}
+impl Store {
+    fn get_mut(&mut self, key: &str) -> Option<&mut Item> { self.map.get_mut(key) }
+}
+impl Selector for str {
+    fn insert<'a>(&self, data: &'a mut Item) -> &'a mut Item {
+        if let Item::Empty = data {
+            *data = Item::Object(Store { map: BTreeMap::new() });
+        }
+        match data {
+            Item::Object(store) => store.entry(self.to_owned()).or_insert(Item::Empty),
+            _ => panic!("bad owner"),
+        }
+    }
+    fn lookup<'a>(&self, data: &'a mut Item) -> Option<&'a mut Item> {
+        match data {
+            Item::Object(store) => store.get_mut(self),
+            _ => None,
+        }
+    }
+}
+impl Selector for String {
+    fn insert<'a>(&self, data: &'a mut Item) -> &'a mut Item { self[..].insert(data) }
+    fn lookup<'a>(&self, data: &'a mut Item) -> Option<&'a mut Item> { self[..].lookup(data) }
+}
+fn read(item: &Item) -> i32 {
+    match item { Item::Num(n) => *n, _ => -1 }
+}
+fn main() {
+    let mut data = Item::Empty;
+    let key = String::from("first");
+    let second = String::from("second");
+    assert!(key.lookup(&mut data).is_none());
+    let one = key.insert(&mut data);
+    *one = Item::Num(10);
+    let two = second.insert(&mut data);
+    *two = Item::Num(11);
+    let first = key.lookup(&mut data).unwrap();
+    *first = Item::Num(42);
+    let other = second.insert(&mut data);
+    *other = Item::Num(43);
+    match &data {
+        Item::Object(store) => println!("{} {}", read(&store.map[&key]), read(&store.map[&second])),
+        _ => panic!("bad owner"),
+    }
+}
+"""
+
+ACCEPT = [ordered_set, wrapped_map_entries, enum_map_entries, enum_slot_forwarding, owned_and_mutable_map_iterators, typed_btree_iterators, btree_method_borrow_predicate, borrowed_key_index_mut, opaque_ordered_range, ordered_range_forward_return, ordered_map, ordered_map_borrow, ordered_map_lookup, nested_reborrow, disjoint_update, heap, temporary_conditions, mutable_callbacks, callback_context, nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
           reassign, wrappers, sharing, typed, array_keys, large_keys]
 
 REJECT = {
@@ -779,6 +830,10 @@ REJECT["enum_entry_wrong_lifetime"] = enum_map_entries.replace(
     "fn insert<'a, 'b>(key: &str, data: &'b mut Item)",
 )
 
+REJECT["forwarded_enum_slot_preserves_exclusive_borrow"] = enum_slot_forwarding.replace(
+    "    *one = Item::Num(10);",
+    "    let other = second.insert(&mut data); *other = Item::Num(0); *one = Item::Num(10);",
+)
 REJECT["wrapped_map_entry_keeps_exclusive_loan"] = wrapped_map_entries.replace(
     "    let item = entry.or_insert",
     '    let _second = store.entry(String::from("key"));\n    let item = entry.or_insert',
