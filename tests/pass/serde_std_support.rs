@@ -1,4 +1,5 @@
 use core::cmp::Reverse;
+use std::collections::btree_map;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, LinkedList, VecDeque};
 use std::ffi::{CString, OsString};
 use std::fmt::{self, Debug, Write};
@@ -73,6 +74,60 @@ fn format_ordered_collections() {
     same.insert(4);
     assert!(set == same);
     assert_eq!(format!("{:?}", set), "{2, 4}");
+}
+
+struct Payload { value: String }
+struct Vacant<'a> { inner: btree_map::VacantEntry<'a, String, Payload> }
+struct Occupied<'a> { inner: btree_map::OccupiedEntry<'a, String, Payload> }
+enum Entry<'a> { Vacant(Vacant<'a>), Occupied(Occupied<'a>) }
+impl<'a> Vacant<'a> {
+    fn key(&self) -> &String { self.inner.key() }
+}
+impl<'a> Occupied<'a> {
+    fn key(&self) -> &String { self.inner.key() }
+    fn get(&self) -> &Payload { self.inner.get() }
+    fn insert(&mut self, value: Payload) -> Payload { self.inner.insert(value) }
+    fn remove(self) -> Payload { self.inner.remove() }
+}
+impl<'a> Entry<'a> {
+    fn key(&self) -> &String {
+        match self {
+            Entry::Vacant(e) => e.key(),
+            Entry::Occupied(e) => e.key(),
+        }
+    }
+}
+struct Store { map: BTreeMap<String, Payload> }
+impl Store {
+    fn entry(&mut self, key: String) -> Entry<'_> {
+        match self.map.entry(key) {
+            btree_map::Entry::Vacant(inner) => Entry::Vacant(Vacant { inner }),
+            btree_map::Entry::Occupied(inner) => Entry::Occupied(Occupied { inner }),
+        }
+    }
+}
+fn check_entry_wrappers() {
+    let mut table = Store { map: BTreeMap::new() };
+    let vacant = table.entry(String::from("a"));
+    assert_eq!(vacant.key(), "a");
+    table.map.insert(String::from("b"), Payload { value: String::from("kept") });
+    let occupied = table.entry(String::from("b"));
+    assert_eq!(occupied.key(), "b");
+    match &occupied {
+        Entry::Occupied(e) => assert_eq!(e.get().value, "kept"),
+        Entry::Vacant(_) => panic!("expected occupied entry"),
+    }
+    let removed = match occupied {
+        Entry::Occupied(mut e) => {
+            let old = e.insert(Payload { value: String::from("updated") });
+            assert_eq!(old.value, "kept");
+            e.remove()
+        }
+        Entry::Vacant(_) => panic!("expected occupied entry"),
+    };
+    assert_eq!(removed.value, "updated");
+    assert_eq!(table.map.len(), 0);
+
 }
 
 enum Node {
@@ -248,6 +303,7 @@ impl<'a> Decode<'a> for &'a [u8] {
 
 fn main() {
     clone_map();
+    check_entry_wrappers();
     compare_maps();
     format_ordered_collections();
     let bytes = [3u8, 6];

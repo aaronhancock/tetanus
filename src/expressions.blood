@@ -868,7 +868,8 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             if scalar_reference(ty) && v.shared_owner != "" {
                 return Expr { code: v.code.clone(), ty, roots: borrow_roots(v), shared_owner: v.shared_owner.clone() }
             }
-            return Expr { code: v.code.clone(), ty, temporary_storage: storage, slice_origin: v.slice_origin.clone(), slice_span: v.slice_span.clone(), field_loans: v.field_loans.clone(), roots: if v.literal_num != "" { ["#static"] } else { borrow_roots(v) } }
+            let entry_owner = if p.entry_map(v.ty) != "" { v.exclusive_root.clone() } else { "" }
+            return Expr { code: v.code.clone(), ty, temporary_storage: storage, slice_origin: v.slice_origin.clone(), slice_span: v.slice_span.clone(), field_loans: v.field_loans.clone(), roots: if v.literal_num != "" { ["#static"] } else { borrow_roots(v) }, exclusive_root:entry_owner }
         }
         return expr(v.code, ty)
     }

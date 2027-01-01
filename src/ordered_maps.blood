@@ -628,11 +628,13 @@ fn Parser.tree_entry_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fa
         p.finish_args()?
         let field = if name == "key" { 0u64 } else { 1u64 }
         let code = if vacant { "$entry.0" } else { "$pair.$field" }
-        return Expr { code, ty:"&${args[field]}", roots:[entry.clone()], borrowed_place:true }
+        let roots: Vec<str> = if recv.exclusive_root == "tt_owner" && p.locals[0].ty.starts_with("&") &&
+            !p.locals[0].ty.starts_with("&mut ") { borrow_roots(recv) } else { [entry.clone()] }
+        return Expr { code, ty:"&${args[field]}", roots, borrowed_place:true }
     }
     if recv.borrowed_place { fail error_at(at,"entry is borrowed") }
     let reborrow = map == "tt_owner" && p.locals[0].ty.starts_with("&mut ")
-    if reborrow && name != "get_mut" { fail error_at(at, "cannot move a borrowed entry") }
+    if reborrow && name != "get_mut" && !(!vacant && name == "insert") { fail error_at(at, "cannot move a borrowed entry") }
     if name == "insert" {
         let mark = p.reservations.len()
         p.reservations.push(entry.clone())
@@ -728,6 +730,24 @@ fn Parser.entry_map(p: Parser, ty: str, depth: u64 = 0) -> str {
         }
         return map
     }
+    ""
+}
+
+fn Parser.shared_entry_map(p: Parser, f: Function) -> str {
+    if !p.ordered_maps || (f.source_name != "key" && f.source_name != "get") || f.params.is_empty() || f.params[0].name != "self" ||
+        !is_ref(f.params[0].ty) || f.params[0].ty.starts_with("&mut ") { return "" }
+    let map = p.entry_map(pointee(f.params[0].ty))
+    let field = if f.source_name == "key" { 0u64 } else { 1u64 }
+    if map != "" && f.result == "&${type_args(map)[field]}" && f.regions.inputs[0].1 == f.regions.output { return map }
+    ""
+}
+
+fn Parser.entry_update_map(p: Parser, f: Function) -> str {
+    if !p.ordered_maps || f.params.is_empty() || f.params[0].name != "self" { return "" }
+    let receiver = f.params[0].ty
+    let updates = if receiver.starts_with("&mut ") { f.source_name == "insert" && !is_ref(f.result) }
+        else { !is_ref(receiver) && (f.source_name == "remove" || f.source_name == "remove_entry" || f.source_name == "into_key") }
+    if updates { return p.entry_map(pointee(receiver)) }
     ""
 }
 

@@ -35,6 +35,13 @@ if untested:
 
 
 REJECT = {
+    "borrow_from_local_enum_payload": (
+        "struct Key { text: String } impl Key { fn key(&self) -> &String { &self.text } } "
+        "enum Entry { Vacant(Key), Occupied(Key) } fn borrowed<'a>() -> &'a String { "
+        "let entry = Entry::Vacant(Key { text: String::from(\"key\") }); "
+        "match &entry { Entry::Vacant(e) => e.key(), Entry::Occupied(e) => e.key() } } "
+        "fn main() {}"
+    ),
     "map_eq_receiver_borrow": (
         "use std::collections::BTreeMap; fn main() { let mut a: BTreeMap<i32, i32> = BTreeMap::new(); "
         "let b = BTreeMap::new(); let _ = a.eq({ a.clear(); &b }); }"

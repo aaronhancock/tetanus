@@ -117,6 +117,7 @@ fn Parser.projection_return(p: Parser, f: Function) -> bool {
     if !tracked_reference(f.result) || f.regions.output == "" || f.regions.output == "'static" { return false }
     let ty = pointee(f.result)
     if copy_scalar(ty) { return false }
+    if f.source_name == "get" && p.shared_entry_map(f) != "" { return true }
     if f.result == "&str" {
         for b in f.params { if p.parameter_view(pointee(b.ty)) { return true } }
     }
@@ -986,7 +987,11 @@ fn Parser.borrow_argument(p: Parser, f: Function, index: u64, v: Expr, at: lex.T
         // A shared result reborrowed through an exclusive field freezes
         // both the underlying owner and the wrapper until its last use.
         if is_ref(v.ty) && p.exclusive_record(pointee(v.ty)) && !roots.contains(v.code) {
-            roots.push(v.code.clone())
+            let borrowed_payload = for binding in p.locals {
+                if binding.code == v.code && !binding.writable && !binding.mutable_payload &&
+                    binding.pattern_owner != "" && v.roots.contains(binding.pattern_owner) { break true }
+            } else { false }
+            if !borrowed_payload { roots.push(v.code.clone()) }
         }
     }
     if p.enum_index(f.result).is_some() || p.slice_enum_view(f.result) {

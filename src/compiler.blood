@@ -1259,6 +1259,12 @@ fn Parser.lower_fn(mut p: Parser, index: u64, output_start: u64 = 0) -> str fail
     }
     p.closures.clear()
     let entry_map = p.consumed_map(sig)
+    let shared_entry = p.shared_entry_map(sig)
+    let updated_entry = p.entry_update_map(sig)
+    if shared_entry != "" || updated_entry != "" {
+        p.locals[0].exclusive_root = "tt_owner"
+        p.locals[0].roots = [sig.params[0].code.clone()]
+    }
     if entry_map != "" {
         let borrow = sig.params[0].ty.starts_with("&mut ")
         if sig.regions.owner_args.len() != 1 || (if borrow { sig.regions.output != sig.regions.inputs[0].1 }
@@ -1316,6 +1322,8 @@ fn Parser.lower_fn(mut p: Parser, index: u64, output_start: u64 = 0) -> str fail
         }
     }
     if entry_map != "" { args.push("mut tt_owner: ${p.storage_type(entry_map)?}") }
+    if shared_entry != "" { args.push("tt_owner: ${p.storage_type(shared_entry)?}") }
+    if updated_entry != "" { args.push("mut tt_owner: ${p.storage_type(updated_entry)?}") }
     if sig.name.contains("::debug#fmt") { args.push("tt_alternate: bool = false") }
     let fallible = sig.name == "main" && sig.result != "()"
     let name = if fallible { "fn program_main" } else if sig.name == "main" { "pub fn main" } else { "fn ${target_fn(sig, index)}" }
@@ -1357,6 +1365,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64, output_start: u64 = 0) -> str fail
             if !byte_slots_view_input(sig.params[i].ty, sig.result) { origins.push(input.0.clone()) }
             if p.locals[i].byte_backing is .Some(backing) { origins.push(backing.bytes.clone()) }
         }
+        if shared_entry != "" && projection { origins.push("tt_owner") }
         if !origins.is_empty() { out.push(" from { ${std.text.join(origins, ", ")} }") }
     } else if !p.region_free_result(sig.result) {
         let origins = [b.code.clone() for b in sig.params if hidden_borrow_payload(b.ty)]

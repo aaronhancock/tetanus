@@ -1230,9 +1230,10 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
             (pattern == "_" || (p.locals.len() == base+1 && pattern == p.locals[base].code)) {
             external_fallback = true
         }
-        if subject.exclusive_root != "" && !tree_slot(subject.ty) && p.entry_map(subject.ty) != "" {
+        let carried_entry = p.entry_map(pointee(subject.ty))
+        if subject.exclusive_root != "" && !tree_slot(pointee(subject.ty)) && carried_entry != "" {
             for i in base..p.locals.len() {
-                if p.entry_map(p.locals[i].ty) != p.entry_map(subject.ty) { fail p.error("bind an entry wrapper directly") }
+                if p.entry_map(pointee(p.locals[i].ty)) != carried_entry { fail p.error("bind an entry wrapper directly") }
                 p.locals[i].exclusive_root = subject.exclusive_root.clone()
                 p.locals[i].range_parent = subject.exclusive_root.split(".")[0].clone()
                 p.locals[i].roots = subject.roots.clone()
@@ -1393,6 +1394,18 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
                 (scalar_reference(p.locals[i].ty) && !p.locals[i].ref_pattern &&
                     (scalar_reference(subject.ty) || !subject.roots.is_empty())) {
                 p.locals[i].roots = borrow_roots(subject)
+            }
+            // A direct payload binding in a match on a shared enum borrows
+            // its record from the scrutinee. A method result tied to that
+            // binding uses the scrutinee's region, including outside the arm.
+            if is_ref(subject.ty) && !subject.ty.starts_with("&mut ") &&
+                p.enum_index(type_name(pointee(subject.ty))).is_some() &&
+                p.tokens[start].text != "&" && !p.locals[i].ref_pattern &&
+                !is_ref(p.locals[i].ty) && !p.locals[i].writable &&
+                pattern.ends_with("(${p.locals[i].code})") && p.record(p.locals[i].ty).is_some() {
+                p.locals[i].ty = "&${p.locals[i].ty}"
+                p.locals[i].roots = borrow_roots(subject)
+                p.locals[i].pattern_owner = subject.code.clone()
             }
             p.bind_slice_result_pattern(subject, i)
             if (p.record_option_view(pointee(subject.ty)) || subject.native_record_option) && tracked_reference(p.locals[i].ty) {

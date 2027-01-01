@@ -997,6 +997,16 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     if !shared_views.is_empty() && (f.io || !p.region_free_result(result)) {
         fail error_at(at, "shared field arguments need a non-escaping return value")
     }
+    if p.shared_entry_map(p.functions[target]) != "" {
+        let .Some(recv) = receiver else { fail error_at(at, "entry receiver required") }
+        if recv.exclusive_root == "" { fail error_at(at, "entry requires a stable map owner") }
+        args.push(recv.exclusive_root.clone())
+    }
+    if p.entry_update_map(p.functions[target]) != "" {
+        let .Some(recv) = receiver else { fail error_at(at, "entry receiver required") }
+        if recv.exclusive_root == "" || !recv.named_place { fail error_at(at, "entry requires a stable map owner") }
+        args.push("mut ${recv.exclusive_root}")
+    }
     let live_thread = if f.io && p.box_io {
         for b in p.locals { if b.ty.starts_with("JoinHandle<") { break true } } else { false }
     } else { false }
@@ -1007,7 +1017,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     }
     if p.consumed_map(p.functions[target]) != "" {
         let .Some(recv) = receiver else { fail error_at(at,"entry receiver required") }
-        if recv.exclusive_root == "" || p.cell_mode { fail error_at(at,"entry requires a stable map owner") }
+        if recv.exclusive_root == "" { fail error_at(at,"entry requires a stable map owner") }
         let owner = recv.exclusive_root
         let borrow = f.params[0].ty.starts_with("&mut ")
         let setup = ""
@@ -1015,8 +1025,9 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             if !recv.named_place { fail error_at(at,"mutable entry borrow requires a named owner") }
         } else {
             let tmp = "cursor_${p.pos}"
-            setup = "let $tmp = ${args[0]}; "
-            args[0] = "move $tmp"
+            let self_index = if p.cell_mode { 1u64 } else { 0u64 }
+            setup = "let $tmp = ${args[self_index]}; "
+            args[self_index] = "move $tmp"
             if recv.named_place { p.consume_tree_entry(recv.code) }
         }
         args.push("mut $owner")
@@ -1078,7 +1089,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         let .Some(recv) = receiver else { fail error_at(at,"map entry needs a receiver") }
         let first = p.functions[target].params[0]
         let field = p.map_lender(first,type_args(map_type)[1],map_type)
-        if !recv.named_place || !first.ty.starts_with("&mut ") || field == "" || p.cell_mode {
+        if !recv.named_place || !first.ty.starts_with("&mut ") || field == "" {
             fail error_at(at,"map entry requires an exclusive map input")
         }
         let owner = "${recv.code}${field[first.code.len()..]}"
