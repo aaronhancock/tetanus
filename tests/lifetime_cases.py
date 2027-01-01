@@ -143,6 +143,23 @@ fn main() {
 }
 """
 CASES = {
+    "option_filter_preserves_ownership_and_predicate_order": """
+        fn long(value: &String) -> bool { value.len() == 3 }
+        fn main() {
+            let mut calls = 0;
+            let omitted: Option<String> = None;
+            let missing = omitted.filter(|_| { calls += 1; true });
+            let accepted = Some(String::from("abc")).filter(|value| { calls += 1; long(value) });
+            let declined = Some(String::from("abc")).filter(|value| value.is_empty());
+            let by_function = Some(String::from("xyz")).filter(long);
+            let finite = Some(4.0f32).filter(|value| value.is_finite());
+            let infinite = Some(f64::MAX as f32).filter(|value| value.is_finite());
+            let copy = Some(1);
+            let filtered = copy.filter(|x| *x == 1);
+            println!("{:?} {:?} {:?} {:?} {}", missing, accepted, declined, by_function, calls);
+            println!("{:?} {} {:?} {:?}", finite, infinite.is_none(), copy, filtered);
+        }
+    """,
     "shared_reborrow_through_nested_mutable_enum": """
         enum Item { Num(i64), Empty }
         fn equals(value: &Item, n: i64) -> bool {
@@ -604,6 +621,26 @@ BAD_DECL = {
 }
 INVALID = {name: code+" fn main(){}" for name, code in BAD_DECL.items()}
 INVALID.update({
+    "option_filter_preserves_payload_borrow": """
+        fn main() {
+            let mut data = String::from("abc");
+            let filtered = Some(data.as_str()).filter(|value| !value.is_empty());
+            data.clear();
+            println!("{:?}", filtered);
+        }
+    """,
+    "option_filter_consumes_owned_input": """
+        fn main() {
+            let data = Some(String::from("abc"));
+            let _ = data.filter(|value| !value.is_empty());
+            println!("{:?}", data);
+        }
+    """,
+    "option_filter_requires_boolean_predicate": """
+        fn main() {
+            let _: Option<String> = Some(String::from("a")).filter(|value| value.len());
+        }
+    """,
     "nested_mutable_enum_view_cannot_outlive_outer_loan": """
         enum Data { Empty, Number(i32) }
         fn share<'a>(item: &'a Data) -> &'a Data { item }

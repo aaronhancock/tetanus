@@ -215,7 +215,8 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
                 continue
             }
             if iterator_type(left.ty) { left = p.resume_iterator(left, hint)?; continue }
-            if (p.at("iter") || p.at("iter_mut") || p.at("into_iter")) && p.tokens[p.pos+1].text == "(" &&
+            if (p.at("iter") || p.at("iter_mut") || p.at("into_iter") ||
+                (p.at("chunks_exact") && shared_slice(left.ty))) && p.tokens[p.pos+1].text == "(" &&
                 p.function("${type_name(pointee(left.ty))}::${p.peek()}").is_none() {
                 left = p.iterator(left, hint, statement)?
             }
@@ -896,7 +897,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
                 return Expr { code: v.code.clone(), ty, roots: borrow_roots(v), shared_owner: v.shared_owner.clone() }
             }
             let entry_owner = if p.entry_map(v.ty) != "" { v.exclusive_root.clone() } else { "" }
-            return Expr { code: v.code.clone(), ty, temporary_storage: storage, slice_origin: v.slice_origin.clone(), slice_span: v.slice_span.clone(), field_loans: v.field_loans.clone(), roots: if v.literal_num != "" { ["#static"] } else { borrow_roots(v) }, exclusive_root:entry_owner }
+            return Expr { code: v.code.clone(), ty, temporary_storage: storage, shared_field: v.shared_field.clone(), slice_origin: v.slice_origin.clone(), slice_span: v.slice_span.clone(), field_loans: v.field_loans.clone(), roots: if v.literal_num != "" { ["#static"] } else { borrow_roots(v) }, exclusive_root:entry_owner }
         }
         return expr(v.code, ty)
     }
@@ -1668,7 +1669,7 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str, mut_place: bool = false)
         }
         let slot = if v.projected_slot != "" { "${v.projected_slot}[$first]" } else { "" }
         return Expr { code: "${v.code}[$first]", ty: item, writable: writable || slot != "", indexed: true,
-                      projected_slot: slot, box_setup: v.box_setup.clone(), roots: borrow_roots(v) }
+                      projected_slot: slot, box_setup: v.box_setup.clone(), roots: borrow_roots(v), shared_field: v.shared_field.clone() }
     }
     let inclusive = p.eat("..=")
     if !inclusive { p.expect("..")? }
@@ -1692,7 +1693,7 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str, mut_place: bool = false)
                 slice_span: span, byte_backing: v.byte_backing.clone(), slice_parent: slice_lender(v) }
         }
         return Expr { code: "$source[$first..$last]", ty: slice, writable, roots: borrow_roots(v),
-                      slice_origin: slice_root(v), slice_span: span, slice_parent: slice_lender(v) }
+                      shared_field: v.shared_field.clone(), slice_origin: slice_root(v), slice_span: span, slice_parent: slice_lender(v) }
     }
-    Expr { code: "$source[$first..$last]", ty: slice, roots: borrow_roots(v) }
+    Expr { code: "$source[$first..$last]", ty: slice, roots: borrow_roots(v), shared_field: v.shared_field.clone() }
 }

@@ -456,6 +456,28 @@ fn Parser.iterator(mut p: Parser, recv: Expr, hint: str, statement: bool) -> Exp
     }
     let item = element(base)
     if item == "" { fail error_at(method, "expected an array, slice, or vector") }
+    if method.text == "chunks_exact" {
+        if !iter_scalar(item) { fail error_at(method, "expected a shared slice of scalar items") }
+        p.expect("(")?
+        let roots = borrow_roots(recv)
+        let base_count = p.locals.len()
+        p.locals.push(Binding { name: "", code: "", ty: recv.ty.clone(), roots: roots.clone(),
+            shared_field: recv.shared_field.clone(), loan_end: std.u64.MAX })
+        let width = p.arg_code("usize")?
+        p.locals.truncate(base_count)
+        p.finish_args()?
+        if !p.at("{") { fail error_at(method, "expected a direct chunks_exact loop") }
+        // Evaluate the source and width once. Division discards the tail
+        // and bounds every offset, even for usize::MAX chunk sizes.
+        let view = "chunks_${p.pos}"
+        let step = "width_${p.pos}"
+        let i = "chunk_${p.pos}"
+        let lo = "offset_${p.pos}"
+        let code = "let $view = ${recv.code}; let $step = $width; assert $step != 0u64; "
+        code.push("for $i in 0u64..($view.len() / $step) { let $lo = $i * $step; ")
+        return Expr { code, ty: "#AdaptedLoop<&[$item]>", entry_slot: "$view[$lo..($lo + $step)]",
+            shared_field: recv.shared_field.clone(), roots }
+    }
     let mutable = method.text == "iter_mut" ||
         (method.text == "into_iter" && recv.ty.starts_with("&mut "))
     let borrowed = method.text == "iter" || is_ref(recv.ty)

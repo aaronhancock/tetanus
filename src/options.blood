@@ -677,6 +677,23 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token, expected: str 
         p.check_move(recv, at)?
         if arc_owner(ty) && recv.named_place { p.transfer_local(recv.code) }
     }
+    if !result && name == "filter" {
+        let item = types[0]
+        if recv.native_record_option || p.record_option_view(ty) || recv.cell_owned ||
+            arc_owner(ty) || p.needs_drop(item, true)? || p.owns_files(item) {
+            fail error_at(at, "filter needs an option with supported owned storage")
+        }
+        let predicate = p.callback("&$item", "bool", true)?
+        require_type(at, "bool", predicate.body.ty)?
+        p.finish_args()?
+        let input = if is_ref(recv.ty) || recv.borrowed_place || recv.indexed ||
+            (recv.named_place && (p.copy_capture(ty) || tracked_reference(item))) { "($code).clone()" } else { code.clone() }
+        let parameter = predicate.arg
+        let branches = ".Some($parameter) => if ${predicate.body.code} { .Some(move $parameter) } else { .None }, .None => .None"
+        let filtered = matched(input, branches, ty)
+        filtered.roots = recv.roots.clone()
+        return filtered
+    }
     if name == "transpose" {
         p.expect(")")?
         return transpose(code, types, at)?

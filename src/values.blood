@@ -155,6 +155,36 @@ fn Parser.constant_index(p: Parser, owner: str, interface: str, field: str, at: 
     candidate
 }
 
+// Build the unsigned bit pattern before reinterpreting it as the result type.
+priv fn byte_word(width: u64, offset: u64, big_endian: bool) -> str {
+    let terms: Vec<str> = Vec.new()
+    for i in 0..width {
+        let byte = if big_endian { offset + width - 1 - i } else { offset + i }
+        terms.push("(tt_bytes[${byte}u64].to_u64() << ${i*8}u64)")
+    }
+    std.text.join(terms, " | ")
+}
+
+fn Parser.integer_from_bytes(mut p: Parser, at: lex.Token, ty: str, big_endian: bool) -> Expr fails { Diagnostic } {
+    let width = p.rust_width(ty, at, 0)?
+    p.expect("(")?
+    let bytes = p.arg_code("[u8; $width]")?
+    p.finish_args()?
+    let value = ""
+    if width == 16 {
+        let low_offset = if big_endian { 8u64 } else { 0u64 }
+        let hi = byte_word(8, 8-low_offset, big_endian)
+        let lo = byte_word(8, low_offset, big_endian)
+        value = if ty == "i128" { "TtI128 { hi: ($hi).to_i64(), lo: $lo }" }
+                else { "TtU128 { hi: $hi, lo: $lo }" }
+    } else {
+        let word = byte_word(width, 0, big_endian)
+        let target = integer.target(ty)
+        value = if target == "u64" { word.clone() } else { "($word).to_${target}()" }
+    }
+    expr("({ let tt_bytes = $bytes; $value })", ty)
+}
+
 fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
     p.expect("::")?
     if at.text == "slice" && p.eat("from_raw_parts_mut") { return p.raw_slice(at, hint)? }
@@ -307,6 +337,9 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         let origin = at.clone()
         origin.text = owner
         return p.convert_associated(origin, name, hint)?
+    }
+    if integer.valid(concrete) && (name == "from_le_bytes" || name == "from_be_bytes") {
+        return p.integer_from_bytes(at, concrete, name == "from_be_bytes")?
     }
     if bit_count_method(at.text,name) {
         p.expect("(")?
@@ -1233,7 +1266,11 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
                                       field_owner: "${recv.field_owner}.f_$field" }
                     }
                     let access = if shared_slice(f.ty) { "$code.f_$field.view_of()" } else { "$code.f_$field" }
-                    return Expr { code: access, ty: p.concrete_type(f.ty, p.records[i].types_for(ty), at)?, writable, roots,
+                    // Keep a named record projection separate from lifetime roots.
+                    // Union members share storage, and indices never split a field.
+                    let shared_field = if recv.named_place && p.records[i].union_members.is_empty() &&
+                        roots.contains(code) { "$code.f_$field" } else { "" }
+                    return Expr { code: access, ty: p.concrete_type(f.ty, p.records[i].types_for(ty), at)?, writable, roots, shared_field,
                                   reference_bounds: p.reference_bounds(recv, p.records[i], f.ty), named_place: recv.named_place,
                                   box_setup: recv.box_setup.clone(), projected_slot: recv.box_field("f_$field"),
                                   borrowed_place: recv.borrowed_place || p.destructors.contains(type_name(ty)) }

@@ -686,6 +686,14 @@ fn Parser.stored_iter_loop(mut p: Parser, pattern: IterPattern, first: Expr, at:
     if deref && !borrowed { fail error_at(at, "reference pattern requires borrowed iterator items") }
     if deref && !copy_scalar(item) && item != "&str" { fail error_at(at, "cannot copy a borrowed iterator item") }
     let var = p.bind(pattern.name, if borrowed && !deref { "&$item" } else { item.clone() }, pattern.writable)
+    if adapted && shared_slice(source) {
+        // The iterator keeps its source borrowed even if the body ignores
+        // the current chunk. Aliases of the chunk inherit the same roots.
+        let slot = p.locals.len()-1
+        p.locals[slot].roots = first.roots.clone()
+        if !pattern.writable { p.locals[slot].shared_field = first.shared_field.clone() }
+        p.locals[slot].loan_end = std.u64.MAX
+    }
     let state = "stored_${p.pos}"
     let _ = p.consume_sequence(first)
     if shared_slice_cursor(first.ty) {

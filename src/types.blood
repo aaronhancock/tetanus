@@ -175,7 +175,7 @@ fn blood_type(ty: str) -> str {
         if inline_array(inner) { return "(${blood_type(inner)}, [bool; ${array_extent(inner)}], u64)" }
         return "Option<${blood_type(inner)}>"
     }
-    if ty == "#TryFromIntError" || ty == "#Infallible" || ty == "#LocalAccessError" { return "()" }
+    if ty == "#TryFromIntError" || ty == "#TryFromSliceError" || ty == "#Infallible" || ty == "#LocalAccessError" { return "()" }
     if ty == "#InitBytes" { return "[Option<u8>]" }
     if ty == "#Layout" { return "(u64, u64)" }
     if ty == "#LayoutError" { return "()" }
@@ -510,6 +510,10 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
     if (p.at("std") || p.at("core")) && sequence_at(p.tokens, p.pos+1, ["::", "num", "::", "TryFromIntError"]) {
         p.pos += 5
         return "#TryFromIntError"
+    }
+    if (p.at("std") || p.at("core")) && sequence_at(p.tokens, p.pos+1, ["::", "array", "::", "TryFromSliceError"]) {
+        p.pos += 5
+        return "#TryFromSliceError"
     }
     if p.at("std") && sequence_at(p.tokens, p.pos+1, ["::", "thread", "::", "AccessError"]) {
         p.pos += 5
@@ -864,7 +868,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
     if ty.starts_with("#FieldFn") || ty.starts_with("#FnItem") { return }
     if ty.starts_with("#EnumLink<") { return p.validate_type(type_args(ty)[0])? }
     if ty.starts_with("#Hidden") { return p.validate_type(type_args(ty)[0])? }
-    if ty == "#TryFromIntError" || ty == "#Infallible" || ty == "#LocalAccessError" { return }
+    if ty == "#TryFromIntError" || ty == "#TryFromSliceError" || ty == "#Infallible" || ty == "#LocalAccessError" { return }
     if ty == "#Layout" || ty == "#LayoutError" || ty == "#JsonError" || ty == "#TryRecvError" { return }
     if ty.starts_with("#SmallVec<") || oneshot(ty) { return p.validate_type(type_args(ty)[0])? }
     if integer_pointer(ty) || ty.starts_with("#NonNull<") { return p.validate_type(type_args(ty)[0])? }

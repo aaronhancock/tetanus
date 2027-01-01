@@ -291,6 +291,22 @@ fn Parser.convert_value(mut p: Parser, value: Expr, target: str, method: str, at
         let mode = if p.copy_capture(value.ty) { "" } else { "move " }
         return Expr { code: "Box.new($mode${value.code})", ty: target.clone(), roots: p.box_roots(value) }
     }
+    if fallible && shared_slice(value.ty) && target.starts_with("[") && !slice_type(target) &&
+        element(target) == element(pointee(value.ty)) && copy_scalar(element(target)) {
+        p.validate_type(target)?
+        let width = std.num.parse_u64(array_extent(target)) ?? fail error_at(at, "expected a fixed array length")
+        let array = blood_type(target)
+        let code = "({ let tt_input = ${value.code}; if tt_input.len() == ${width}u64 { "
+        if width == 0 {
+            code.push("let tt_array: $array = []; ")
+        } else {
+            code.push("let tt_array: $array = [tt_input[0u64]; $width]; ")
+            code.push("for copy_index in 1u64..${width}u64 { tt_array[copy_index] = tt_input[copy_index] }; ")
+        }
+        code.push("Result.Ok<$array, ()>(tt_array) ")
+        code.push("} else { Result.Err<$array, ()>(()) } })")
+        return expr(code, "Result<$target, #TryFromSliceError>")
+    }
     if fallible && integer.valid(value.ty) && integer.valid(target) {
         // A round trip catches truncated high bits. Also check the sign
         // when the bit pattern alone could survive a change of signedness.

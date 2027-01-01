@@ -36,6 +36,11 @@ INVALID = {
 }
 
 PATTERN_ERRORS = {
+    "chunks_hold_shared_borrow": (
+        "let mut data = [1u8, 2, 3]; let rest = &data[..]; "
+        'for chunk in rest.chunks_exact(2) { data[0] = 9; println!("{}", chunk.len()); }',
+        "assignment requires a mutable binding or field",
+    ),
     "same_element": ("let mut a = [1, 2]; let [ref x, ..] = a; let [ref mut y, ..] = a; *y += *x;",
                      "overlapping array pattern borrows"),
     "possible_overlap": ("let mut a = [1, 2]; let v: &mut [i32] = &mut a; "
@@ -62,6 +67,30 @@ PATTERN_ERRORS = {
 }
 
 RUNTIME = {
+    "slice_chunks_and_byte_arrays": """
+struct Reader<'a> { bytes: &'a [u8], position: usize }
+impl<'a> Reader<'a> {
+    fn step(&mut self) {
+        let rest = &self.bytes[self.position..];
+        for chunk in rest.chunks_exact(2) {
+            let word = u16::from_be_bytes(chunk.try_into().unwrap());
+            self.position += chunk.len();
+            println!("{} {}", self.position, word);
+        }
+        let exact: Result<[u8; 3], std::array::TryFromSliceError> = rest.try_into();
+        println!("{} {}", exact.is_err(), i16::from_le_bytes([0, 255]));
+    }
+}
+fn main() {
+    let input = [1u8, 2, 3, 4, 5, 6];
+    let mut reader = Reader { bytes: &input, position: 1 };
+    reader.step();
+    let slice = &input[1..3];
+    let fixed: Result<[u8; 2], std::array::TryFromSliceError> = TryFrom::try_from(slice);
+    let empty: Result<[u8; 0], std::array::TryFromSliceError> = (&input[..0]).try_into();
+    println!("{} {}", fixed.unwrap()[1], empty.is_ok());
+}
+""",
     "whole_array_parameter": """
 fn sum(a @ [b, mid @ .., c]: [i32; 4]) -> i32 { a[2] + b + mid[0] + c }
 fn shared(a @ &[b, mid @ .., c]: &[i32; 4]) -> i32 { a[2] + b + mid[0] + c }
@@ -543,9 +572,12 @@ fn main(){}
                  "cannot bind both a non-Copy array and its elements")
         exercise(driver, work, "whole_array_parameter_duplicate_name",
                  "fn f(a @ [a, ..]: [i32; 2]) {} fn main() {}", "duplicate array binding")
+        exercise(driver, work, "byte_array_width",
+                 "fn main() { let _ = u64::from_le_bytes([1, 2]); }",
+                 "expected [u8; 8], found [u8; 2]")
         for name, source in RUNTIME.items():
             exercise(driver, work, name, source, execute=True)
-    print(f"Arrays and patterns matched Rust on {len(VALID)} valid, {2 * len(INVALID) + 30 + len(PATTERN_ERRORS)} invalid "
+    print(f"Arrays and patterns matched Rust on {len(VALID)} valid, {2 * len(INVALID) + 31 + len(PATTERN_ERRORS)} invalid "
           f"and {len(RUNTIME)} executions")
 
 

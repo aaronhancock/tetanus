@@ -90,6 +90,7 @@ struct Binding {
     mutable_payload: bool = false,
     payload_path: str = "",
     shared_owner: str = "",
+    shared_field: str = "",
     private_scope: str = "",
 }
 
@@ -326,6 +327,7 @@ struct Expr {
     block_like: bool = false,
     box_place: str = "",
     shared_owner: str = "",
+    shared_field: str = "",
     slice_parent: str = "",
     raw_slice: bool = false,
     entry_setup: str = "",
@@ -498,6 +500,8 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
                 // which may itself be the last use of the binding.
                 if !p.locals[j].ref_pattern && p.locals[j].loan_end >= p.pos &&
                     (p.locals[j].shared_owner == b.code || p.locals[j].roots.contains(b.code)) &&
+                    (!p.locals[j].shared_field.starts_with("${b.code}.f_") ||
+                     overlapping_fields(p.locals[j].shared_field, "${b.code}${field}")) &&
                     (p.locals[j].pattern_owner == "" || overlapping_fields(p.locals[j].pattern_owner, "${b.code}${field}")) {
                     if (p.locals[j].ty.starts_with("&mut ") || p.locals[j].ty.starts_with("[&mut ") ||
                         optional_split_item(p.locals[j].ty) != "" || tree_slot(p.locals[j].ty) || p.exclusive_record(p.locals[j].ty)) &&
@@ -538,7 +542,7 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
             let code = if b.scalar_loan == "" { b.code.clone() } else { "${b.scalar_loan}.get()" }
             let slice_binding = if b.slice_binding || pinned_slice_binding(b.ty) { b.code.clone() } else { "" }
             if b.slice_binding && !assignment(p.peek()) { code = "${b.code}[offset_${b.code}..]" }
-            return Expr { code, ty: access, native_record_option: b.native_record_option, tree_index:b.tree_index, enum_vector_variant:b.enum_vector_variant.clone(), address_place: b.address_place.clone(), match_slot: b.match_slot.clone(), guard_frozen: b.guard_frozen, scalar_loan: b.scalar_loan.clone(), box_setup: b.box_setup.clone(), projected_slot: b.projected_slot.clone(), dynamic_case: b.dynamic_case, writable, named_place: true, borrowed_place: borrowed || b.guard_frozen, shared_owner: b.shared_owner.clone(), roots: b.roots.clone(), slice_binding,
+            return Expr { code, ty: access, native_record_option: b.native_record_option, tree_index:b.tree_index, enum_vector_variant:b.enum_vector_variant.clone(), address_place: b.address_place.clone(), match_slot: b.match_slot.clone(), guard_frozen: b.guard_frozen, scalar_loan: b.scalar_loan.clone(), box_setup: b.box_setup.clone(), projected_slot: b.projected_slot.clone(), dynamic_case: b.dynamic_case, writable, named_place: true, borrowed_place: borrowed || b.guard_frozen, shared_owner: b.shared_owner.clone(), shared_field: b.shared_field.clone(), roots: b.roots.clone(), slice_binding,
                           array_loan: b.array_loan.clone(), field_borrows: b.field_borrows.clone(), static_slot: b.static_slot.clone(), slice_origin: b.slice_origin.clone(), slice_span: b.slice_span.clone(), vec_capacity: b.vec_capacity.clone(), vec_address: b.vec_address.clone(),
                           exclusive_root: b.exclusive_root.clone(), pinned_suffix: b.pinned_suffix.clone(), byte_backing: b.byte_backing.clone() }
         }

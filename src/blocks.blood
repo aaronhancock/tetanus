@@ -731,6 +731,11 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         if last != 0 && value.roots.contains("#statement") {
             fail error_at(at, "temporary vector dropped while borrowed")
         }
+        // A mutable binding may be reassigned from a different field on
+        // another branch. Keep its whole-owner loan conservative.
+        if !writable && is_ref(value.ty) && !value.ty.starts_with("&mut ") {
+            p.locals[i].shared_field = value.shared_field.clone()
+        }
         p.locals[i].shared_owner = owner
         p.locals[i].roots = borrow_roots(value)
         p.locals[i].loan_end = last
