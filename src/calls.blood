@@ -394,7 +394,8 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
                 if taken != v.code { p.move_deferred(v); v.code = taken }
             }
         }
-        args.push("${mode_for(ty)}${v.code}")
+        if pinned_slice_binding(ty) { args.push(pinned_slice_argument(v, at)?) }
+        else { args.push("${mode_for(ty)}${v.code}") }
     }
     p.expect("(")?
     while !p.eat(")") {
@@ -578,6 +579,9 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if !slice_borrow || element(pointee(ty)) != element(pointee(value.ty)) {
             require_type(at, ty, value.ty)?
         }
+        if value.slice_binding != "" && value.ty.starts_with("&mut ") {
+            fail error_at(at, "passing a mutable slice binding requires Pin")
+        }
         if value.indexed && value.ty.starts_with("&mut ") && expected.starts_with("&mut ") {
             // Built-in indexing reborrows the pointee. A second argument
             // cannot borrow the array again before this call returns.
@@ -663,7 +667,8 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             let slot = "argument_${p.pos}"
             object_setup.push("let $slot = ${mode_for(ty)}${p.by_value(value)}; ")
             args.push("${mode_for(ty)}$slot")
-        } else { args.push("${mode_for(ty)}${p.by_value(value)}") }
+        } else if pinned_slice_binding(ty) { args.push(pinned_slice_argument(value, at)?) }
+        else { args.push("${mode_for(ty)}${p.by_value(value)}") }
         if !p.eat(",") { p.expect(")")?; break }
     }
     p.reservations.truncate(object_mark)

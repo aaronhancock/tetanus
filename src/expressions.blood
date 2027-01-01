@@ -619,6 +619,10 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             (p.tokens[p.pos-1].text == ")" || p.tokens[p.pos-1].text == "None") && p.copy_capture(v.ty)
         let temporary = variant_temp || record_temp || (array_temp && v.ty.starts_with("[") && v.ty.contains(";")) || v.literal_num != ""
         if exclusive && !v.writable && !temporary { fail error_at(t, "cannot mutably borrow an immutable binding") }
+        if exclusive && shared_slice(v.ty) && v.slice_binding != "" {
+            let slot = v.slice_binding
+            return Expr { code: slot.clone(), ty: "&mut ${v.ty}", roots: [slot.clone()], slice_binding: slot.clone() }
+        }
         if v.scalar_loan != "" {
             let roots = borrow_roots(v)
             if v.roots.is_empty() { roots[0] = v.scalar_loan.clone() }
@@ -688,6 +692,12 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     }
     if name == "*" {
         let v = p.expression(11, "")?
+        if pinned_slice_binding(v.ty) {
+            if !assignment(p.peek()) { return pinned_slice_read(v, t)? }
+            if !v.writable { fail error_at(t, "cannot assign through an immutable pin") }
+            if v.slice_binding == "" { fail error_at(t, "pinned slice reference requires a mutable local binding") }
+            return Expr { code: v.code.clone(), ty: "#PinSliceSlot", writable: true, slice_binding: v.slice_binding.clone() }
+        }
         if unsafe_cell_pointer(v.ty) { return p.unsafe_cell_deref(v, t)? }
         if v.ty.starts_with("#Hidden") && !assignment(p.peek()) && p.opaque_deref(v, t)? is .Some(target) {
             return target
@@ -1191,6 +1201,7 @@ fn Parser.assertion(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
 
 fn Parser.subscript(mut p: Parser, v: Expr, close: str) -> Expr fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
+    if pinned_slice_binding(v.ty) { return p.subscript(pinned_slice_read(v, at)?, close)? }
     let ty = pointee(v.ty)
     // Nested slice references erase the extent needed for constant bounds checks.
     if p.const_context && is_ref(ty) && shared_slice(ty) {

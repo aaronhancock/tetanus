@@ -6,7 +6,29 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
+PINNED_SLICE = """
+use std::pin::Pin;
+fn read<'a>(slot: Pin<&'a mut &[u16]>) -> &'a [u16] { *slot }
+fn consume(mut slot: Pin<&mut &[u16]>, count: usize) {
+    *slot = &slot[count..];
+}
+fn main() {
+    let bytes = [10u16, 20, 30, 40];
+    let next = [50u16, 60, 70, 80];
+    let mut slot = &bytes[1..];
+    consume(Pin::new(&mut slot), 1);
+    let got = read(Pin::new(&mut slot));
+    println!("{} {}", got.len(), got[0]);
+    slot = &next[1..];
+    consume(Pin::new(&mut slot), 2);
+    println!("{} {}", slot.len(), slot[0]);
+    consume(Pin::new(&mut slot), 1);
+    println!("{}", slot.len());
+}
+"""
+
 VALID = {
+    "pinned_slice_binding": PINNED_SLICE,
     "generic_unsafe_cell_storage": """
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -405,6 +427,11 @@ fn main() {
 """,
 }
 INVALID = {
+    "reborrow_pinned_slice_binding": PINNED_SLICE.replace(
+        '    println!("{} {}", got.len(), got[0]);',
+        '    consume(Pin::new(&mut slot), 1);\n    println!("{} {}", got.len(), got[0]);',
+    ),
+    "return_pinned_slice_as_static": PINNED_SLICE.replace("-> &'a [u16]", "-> &'static [u16]"),
     "mutate_guard_binding": "match 0 { ref mut z if { *z = 2; true } => (), _ => () }",
     "move_guard_binding": "match 0 { ref mut z if { drop(z); true } => (), _ => () }",
     "replace_guard_binding": "match 0 { ref mut z if { std::mem::replace(z, 2); true } => (), _ => () }",

@@ -42,6 +42,7 @@ struct Binding {
     relaxed_size: bool = false,
     callback_bounds: Vec<(str, str)> = [],
     static_slot: str = "",
+    slice_binding: bool = false,
     slice_origin: str = "",
     slice_span: str = "",
     name: str,
@@ -252,6 +253,7 @@ struct Expr {
     moved_place: str = "",
     roots: Vec<str> = [],
     static_slot: str = "",
+    slice_binding: str = "",
     slice_origin: str = "",
     slice_span: str = "",
     code: str,
@@ -425,7 +427,9 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
                 }
             }
             let code = if b.scalar_loan == "" { b.code.clone() } else { "${b.scalar_loan}.get()" }
-            return Expr { code, ty: access, native_record_option: b.native_record_option, address_place: b.address_place.clone(), match_slot: b.match_slot.clone(), guard_frozen: b.guard_frozen, scalar_loan: b.scalar_loan.clone(), box_setup: b.box_setup.clone(), projected_slot: b.projected_slot.clone(), dynamic_case: b.dynamic_case, writable, named_place: true, borrowed_place: borrowed || b.guard_frozen, shared_owner: b.shared_owner.clone(), roots: b.roots.clone(),
+            let slice_binding = if b.slice_binding || pinned_slice_binding(b.ty) { b.code.clone() } else { "" }
+            if b.slice_binding && !assignment(p.peek()) { code = "${b.code}[offset_${b.code}..]" }
+            return Expr { code, ty: access, native_record_option: b.native_record_option, address_place: b.address_place.clone(), match_slot: b.match_slot.clone(), guard_frozen: b.guard_frozen, scalar_loan: b.scalar_loan.clone(), box_setup: b.box_setup.clone(), projected_slot: b.projected_slot.clone(), dynamic_case: b.dynamic_case, writable, named_place: true, borrowed_place: borrowed || b.guard_frozen, shared_owner: b.shared_owner.clone(), roots: b.roots.clone(), slice_binding,
                           array_loan: b.array_loan.clone(), field_borrows: b.field_borrows.clone(), static_slot: b.static_slot.clone(), slice_origin: b.slice_origin.clone(), slice_span: b.slice_span.clone() }
         }
     }
@@ -959,6 +963,8 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
             args.push("${b.code}: ${scalar_loan_type(b.ty)}")
         } else if hidden_borrow_payload(b.ty) {
             args.push("${b.code}: view ${p.parameter_storage(b.ty)?}")
+        } else if pinned_slice_binding(b.ty) {
+            args.push("${b.code}: ${p.parameter_storage(pointee(pinned))?}, mut offset_${b.code}: u64")
         } else {
             args.push("$mode${b.code}: ${p.parameter_storage(pointer)?}")
             if is_ref(pointer) && ty.starts_with("[") && !slice_type(ty) {

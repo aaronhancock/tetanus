@@ -472,6 +472,9 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     }
     if name == "_" { return "let _ = ${value.code}" }
     if value.ty.starts_with("#Pin<") { fail error_at(at, "local pin storage is unsupported") }
+    if value.slice_binding != "" && value.ty.starts_with("&mut ") {
+        fail error_at(at, "storing a mutable borrow of a pinned slice binding is unsupported")
+    }
     if by_ref {
         if writable && !value.writable { fail error_at(at, "expected mutable value") }
         value.ty = if writable { "&mut ${value.ty}" } else { "&${value.ty}" }
@@ -707,6 +710,10 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     if value.ty == "&Path" { return "let $code: str = ${value.code}" }
     if value.ty == "&&str" { return "let $code: str = (${value.code}).clone()" }
     if is_ref(value.ty) && !value.ty.starts_with("&[u8;") {
+        if writable && !by_ref && p.slice_binding_local(name, value.ty) {
+            p.locals[p.locals.len()-1].slice_binding = true
+            return "let $code: ${p.storage_type(value.ty)?} = ${value.code}; let offset_$code = 0u64"
+        }
         if shared_slice(value.ty) && writable { return "let $code: ${p.storage_type(value.ty)?} = ${value.code}" }
         let base = value.ty.clone()
         while base.starts_with("&&") { base = pointee(base) }
@@ -750,6 +757,7 @@ fn assignment(op: str) -> bool {
 fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     let op = p.take()?
     if !lhs.writable { fail error_at(op, "assignment requires a mutable binding or field") }
+    if lhs.ty == "#PinSliceSlot" { return p.advance_pinned_slice(lhs, op)? }
     if p.scalar_loan_cells && p.scalar_loan_record(lhs.ty) { fail error_at(op, "rebind the record carrying a mutable loan in a new local") }
     if optional_split_item(lhs.ty) != "" { fail error_at(op, "rebind the optional split result in a new local") }
     if lhs.ty.starts_with("&mut ") && !mutable_slice(lhs.ty) {
@@ -904,6 +912,7 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
         return "${lhs.box_place}.set(${stored_value(rhs)})"
     }
     let assigned = if expected.starts_with("&dyn ") { rhs.code.clone() } else { stored_value(rhs) }
+    if lhs.slice_binding != "" { return "({ ${lhs.code} = $assigned; offset_${lhs.code} = 0u64 })" }
     "${lhs.code} ${op.text} $assigned"
 }
 

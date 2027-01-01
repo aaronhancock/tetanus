@@ -1,5 +1,54 @@
 namespace tetanus
 
+fn pinned_slice_binding(ty: str) -> bool {
+    let pointer = pin_reference(ty)
+    pointer.starts_with("&mut ") && shared_slice(pointee(pointer))
+}
+
+// The slice data stays borrowed. A mutable borrow of the reference
+// binding can update a separate offset without mutating the backing data.
+fn Parser.slice_binding_local(p: Parser, name: str, ty: str) -> bool {
+    if !shared_slice(ty) { return false }
+    for i in p.pos..p.last_local_use(name) {
+        if i < 4 || !sequence_at(p.tokens, i, ["&", "mut", name.clone()]) ||
+            p.tokens[i-1].text != "(" || p.tokens[i-3].text != "::" { continue }
+        let method = p.tokens[i-2].text
+        if method != "new" && method != "new_unchecked" { continue }
+        let owner = p.tokens[i-4].text
+        if owner == "Pin" { return true }
+        for alias in p.aliases {
+            if alias.name == owner && alias.ty == "#Pin<P>" { return true }
+        }
+    }
+    false
+}
+
+fn pinned_slice_argument(value: Expr, at: lex.Token) -> str fails { Diagnostic } {
+    if value.slice_binding == "" { fail error_at(at, "pinned slice reference requires a mutable local binding") }
+    "${value.slice_binding}, mut offset_${value.slice_binding}"
+}
+
+fn pinned_slice_read(value: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let slot = value.slice_binding
+    if slot == "" { fail error_at(at, "pinned slice reference requires a mutable local binding") }
+    Expr { code: "$slot[offset_$slot..]", ty: pointee(pin_reference(value.ty)), roots: [slot.clone()], borrowed_place: true }
+}
+
+fn Parser.advance_pinned_slice(mut p: Parser, lhs: Expr, op: lex.Token) -> str fails { Diagnostic } {
+    p.expect("&")?
+    let at = p.take()?
+    let source = p.local(at.text, at)?
+    let slot = lhs.slice_binding
+    if source.slice_binding != slot || op.text != "=" { fail error_at(at, "expected a suffix of the pinned slice") }
+    p.expect("[")?
+    let count = p.expression(0, "usize")?
+    require_type(at, "usize", count.ty)?
+    p.expect("..")?
+    p.expect("]")?
+    let _ = p.local(at.text, at)?
+    "({ let count = ${count.code}; assert count <= $slot.len() - offset_$slot; offset_$slot += count })"
+}
+
 // A borrowed Pin retains its ordinary borrow in the native ABI. Its Rust
 // type stays distinct until an operation proves it can expose that borrow.
 fn Parser.pin_constructor(mut p: Parser, at: lex.Token, hint: str) -> Option<Expr> fails { Diagnostic } {
@@ -29,6 +78,9 @@ fn Parser.pin_constructor(mut p: Parser, at: lex.Token, hint: str) -> Option<Exp
     }
     value.roots = borrow_roots(value)
     value.ty = "#Pin<${value.ty}>"
+    if pinned_slice_binding(value.ty) && value.slice_binding == "" {
+        fail error_at(at, "pinned slice reference requires a mutable local binding")
+    }
     value.named_place = false
     value.borrowed_place = false
     value.indexed = false
@@ -36,6 +88,9 @@ fn Parser.pin_constructor(mut p: Parser, at: lex.Token, hint: str) -> Option<Exp
 }
 
 fn Parser.pin_projection(mut p: Parser, move recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    if pinned_slice_binding(recv.ty) {
+        fail error_at(at, "use a pinned slice binding directly")
+    }
     let reference = pin_reference(recv.ty)
     let mutable = reference.starts_with("&mut ")
     if mutable {

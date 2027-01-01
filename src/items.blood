@@ -846,6 +846,13 @@ fn Parser.params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
             if !anonymous { p.nested_argument = "#Arg${params.len()}" }
             let ty = p.read_type()?
             p.nested_argument = ""
+            if pinned_slice_binding(ty) {
+                for i in head..p.pos {
+                    if p.tokens[i].text != "&" { continue }
+                    if explicit_lifetime(p.tokens[i+1]) { lifetime = p.tokens[i+1].text.clone() }
+                    break
+                }
+            }
             if ty.starts_with("#Cell<") || ty.starts_with("RefCell<") {
                 // Retain invariant payload lifetimes through type erasure.
                 for i in head..p.pos {
