@@ -281,15 +281,52 @@ fn Parser.where_bounds(mut p: Parser, mut params: Vec<Binding>, impl_owner: str 
 }
 
 // Blood permits access to native union fields whose every bit pattern is valid.
-priv fn native_union_field(ty: str) -> bool {
-    if ty.starts_with("[") && !slice_type(ty) { return native_union_field(element(ty)) }
+fn native_union_field(ty: str) -> bool {
+    if ty.starts_with("[") && !slice_type(ty) { return array_extent(ty) != "0" && native_union_field(element(ty)) }
     (integer.valid(ty) && !integer.wide(ty)) || is_float(ty)
 }
 
-fn Record.native_union(record: Record) -> bool {
-    if record.union_members.is_empty() || !record.derives.contains("repr(C)") { return false }
-    for field in record.union_members { if !native_union_field(field.ty) { return false } }
+fn Record.native_union(record: Record) -> bool { record.native_union_storage }
+
+// Recursion is only through by-value C-layout fields. At this stage the
+// target backend understands scalar values and fixed arrays of C data.
+priv fn Parser.native_union_member(p: Parser, ty: str, depth: u64) -> bool {
+    if native_union_field(ty) || ty == "bool" { return true }
+    if depth >= 32 { return false }
+    if ty.starts_with("[") && !slice_type(ty) {
+        return array_extent(ty) != "0" && p.native_union_member(element(ty), depth+1)
+    }
+    let .Some(i) = p.record(ty) else { return false }
+    let record = p.records[i]
+    if !record.derives.contains("repr(C)") || !record.derives.contains("Copy") ||
+        record.fields.is_empty() || !record.generic.is_empty() || !record.lifetimes.is_empty() ||
+        !record.union_members.is_empty() || record.requested_alignment() > 1 { return false }
+    for field in record.fields {
+        if !p.native_union_member(field.ty, depth+1) { return false }
+    }
     true
+}
+
+fn Parser.native_union_layout(p: Parser, record: Record) -> bool {
+    if record.union_members.is_empty() || !record.derives.contains("repr(C)") { return false }
+    for field in record.union_members {
+        if !p.native_union_member(field.ty, 0) { return false }
+    }
+    true
+}
+
+fn Parser.prepare_union_storage(mut p: Parser) {
+    for i in 0..p.records.len() {
+        let record = p.records[i]
+        if record.union_members.is_empty() { continue }
+        let native = p.native_union_layout(record)
+        let unsafe_read = native && (for field in record.union_members {
+            if !native_union_field(field.ty) { break true }
+        } else { false })
+        p.records[i].native_union_storage = native
+        if !native { p.records[i].fields.truncate(1) }
+        if unsafe_read { p.union_unsafe = true }
+    }
 }
 
 fn Record.union_field(record: Record, name: str, at: lex.Token) -> str fails { Diagnostic } {
@@ -543,4 +580,39 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
     let code = "${p.storage_type(ty)?} { ${std.text.join(fields, ", ")} }"
     if setup != "" { code = "({ $setup$code })" }
     Expr { code, ty, roots, field_borrows }
+}
+
+// Worker closures cannot capture std.Unsafe. Keep native union places intact
+// and propagate the effect only along calls to functions reading such places.
+struct UnionEffect {
+    name: str,
+    offset: u64,
+    existing: bool,
+    calls: Vec<str>,
+    required: bool,
+}
+
+fn union_services(move code: str, move effects: Vec<UnionEffect>) -> str {
+    let needed = [e.name.clone() for e in effects if e.required]
+    if needed.is_empty() { return move code }
+    let n = 0u64
+    while n < needed.len() {
+        for i in 0..effects.len() {
+            if !effects[i].required && effects[i].calls.contains(needed[n]) {
+                effects[i].required = true
+                needed.push(effects[i].name.clone())
+            }
+        }
+        n += 1
+    }
+    let result = ""
+    let start = 0u64
+    for e in effects {
+        if !e.required { continue }
+        result.push(code[start..e.offset])
+        result.push(if e.existing { "std.Unsafe, " } else { " needs { std.Unsafe }" })
+        start = e.offset
+    }
+    result.push(code[start..])
+    result
 }

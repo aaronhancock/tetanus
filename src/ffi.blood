@@ -191,6 +191,8 @@ void tt_spin_loop_hint(void) {
 
 fn needs_spin_source(code: str) -> bool { code.contains(SPIN_SERVICE) }
 
+const NATIVE_UNION_ACCESS: str = "\n// Native aggregate union access\n"
+
 const BYTE_ADDRESS_SERVICE: str = r#"
 shareable extern service TtByteAddress {
     fn base(bytes: [u8]) -> u64 = "tt_byte_address"
@@ -242,7 +244,7 @@ fn converted_package(code: str) -> str {
             manifest.push(", common: Link { ${std.text.join(link, ", ")} }")
         }
         manifest.push(" }")
-    } else if libc { manifest.push(", ffi: Ffi {}") }
+    } else if libc || code.contains(NATIVE_UNION_ACCESS) { manifest.push(", ffi: Ffi {}") }
     manifest.push(" }\n")
     manifest
 }

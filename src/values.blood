@@ -1135,6 +1135,9 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
             for f in p.records[i].fields {
                 if f.name == field {
                     if p.records[i].union_members.is_empty() { f.visible(at)? }
+                    else if p.records[i].native_union() && !p.at("=") && !native_union_field(f.ty) {
+                        p.reads_union = true
+                    }
                     if p.handle_record(ty) {
                         for b in p.locals {
                             if b.code == code && b.private_scope == "#unpacked" {

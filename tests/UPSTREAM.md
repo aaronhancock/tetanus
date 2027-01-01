@@ -23,7 +23,7 @@ Run `python3 tests/upstream_cases.py` for independent, local regression cases wi
 
 ## Expanded comparison
 
-The [full filtered corpus](STANDALONE.md) checks every one of the 2,298 standalone candidates across the 15 topics. It also checks that the results for the original sample are unchanged. The smaller run keeps its 16 reviewed programs. The expanded run uses the [reviewed list](upstream-runtime.csv) of 560 programs, including those 16. The list has grown by 217 programs since the 0.22 snapshot. The runner verifies the list digest and each source hash before execution. It invokes every reviewed executable without arguments, including `lifetimes/rvalue-cleanup-shortcircuit.rs`, whose deliberate null dereference requires an argument. It reports all valid run-pass programs as the denominator. To refresh the larger report after the small snapshot, use these commands.
+The [full filtered corpus](STANDALONE.md) checks every one of the 2,298 standalone candidates across the 15 topics. It verifies that the overlapping results agree with the smaller run. The smaller run keeps its 16 reviewed programs. The expanded run uses the [reviewed list](upstream-runtime.csv) of 560 programs, including those 16. The list has grown by 217 programs since the 0.22 release. The runner verifies the list digest and each source hash before execution. It invokes every reviewed executable without arguments, including `lifetimes/rvalue-cleanup-shortcircuit.rs`, whose deliberate null dereference requires an argument. It reports all valid run-pass programs as the denominator. To refresh the larger report after the small snapshot, use these commands.
 
 ```sh
 python3 tests/upstream.py --all-standalone --no-regressions --output .toolchain/upstream07/standalone.json
@@ -45,7 +45,7 @@ Use `make progress` to test a candidate against the checked-in CSV **before** re
 
 ## Tetanus 0.22 sample results
 
-On the [same 292 inputs](upstream-results.json), Tetanus accepts 98 of 150 valid programs, up from 41 in 0.6. Version 0.21 accepted 97. It rejects all 142 invalid programs. The small run verifies 16 of 96 valid run-pass programs. All 16 match. The [expanded report](STANDALONE.md) includes additional runtime checks on these same inputs.
+On the [same 292 inputs](https://github.com/aaronhancock/tetanus/blob/345d3a5bebd2d1626f040f642bc9de1ec096c0ae/tests/upstream-results.json), Tetanus 0.22 accepted 98 of 150 valid programs, up from 41 in 0.6. Version 0.21 accepted 97. It rejects all 142 invalid programs. The small run verifies 16 of 96 valid run-pass programs. All 16 match. The [0.22 expanded report](https://github.com/aaronhancock/tetanus/blob/345d3a5bebd2d1626f040f642bc9de1ec096c0ae/tests/STANDALONE.md) includes additional runtime checks on these same inputs.
 
 | Topic | Valid accepted | Invalid rejected |
 | --- | ---: | ---: |

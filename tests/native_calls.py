@@ -13,6 +13,12 @@ SAFE = 'unsafe extern "C" { safe fn abs(input: i32) -> i32; }'
 UNGUARDED = 'fn main() { let n = abs(-2); }'
 
 REJECT = {
+    "unguarded_aggregate_union_read": (
+        "#[repr(C)] #[derive(Copy, Clone)] struct Words { low: u32, high: u32 } "
+        "#[repr(C)] union Bits { words: Words, packed: u64 } "
+        "fn main() { let value = Bits { packed: 1 }; let words = value.words; println!(\"{}\", words.low); }",
+        "reading a union field requires unsafe",
+    ),
     "unguarded_byte_read": (
         "fn main() { let data = [0u8; 8]; let x = data.as_ptr().cast::<u32>().read_unaligned(); }",
         "raw pointer read requires unsafe",
@@ -49,6 +55,20 @@ struct State;
 impl exported::OnDrop for State {
     fn drop(&mut self) { exported::pause(); }
 }
+#[repr(C)]
+#[derive(Copy, Clone)]
+union Bits { words: Words, packed: u64 }
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct Words { low: u32, high: u32 }
+
+fn union_words() -> (u64, u32, u32) {
+    let mut value = Bits { words: Words { low: 0x44332211, high: 0x88776655 } };
+    let packed = unsafe { value.packed };
+    value.packed = 0x04030201;
+    let words = unsafe { value.words };
+    (packed, words.low, words.high)
+}
 fn spin<T: exported::Unpin>(_: exported::PhantomData<T>) {
     let _state = State;
     use exported::hints::spin_loop as wait;
@@ -83,6 +103,7 @@ fn main() {
     let bytes = [7u8; 8];
     let prefix = [7u8; 2];
     println!("{:?} {}", address_delta(&bytes[..]), prefix_offset(&bytes[..], &prefix[..]));
+    println!("{:?} {} {}", union_words(), std::mem::size_of::<Bits>(), std::mem::align_of::<Bits>());
 }
 """
 

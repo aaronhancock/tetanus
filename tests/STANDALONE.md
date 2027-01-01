@@ -6,33 +6,33 @@ The measured rustc outcome determines the valid and invalid denominators. 4 outc
 
 | Topic | Valid accepted | Invalid rejected | False rejections | False acceptances |
 | --- | ---: | ---: | ---: | ---: |
-| array-slice-vec | 24/46 | 17/17 | 22 | 0 |
-| async-await | 55/94 | 132/132 | 39 | 0 |
-| borrowck | 32/73 | 261/261 | 41 | 0 |
-| closures | 32/91 | 80/80 | 59 | 0 |
-| for-loop-while | 34/51 | 14/14 | 17 | 0 |
-| generics | 27/36 | 35/35 | 9 | 0 |
-| impl-trait | 47/116 | 150/150 | 69 | 0 |
-| lifetimes | 18/40 | 100/100 | 22 | 0 |
-| match | 15/28 | 40/40 | 13 | 0 |
-| moves | 13/15 | 33/33 | 2 | 0 |
-| numbers-arithmetic | 19/27 | 2/2 | 8 | 0 |
-| pattern | 19/60 | 133/133 | 41 | 0 |
-| regions | 42/88 | 104/104 | 46 | 0 |
-| traits | 140/210 | 189/189 | 70 | 0 |
+| array-slice-vec | 46/46 | 17/17 | 0 | 0 |
+| async-await | 87/94 | 132/132 | 7 | 0 |
+| borrowck | 67/73 | 261/261 | 6 | 0 |
+| closures | 83/91 | 80/80 | 8 | 0 |
+| for-loop-while | 51/51 | 14/14 | 0 | 0 |
+| generics | 35/36 | 35/35 | 1 | 0 |
+| impl-trait | 100/116 | 150/150 | 16 | 0 |
+| lifetimes | 34/40 | 100/100 | 6 | 0 |
+| match | 27/28 | 40/40 | 1 | 0 |
+| moves | 15/15 | 33/33 | 0 | 0 |
+| numbers-arithmetic | 27/27 | 2/2 | 0 | 0 |
+| pattern | 59/60 | 133/133 | 1 | 0 |
+| regions | 84/88 | 104/104 | 4 | 0 |
+| traits | 199/210 | 189/189 | 11 | 0 |
 | unsafe | 12/12 | 21/21 | 0 | 0 |
-| **All topics** | 529/987 | 1311/1311 | 458 | 0 |
+| **All topics** | 926/987 | 1311/1311 | 61 | 0 |
 
 ## Native execution
 
-The 987 valid cases include 572 run-pass programs. The [reviewed execution list](upstream-runtime.csv) covers 343 of them. Both compilers build separate executables. Each match requires the same exit code, stdout and stderr.
+The 987 valid cases include 572 run-pass programs. The [reviewed execution list](upstream-runtime.csv) covers 560 of them. Both compilers build separate executables. Each match requires the same exit code, stdout and stderr.
 
-- Nonempty entry points matched in 294/294 cases.
-- Empty entry points matched in 49/49 cases. These check build, link and startup only.
-- 229 run-pass cases failed translation and 0 accepted cases still need execution review.
+- Nonempty entry points matched in 497/497 cases.
+- Empty entry points matched in 63/63 cases. These check build, link and startup only.
+- 12 run-pass cases failed translation and 0 accepted cases still need execution review.
 
 See the [case list](upstream-standalone.csv) for all measured outcomes.
 
-Compiler SHA-256 `f3d6108bf3f32c654e11811f789f433e31bb78f65092ea1e435a4d563c6b4a72`
+Compiler SHA-256 `44106fefbb9b372a0741bf3f73c1a8c27454c302ed8bd687d6fc48db5cffef8a`
 
 Input digest `d83905c611c95014b1f6911e8b523b881299ddb6a4dbc983ee8a9a18c9b2bf6e`
