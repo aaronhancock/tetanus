@@ -69,6 +69,12 @@ priv struct PollImpl {
     name: str,
     poll: str,
     begin: u64,
+    parameters_end: u64,
+    owner_start: u64,
+    owner_end: u64,
+    clauses_end: u64,
+    output_start: u64,
+    output_end: u64,
     end: u64,
     body: u64,
     output: str,
@@ -525,8 +531,9 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
     }
     for i in 0..last {
         if a.ts[i].text != "impl" { continue }
-        let (kind, j) = a.builtin(i+1, last)
-        if kind == "future_trait" && a.ts[j].text == "for" { a.poll_impl(mut parser, i, j)? }
+        let header = a.after_generics(i+1, last)
+        let (kind, j) = a.builtin(header, last)
+        if kind == "future_trait" && a.ts[j].text == "for" { a.poll_impl(mut parser, i, header, j)? }
     }
     let scopes: Vec<str> = []
     let trait_scope = 0u64
@@ -955,8 +962,9 @@ priv fn AsyncPass.future(a: AsyncPass, i: u64, limit: u64) -> Option<AsyncValue>
             "=" | "(" | "," | "{" | "=>" | "return" | ";" => true,
             _ => false,
         }
-        if literal && i+1 < limit && (a.ts[i+1].text == "{" || a.ts[i+1].text == "(") {
-            return .Some(AsyncValue { kind: "custom", start: i, open: i+1, end: a.mates[i+1]+1, index })
+        let open = if a.has_path(i+1, limit, ["::", "<"]) { a.after_generics(i+2, limit) } else { i+1 }
+        if literal && open < limit && (a.ts[open].text == "{" || a.ts[open].text == "(") {
+            return .Some(AsyncValue { kind: "custom", start: i, open, end: a.mates[open]+1, index })
         }
         if literal && a.pollers[index].unit {
             return .Some(AsyncValue { kind: "custom", start: i, open: i, end: i+1, index })
@@ -967,7 +975,10 @@ priv fn AsyncPass.future(a: AsyncPass, i: u64, limit: u64) -> Option<AsyncValue>
         return .Some(AsyncValue { kind, start: i, open: open+1, end: a.mates[open+1]+1 })
     }
     let index = 0u64
-    if i+3 < limit && (a.ts[i+1].text == "." || a.ts[i+1].text == "::") &&
+    // The receiver must start here. A field name in a longer projection
+    // cannot be associated with an async method by spelling alone.
+    if (i == 0 || a.ts[i-1].text != ".") &&
+        i+3 < limit && (a.ts[i+1].text == "." || a.ts[i+1].text == "::") &&
         a.methods.lookup(a.ts[i+2].text) is .Some(f) {
         // Independent traits may declare the same method name. Only
         // rewrite a mixed name when qualification identifies the trait.
@@ -1998,6 +2009,17 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
                 i = v.end
                 continue
             }
+            // A manual Future is also an ordinary record. Its constructor
+            // can appear in a return, wrapper, or any other value context.
+            if v.kind == "custom" {
+                if v.open == i { a.forward(i, v.end) }
+                else {
+                    a.forward(i, v.open)
+                    a.span(v.open, v.end)?
+                }
+                i = v.end
+                continue
+            }
             if v.kind == "local" && a.locals[v.index].state != "" && v.end < a.ts.len() &&
                 (a.ts[v.end].text == "," || a.ts[v.end].text == ")" ||
                  a.ts[v.end].text == ";" || a.ts[v.end].text == "}") {
@@ -2167,6 +2189,17 @@ priv fn shadows_async_namespace(ts: Vec<lex.Token>) -> bool {
         if (ts[i].text == "std" || ts[i].text == "core") &&
             (ts[i-1].text == "mod" || ts[i-1].text == "as") { break true }
     } else { false }
+}
+
+fn uses_standard_future(ts: Vec<lex.Token>) -> bool fails { Diagnostic } {
+    if shadows_async_namespace(ts) { return false }
+    let paths = poll_imports(ts)?
+    for i in 0..paths.len()-1 {
+        if (paths[i].text == "std" || paths[i].text == "core") &&
+            (i == 0 || paths[i-1].text != "::") &&
+            sequence_at(paths, i+1, ["::", "future", "::", "Future"]) { return true }
+    }
+    false
 }
 
 priv fn qualified_future_paths(ts: Vec<lex.Token>, name: str) -> Vec<lex.Token> {
@@ -2369,24 +2402,36 @@ priv fn AsyncPass.begin_polls(mut a: AsyncPass, at: u64, wake: str) {
     a.output[pos].kind = "poll_loop"
 }
 
-// Pinning is represented by the same owned record for the entire drive.
-// Only concrete local records are supported. No reference to the pinned
-// receiver may survive a poll or be used as its output.
-priv fn AsyncPass.poll_impl(mut a: AsyncPass, mut parser: Parser, begin: u64, j: u64) fails { Diagnostic } {
+// Pinning keeps the record in one slot for the entire drive. Retain the
+// impl's original parameters, applied owner, and output for specialization.
+priv fn AsyncPass.poll_impl(mut a: AsyncPass, mut parser: Parser, begin: u64, header: u64, j: u64) fails { Diagnostic } {
+    let mark = parser.split_tokens.len()
+    parser.pos = begin+1
+    let parameters = parser.type_parameters(.Item)?
+    if parser.pos != header { fail parser.error("invalid Future impl parameters") }
     parser.pos = j
     parser.expect("for")?
-    let name = parser.ident()?
+    let owner_start = parser.pos
+    let owner = parser.read_type()?
+    let owner_end = parser.pos
+    let name = type_name(owner)
     if a.poll_lookup.contains(name) { fail parser.error("duplicate Future impl for '$name'") }
     let decl = for i in 0..a.ts.len()-2 {
         if a.ts[i].text == "struct" && a.ts[i+1].text == name { break i+2 }
     } else { fail parser.error("Future needs a concrete struct") }
-    if a.ts[decl].text == "<" { fail parser.error("generic futures are unsupported") }
+    if parser.eat("where") { parser.where_bounds(mut parameters, owner)? }
+    let clauses_end = parser.pos
+    for param in parameters {
+        if !mentions_parameter(owner, param.name) { fail parser.error("unconstrained Future impl parameter '${param.name}'") }
+    }
+    let fields = a.after_generics(decl, a.ts.len()-1)
     parser.expect("{")?
     parser.expect("type")?
     parser.expect("Output")?
     parser.expect("=")?
-    let mark = parser.split_tokens.len()
+    let output_start = parser.pos
     let output = parser.read_type()?
+    let output_end = parser.pos
     if output.contains("&") { fail parser.error("borrowed future outputs are unsupported") }
     parser.expect(";")?
     parser.expect("fn")?
@@ -2404,7 +2449,13 @@ priv fn AsyncPass.poll_impl(mut a: AsyncPass, mut parser: Parser, begin: u64, j:
     parser.expect("<")?
     parser.expect("&")?
     parser.expect("mut")?
-    if !parser.eat("Self") { parser.expect(name)? }
+    if !parser.eat("Self") {
+        let receiver = parser.pos
+        require_type(a.ts[begin], owner, parser.read_type()?)?
+        if parser.type_lifetimes(receiver) != parser.type_lifetimes(owner_start) {
+            fail parser.error("pinned receiver lifetimes must match the Future impl")
+        }
+    }
     parser.expect(">")?
     parser.expect(",")?
     let context = parser.ident()?
@@ -2445,34 +2496,53 @@ priv fn AsyncPass.poll_impl(mut a: AsyncPass, mut parser: Parser, begin: u64, j:
     let poll = "${a.prefix}drive_$name"
     a.poll_sites.insert(begin, a.pollers.len())
     a.poll_lookup.insert(name.clone(), a.pollers.len())
-    a.pollers.push(PollImpl { name, poll, begin, body, end: parser.pos, output, context, writable,
-                              unit: a.ts[decl].text == ";" })
+    a.pollers.push(PollImpl { name, poll, begin, parameters_end: header, owner_start, owner_end, clauses_end,
+        output_start, output_end, body, end: parser.pos, output, context, writable, unit: a.ts[fields].text == ";" })
 }
 
 priv fn AsyncPass.emit_poll_impl(mut a: AsyncPass, f: PollImpl) fails { Diagnostic } {
     let state = "${a.prefix}state"
+    let receiver = "${a.prefix}receiver"
     let wake = "${a.prefix}wake"
     let i = f.body+1
     let end = a.mates[f.body]
     let project = a.has_path(i, end, ["let"]) && a.has_path(i+2, end, ["=", "self", ".", "get_mut", "(", ")", ";"])
     let mutable = if f.writable || project { "mut " } else { "" }
-    a.emit(f.begin, "fn ${f.poll}(${mutable}$state: ${f.name}) -> ${f.output} {")
+    a.emit(f.begin, "fn ${f.poll}")
+    a.forward(f.begin+1, f.parameters_end)
+    a.emit(f.begin, "(${mutable}$state:")
+    a.forward(f.owner_start, f.owner_end)
+    a.emit(f.begin, ") ->")
+    a.forward(f.output_start, f.output_end)
+    a.forward(f.owner_end, f.clauses_end)
+    let block = a.output.len()
+    a.emit(f.begin, "{")
+    a.output[block].poll_unpin = f.writable || project
     a.send_check(f.begin, "#owned")
     a.emit(f.begin, "(")
     a.begin_polls(f.body, wake)
+    let projection = if project { a.ts[i+1].text.clone() } else { "self" }
     if project {
-        a.emit(i, "let ${a.ts[i+1].text} = &mut $state;")
+        a.emit(i, "let $projection = &mut $state;")
         i += 9
     }
+    let uses_receiver = false
     for j in i..end {
-        if a.ts[j].text == "self" && (project || a.ts[j+1].text != ".") {
-            fail error_at(a.ts[j], "only direct access to pinned fields is supported")
-        }
+        if a.ts[j].text != "self" { continue }
+        if project || a.ts[j+1].text != "." { fail error_at(a.ts[j], "only direct access to pinned fields is supported") }
+        uses_receiver = true
+    }
+    if uses_receiver {
+        // Polling borrows the pinned state. Even Unpin permits moving the
+        // whole future between polls, not moving fields out through Pin.
+        a.emit(i, "let $receiver = &${mutable}$state;")
     }
     let start = a.output.len()
     a.poll_body(i, end, f.context, wake)?
     for j in start..a.output.len() {
-        if a.output[j].text == "self" { a.output[j].text = state.clone() }
+        if a.output[j].text != projection || (j > start && a.output[j-1].text == ".") { continue }
+        a.output[j].poll_projection = true
+        if !project { a.output[j].text = receiver.clone() }
     }
     a.emit(f.body, "}) }")
 }

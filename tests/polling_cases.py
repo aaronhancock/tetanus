@@ -62,6 +62,42 @@ async fn delay() -> i32 {
 fn main() { println!(" {}", pollster::block_on(delay())); }
 """
 
+GENERIC_RECORD = """
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+struct Borrowed<'a>(&'a u32);
+impl Future for Borrowed<'_> {
+    type Output = u32;
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
+        Poll::Ready(*self.0)
+    }
+}
+struct Task<T>(T, u32);
+impl<T: Copy> Future for Task<T> where T: Unpin {
+    type Output = T;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let state = self.get_mut();
+        if state.1 == 0 { Poll::Ready(state.0) }
+        else {
+            print!("{} ", state.1);
+            state.1 -= 1;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    }
+}
+fn together<T>(value: T) -> (Task<T>, u8) { (Task(value, 0), 5) }
+fn main() {
+    let input = 12u32;
+    println!("{}", pollster::block_on(Borrowed(&input)));
+    println!("{}", pollster::block_on(Task::<u32>(42, 2)));
+    println!("{}", pollster::block_on(Task(true, 1)));
+    let (task, flag) = together(11u32);
+    println!("{} {flag}", task.0);
+}
+"""
+
 IMPORTS = """
 use std::future::poll_fn;
 use std::task::Poll;
@@ -125,6 +161,8 @@ PASS = {
     "refined_clone": (REFINED, "2 1 9\n"),
     "refined_concrete": (REFINED.replace("impl Future<Output=i32>+Clone", "Task"), "2 1 9\n"),
     "records": (RECORD, "init before [2][1][0] 42\n"),
+    "generic_records": (GENERIC_RECORD, "12\n2 1 42\n1 true\n11 5\n"),
+    "uncalled_generic_poll": (GENERIC_RECORD.split("fn main()", 1)[0] + "fn main() {}\n", ""),
     "projection": (RECORD.replace("mut self:", "self:")
                    .replace("let n = self.left;", "let this = self.get_mut(); let n = this.left;")
                    .replace("self.left -=", "this.left -="), "init before [2][1][0] 42\n"),
@@ -212,6 +250,8 @@ fn main() {
 # Some of these are valid Rust that requires an external wake or ownership
 # rules outside the supported subset. They must never become a busy loop.
 REJECT = {
+    "generic_poll_requires_unpin": (GENERIC_RECORD.replace(" where T: Unpin", ""), "requires Unpin"),
+    "generic_poll_cannot_move": (GENERIC_RECORD.replace("impl<T: Copy>", "impl<T>"), "requires Copy"),
     "wrong_default_argument": (DISPATCH.replace("get(n).await", "get(true).await"), "expected i32"),
     "overridden_wrong_result": (DISPATCH.replace("n * 2", "false").replace("impl Read for Two {}",
         "impl Read for Two { async fn get(n:i32)->i32 { n } }"), "expected i32"),

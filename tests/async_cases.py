@@ -49,6 +49,16 @@ fn main() { accept(work); }
 """
 
 PASS = {
+    "ordinary_field_method": ("""
+struct Holder { value: String }
+struct Other;
+impl Other { async fn len(&self) -> usize { 12 } }
+fn main() {
+    let holder = Holder { value: String::from("abc") };
+    let other = Other;
+    println!("{} {}", holder.value.len(), pollster::block_on(other.len()));
+}
+""", "3 12\n"),
     "poll_local_drop": ("""
 struct Guard<T>(T);
 impl<T> Drop for Guard<T> { fn drop(&mut self) { print!("drop "); } }

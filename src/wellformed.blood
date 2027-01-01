@@ -570,6 +570,36 @@ fn Parser.static_arguments(p: Parser, start: u64, end: u64, regions: Regions, pa
     }
 }
 
+// A chosen concrete instantiation cannot justify moving out of the
+// pinned receiver in a generic impl. Prove Copy for direct value reads
+// against the declaration, using the owner's applied field types.
+priv fn Parser.check_poll_projections(p: Parser, f: Function) fails { Diagnostic } {
+    for i in f.start+1..f.end-2 {
+        let at = p.tokens[i]
+        if !at.poll_projection { continue }
+        if p.tokens[i+1].text != "." { fail error_at(at, "generic polling requires direct access to pinned fields") }
+        let before = p.tokens[i-1].text
+        if before == "&" || (i >= 2 && before == "mut" && p.tokens[i-2].text == "&") { continue }
+        let ty = f.params[0].ty.clone()
+        let field = i+2
+        while p.record(pointee(ty)) is .Some(n) && p.tokens[field+1].text != "(" && p.tokens[field+1].text != "::" {
+            let r = p.records[n]
+            let field_type = for b in r.fields {
+                if b.name == p.tokens[field].text { break b.ty.clone() }
+            } else { "" }
+            if field_type == "" { break }
+            ty = substitute(field_type, r.types_for(pointee(ty)))
+            field += 1
+            if p.tokens[field].text != "." { break }
+            field += 1
+        }
+        if assignment(p.tokens[field].text) { continue }
+        if sequence_at(p.tokens, field, ["clone", "(", ")"]) && p.prove_bound(ty, "Clone", f.generic, []) { continue }
+        if before == "*" { ty = pointee(ty) }
+        if !p.prove_bound(ty, "Copy", f.generic, []) { fail error_at(at, "moving a pinned field requires Copy") }
+    }
+}
+
 fn Parser.check_declarations(p: Parser) fails { Diagnostic } {
     for rule in p.trait_impls {
         if rule.name == "Ord" && p.trait_index("Ord").is_none() &&
@@ -658,8 +688,12 @@ fn Parser.check_declarations(p: Parser) fails { Diagnostic } {
         }
     }
     for f in p.functions {
+        if p.tokens[f.start].poll_unpin && !p.prove_bound(f.params[0].ty, "Unpin", f.generic, []) {
+            fail error_at(p.tokens[f.start], "mutable access to a pinned future requires Unpin")
+        }
         if optional_split_item(f.result) != "" { let _ = p.split_parameter(f, p.tokens[f.start])? }
         if !f.generic.is_empty() {
+            p.check_poll_projections(f)?
             p.check_relaxed_sizes(f)?
             p.check_generic_operators(f)?
             p.check_generic_arguments(f)?
