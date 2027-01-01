@@ -389,7 +389,11 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
         if prec == 3 { compared = true }
         let arg_hint = if prec == 7 { "" } else { pointee(left.ty) }
         let lhs_refs = p.symbolic_constants
+        let compare_map = (op.text == "==" || op.text == "!=") && ordered_comparison_type(pointee(left.ty))
+        let mark = p.reservations.len()
+        if compare_map { p.reservations.push("#compare:${left.code}") }
         let right = p.expression(prec + 1, arg_hint)?
+        if compare_map { p.reservations.truncate(mark) }
         let validate_default = p.owner == "Self" && p.const_default_trait != ""
         // Rust diagnoses unconditional arithmetic errors before the
         // default has a concrete Self. Keep dependent computation lazy.

@@ -1,7 +1,7 @@
 use core::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashMap, LinkedList, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, LinkedList, VecDeque};
 use std::ffi::{CString, OsString};
-use std::fmt::{self, Write};
+use std::fmt::{self, Debug, Write};
 use std::hash::{BuildHasher, RandomState};
 use std::io::Write as IoWrite;
 use std::num::{NonZeroI32, Saturating, Wrapping};
@@ -30,6 +30,49 @@ fn clone_map() {
     assert_eq!(copy.remove(&1).unwrap().value, 42);
     assert_eq!(original.clone().len(), 1);
     assert_eq!(original.len(), 1);
+}
+
+impl PartialEq for MapEntry<u64> {
+    fn eq(&self, other: &Self) -> bool { self.value % 10 == other.value % 10 }
+}
+
+fn compare_maps() {
+    let mut left: BTreeMap<u8, Option<(MapEntry<u64>, Vec<i32>)>> = BTreeMap::new();
+    left.insert(3, Some((MapEntry { value: 1 }, vec![1, 2])));
+    left.insert(1, None);
+    let mut right: BTreeMap<u8, Option<(MapEntry<u64>, Vec<i32>)>> = BTreeMap::new();
+    right.insert(1, None);
+    right.insert(3, Some((MapEntry { value: 11 }, vec![1, 2])));
+    assert!(left.eq(&right));
+    assert!((&left) == (&right));
+    right.insert(3, Some((MapEntry { value: 12 }, vec![1, 2])));
+    assert!(left.ne(&right));
+    assert!(left != right);
+}
+
+struct DebugTable { entries: BTreeMap<u8, Vec<i32>> }
+
+impl Debug for DebugTable {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.entries.fmt(formatter)
+    }
+}
+
+fn format_ordered_collections() {
+    let mut entries: BTreeMap<u8, Vec<i32>> = BTreeMap::new();
+    entries.insert(3, vec![4, 5]);
+    entries.insert(1, vec![2]);
+    let table = DebugTable { entries };
+    assert_eq!(format!("{:?}", table), "{1: [2], 3: [4, 5]}");
+    assert_eq!(format!("{:#?}", table), "{\n    1: [\n        2,\n    ],\n    3: [\n        4,\n        5,\n    ],\n}");
+    let mut set = BTreeSet::new();
+    set.insert(4);
+    set.insert(2);
+    let mut same = BTreeSet::new();
+    same.insert(2);
+    same.insert(4);
+    assert!(set == same);
+    assert_eq!(format!("{:?}", set), "{2, 4}");
 }
 
 enum Node {
@@ -205,6 +248,8 @@ impl<'a> Decode<'a> for &'a [u8] {
 
 fn main() {
     clone_map();
+    compare_maps();
+    format_ordered_collections();
     let bytes = [3u8, 6];
     let decoded = <&[u8] as Decode>::decode(&bytes[..]).unwrap();
     assert_eq!(decoded[1], 6);

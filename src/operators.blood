@@ -221,6 +221,11 @@ fn Parser.overload(mut p: Parser, lhs: Expr, op: lex.Token, rhs: Expr) -> Expr f
     let addresses = p.address_comparison(lhs, op.text, rhs, op)?
     if addresses != "" { return expr(addresses, "bool") }
     if !p.trait_impls.is_empty() && p.custom_operator(lhs, op, rhs)? is .Some(v) { return v.clone() }
+    let ty = pointee(lhs.ty)
+    if (op.text == "==" || op.text == "!=") && ordered_comparison_type(ty) {
+        require_type(op, lhs.ty, rhs.ty)?
+        return p.compare_ordered_collections(ty, lhs.code, rhs.code, op.text == "!=", op)?
+    }
     if (op.text == "==" || op.text == "!=") && pointee(lhs.ty).starts_with("(") && pointee(lhs.ty) != "()" {
         return expr(p.tuple_equality(lhs, rhs, op, op.text == "!=")?, "bool")
     }

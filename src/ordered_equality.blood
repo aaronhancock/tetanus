@@ -1,0 +1,123 @@
+namespace tetanus
+
+fn ordered_comparison_type(ty: str) -> bool {
+    ty.starts_with("#BTreeMap<") || ty.starts_with("#BTreeSet<")
+}
+
+priv fn Parser.comparison_io(p: Parser) -> bool {
+    p.defining_function is .Some(i) && p.functions[i].io
+}
+
+fn Parser.compare_ordered_collections(mut p: Parser, ty: str, left: str, right: str, negate: bool,
+                                      at: lex.Token) -> Expr fails { Diagnostic } {
+    let check = p.ordered_equality(ty, at)?
+    let prefix = if negate { "!" } else { "" }
+    let heap = if p.cell_mode { "heap, " } else { "" }
+    let suffix = if p.comparison_io() { "?" } else { "" }
+    expr("$prefix$check($heap$left, $right)$suffix", "bool")
+}
+
+// Register the concrete type before lowering its payload. Recursive records
+// can reach the same comparison again through an owned map or vector.
+priv fn Parser.ordered_equality(mut p: Parser, ty: str, at: lex.Token, depth: u64 = 0) -> str fails { Diagnostic } {
+    let key = if p.comparison_io() { "io $ty" } else { ty.clone() }
+    for i in 0..p.equality_types.len() {
+        if p.equality_types[i] == key { return "tt_ordered_equal_$i" }
+    }
+    if depth >= 32 { fail error_at(at, "unsupported ordered collection equality") }
+    let name = "tt_ordered_equal_${p.equality_types.len()}"
+    p.equality_types.push(key)
+    let body = p.ordered_equality_body(ty, at, depth+1)?
+    let target = p.storage_type(ty)?
+    let heap_param = if p.cell_mode { "heap: TtHeap, " } else { "" }
+    let effects = ""
+    if p.comparison_io() {
+        let services = p.native_providers()
+        let wiring = if services.is_empty() { "" } else { ", ${std.text.join(services, ", ")}" }
+        let statics = if p.has_statics() { ", TtStatics" } else { "" }
+        effects = " needs { std.sys.Stdio${p.services}$wiring$statics } fails { std.sys.IoError }"
+    }
+    p.definitions.push("\nfn $name(${heap_param}left: $target, right: $target) -> bool$effects { $body }\n")
+    name
+}
+
+priv fn Parser.ordered_equality_body(mut p: Parser, ty: str, at: lex.Token, depth: u64) -> str fails { Diagnostic } {
+    let args = type_args(ty)
+    let suffix = if p.comparison_io() { "?" } else { "" }
+    let heap = if p.cell_mode { "heap, " } else { "" }
+    if ty == "()" { return "true" }
+    if integer.valid(ty) || scalar_type(ty) || ty == "bool" || ty == "String" || ty == "&str" {
+        let op = at.clone()
+        op.text = "=="
+        return p.overload(expr("left", ty), op, expr("right",ty))?.code.clone()
+    }
+    if ty.starts_with("#BTreeMap<") || ty.starts_with("#BTreeSet<") {
+        let key = p.ordered_equality(args[0], at, depth)?
+        let value = if args.len() == 2 { p.ordered_equality(args[1], at, depth)? } else { "" }
+        let values = if value == "" { "" } else { " || !$value(${heap}l.1, r.1)$suffix" }
+        return "if left.entries.len() != right.entries.len() { return false }; for i in 0..left.entries.len() { let l = left.entries[i]; let r = right.entries[i]; if !$key(${heap}l.0, r.0)$suffix$values { return false } }; true"
+    }
+    if ty.starts_with("Vec<") || ty.starts_with("[") {
+        let item = p.ordered_equality(element(ty), at, depth)?
+        return "if left.len() != right.len() { return false }; for i in 0..left.len() { if !$item(${heap}left[i], right[i])$suffix { return false } }; true"
+    }
+    if ty.starts_with("Option<") {
+        let cmp = p.ordered_equality(args[0], at, depth)?
+        return "match left { .None => match right { .None => true, _ => false }, .Some(l) => match right { .Some(r) => $cmp(${heap}l, r)$suffix, _ => false } }"
+    }
+    if ty.starts_with("Result<") {
+        let ok = p.ordered_equality(args[0], at, depth)?
+        let err = p.ordered_equality(args[1], at, depth)?
+        return "match left { .Ok(l) => match right { .Ok(r) => $ok(${heap}l, r)$suffix, _ => false }, .Err(l) => match right { .Err(r) => $err(${heap}l, r)$suffix, _ => false } }"
+    }
+    if ty.starts_with("(") {
+        let fields: Vec<str> = []
+        for i in 0..args.len() {
+            let cmp = p.ordered_equality(args[i], at, depth)?
+            fields.push("$cmp(${heap}left.$i, right.$i)$suffix")
+        }
+        return std.text.join(fields, " && ")
+    }
+    let owner = type_name(ty)
+    let record = p.record(ty)
+    let enum_index = p.enum_index(owner)
+    if record.is_some() || enum_index.is_some() {
+        let code = p.comparison_call(expr("left","&$ty"), expr("right","&$ty"), "==", at)?
+        if code != "" {
+            if code.ends_with("?") && !p.comparison_io() { fail error_at(at, "ordered collection equality requires a non-I/O comparison") }
+            return code
+        }
+    }
+    if record is .Some(i) {
+        let record = p.records[i]
+        if !record.derives.contains("PartialEq") || !record.union_members.is_empty() {
+            fail error_at(at, "ordered collection entry requires PartialEq")
+        }
+        let bindings = record.types_for(ty)
+        let fields: Vec<str> = []
+        for field in record.fields {
+            let cmp = p.ordered_equality(substitute(field.ty,bindings), at, depth)?
+            fields.push("$cmp(${heap}left.${field.code}, right.${field.code})$suffix")
+        }
+        return if fields.is_empty() { "true" } else { std.text.join(fields," && ") }
+    }
+    if enum_index is .Some(i) {
+        let item = p.enums[i]
+        if !item.derives.contains("PartialEq") || item.view_parameter || item.recursive_borrow {
+            fail error_at(at, "ordered collection entry requires a supported PartialEq")
+        }
+        let bindings = item.arguments(ty)
+        let arms: Vec<str> = []
+        for variant in item.variants {
+            let tag = variant.code
+            if variant.ty == "" {
+                arms.push(".$tag => match right { .$tag => true, _ => false }")
+            } else {
+                let cmp = p.ordered_equality(substitute(variant.ty,bindings), at, depth)?
+                arms.push(".$tag(l) => match right { .$tag(r) => $cmp(${heap}l, r)$suffix, _ => false }")
+            }
+        }
+        return "match left { ${std.text.join(arms, ", ")} }"
+    }
+    fail error_at(at, "ordered collection entry '$ty' requires a supported PartialEq")
+}

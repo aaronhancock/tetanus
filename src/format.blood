@@ -174,14 +174,22 @@ priv fn Parser.debug_value(p: Parser, code: str, ty: str, spec: literal.Spec,
         result.push("$tmp.push(\" (1 << \"); $tmp.push(std.text.show(bits)); $tmp.push(${literal.quote(close)}); $tmp })")
         return result
     }
-    if ty.starts_with("HashMap<") {
+    let ordered = ty.starts_with("#BTreeMap<") || ty.starts_with("#BTreeSet<")
+    if ordered || ty.starts_with("HashMap<") {
         let args = type_args(ty)
-        let key = p.render("table$depth.keys_view()[idx$depth]", args[0], inner, depth+1, at)?
-        let value = p.render("table$depth.values_view()[idx$depth]", args[1], inner, depth+1, at)?
-        let result = "({ let table$depth = $code; let $tmp = \"{\"; for idx$depth in 0u64..table$depth.len() { "
-        result.push("if idx$depth != 0 { $tmp.push(${literal.quote(sep)}) }; $tmp.push(${literal.quote(line)}); ")
-        result.push("$tmp.push($key); $tmp.push(\": \"); $tmp.push($value) }; ")
-        if pretty { result.push("if !table$depth.is_empty() { $tmp.push(${literal.quote(tail)}) }; ") }
+        let set = ty.starts_with("#BTreeSet<")
+        let key_code = if ordered { "table$depth.entries[idx$depth].0" } else { "table$depth.keys_view()[idx$depth]" }
+        let value_code = if ordered { "table$depth.entries[idx$depth].1" } else { "table$depth.values_view()[idx$depth]" }
+        let entries = if ordered { "table$depth.entries" } else { "table$depth" }
+        let key = p.render(key_code, args[0], inner, depth+1, at)?
+        let result = "({ let table$depth = $code; let $tmp = \"{\"; for idx$depth in 0u64..$entries.len() { "
+        result.push("if idx$depth != 0 { $tmp.push(${literal.quote(sep)}) }; $tmp.push(${literal.quote(line)}); $tmp.push($key); ")
+        if !set {
+            let value = p.render(value_code, args[1], inner, depth+1, at)?
+            result.push("$tmp.push(\": \"); $tmp.push($value); ")
+        }
+        result.push("}; ")
+        if pretty { result.push("if !$entries.is_empty() { $tmp.push(${literal.quote(tail)}) }; ") }
         result.push("$tmp.push(\"}\"); $tmp })")
         return result
     }

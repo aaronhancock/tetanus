@@ -35,6 +35,19 @@ if untested:
 
 
 REJECT = {
+    "map_eq_receiver_borrow": (
+        "use std::collections::BTreeMap; fn main() { let mut a: BTreeMap<i32, i32> = BTreeMap::new(); "
+        "let b = BTreeMap::new(); let _ = a.eq({ a.clear(); &b }); }"
+    ),
+    "map_equality_operand_borrow": (
+        "use std::collections::BTreeMap; fn main() { let mut a: BTreeMap<i32, i32> = BTreeMap::new(); "
+        "let b = BTreeMap::new(); let _ = &a == { a.clear(); &b }; }"
+    ),
+    "map_incomparable_value": (
+        "use std::collections::BTreeMap; struct Entry { value: u32 } "
+        "fn main() { let mut map = BTreeMap::new(); map.insert(1, Entry { value: 2 }); "
+        "let _ = map.eq(&map); }"
+    ),
     "map_unclonable_value": (
         "use std::collections::BTreeMap; struct Entry { value: u32 } "
         "fn main() { let mut map = BTreeMap::new(); map.insert(1, Entry { value: 2 }); "

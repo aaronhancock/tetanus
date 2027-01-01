@@ -141,14 +141,38 @@ fn Parser.ordered_map_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr f
     let collection = if set { "BTreeSet" } else { "BTreeMap" }
     let name = if set { match at.text {
         "contains" => "contains_key", "into_iter" => if is_ref(recv.ty) { "keys" } else { "into_keys" }, "iter" => "keys",
-        "insert" | "remove" | "len" | "clear" | "is_empty" | "clone" | "clone_from" => at.text.clone(),
+        "insert" | "remove" | "len" | "clear" | "is_empty" | "clone" | "clone_from" | "eq" | "ne" | "fmt" => at.text.clone(),
         _ => fail error_at(at,"unsupported BTreeSet method"),
     } } else { at.text.clone() }
-    let writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
+    let writable = (if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }) &&
+        !p.reservations.contains("#compare:$code")
     if (name == "insert" || name == "remove" || name == "clear") && !writable {
         fail error_at(at, "'$name' requires a mutable $collection")
     }
     p.expect("(")?
+    if name == "fmt" {
+        let in_debug = p.defining_function is .Some(i) && p.functions[i].name.contains("::debug#fmt")
+        let imported = for binding in p.imported {
+            if binding.ty == "#DebugTrait" && binding.private_scope == at.scope { break true }
+        } else { false }
+        if !in_debug || !imported { fail error_at(at, "ordered collection fmt requires Debug in scope") }
+        let formatter = p.arg_code("&mut Formatter")?
+        p.finish_args()?
+        let text = p.render("formatted_table", ty, literal.Spec { mode:"?" }, 0, at)?
+        let pretty = p.render("formatted_table", ty, literal.Spec { mode:"?", alternate:true }, 0, at)?
+        let propagate = p.result == "FmtResult" && p.eat("?")
+        return expr("({ let formatted_table = $code; $formatter.push(if tt_alternate { $pretty } else { $text }) })",
+                    if propagate { "()" } else { "FmtResult" })
+    }
+    if name == "eq" || name == "ne" {
+        let mark = p.reservations.len()
+        p.reservations.push("#compare:$code")
+        let rhs = p.expression(0, "&$ty")?
+        p.reservations.truncate(mark)
+        require_type(at, "&$ty", rhs.ty)?
+        p.finish_args()?
+        return p.compare_ordered_collections(ty, code, rhs.code, name == "ne", at)?
+    }
     if name == "clone" || name == "clone_from" {
         if !p.structural_clone(ty, []) { fail error_at(at, "$collection clone requires supported Clone for each entry") }
         if name == "clone" {
