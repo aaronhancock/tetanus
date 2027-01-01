@@ -491,6 +491,8 @@ fn Parser.signature(mut p: Parser, inherited: Vec<(str, str)> = []) fails { Diag
     let result = "()"
     if p.eat("->") {
         p.trait_output = p.at("Result") || p.at("Option") ||
+            (p.at("&") && (p.tokens[p.pos+1].text == "impl" ||
+                (p.tokens[p.pos+1].kind == "lifetime" && p.tokens[p.pos+2].text == "impl"))) ||
             sequence_at(p.tokens, p.pos, ["[", "impl"]) ||
             sequence_at(p.tokens, p.pos+1, ["<", "[", "impl"])
         p.nominal_opaque = !p.trait_output && p.tokens[p.pos].kind == "id" &&
@@ -505,7 +507,7 @@ fn Parser.signature(mut p: Parser, inherited: Vec<(str, str)> = []) fails { Diag
         for b in params { if arg.name == b.name { fail p.error("parameter shadows const argument") } }
     }
     p.substitutions.clear()
-    let opaque_result = p.opaque_result(arrow, p.pos)
+    let opaque_result = !result.contains("#Return<") && p.opaque_result(arrow, p.pos)
     if opaque_result || result.contains("#Return<") { p.check_captures(arrow, p.pos, generic, params)? }
     let opaque_static = opaque_result && p.opaque_static(arrow, p.pos)
     if result.contains("&") { p.check_elision(arguments, arrow, params)? }

@@ -609,6 +609,9 @@ fn merge_payloads(left: str, right: str, at: lex.Token) -> str fails { Diagnosti
     }
     if left.starts_with("#Return<") { return right.clone() }
     if right.starts_with("#Return<") { return left.clone() }
+    if tracked_reference(left) && tracked_reference(right) {
+        return "&${merge_payloads(pointee(left), pointee(right), at)?}"
+    }
     let args = type_args(left)
     let other = type_args(right)
     if args.is_empty() || args.len() != other.len() || type_name(left) != type_name(right) {
@@ -626,6 +629,9 @@ fn hide_payloads(contract: str, actual: str, id: str) -> str {
     if contract.starts_with("#Return<") {
         let bounds = std.text.join(type_args(contract), "+")
         return "#Hidden$id<$actual, $bounds>"
+    }
+    if tracked_reference(contract) {
+        return "&${hide_payloads(pointee(contract), pointee(actual), id)}"
     }
     if contract.starts_with("[") {
         let item = hide_payloads(element(contract), element(actual), id)
@@ -730,7 +736,11 @@ priv fn Parser.infer_nested_return(p: Parser, f: Function, index: u64) -> str fa
         let path = probe.variant_path(variant)?
         absent = path.name == "None" && probe.pos == f.end-1
     }
-    if !absent && !p.region_free_result(ty) { fail error_at(at, "expected an owned opaque payload") }
+    if tracked_reference(f.result) && tracked_reference(ty) {
+        if !p.region_free_result(pointee(ty)) { fail error_at(at, "unsupported borrowed opaque payload") }
+        if f.regions.output == "" { fail error_at(at, "borrowed opaque result needs an output lifetime") }
+        probe.regions.require(body, f.regions.output, at)?
+    } else if !absent && !p.region_free_result(ty) { fail error_at(at, "expected an owned opaque payload") }
     p.check_return_contract(f, f.result, ty)?
     ty
 }
@@ -743,6 +753,12 @@ fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
         }
         if boxed_signature(f.result).is_some() && !f.generic.is_empty() { p.boxed_opaque(f)? }
         if f.result.contains("#Return<") && !f.result.starts_with("#Return<") {
+            if tracked_reference(f.result) {
+                if p.tokens[f.start].deny_overcaptures { p.check_overcaptures(f)? }
+                // A borrowed return still introduces one opaque identity.
+                // Validate recursive substitutions before specialization.
+                let _ = p.opaque_constraints(f)?
+            }
             if f.generic.is_empty() { p.resolve_nested_at(i)? }
             continue
         }

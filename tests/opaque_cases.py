@@ -10,6 +10,23 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Test each distinction without specializing the unused generic bodies.
 PAIRS = {
+    "borrowed_opaque_result_lifetime": (
+        "fn bar(x: &str) -> &impl Copy { &42i32 }",
+        "fn bar(x: &str) -> &impl Copy { let local = 42; &local }",
+        "borrow escapes a local binding",
+    ),
+    "borrowed_opaque_caller_lifetime": (
+        "fn bar(x: &str) -> &impl Copy { &42i32 } fn pass(x: &str) -> &impl Copy { bar(x) }",
+        "fn bar(x: &str) -> &impl Copy { &42i32 } fn pass() -> &'static impl Copy { let x = String::new(); bar(x.as_str()) }",
+        "borrow escapes a local binding",
+    ),
+    "operator_glob_ambiguity": (
+        "use std::ops::*; fn calc(x: i32) -> i32 { x.add(1) }",
+        "use std::ops::*; trait Other { fn add(self, x: i32) -> i32; } "
+        "impl Other for i32 { fn add(self, x: i32) -> i32 { self + x } } "
+        "fn calc(x: i32) -> i32 { x.add(1) }",
+        "ambiguous method",
+    ),
     "generic_opaque_default_checks_declaration": (
         "fn make<T:Default + std::fmt::Debug>()->impl std::fmt::Debug{T::default()} "
         "fn call(){let _=make::<u32>();}",
@@ -444,6 +461,30 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "operator_glob_local_shadow": """
+use std::ops::*;
+trait Add { fn add(self, x: i32) -> i32; }
+impl Add for i32 { fn add(self, x: i32) -> i32 { self + x + 100 } }
+fn main() { println!("{}", 5i32.add(2)); }
+""",
+    "scoped_operator_glob": """
+mod scoped {
+    use core::{ops::*};
+    pub fn value(x: i32) -> i32 { x.add(2).mul(3) }
+}
+fn main() { println!("{}", scoped::value(5)); }
+""",
+    "borrowed_opaque_result": """
+trait Read { fn number(&self) -> i32; }
+impl Read for i32 { fn number(&self) -> i32 { *self } }
+fn bar(_: &str) -> &impl Read { &42i32 }
+fn unit() -> &'static () { &() }
+fn main() {
+    let text = String::from("input");
+    println!("{}", bar(text.as_str()).number());
+    let _ = unit();
+}
+""",
     "generic_trait_opaque_result": """
 use std::fmt::Debug;
 trait Factory { fn make<T: Default + Debug>(&self) -> impl Debug; }

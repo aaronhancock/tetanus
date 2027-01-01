@@ -968,6 +968,12 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
     if standard && (part == "error" || part == "char" || part == "slice" || part == "str" || part == "mem" || part == "fmt" || part == "ops" || part == "iter") && p.eat(";") { return }
     if standard && p.eat("::") {
         if origin == "std" && part == "collections" { return p.hash_import()? }
+        if part == "ops" && p.eat("*") {
+            let scope = p.tokens[p.pos-1].scope.clone()
+            p.expect(";")?
+            p.imported.push(Binding { name: "", code: "", ty: "#OperatorGlob", private_scope: scope })
+            return
+        }
         if (part == "fmt" || part == "convert" || part == "task") && p.eat("{") {
             while !p.eat("}") {
                 let item = p.take()?

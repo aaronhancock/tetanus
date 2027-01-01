@@ -493,6 +493,9 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             sequence_at(p.tokens, p.pos, ["<", "["])
         let start = p.pos
         let v = p.expression(11, pointee(hint))?
+        if !exclusive && v.ty == "()" && p.pos == start+2 && sequence_at(p.tokens, start, ["(", ")"]) {
+            v.roots = ["#static"]
+        }
         if exclusive && v.dynamic_case != std.u64.MAX && v.ty.starts_with("dyn ") {
             if !v.writable { fail error_at(t, "cannot reborrow a shared trait object as mutable") }
             return Expr { code: v.exclusive_root.clone(), ty: "&mut ${v.ty}", dynamic_case: v.dynamic_case }
