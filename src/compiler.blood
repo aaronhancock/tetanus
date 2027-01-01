@@ -13,6 +13,7 @@ struct ScalarPlace {
 }
 
 struct Binding {
+    default_projection: str = "",
     ranged_slice: bool = false,
     bounded_input: bool = false,
     range_input: str = "",
@@ -217,6 +218,7 @@ struct Parser {
     signature_regions: Vec<str> = [],
     signature_borrow: str = "",
     default_interface: str = "",
+    default_cast_end: u64 = 0,
     const_default_trait: str = "",
     symbolic_constants: u64 = 0,
     lazy_constants: Vec<LazyConstant> = [],
@@ -286,6 +288,7 @@ struct Parser {
 }
 
 struct Expr {
+    default_projection: str = "",
     rebind_span: str = "",
     null_store: bool = false,
     union_unit: bool = false,
@@ -559,7 +562,7 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
             let code = if b.scalar_loan == "" { b.code.clone() } else { "${b.scalar_loan}.get()" }
             let slice_binding = if b.slice_binding || pinned_slice_binding(b.ty) { b.code.clone() } else { "" }
             if b.slice_binding && !assignment(p.peek()) { code = "${b.code}[offset_${b.code}..]" }
-            return Expr { code, ty: access, native_record_option: b.native_record_option, tree_index:b.tree_index, enum_vector_variant:b.enum_vector_variant.clone(), address_place: b.address_place.clone(), match_slot: b.match_slot.clone(), guard_frozen: b.guard_frozen, scalar_loan: b.scalar_loan.clone(), box_setup: b.box_setup.clone(), projected_slot: b.projected_slot.clone(), dynamic_case: b.dynamic_case, writable, named_place: true, borrowed_place: borrowed || b.guard_frozen, shared_owner: b.shared_owner.clone(), shared_field: b.shared_field.clone(), roots: b.roots.clone(), slice_binding,
+            return Expr { code, ty: access, default_projection: b.default_projection.clone(), native_record_option: b.native_record_option, tree_index:b.tree_index, enum_vector_variant:b.enum_vector_variant.clone(), address_place: b.address_place.clone(), match_slot: b.match_slot.clone(), guard_frozen: b.guard_frozen, scalar_loan: b.scalar_loan.clone(), box_setup: b.box_setup.clone(), projected_slot: b.projected_slot.clone(), dynamic_case: b.dynamic_case, writable, named_place: true, borrowed_place: borrowed || b.guard_frozen, shared_owner: b.shared_owner.clone(), shared_field: b.shared_field.clone(), roots: b.roots.clone(), slice_binding,
                           array_loan: b.array_loan.clone(), field_borrows: b.field_borrows.clone(), static_slot: b.static_slot.clone(), slice_origin: b.slice_origin.clone(), slice_span: b.slice_span.clone(), vec_capacity: b.vec_capacity.clone(), vec_address: b.vec_address.clone(),
                           exclusive_root: b.exclusive_root.clone(), pinned_suffix: b.pinned_suffix.clone(), byte_backing: b.byte_backing.clone() }
         }

@@ -982,7 +982,16 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         let close = p.outer_token(start, p.tokens.len(), ")")
         if close < p.tokens.len() && p.outer_token(start, close, ",") == close { p.mutable_place = start }
     }
+    // A grouped expression ending immediately before as still gets no
+    // Into target from that cast. Distinguish grouping from call arguments.
+    let previous_cast = p.default_cast_end
+    if p.default_interface != "" {
+        let close = p.outer_token(start,p.tokens.len(),")")
+        if close+1 < p.tokens.len() && (p.tokens[close+1].text == "as" || close+1 == previous_cast) &&
+            p.outer_token(start,close,",") == close { p.default_cast_end = close }
+    }
     let v = p.expression(0, if operator_hint == "" { inner } else { operator_hint })?
+    p.default_cast_end = previous_cast
     p.mutable_place = outer_place
     if p.at("..") || p.at("..=") { return p.iterator_range(v, first, hint)? }
     if p.eat(")") {
@@ -990,7 +999,7 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         // for mutation and for loan conflict checks.
         if v.dynamic_case != std.u64.MAX || unsafe_cell_pointer(v.ty) || v.byte_backing.is_some() ||
             (v.slice_span != "" && mutable_slice(v.ty)) { return v }
-        return Expr { code: "(${v.code})", ty: v.ty.clone(), writable: v.writable, indexed: v.indexed, borrowed_place: v.borrowed_place,
+        return Expr { code: "(${v.code})", ty: v.ty.clone(), default_projection: v.default_projection.clone(), writable: v.writable, indexed: v.indexed, borrowed_place: v.borrowed_place,
                       box_setup: v.box_setup.clone(), projected_slot: v.projected_slot.clone(), box_place: v.box_place.clone(),
                       temporary_callable: v.temporary_callable, roots: v.roots.clone(), named_place: v.named_place,
                       temporary_storage: v.temporary_storage.clone(),

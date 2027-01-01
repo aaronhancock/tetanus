@@ -505,8 +505,13 @@ fn Parser.slice_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails {
             return Expr { code: "tt_cursor(${slice_bounds(recv)})", ty: "#ByteSlotsPtr",
                 slice_origin: storage, byte_backing: .Some(move backing), roots: borrow_roots(recv) }
         }
+        let constant_array = !mutable && recv.roots.contains("#static") && p.copy_capture(item) &&
+            (for binding in p.constants {
+                if !binding.writable && binding.code == root && binding.ty.starts_with("[") &&
+                    !slice_type(binding.ty) && element(binding.ty) == item { break true }
+            } else { false })
         let shared = !mutable && p.shared_backing(root, item, recv.roots)
-        if !shared { p.check_backing(root, at)? }
+        if !shared && !constant_array { p.check_backing(root, at)? }
         p.expect(")")?
         let tag = if mutable { "#BoundMut" } else { "#BoundConst" }
         let field = if shared && root == "${recv.shared_field}.view_of()" { recv.shared_field.clone() } else { "" }

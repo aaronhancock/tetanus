@@ -13,6 +13,11 @@ SAFE = 'unsafe extern "C" { safe fn abs(input: i32) -> i32; }'
 UNGUARDED = 'fn main() { let n = abs(-2); }'
 
 REJECT = {
+    "unguarded_constant_array_read": (
+        "const WORDS: [u64; 2] = [11, 42]; "
+        "fn main() { let value = *WORDS.as_ptr(); println!(\"{}\", value); }",
+        "dereferencing a raw pointer requires unsafe",
+    ),
     "paired_union_observable_layout": (
         """
         #[derive(Clone, Copy)]
@@ -93,6 +98,15 @@ union Bits { words: Words, packed: u64 }
 struct Words { low: u32, high: u32 }
 #[derive(Copy, Clone)]
 union ScalarBits { wide: u64, word: u32, bytes: [u8; 8] }
+
+#[derive(Clone, Copy)]
+struct LookupWord { hi: u64, lo: u64 }
+const LOOKUP_WORDS: [LookupWord; 2] = [LookupWord { hi: 3, lo: 5 }, LookupWord { hi: 7, lo: 11 }];
+
+fn lookup_word(index: usize) -> u64 {
+    let word = unsafe { *LOOKUP_WORDS.as_ptr().add(index) };
+    word.hi + word.lo
+}
 
 fn scalar_bits() -> (u8, u8, u8, u32, usize, usize) {
     let mut bits = ScalarBits { wide: 0x8877665544332211 };
@@ -219,6 +233,7 @@ fn main() {
     println!("{:?}", local_unions());
     println!("{:?}", wrapped_union());
     println!("{:?}", enum_layouts());
+    assert_eq!(lookup_word(1), 18);
 }
 """
 

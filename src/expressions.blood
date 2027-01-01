@@ -432,6 +432,12 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
         }
         if left.ty.starts_with("dyn ") && (op.text == "==" || op.text == "!=") {
             left = expr(p.dynamic_equality(left, right, op.text, op)?, "bool")
+        } else if prec == 7 && left.default_projection != "" {
+            let projection = left.default_projection.clone()
+            let bounds = p.default_bounds(projection)
+            let need = "${arithmetic_trait(op.text)}<${right.ty}, #AssocOutput<$projection>>"
+            left = p.overload(left, op, right)?
+            left.default_projection = if p.bound_includes(projection,bounds,need) { projection } else { "#unknown" }
         } else { left = p.overload(left, op, right)? }
         if validate_default && initial_refs == p.symbolic_constants && integer.valid(left.ty) {
             p.definitions.push("\nconst TT_int_${p.definitions.len()}: ${blood_type(left.ty)} = ${left.code}\n")

@@ -672,7 +672,13 @@ priv fn Parser.default_method(mut p: Parser, index: u64, mapping: Vec<Binding>) 
     }
     item.generic = move generic
     item.result = substitute(item.result, mapping)
-    for i in 0..item.params.len() { item.params[i].ty = substitute(item.params[i].ty, mapping) }
+    for i in 0..item.params.len() {
+        let declared = item.params[i].ty.clone()
+        item.params[i].ty = substitute(declared, mapping)
+        if declared.starts_with("Self::") && integer.valid(item.params[i].ty) {
+            item.params[i].default_projection = declared
+        }
+    }
     p.register(move item)
     id
 }

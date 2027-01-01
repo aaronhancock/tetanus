@@ -23,17 +23,24 @@ fn largest<T: Ord>(values: &[T]) -> &T {
     largest
 }
 
-trait Word: Copy + From<u8> + From<bool> + PartialEq {}
+use std::ops::{Shl, Shr};
+
+trait Word: Copy + From<u8> + From<bool> + PartialEq +
+    Into<u64> + Shl<u8, Output = Self> + Shr<i32, Output = Self> {}
 impl Word for u32 {}
 impl Word for u64 {}
 
 trait FloatLike {
     type Bits: Word;
+    const OFFSET: i32;
     fn different(bits: Self::Bits) -> bool { bits != Self::Bits::from(1) }
+    fn leading(bits: Self::Bits) -> i64 {
+        (bits << 1u8 >> (Self::OFFSET + 1)).into() as i64
+    }
 }
 
-impl FloatLike for f32 { type Bits = u32; }
-impl FloatLike for f64 { type Bits = u64; }
+impl FloatLike for f32 { type Bits = u32; const OFFSET: i32 = 22; }
+impl FloatLike for f64 { type Bits = u64; const OFFSET: i32 = 51; }
 
 fn main() {
     let level = Level(21);
@@ -41,4 +48,6 @@ fn main() {
     assert_eq!(*largest(&[1u16, 42, 8]), 42);
     assert!(!<f32 as FloatLike>::different(1u32));
     assert!(<f64 as FloatLike>::different(2u64));
+    assert_eq!(<f32 as FloatLike>::leading(0x3f800000u32), 254);
+    assert_eq!(<f64 as FloatLike>::leading(0x3ff0000000000000u64), 2046);
 }

@@ -424,10 +424,58 @@ fn Parser.convert_associated(mut p: Parser, at: lex.Token, name: str, hint: str)
     p.convert_value(value, target, name, at)?
 }
 
+fn Parser.default_bounds(p: Parser, projection: str) -> str {
+    let .Some(id) = p.trait_index(type_name(p.default_interface)) else { return "" }
+    for b in p.traits[id].requirements {
+        if b.name == projection {
+            return std.text.join([substitute(bound,p.substitutions) for bound in b.code.split("+")], "+")
+        }
+    }
+    ""
+}
+
+// An explicit cast provides no expected type to the preceding into().
+// Follow only the declaring bounds, preserving ambiguity across parents.
+priv fn Parser.default_into(p: Parser, projection: str, at: lex.Token) -> str fails { Diagnostic } {
+    let work = p.default_bounds(projection).split("+")
+    let seen: Vec<str> = []
+    let i = 0u64
+    let target = ""
+    while i < work.len() {
+        let step = work[i].clone()
+        i += 1
+        if seen.contains(step) { continue }
+        if seen.len() >= 256 || step.len() > 4096 { fail error_at(at,"excessive Into bounds") }
+        seen.push(step.clone())
+        let (plain, _) = trait_parts(step)
+        let base = type_name(plain)
+        if base == "Into" && p.trait_index(base).is_none() {
+            let args = type_args(plain)
+            if args.len() != 1 || !integer.valid(args[0]) || (target != "" && target != args[0]) {
+                fail error_at(at,"expected a unique integer Into target before the cast")
+            }
+            target = args[0].clone()
+        } else if p.trait_index(base) is .Some(id) {
+            let context = p.trait_context(projection,plain)
+            for parent in p.traits[id].parents { work.push(substitute(parent,context)) }
+        }
+    }
+    if target == "" { fail error_at(at,"missing Into bound before the cast") }
+    target
+}
+
 fn Parser.convert_into(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
     p.expect("(")?
     p.expect(")")?
     let target = conversion_target(hint, at.text == "try_into")
+    if at.text == "into" && recv.default_projection != "" {
+        let key = recv.default_projection
+        if p.at("as") || p.pos == p.default_cast_end {
+            target = p.default_into(key,at)?
+        } else if target != "" && target != "_" && !p.bound_includes(key,p.default_bounds(key),"Into<$target>") {
+            fail error_at(at,"missing Into bound for $target")
+        }
+    }
     if at.text == "into" && recv.ty.starts_with("#Hidden") {
         let parts = type_args(recv.ty)
         let callable = p.at("(")

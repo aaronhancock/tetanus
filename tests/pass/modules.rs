@@ -11,7 +11,10 @@ mod math {
     }
 
     pub fn compute(adjust: i32) -> i32 {
-        inner::square(adjust) + crate::bias()
+        pub(in crate::math) mod local {
+            pub fn adjustment() -> i32 { crate::bias() }
+        }
+        inner::square(adjust) + local::adjustment()
     }
 }
 
