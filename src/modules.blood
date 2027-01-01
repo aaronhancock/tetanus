@@ -430,6 +430,13 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
     while i < item.end {
         let t = ts[i]
         let word = t.text
+        if t.nominal_future && m.names.lookup("crate::$word") is .Some(target) {
+            let token = t.clone()
+            token.text = target.target.clone()
+            output.push(move token)
+            i += 1
+            continue
+        }
         let before = if i > item.keyword { ts[i-1].text.clone() } else { "" }
         let after = ts[i+1].text
         // Standard alloc types re-exported by std use identical lowering.

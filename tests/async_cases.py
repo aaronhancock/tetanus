@@ -226,6 +226,35 @@ fn main() {
     println!("{}", call(other, 21, true));
 }
 """, "arg built 0\narg built poll 42\narg built other 42\n"),
+    "inline_future_arguments": ("""
+use std::future::Future;
+fn wrap<F: Future>(value: F) -> F { print!("wrap "); value }
+fn input() -> String { print!("arg "); String::from("oak") }
+async fn run(name: String) -> usize {
+    let abandoned = wrap(async { print!("never "); 0usize });
+    drop(abandoned);
+    let moved = wrap(async move {
+        let n = name.len();
+        print!("{name} ");
+        n + 39
+    });
+    print!("before ");
+    moved.await
+}
+fn main() { println!("{}", pollster::block_on(run(input()))); }
+""", "arg wrap wrap before oak 42\n"),
+    "nested_inline_future_arguments": ("""
+use std::future::Future;
+fn wrap<F: Future>(task: F) -> F { print!("wrap "); task }
+fn main() {
+    let task = wrap(async {
+        print!("outer ");
+        wrap(async { print!("inner "); 42 }).await
+    });
+    print!("before ");
+    println!("{}", pollster::block_on(task));
+}
+""", "wrap before outer wrap inner 42\n"),
     "direct_generic_future_argument": ("""
 use std::future::Future;
 async fn child(n: i32) -> i32 { print!("poll "); n + 1 }
@@ -241,6 +270,20 @@ async fn run() -> i32 {
 }
 fn main() { println!("{}", pollster::block_on(run())); }
 """, "arg arg forward arg arg forward poll 42\n"),
+    "inline_future_in_module": ("""
+use std::future::Future;
+fn wrap<F: Future>(task: F) -> F { print!("wrap "); task }
+mod site {
+    fn suffix() -> usize { 39 }
+    pub fn run() -> usize {
+        let text: String = String::from("elm");
+        let task = super::wrap(async move { print!("{text} "); text.len() + suffix() });
+        print!("before ");
+        pollster::block_on(task)
+    }
+}
+fn main() { println!("{}", site::run()); }
+""", "wrap before elm 42\n"),
     "shadowed_pin": ("""
 mod Box { pub fn pin<F>(future: F) -> F { print!("pin "); future } }
 async fn value() -> i32 { 1 }
@@ -809,6 +852,33 @@ fn main() { println!("{}", futures::executor::block_on(count())); }
 }
 
 REJECT = {
+    "shadowed_inline_capture_mutability": ("""
+use std::future::Future;
+fn wrap<F: Future>(task: F) -> F { task }
+async fn run(mut n: i32) -> i32 {
+    let (n, _) = (4, ());
+    wrap(async move { n += 1; n }).await
+}
+fn main() {}
+""", "inline future capture is immutable"),
+    "recursive_inline_future": ("""
+use std::future::Future;
+fn wrap<F: Future>(task: F) -> F { task }
+async fn run(n: i32) -> i32 { wrap(async move { run(n).await }).await }
+fn main() {}
+""", "recursive async calls"),
+    "module_inline_capture": ("""
+use std::future::Future;
+fn wrap<F: Future>(task: F) -> F { task }
+mod site {
+    fn number() -> i32 { 0 }
+    pub fn run() -> i32 {
+        let number = || 42;
+        pollster::block_on(super::wrap(async { number() }))
+    }
+}
+fn main() { println!("{}", site::run()); }
+""", "inline future needs an owned capture"),
     "forwarded_direct_future_loan": ("""
 use std::future::Future;
 fn forward<F: Future>(task: F) -> F { task }

@@ -256,6 +256,18 @@ fn main() {
 
 PASS = {
     "delegated_child_poll": (CHILD_POLL, "parent1 parent2 child1 parent3 child2 42\n"),
+    "delegated_child_ready_pattern": (
+        CHILD_POLL.replace(
+            "let child = unsafe { self.map_unchecked_mut(|state| &mut state.child) };\n        child.poll(cx)",
+            """if let Poll::Ready(value) = unsafe { self.map_unchecked_mut(|state| &mut state.child) }.poll(cx) {
+            print!("ready ");
+            Poll::Ready(value)
+        } else {
+            Poll::Pending
+        }""",
+        ),
+        "parent1 parent2 child1 parent3 child2 ready 42\n",
+    ),
     "nested_delegated_child_poll": (
         CHILD_POLL.replace(
             "child: Tick { polls: Cell::new(0) }",

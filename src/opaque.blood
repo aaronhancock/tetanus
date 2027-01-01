@@ -876,10 +876,13 @@ priv fn Parser.iterator_opaque_candidate(p: Parser, f: Function) -> Option<(str,
     .None
 }
 
-fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
-    for i in 0..p.functions.len() {
+fn Parser.resolve_opaque(mut p: Parser, inline_only: bool = false) fails { Diagnostic } {
+    for n in 0..p.functions.len() {
+        let i = if inline_only { p.functions.len()-1-n } else { n }
+        if inline_only && p.tokens[p.functions[i].start].kind != "inline_future" { continue }
         if p.functions[i].result.starts_with("#Sequence<") { p.resolve_borrowed_iterator_return(i)? }
         let f = p.functions[i]
+        let inline = p.tokens[f.start].kind == "inline_future"
         for arg in f.params {
             if arg.anonymous != "" { p.check_anonymous(f, arg)? }
         }
@@ -975,6 +978,7 @@ fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
         p.functions[i].hidden = bound
         p.functions[i].regions.output = out_region
         p.functions[i].result = ty
+        if inline { p.set_async_output(i, true)? }
     }
 }
 

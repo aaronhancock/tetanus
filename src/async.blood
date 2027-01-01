@@ -119,6 +119,7 @@ priv struct AsyncPass {
     drop_methods: Vec<u64> = [],
     custom_drop: bool = false,
     constructors: Vec<u64> = [],
+    inline_blocks: Map<u64, u64> = Map.new<u64, u64>(),
     layout_functions: Vec<u64> = [],
     layout_await: bool = false,
     observe_layout: bool = false,
@@ -153,6 +154,12 @@ priv fn async_fragment(mut out: Vec<lex.Token>, origin: lex.Token, code: str) {
 
 priv fn AsyncPass.emit(mut a: AsyncPass, at: u64, code: str) {
     async_fragment(mut a.output, a.ts[at], code)
+}
+
+priv fn AsyncPass.emit_future_trait(mut a: AsyncPass, at: u64) {
+    let mark = a.output.len()
+    a.emit(at, "${a.prefix}future")
+    a.output[mark].nominal_future = true
 }
 
 priv fn AsyncPass.forward(mut a: AsyncPass, start: u64, end: u64) {
@@ -1091,31 +1098,28 @@ priv fn AsyncPass.send_id(a: AsyncPass, item: AsyncValue) -> u64 {
 // An async function item or a future passed as an ordinary argument
 // needs a nominal frame that can pass through generics.
 // Keep the existing direct-await path for calls whose future stays local.
-priv fn AsyncPass.find_constructors(mut a: AsyncPass) {
+priv fn AsyncPass.find_constructors(mut a: AsyncPass) fails { Diagnostic } {
     let groups: Vec<u64> = []
     for i in 0..a.ts.len()-1 {
         let name = a.ts[i].text
         if a.mates[i] != 0 { groups.push(i) }
         if closing(name) { groups.truncate(groups.len()-1) }
         if i == 0 { continue }
+        if name == "async" && !groups.is_empty() {
+            let owned = a.ts[i+1].text == "move"
+            let body = if owned { i+2 } else { i+1 }
+            if body < a.ts.len()-1 && a.ts[body].text == "{" &&
+                a.ordinary_future_argument(i, a.mates[body]+1, groups[groups.len()-1]) {
+                a.register_inline_block(i, body, owned, groups)?
+            }
+        }
         let .Some(index) = a.lookup.lookup(name) else { continue }
         if a.constructors.contains(index) { continue }
         let before = a.ts[i-1].text
         let after = a.ts[i+1].text
         if before != "(" && before != "," && before != "=" && before != "return" && before != "{" && before != "=>" { continue }
         if after == "(" {
-            if (before != "(" && before != ",") || groups.is_empty() { continue }
-            let outer = groups[groups.len()-1]
-            let stop = a.mates[i+1]+1
-            if a.ts[outer].text != "(" || (stop != a.mates[outer] && a.ts[stop].text != ",") { continue }
-            if outer < 2 || a.ts[outer-1].kind != "id" || a.ts[outer-2].text == "fn" { continue }
-            let callee = a.ts[outer-1].text
-            if callee == "drop" || a.lookup.contains(callee) || a.sync_tasks.contains(callee) ||
-                a.unused_args.contains(callee) { continue }
-            let path = outer-1
-            while path >= 2 && a.ts[path-1].text == "::" && a.ts[path-2].kind == "id" { path -= 2 }
-            let (kind, _) = a.builtin(path, outer)
-            if kind != "" || (!a.box_shadowed && sequence_at(a.ts, path, ["Box", "::", "pin"])) { continue }
+            if groups.is_empty() || !a.ordinary_future_argument(i, a.mates[i+1]+1, groups[groups.len()-1]) { continue }
         } else if after != ")" && after != "," && after != ";" && after != "}" { continue }
         let f = a.functions[index]
         if f.factory_end != 0 || !f.generic.is_empty() || f.callback != std.u64.MAX || f.opaque_captures ||
@@ -1130,6 +1134,153 @@ priv fn AsyncPass.find_constructors(mut a: AsyncPass) {
         } else { false }) { continue }
         a.constructors.push(index)
     }
+}
+
+priv fn AsyncPass.ordinary_future_argument(a: AsyncPass, start: u64, stop: u64, outer: u64) -> bool {
+    let before = a.ts[start-1].text
+    if before != "(" && before != "," { return false }
+    if outer < 2 || a.ts[outer].text != "(" || (stop != a.mates[outer] && a.ts[stop].text != ",") ||
+        a.ts[outer-1].kind != "id" || a.ts[outer-2].text == "fn" { return false }
+    let callee = a.ts[outer-1].text
+    if callee == "drop" || a.lookup.contains(callee) || a.sync_tasks.contains(callee) ||
+        a.unused_args.contains(callee) { return false }
+    let path = outer-1
+    while path >= 2 && a.ts[path-1].text == "::" && a.ts[path-2].kind == "id" { path -= 2 }
+    let (kind, _) = a.builtin(path, outer)
+    kind == "" && (a.box_shadowed || !sequence_at(a.ts, path, ["Box", "::", "pin"]))
+}
+
+priv fn AsyncPass.inline_locals(a: AsyncPass, groups: Vec<u64>, stop: u64, mut candidates: Vec<Binding>) {
+    let parser = Parser { tokens: a.ts.clone(), functions: [], records: [], enums: [], locals: [] }
+    for scope in groups {
+        if a.ts[scope].text != "{" { continue }
+        let i = scope+1
+        while i+2 < stop {
+            if a.ts[i].text == "let" {
+                let writable = a.ts[i+1].text == "mut"
+                let name = if writable { i+2 } else { i+1 }
+                let start = name+1
+                let ty = ""
+                if a.ts[start].text == ":" {
+                    parser.pos = start+1
+                    if (try parser.read_type()) is .Ok(parsed) {
+                        ty = parsed.clone()
+                        start = parser.pos
+                    }
+                }
+                if a.ts[name].kind == "id" && start < stop && a.ts[start].text == "=" {
+                    let end = start+1
+                    while end < stop && a.ts[end].text != ";" {
+                        end = if a.mates[end] > end { a.mates[end]+1 } else { end+1 }
+                    }
+                    if end < stop {
+                        if ty == "" { ty = a.capture_type(start+1, end) }
+                        candidates.push(Binding { name: a.ts[name].text.clone(), ty, code: "", writable })
+                    }
+                }
+            }
+            i = if a.mates[i] > i { a.mates[i]+1 } else { i+1 }
+        }
+    }
+}
+
+priv fn AsyncPass.register_inline_block(mut a: AsyncPass, start: u64, body: u64, owned: bool, groups: Vec<u64>) fails { Diagnostic } {
+    let index = a.functions.len()
+    let params: Vec<Binding> = []
+    if owned {
+        let owner: Option<AsyncFunction> = for i in 0..a.functions.len() {
+            let f = a.functions[a.functions.len()-1-i]
+            if f.body < start && a.mates[f.body] > start { break .Some(f.clone()) }
+        } else { .None }
+        let candidates = if owner is .Some(f) && !f.method && f.generic.is_empty() { f.params.clone() } else { [] }
+        a.inline_locals(groups, start, mut candidates)
+        for i in 0..candidates.len() {
+            let arg = candidates[i]
+            if arg.name == "_" || arg.name.starts_with("#") ||
+                (for later in candidates[i+1..] { if later.name == arg.name { break true } } else { false }) ||
+                !a.capture_used(arg.name, body)? { continue }
+            if arg.ty == "" || arg.ty.contains("&") || arg.ty.contains("#") || !arg.type_lifetimes.is_empty() { continue }
+            params.push(arg.clone())
+        }
+    }
+    let poll = "${a.prefix}block_poll_$index"
+    let bindings = [arg.name.clone() for arg in params]
+    a.functions.push(AsyncFunction { name: poll.clone(), poll, start, body, params, bindings, opaque_output: true })
+    a.inline_blocks.insert(start, index)
+    a.constructors.push(index)
+}
+
+priv fn AsyncPass.emit_inline_block(mut a: AsyncPass, index: u64) fails { Diagnostic } {
+    let f = a.functions[index].clone()
+    let frame = "${a.prefix}block_frame_$index"
+    let begin = a.output.len()+1
+    a.emit(f.start, "({")
+    a.output[begin].kind = "inline_future_ctor"
+    a.output[begin].async_output = index
+    a.output[begin].inline_names = a.inline_names(f.body)
+    let fields = ["field_$i: ${f.params[i].ty}" for i in 0..f.params.len()]
+    let arguments = ["self.field_$i" for i in 0..f.params.len()]
+    let values = ["field_$i: ${f.params[i].name}" for i in 0..f.params.len()]
+    let record = if fields.is_empty() { "struct $frame;" }
+        else { "struct $frame { ${std.text.join(fields, ", ")} }" }
+    let params = ["${if arg.writable { "mut " } else { "" }}${arg.name}: ${arg.ty}" for arg in f.params]
+    a.emit_frame_record(f, record)
+    let signature = a.output.len()+1
+    a.emit(f.start, "fn ${f.poll}(${std.text.join(params, ", ")}) -> impl Sized")
+    a.output[signature].async_output = index
+    let open = a.output.len()
+    a.emit(f.body, "{")
+    a.output[open].kind = "inline_future"
+    let enclosing = a.current
+    let send = a.send_owner
+    let move_floor = a.move_floor
+    let repeat_floor = a.repeat_floor
+    let blocks = a.blocks
+    let locals = move a.locals
+    a.locals = []
+    if enclosing != std.u64.MAX { a.functions[enclosing].calls.push(index) }
+    a.current = index
+    a.send_owner = f.start
+    a.move_floor = 0
+    a.repeat_floor = 0
+    a.blocks = 0
+    a.send_check(f.start, "#owned")
+    a.span(f.body+1, a.mates[f.body])?
+    a.current = enclosing
+    a.send_owner = send
+    a.move_floor = move_floor
+    a.repeat_floor = repeat_floor
+    a.blocks = blocks
+    a.locals = move locals
+    a.emit(f.body, "}")
+    a.emit_frame_impl(index, frame, "", arguments)
+    let value = if values.is_empty() { frame.clone() } else { "$frame { ${std.text.join(values, ", ")} }" }
+    a.emit(f.start, "$value })")
+}
+
+// Keep source spellings so a module function renamed during resolution
+// cannot mask a capture of a same-named local in the original block.
+priv fn AsyncPass.inline_names(a: AsyncPass, body: u64) -> str {
+    let names = Map.new<str, bool>()
+    for i in body+1..a.mates[body] {
+        let t = a.ts[i]
+        let before = a.ts[i-1].text
+        let after = a.ts[i+1].text
+        if t.kind == "id" && before != "." && before != "::" && after != "::" && after != ":" && after != "!" {
+            names.insert(t.text.clone(), true)
+        }
+        if t.kind == "str" && t.text.contains("{") &&
+            (try { literal.format(literal.decode(t.text)?)? }) is .Ok(parts) {
+            for part in parts {
+                if part.kind == "name" { names.insert(part.text.clone(), true) }
+                for measure in [part.options.width.clone(), part.options.precision.clone()] {
+                    if measure.ends_with("$") { names.insert(measure[0..measure.len()-1].clone(), true) }
+                }
+            }
+        }
+    }
+    let used = [name.clone() for name in names.keys_view()]
+    std.text.join(used, ",")
 }
 
 priv fn AsyncPass.emit_constructor(mut a: AsyncPass, index: u64) {
@@ -1234,9 +1385,10 @@ priv fn AsyncPass.emit_layout_records(mut a: AsyncPass) {
 
 priv fn AsyncPass.emit_frame_impl(mut a: AsyncPass, index: u64, frame: str, regions: str, arguments: Vec<str>) {
     let f = a.functions[index].clone()
-    let trait_name = "${a.prefix}future"
     let poll_frame = "${a.prefix}poll_frame"
-    a.emit(f.start, "impl $regions $trait_name for $frame { type Output =")
+    a.emit(f.start, "impl $regions")
+    a.emit_future_trait(f.start)
+    a.emit(f.start, "for $frame { type Output =")
     if f.opaque_output {
         let token = a.ts[f.start].clone()
         token.kind = "async_output"
@@ -1297,23 +1449,62 @@ priv fn AsyncPass.emit_eager_factory(mut a: AsyncPass, index: u64) fails { Diagn
 // The Future associated output refers to the poll function's opaque
 // declaration, not merely to whatever concrete type its body returns.
 fn Parser.resolve_async_outputs(mut p: Parser) fails { Diagnostic } {
+    // Local items are collected outermost first. Retry pending blocks
+    // from the inside out after the concrete child outputs are available.
+    if for f in p.functions {
+        if f.opaque_result && p.tokens[f.start].kind == "inline_future" { break true }
+    } else { false } {
+        p.resolve_opaque(true)?
+    }
     for i in 0..p.functions.len() {
-        let id = p.functions[i].async_output
-        if id == std.u64.MAX { continue }
-        let poll = p.functions[i]
-        if poll.hidden == "" { fail error_at(p.tokens[poll.start], "cannot resolve the async output type") }
-        if !poll.opaque_static && poll.regions.output != "'static" && !p.region_free_result(poll.result) {
-            fail error_at(p.tokens[poll.start], "opaque async output needs a region-free type")
+        let f = p.functions[i]
+        if f.async_output == std.u64.MAX || (p.tokens[f.start].kind == "inline_future" && !f.opaque_result) { continue }
+        p.set_async_output(i, false)?
+    }
+}
+
+fn Parser.set_async_output(mut p: Parser, i: u64, concrete: bool) fails { Diagnostic } {
+    let poll = p.functions[i]
+    if poll.hidden == "" { fail error_at(p.tokens[poll.start], "cannot resolve the async output type") }
+    if !poll.opaque_static && poll.regions.output != "'static" && !p.region_free_result(poll.result) {
+        fail error_at(p.tokens[poll.start], "opaque async output needs a region-free type")
+    }
+    let marker = "#AsyncOutput${poll.async_output}"
+    let ty = if concrete { poll.result.clone() } else { "#Hidden$i<${poll.result}, ${poll.hidden}>" }
+    if concrete {
+        p.functions[i].opaque_result = false
+        p.functions[i].hidden = ""
+    }
+    for j in 0..p.trait_impls.len() {
+        for k in 0..p.trait_impls[j].associated.len() {
+            if p.trait_impls[j].associated[k].ty == marker { p.trait_impls[j].associated[k].ty = ty.clone() }
         }
-        let marker = "#AsyncOutput$id"
-        let ty = "#Hidden$i<${poll.result}, ${poll.hidden}>"
-        for j in 0..p.trait_impls.len() {
-            for k in 0..p.trait_impls[j].associated.len() {
-                if p.trait_impls[j].associated[k].ty == marker { p.trait_impls[j].associated[k].ty = ty.clone() }
-            }
-        }
-        for j in 0..p.functions.len() {
-            if p.functions[j].result == marker { p.functions[j].result = ty.clone() }
+    }
+    for j in 0..p.functions.len() {
+        if p.functions[j].result == marker { p.functions[j].result = ty.clone() }
+    }
+}
+
+fn Parser.check_inline_captures(mut p: Parser, at: lex.Token) fails { Diagnostic } {
+    let worker = for f in p.functions {
+        if f.async_output == at.async_output { break f.clone() }
+    } else { fail error_at(at, "missing inline future body") }
+    let names = at.inline_names.split(",")
+    for local in p.locals {
+        if local.name == "_" || local.name.starts_with("#") { continue }
+        if !names.contains(local.name) { continue }
+        let capture = for arg in worker.params {
+            if arg.name == local.name { break true }
+        } else { false }
+        if !capture { fail error_at(at, "inline future needs an owned capture of '${local.name}'") }
+    }
+    for arg in worker.params {
+        let local = p.local(arg.name, at)?
+        if arg.writable && !local.writable { fail error_at(at, "inline future capture is immutable") }
+        p.check_async_storage(arg.ty, at)?
+        if !p.region_free_result(arg.ty) || p.owns_files(arg.ty) ||
+            (p.cell_mode && p.cell_release(arg.ty, arg.code, 0)? != "") {
+            fail error_at(at, "inline future capture requires independent owned storage")
         }
     }
 }
@@ -2095,7 +2286,8 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
         }
         if name == "let" && i+3 < end {
             let id = if a.ts[i+1].text == "mut" { i+2 } else { i+1 }
-            if a.aliases.contains(a.ts[id].text) || a.sync_tasks.contains(a.ts[id].text) || a.ts[id].text == "drop" {
+            if a.ts[id+1].text != "::" &&
+                (a.aliases.contains(a.ts[id].text) || a.sync_tasks.contains(a.ts[id].text) || a.ts[id].text == "drop") {
                 fail error_at(a.ts[id], "ambiguous async binding")
             }
             if a.ts[id].kind == "id" && a.ts[id+1].text == "=" {
@@ -2222,7 +2414,7 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
         }
         if (!a.constructors.is_empty() || a.delegated_polls) && kind == "future_trait" && i > 0 &&
             (a.ts[i-1].text == ":" || a.ts[i-1].text == "+" || a.ts[i-1].text == "as" || a.ts[i-1].text == "impl") {
-            a.emit(i, "${a.prefix}future")
+            a.emit_future_trait(i)
             i = open
             continue
         }
@@ -2253,6 +2445,11 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
                 if !inside { fail error_at(t, "await outside an async function or block") }
                 a.consume(v, false)?
                 i = v.end+2
+                continue
+            }
+            if v.kind == "block" && a.inline_blocks.lookup(i) is .Some(index) {
+                a.emit_inline_block(index)?
+                i = v.end
                 continue
             }
             if v.kind == "mixed_method" {
@@ -2536,7 +2733,7 @@ fn lower_async(ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
         a.aliases.insert(name, "future_trait")
         if !a.collect()? { fail error_at(a.ts[0], "cannot resolve nested async function") }
     }
-    a.find_constructors()
+    a.find_constructors()?
     a.observe_layout = !shadows_async_namespace(a.ts)
     if !a.typed_poll {
         for i in 0..a.ts.len()-1 {
@@ -3011,7 +3208,8 @@ priv fn AsyncPass.emit_poll_impl(mut a: AsyncPass, f: PollImpl) fails { Diagnost
 priv fn AsyncPass.emit_manual_future(mut a: AsyncPass, f: PollImpl) {
     a.emit(f.begin, "impl")
     a.forward_poll_bounds(f.begin+1, f.parameters_end)
-    a.emit(f.begin, "${a.prefix}future for")
+    a.emit_future_trait(f.begin)
+    a.emit(f.begin, "for")
     a.forward(f.owner_start, f.owner_end)
     a.forward_poll_bounds(f.owner_end, f.clauses_end)
     a.emit(f.begin, "{ type Output =")
@@ -3027,7 +3225,7 @@ priv fn AsyncPass.forward_poll_bounds(mut a: AsyncPass, start: u64, end: u64) {
         let (kind, after) = a.builtin(i, end)
         if (!a.constructors.is_empty() || a.delegated_polls) && kind == "future_trait" &&
             (a.ts[i-1].text == ":" || a.ts[i-1].text == "+") {
-            a.emit(i, "${a.prefix}future")
+            a.emit_future_trait(i)
             i = after
         } else {
             a.forward(i, i+1)

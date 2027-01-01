@@ -408,6 +408,8 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     if p.at("if") && p.tokens[p.pos + 1].text == "let" { return p.if_let(hint)? }
     if p.at("if") { return p.conditional(hint)? }
     if p.at("{") {
+        let at = p.tokens[p.pos]
+        if at.kind == "inline_future_ctor" { p.check_inline_captures(at)? }
         // A block expression produces a value even under an outer borrow.
         let body = p.block(hint)?
         if body.moved_place != "" { p.transfer_local(body.moved_place) }

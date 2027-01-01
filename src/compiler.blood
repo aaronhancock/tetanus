@@ -1094,7 +1094,12 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     if deny && has_item_lints(tokens) { tokens = item_lints(mut tokens)? }
     // Scope nested functions before classifying their calls as futures.
     if nested && asynchronous && !modules { tokens = lift_items(tokens)?; nested = false }
-    if asynchronous { tokens = lower_async(tokens)? }
+    if asynchronous {
+        tokens = lower_async(tokens)?
+        if !nested {
+            nested = for t in tokens { if t.kind == "inline_future_ctor" { break true } } else { false }
+        }
+    }
     if modules { tokens = resolve_modules(expand_groups(tokens)?)? }
     if nested { tokens = lift_items(tokens)? }
     // Keep user-defined generic Box records distinct from Blood's owning Box.
