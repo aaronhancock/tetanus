@@ -333,6 +333,14 @@ fn Parser.into_iterator(mut p: Parser, source: Expr, at: lex.Token) -> Expr fail
     let idx = if args.is_empty() { i } else { p.specialize(f, args, at)? }
     let prefix = if p.cell_mode { "heap, " } else { "" }
     let suffix = if f.io { "?" } else { "" }
+    if is_ref(source.ty) {
+        let target = p.functions[idx]
+        let roots: Vec<str> = []
+        p.borrow_argument(target, 0, source, at, mut roots)?
+        if !p.region_free_result(target.result) { add_roots(mut roots, source) }
+        let call = "${target_fn(target, idx)}($prefix${mode_for(source.ty)}${source.code})$suffix"
+        return Expr { code: call, ty: target.result.clone(), roots }
+    }
     let taken = p.take_deferred(source)
     if taken != source.code { p.move_deferred(source) }
     else if !p.copy_capture(source.ty) { p.transfer_local(source.code) }

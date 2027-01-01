@@ -106,6 +106,15 @@ impl Store {
         }
     }
 }
+impl<'a> IntoIterator for &'a Store {
+    type Item = (&'a String, &'a Payload);
+    type IntoIter = btree_map::Iter<'a, String, Payload>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.map.iter()
+    }
+}
+
 fn check_entry_wrappers() {
     let mut table = Store { map: BTreeMap::new() };
     let vacant = table.entry(String::from("a"));
@@ -128,6 +137,13 @@ fn check_entry_wrappers() {
     assert_eq!(removed.value, "updated");
     assert_eq!(table.map.len(), 0);
 
+    table.map.insert(String::from("key"), Payload { value: String::from("value") });
+    let borrowed = &table;
+    let mut iter = borrowed.into_iter();
+    let (key, value) = iter.next().unwrap();
+    assert_eq!(key, "key");
+    assert_eq!(value.value, "value");
+    assert!(iter.next().is_none());
 }
 
 struct SharedEntries<'a> { iter: btree_map::Iter<'a, i32, Payload> }
@@ -222,6 +238,36 @@ fn check_mutable_iterators() {
     assert_eq!(owned.next_back().unwrap(), (3, 33));
     assert_eq!(owned.next().unwrap(), (2, 20));
     assert!(owned.next().is_none());
+}
+
+enum EnumPayload {
+    Boolean(bool),
+    Text(String),
+}
+
+enum BorrowedPayload<'a> {
+    Boolean(bool),
+    Text(&'a str),
+}
+
+fn borrow_payload(value: &EnumPayload) -> BorrowedPayload<'_> {
+    match value {
+        EnumPayload::Boolean(bit) => BorrowedPayload::Boolean(*bit),
+        EnumPayload::Text(text) => BorrowedPayload::Text(text),
+    }
+}
+
+fn check_enum_borrows() {
+    let value = EnumPayload::Text(String::from("payload"));
+    match borrow_payload(&value) {
+        BorrowedPayload::Text(view) => assert_eq!(view, "payload"),
+        BorrowedPayload::Boolean(_) => panic!("expected text"),
+    }
+    let value = EnumPayload::Boolean(true);
+    match borrow_payload(&value) {
+        BorrowedPayload::Boolean(bit) => assert!(bit),
+        BorrowedPayload::Text(_) => panic!("expected boolean"),
+    }
 }
 
 enum Node {
@@ -454,6 +500,7 @@ impl<'a> Decode<'a> for &'a [u8] {
 fn main() {
     clone_map();
     check_entry_wrappers();
+    check_enum_borrows();
     check_ordered_iterators();
     check_mutable_iterators();
     check_qualified_writer();

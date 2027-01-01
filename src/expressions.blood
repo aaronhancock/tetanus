@@ -176,8 +176,8 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
         if p.eat(".") {
             if left.tuple_target.is_some() { fail p.error("destructure the borrowed tuple before accessing its fields") }
             if p.custom_iterator(left) { left = p.adapt_iterator(left)?; continue }
-            if p.at("into_iter") && p.record(left.ty).is_some() && p.supports_bound(left.ty, "IntoIterator") &&
-                p.function("${type_name(left.ty)}::into_iter").is_none() {
+            if p.at("into_iter") && p.record(pointee(left.ty)).is_some() && p.supports_bound(left.ty, "IntoIterator") &&
+                p.function("${type_name(pointee(left.ty))}::into_iter").is_none() {
                 let at = p.take()?
                 p.expect("(")?
                 p.finish_args()?

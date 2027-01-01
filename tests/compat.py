@@ -46,6 +46,11 @@ REJECT = {
         "let mut table = BTreeMap::new(); table.insert(1, 2); "
         "let keys = table.range(1..=2).map(|(key, _)| key); let _ = keys.len(); }"
     ),
+    "borrowed_text_enum_escapes_owner": (
+        "enum Input { Text(String) } enum View<'a> { Text(&'a str) } "
+        "fn escapes<'a>() -> View<'a> { let input = Input::Text(String::from(\"payload\")); "
+        "match &input { Input::Text(value) => View::Text(value) } } fn main() {}"
+    ),
     "borrow_from_local_enum_payload": (
         "struct Key { text: String } impl Key { fn key(&self) -> &String { &self.text } } "
         "enum Entry { Vacant(Key), Occupied(Key) } fn borrowed<'a>() -> &'a String { "

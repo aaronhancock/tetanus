@@ -197,7 +197,7 @@ fn Parser.enum_code(p: Parser) -> str fails { Diagnostic } {
                 p.validate_field(member.ty, item.generic, check)?
                 let storage = if !item.generic.is_empty() && p.storage_field(member.ty) { "Storage_${member.code}" }
                     else if item.view_parameter { "view ${blood_type(pointee(member.ty))}" }
-                    else if item.name == p.cow_str && member.ty == "&str" { "view str" }
+                    else if member.ty == "&str" && (item.name == p.cow_str || !item.lifetimes.is_empty()) { "view str" }
                     else if p.slice_enum_view(item.name) && boxed_slice_payload(member.ty) { "Vec<${blood_type(element(type_args(member.ty)[0]))}>" }
                     else { p.storage_type(member.ty)? }
                 out.push("($storage)")
@@ -383,6 +383,7 @@ priv fn Parser.construct_variant(mut p: Parser, e: Enumeration, move member: Bin
                 }
             }
             let value = p.expression(0, if expected.starts_with("#Return<") { "" } else { expected })?
+            if expected == "&str" && value.ty == "&String" { value.ty = "&str" }
             infer(mut params, field, value.ty, at)?
             require_type(at, p.concrete_type(field, params, at)?, value.ty)?
             p.variant_loan(member, values.len(), value, at)?
@@ -460,6 +461,7 @@ priv fn Parser.variant_field(mut p: Parser, ty: str, at: lex.Token, mut roots: V
     let link = ty.starts_with("#EnumLink<")
     let expected = if link { "&${type_args(ty)[0]}" } else { ty.clone() }
     let value = p.expression(0, expected)?
+    if expected == "&str" && value.ty == "&String" { value.ty = "&str" }
     require_type(at, expected, value.ty)?
     p.variant_loan(member, index, value, at)?
     if scalar_reference(value.ty) { add_roots(mut roots, value) }
@@ -509,13 +511,14 @@ fn Parser.variant_value(mut p: Parser, at: lex.Token, member: Binding, hint: str
         let value = if member.ty.starts_with("#EnumLink<") { p.variant_field(member.ty, at, mut roots, member, 0)? }
             else {
                 let v = p.expression(0, member.ty)?
+                if member.ty == "&str" && v.ty == "&String" { v.ty = "&str" }
                 require_type(at, member.ty, v.ty)?
                 p.variant_loan(member, 0, v, at)?
                 if at.text == p.cow_str && member.ty == "String" {
                     p.check_move(v,at)?
                     if v.named_place { p.transfer_local(v.code) }
                 }
-                if (at.text == p.cow_str && member.ty == "&str") || scalar_reference(v.ty) || shared_slice(member.ty) || p.entry_map(member.ty) != "" { add_roots(mut roots, v) }
+                if member.ty == "&str" || scalar_reference(v.ty) || shared_slice(member.ty) || p.entry_map(member.ty) != "" { add_roots(mut roots, v) }
                 if p.slice_enum_view(at.text) && boxed_slice_payload(member.ty) {
                     p.check_move(v, at)?
                     "(${v.code}).into_inner()"
@@ -1396,15 +1399,17 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
                 p.locals[i].roots = borrow_roots(subject)
             }
             // A direct payload binding in a match on a shared enum borrows
-            // its record from the scrutinee. A method result tied to that
+            // its payload from the scrutinee. A method result tied to that
             // binding uses the scrutinee's region, including outside the arm.
+            let payload_ty = p.locals[i].ty
+            let scalar_payload = integer.valid(payload_ty) || scalar_type(payload_ty) || payload_ty == "bool"
             if is_ref(subject.ty) && !subject.ty.starts_with("&mut ") &&
                 p.enum_index(type_name(pointee(subject.ty))).is_some() &&
                 p.tokens[start].text != "&" && !p.locals[i].ref_pattern &&
                 !is_ref(p.locals[i].ty) && !p.locals[i].writable &&
                 pattern.ends_with("(${p.locals[i].code})") &&
                 (p.record(p.locals[i].ty).is_some() || p.locals[i].ty.starts_with("Vec<") ||
-                 p.locals[i].ty == "String") {
+                 p.locals[i].ty == "String" || scalar_payload) {
                 p.locals[i].ty = "&${p.locals[i].ty}"
                 p.locals[i].roots = borrow_roots(subject)
                 p.locals[i].pattern_owner = subject.code.clone()
@@ -1823,7 +1828,9 @@ fn Parser.slice_enum_view(p: Parser, ty: str) -> bool {
     let .Some(id) = p.enum_index(type_name(ty)) else { return false }
     if p.enums[id].view_parameter { return true }
     if p.enums[id].name != ty { return false }
-    for v in p.enums[id].variants { if shared_slice(v.ty) { return true } }
+    for v in p.enums[id].variants {
+        if shared_slice(v.ty) || (v.ty == "&str" && !p.enums[id].lifetimes.is_empty()) { return true }
+    }
     false
 }
 
