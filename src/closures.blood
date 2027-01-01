@@ -1148,6 +1148,11 @@ fn Parser.bound_name(mut p: Parser) -> str fails { Diagnostic } {
         fail p.error("expected a trait, found a type")
     }
     if p.eat_any() { return "#Any" }
+    if sequence_at(p.tokens, p.pos, ["std", "::", "io", "::", "Read"]) {
+        if !names.is_empty() { fail p.error("std::io::Read has no lifetime parameters") }
+        p.pos += 5
+        return "#StdIoRead"
+    }
     let qualified = p.at("std") || p.at("core")
     let unwind = p.unwind_path()
     let ty = if unwind is .Some((name, after)) {

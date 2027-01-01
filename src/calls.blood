@@ -69,6 +69,11 @@ fn infer(mut params: Vec<Binding>, pattern: str, actual: str, at: lex.Token) fai
 }
 
 fn Parser.builtin_bound(p: Parser, ty: str, bound: str) -> bool {
+    if bound == "#StdIoRead" {
+        if ty.starts_with("&mut ") { return p.supports_bound(pointee(ty), bound) }
+        return ty == "File" || ty == "TcpStream" || ty == "&TcpStream" || ty == "&[u8]" ||
+            ty == "BufReader<File>" || ty == "BufReader<&TcpStream>"
+    }
     if parse_error_type(ty) || ty == "IoError" {
         if bound == "Error" || bound == "Display" || bound == "Debug" { return true }
     }

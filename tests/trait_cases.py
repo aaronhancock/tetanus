@@ -299,6 +299,17 @@ fn endpoints<T>() -> (Writer<T>, Reader<T>) {
 """
 
 VALID = {
+    "qualified_read_bound": """
+use std::fs::File;
+fn read<R: std::io::Read>(mut input: R) -> usize {
+    let mut text = String::new();
+    input.read_to_string(&mut text).unwrap()
+}
+fn main() {
+    let mut input = File::open("qualified_read_bound.rs").unwrap();
+    println!("{}", read(&mut input));
+}
+""",
     "sibling_local_structs": """
 fn first() {
     #[derive(Debug)]
@@ -1512,6 +1523,12 @@ fn main() {
 }
 
 INVALID = {
+    "qualified_read_bound_is_distinct": """
+trait Read {}
+impl Read for bool {}
+fn accepts<R: std::io::Read>(_: R) {}
+fn main() { accepts(true); }
+""",
     "sibling_local_struct_escape": """
 fn first() { struct Visitor; let _ = Visitor; }
 fn second() { struct Visitor; let _ = Visitor; }
