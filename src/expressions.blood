@@ -1166,6 +1166,24 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     if p.waker_expression(t)? is .Some(value) { return value }
     if p.unsafe_cell_constructor(t, hint)? is .Some(value) { return value }
     if p.net_constructor(t)? is .Some(value) { return value }
+    if p.at("::") {
+        let head = p.pos - 1
+        let writer = p.io_write_path_at(head)
+        if writer != 0 && p.tokens[head+writer].text == "::" && p.tokens[head+writer+2].text == "(" {
+            let method = p.tokens[head+writer+1].clone()
+            if method.text == "write" || method.text == "write_all" || method.text == "flush" {
+                let probe = p.clone()
+                probe.pos = head + writer + 3
+                let input = probe.expression(0, "")?
+                let owner = type_name(pointee(input.ty))
+                let .Some(target) = p.function("$owner::io#${method.text}") else {
+                    fail error_at(method, "std::io::Write method is unavailable for '${input.ty}'")
+                }
+                p.pos = head + writer + 2
+                return p.invoke(target, method, .None, hint)?
+            }
+        }
+    }
     if p.os_call(name) { return p.os_expression(t, hint)? }
     let width = p.phantom_path(name, p.pos)
     p.pos += width
@@ -1223,6 +1241,20 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     }
     if option_variant(name) { return p.option_constructor(t, hint)? }
     if p.at("::") {
+        if sequence_at(p.tokens,p.pos,["::","fmt","("]) &&
+            p.trait_index(name).is_none() && p.record(name).is_none() && p.enum_index(name).is_none() {
+            let debug = for binding in p.imported {
+                if binding.ty == "#DebugTrait" && binding.name == name && binding.private_scope == t.scope { break true }
+            } else { false }
+            if debug {
+                p.pos += 3
+                return p.delegate_debug(t)?
+            }
+        }
+        if (name == "std" || name == "core") && sequence_at(p.tokens,p.pos,["::","fmt","::","Debug","::","fmt","("]) {
+            p.pos += 7
+            return p.delegate_debug(t)?
+        }
         if name == "Display" && sequence_at(p.tokens,p.pos,["::","fmt","("]) &&
             p.trait_index(name).is_none() && p.record(name).is_none() && p.enum_index(name).is_none() {
             let found = for b in p.imported {

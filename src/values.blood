@@ -963,11 +963,15 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         else { body.push(".Some($compare)") }
         return expr("({ $body; order })", "Option<TtOrdering>")
     }
+    if ty == "Formatter" && name == "alternate" {
+        p.expect("(")?
+        p.finish_args()?
+        return expr("${recv.code}.alternate", "bool")
+    }
     if recv.ty == "&mut Formatter" && (name == "write_str" || name == "write_fmt" || name == "write_char") {
         p.expect("(")?
         let text = p.arg_code(if name == "write_str" { "&str" } else if name == "write_char" { "char" } else { "#FmtArguments" })?
         p.finish_args()?
-        let propagate = p.result == "FmtResult" && p.eat("?")
         if name == "write_char" {
             let local = p.defining_function is .Some(k) && p.functions[k].name.contains("::fmt#")
             if !local && !(for b in p.imported { if b.ty == "#FmtWrite" && b.private_scope == at.scope { break true } } else { false }) {
@@ -975,7 +979,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
             }
             text = scalar_show(text,"char",false)
         }
-        return expr("${recv.code}.push($text)",if propagate { "()" } else { "FmtResult" })
+        return formatter_write("tt_fmt_push(${recv.code}, $text)")
     }
     if ty == "#FmtArguments" && name == "as_str" {
         p.expect("(")?
@@ -1191,6 +1195,11 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
                         let slot = "temp_${p.pos}.f_$field"
                         return Expr { code: slot.clone(), ty: p.concrete_type(f.ty, p.records[i].types_for(ty), at)?, writable: true,
                                       entry_setup: "let temp_${p.pos} = ($code)", entry_slot: slot }
+                    }
+                    if f.ty == "&mut Formatter" {
+                        let mutable = recv.ty.starts_with("&mut ") || (!is_ref(recv.ty) && !recv.borrowed_place)
+                        return Expr { code: "$code.f_$field", ty: if mutable { f.ty.clone() } else { "&Formatter" },
+                                      roots, named_place: recv.named_place, borrowed_place: true }
                     }
                     // Only a uniquely identified local owner can receive writes
                     // through a stored mutable borrow. Shared receivers stay frozen.

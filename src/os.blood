@@ -298,16 +298,20 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
 }
 
 fn Parser.io_write_path(p: Parser) -> u64 {
-    if sequence_at(p.tokens,p.pos,["std","::","io","::","Write"]) { return 5 }
-    if sequence_at(p.tokens,p.pos,["io","::","Write"]) {
+    p.io_write_path_at(p.pos)
+}
+
+fn Parser.io_write_path_at(p: Parser, start: u64) -> u64 {
+    if sequence_at(p.tokens,start,["std","::","io","::","Write"]) { return 5 }
+    if sequence_at(p.tokens,start,["io","::","Write"]) {
         for b in p.imported {
-            if b.ty == "#StdIoModule" && b.private_scope == p.tokens[p.pos].scope { return 3 }
+            if b.ty == "#StdIoModule" && b.private_scope == p.tokens[start].scope { return 3 }
         }
         return 0
     }
-    if p.at("_") { return 0 }
+    if p.tokens[start].text == "_" { return 0 }
     for b in p.imported {
-        if b.ty == "#StdIoWrite" && b.name == p.peek() && b.private_scope == p.tokens[p.pos].scope { return 1 }
+        if b.ty == "#StdIoWrite" && b.name == p.tokens[start].text && b.private_scope == p.tokens[start].scope { return 1 }
     }
     0
 }

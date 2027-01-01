@@ -453,13 +453,12 @@ priv fn Parser.writer_impl(mut p:Parser,owner:str,regions:Vec<str>,io:bool) fail
         p.functions[index].regions.owner_args = regions.clone()
         let f = p.functions[index]
         let argument = if io { "&[u8]" } else if name == "write_char" { "char" } else { "&str" }
-        let result = if !io { "FmtResult" } else if name == "write" { "Result<usize, IoError>" } else { "Result<(), IoError>" }
+        let result = if !io { "Result<(), #FmtError>" } else if name == "write" { "Result<usize, IoError>" } else { "Result<(), IoError>" }
         if f.params.len() != (if name == "flush" {1u64} else {2u64}) ||
             f.params[0].name != "self" || f.params[0].ty != "&mut $owner" ||
             (name != "flush" && f.params[1].ty != argument) || f.result != result {
             fail p.error("invalid signature for $family::Write::$name")
         }
-        if !io { p.functions[index].result = "Result<(), #FmtError>" }
         methods.push(name.clone())
     }
     p.owner = ""
@@ -712,7 +711,7 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool, pass: ImplPass = .Initial) 
         let f = p.functions[idx]
         if idx != start || p.functions.len() != start+1 || f.generic.len() != parameters.len() ||
             f.params.len() != 2 || f.params[0].ty != "&$owner" ||
-            f.params[1].ty != "&mut Formatter" || f.result != "FmtResult" {
+            f.params[1].ty != "&mut Formatter" || f.result != "Result<(), #FmtError>" {
             fail p.error("expected fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result")
         }
         if marker {
@@ -766,13 +765,12 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool, pass: ImplPass = .Initial) 
     } else if trait_name != "" { fail p.error("unknown trait '$trait_name'") }
 }
 
-fn Parser.custom_debug(p: Parser, code: str, ty: str, at: lex.Token, alternate: bool) -> str fails { Diagnostic } {
+fn Parser.custom_debug(p: Parser, code: str, ty: str, at: lex.Token, alternate: bool, capture_error: bool = false) -> str fails { Diagnostic } {
     let .Some(i) = p.function("$ty::debug#fmt") else { fail error_at(at, "missing Debug::fmt") }
     let f = p.functions[i]
     if !f.generic.is_empty() { fail error_at(at, "unsupported Debug method") }
-    let suffix = if f.io { "?" } else { "" }
     let heap = if p.cell_mode { "heap, " } else { "" }
-    "({ let rendered: str = \"\"; ${target_fn(f, i)}($heap$code, mut rendered, $alternate)$suffix; rendered })"
+    formatter_render("${target_fn(f, i)}($heap$code, formatter)", alternate, f.io, capture_error)
 }
 
 // Reverse call edges let each I/O requirement travel up the call graph
@@ -1281,7 +1279,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             p.expect(";")?
             p.imported.push(Binding {name:"Display",code:"",ty:"#FmtDisplay",private_scope:scope.clone()})
             p.imported.push(Binding {name:"Write",code:"",ty:"#FmtWrite",private_scope:scope.clone()})
-            p.imported.push(Binding { name: "", code: "", ty: "#DebugTrait", private_scope: scope })
+            p.imported.push(Binding { name: "Debug", code: "", ty: "#DebugTrait", private_scope: scope })
             return
         }
         if (part == "fmt" || part == "convert" || part == "task") && p.eat("{") {
@@ -1299,8 +1297,8 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
                     if local != "_" { p.imported.push(Binding {name:local,code:"",ty:"#FmtArguments",private_scope:item.scope.clone()}) }
                 }
                 if part == "fmt" && item.text == "Debug" {
-                    if p.eat("as") { let _ = p.ident()? }
-                    p.imported.push(Binding { name: "", code: "", ty: "#DebugTrait", private_scope: item.scope.clone() })
+                    let local = if p.eat("as") { p.ident()? } else { item.text.clone() }
+                    p.imported.push(Binding { name: local, code: "", ty: "#DebugTrait", private_scope: item.scope.clone() })
                 }
                 if part == "task" && item.text == "Waker" {
                     let local = if p.eat("as") { p.ident()? } else { item.text.clone() }
@@ -1337,9 +1335,9 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
         }
         if part == "fmt" && name == "Debug" {
             let scope = p.tokens[p.pos-1].scope.clone()
-            if p.eat("as") { let _ = p.ident()? }
+            let local = if p.eat("as") { p.ident()? } else { name.clone() }
             p.expect(";")?
-            p.imported.push(Binding { name: "", code: "", ty: "#DebugTrait", private_scope: scope })
+            p.imported.push(Binding { name: local, code: "", ty: "#DebugTrait", private_scope: scope })
             return
         }
         if part == "any" && name == "Any" {

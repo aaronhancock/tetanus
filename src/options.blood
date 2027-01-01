@@ -109,6 +109,7 @@ fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fa
         let value = p.expression(0, args[index])?
         if optional_split_item(value.ty) != "" { fail error_at(at, "match the optional split before wrapping its parts") }
         if args[index] == "#Error" && is_ref(value.ty) { value = p.box_error(value, at)? }
+        if args[index] == "&str" && value.ty == "&String" { value.ty = "&str" }
         let callback = name == "Some" && args[index].starts_with("Box<") && value.ty.starts_with("Box<#FnItem") &&
             callable_type(type_args(args[index])[0]) && p.supports_bound(type_args(value.ty)[0], type_args(args[index])[0])
         if !callback { require_type(at, args[index], value.ty)? }

@@ -1402,7 +1402,9 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
                 p.enum_index(type_name(pointee(subject.ty))).is_some() &&
                 p.tokens[start].text != "&" && !p.locals[i].ref_pattern &&
                 !is_ref(p.locals[i].ty) && !p.locals[i].writable &&
-                pattern.ends_with("(${p.locals[i].code})") && p.record(p.locals[i].ty).is_some() {
+                pattern.ends_with("(${p.locals[i].code})") &&
+                (p.record(p.locals[i].ty).is_some() || p.locals[i].ty.starts_with("Vec<") ||
+                 p.locals[i].ty == "String") {
                 p.locals[i].ty = "&${p.locals[i].ty}"
                 p.locals[i].roots = borrow_roots(subject)
                 p.locals[i].pattern_owner = subject.code.clone()

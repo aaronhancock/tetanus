@@ -567,6 +567,7 @@ fn is_ref(ty: str) -> bool { ty.starts_with("&") && ty != "&str" }
 // owned Blood storage only at a boundary where they need to outlive a borrow.
 fn mode_for(ty: str) -> str {
     let pin = pin_reference(ty)
+    if ty == "&mut Formatter" { return "" }
     if ty.starts_with("&mut ") || pin.starts_with("&mut ") { return "mut " }
     if ty.starts_with("&") || pin != "" || ty == "#IoSlice" { return "" }
     "move "
@@ -1327,7 +1328,6 @@ fn Parser.lower_fn(mut p: Parser, index: u64, output_start: u64 = 0) -> str fail
     if entry_map != "" { args.push("mut tt_owner: ${p.storage_type(entry_map)?}") }
     if shared_entry != "" { args.push("tt_owner: ${p.storage_type(shared_entry)?}") }
     if updated_entry != "" { args.push("mut tt_owner: ${p.storage_type(updated_entry)?}") }
-    if sig.name.contains("::debug#fmt") { args.push("tt_alternate: bool = false") }
     let fallible = sig.name == "main" && sig.result != "()"
     let name = if fallible { "fn program_main" } else if sig.name == "main" { "pub fn main" } else { "fn ${target_fn(sig, index)}" }
     let out = "$name(${std.text.join(args, ", ")})"
@@ -1725,6 +1725,7 @@ priv fn translate_native(move tokens: Vec<lex.Token>, panic_tests: bool, release
                 }
             }
             let storage = if !record.generic.is_empty() && p.storage_field(field.ty) { "Storage_${field.code}" }
+                else if pointee(field.ty) == "Formatter" && is_ref(field.ty) { "view TtFormatter" }
                 else if p.scalar_loan_field(record, field) { scalar_loan_type(field.ty) }
                 else if field.bounded_input { "([u8], TtSpan)" }
                 else if field.code == byte_field { "TtSpan" }
@@ -1831,6 +1832,7 @@ priv fn translate_native(move tokens: Vec<lex.Token>, panic_tests: bool, release
     if p.spin_hint { out.push(SPIN_SERVICE) }
     if p.byte_address { out.push(BYTE_ADDRESS_SERVICE) }
     if p.union_unsafe { out.push(NATIVE_UNION_ACCESS) }
+    if out.contains("TtFormatter") { out.push(formatter_code()) }
     let memory = memory_support(out)
     out.push(memory)
     let helpers = method_support(out)

@@ -318,7 +318,55 @@ impl Write for Counter {
     }
 }
 
+struct FailingDebug;
+struct SkipDebug;
+struct RecoverDebug;
+
+impl Debug for FailingDebug {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("partial")?;
+        Err(fmt::Error)
+    }
+}
+
+impl Debug for SkipDebug {
+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+        panic!("formatting should stop after the first error")
+    }
+}
+
+impl Debug for RecoverDebug {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match write!(formatter, "prefix {:?} {:?}", FailingDebug, SkipDebug) {
+            Ok(()) => panic!("expected a formatting error"),
+            Err(_) => formatter.write_str(" recovered"),
+        }
+    }
+}
+
+struct FormatBridge<'a, 'b: 'a> {
+    inner: &'a mut fmt::Formatter<'b>,
+}
+
+impl<'a, 'b> FormatBridge<'a, 'b> {
+    fn show(&mut self) -> fmt::Result {
+        if self.inner.alternate() { self.inner.write_str("alternate") }
+        else { self.inner.write_str("plain") }
+    }
+}
+
+struct FormatFlag;
+
+impl fmt::Display for FormatFlag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut bridge = FormatBridge { inner: f };
+        bridge.show()
+    }
+}
+
 fn formatting() {
+    assert_eq!(format!("{:?}", RecoverDebug), "prefix partial recovered");
+    assert_eq!(format!("{} {:#}", FormatFlag, FormatFlag), "plain alternate");
     let text = format_args!("a{{b}}");
     println!("{}", text.as_str().unwrap());
 
@@ -355,6 +403,14 @@ impl IoWrite for ByteCounter {
 
 fn write_prefix<W: std::io::Write>(writer: &mut W) -> usize {
     writer.write(b"abc").unwrap()
+}
+
+fn check_qualified_writer() {
+    let mut writer = ByteCounter { len: 0 };
+    IoWrite::write(&mut writer, b"example").unwrap();
+    std::io::Write::write_all(&mut writer, b"abc").unwrap();
+    IoWrite::flush(&mut writer).unwrap();
+    assert_eq!(writer.len, 14);
 }
 
 trait Sink<'a> {
@@ -400,6 +456,7 @@ fn main() {
     check_entry_wrappers();
     check_ordered_iterators();
     check_mutable_iterators();
+    check_qualified_writer();
     compare_maps();
     format_ordered_collections();
     let bytes = [3u8, 6];

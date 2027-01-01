@@ -524,7 +524,8 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
             setup.push("let span = ${value.slice_span}; ")
             text = "tt_vec(tt_view(${value.slice_origin}, span)), tt_offset: span.start"
         }
-        if pattern.starts_with("&mut ") && !copy_scalar(pointee(pattern)) && !mutable_slice(pattern) &&
+        if is_ref(pattern) && pointee(pattern) == "Formatter" { text = value.code.clone() }
+        else if pattern.starts_with("&mut ") && !copy_scalar(pointee(pattern)) && !mutable_slice(pattern) &&
             !record.tuple && !p.scalar_loan_field(record, field) {
             if p.record(pointee(value.ty)).is_none() && !value.ty.starts_with("&mut dyn ") {
                 fail error_at(key, "unsupported mutable field target")

@@ -78,8 +78,6 @@ fn compound(name: str, args: Vec<str>) -> str {
     // Keep a generic Cow receiver distinct until its borrowed type
     // selects the installed Cow<str> representation.
     if name == "#Cow" && args.len() == 2 && args[0] == "str" { return args[1].clone() }
-    // The error type may become concrete only after projecting Self::Error.
-    if name == "Result" && args.len() == 2 && args[0] == "()" && args[1] == "#FmtError" { return "FmtResult" }
     // An explicit default hasher and the omitted default denote one Rust type.
     if name == "HashSet" && args.len() == 2 && args[1] == "#RandomState" { return "HashSet<${args[0]}>" }
     if name == "HashMap" && args.len() == 3 && args[2] == "#RandomState" { return "HashMap<${args[0]}, ${args[1]}>" }
@@ -209,7 +207,8 @@ fn blood_type(ty: str) -> str {
     }
     if ty.starts_with("#Sequence<") { return "(Vec<${blood_type(type_args(ty)[0])}>, u64, bool)" }
     if ty == "()" || ty == "bool" { return ty.clone() }
-    if ty == "#FmtArguments" || ty == "String" || ty == "&str" || ty == "str" || ty == "Formatter" { return "str" }
+    if ty == "Formatter" { return "TtFormatter" }
+    if ty == "#FmtArguments" || ty == "String" || ty == "&str" || ty == "str" { return "str" }
     if shared_fn_id(ty) is .Some(id) { return "Box<TtCallable$id>" }
     if ty.starts_with("#Callable") { return "Tt${ty[1..]}" }
     if type_name(ty) == "dyn #Any" { return "TtAny" }
@@ -221,7 +220,7 @@ fn blood_type(ty: str) -> str {
     if split_result(ty) { return "(TtSpan, TtSpan)" }
     if ty.starts_with("#Const<") { return blood_type(type_args(ty)[0]) }
     if ty == "#Error" || boxed_error(ty) { return "str" }
-    if ty == "#FmtError" || ty == "FmtResult" { return "()" }
+    if ty == "#FmtError" { return "()" }
     if is_ref(ty) { return blood_type(pointee(ty)) }
     if os_type(ty) { return os_target(ty) }
     if integer.valid(ty) { return integer.target(ty) }
@@ -779,7 +778,7 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
     if p.cell_mode && name == "Rc" { name = "#Rc" }
     if name == "fmt" && p.eat("::") {
         name = p.ident()?
-        if name == "Result" { return "FmtResult" }
+        if name == "Result" { return "Result<(), #FmtError>" }
         if name == "Error" { return "#FmtError" }
         if name != "Formatter" && name != "Display" && name != "Debug" { fail p.error("unsupported fmt type") }
     }
@@ -919,7 +918,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
     }
     if os_type(ty) { return }
     if ty == "#TaskContext" { return }
-    if ty == "#FmtError" || ty == "#FmtArguments" || ty == "Formatter" || ty == "FmtResult" || parse_error_type(ty) || ty == "Vec<_>" { return }
+    if ty == "#FmtError" || ty == "#FmtArguments" || ty == "Formatter" || parse_error_type(ty) || ty == "Vec<_>" { return }
     if integer.valid(ty) || scalar_type(ty) || ty == "bool" || ty == "String" || ty == "&str" || ty == "()" { return }
     if is_ref(ty) { p.validate_type(pointee(ty))?; return }
     if ty.starts_with("[") {

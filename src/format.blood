@@ -1,5 +1,42 @@
 namespace tetanus
 
+fn formatter_code() -> str {
+    r#"
+struct TtFormatter { buffer: std.sync.Mutex<str>, alternate: bool }
+
+fn tt_fmt_new(alternate: bool) -> TtFormatter {
+    TtFormatter { buffer: std.sync.Mutex.new(move ""), alternate }
+}
+
+fn tt_fmt_push(formatter: TtFormatter, text: str) {
+    formatter.buffer.with({ mut buffer => buffer.push(text) })
+}
+
+fn tt_fmt_finish(move formatter: TtFormatter) -> str {
+    let TtFormatter { buffer, alternate: _ } = move formatter
+    std.sync.Mutex.into_inner(move buffer)
+}
+"#
+}
+
+fn formatter_render(call: str, alternate: bool, effect: bool, capture_error: bool) -> str {
+    let unwind = if effect {
+        " catch { failure => { let _ = tt_fmt_finish(move formatter); fail failure } }"
+    } else { "" }
+    let check = if capture_error { "if result is .Err(()) { tt_failed = true }" }
+                else { "assert result is .Ok(())" }
+    "({ let formatter = tt_fmt_new($alternate); let result = $call$unwind; let text = tt_fmt_finish(move formatter);  $check; text })"
+}
+
+
+fn formatter_attempt(body: str) -> Expr {
+    expr("({ let tt_failed = false; $body; if tt_failed { Result.Err<(), ()>(()) } else { Result.Ok<(), ()>(()) } })", "Result<(), #FmtError>")
+}
+
+fn formatter_write(body: str) -> Expr {
+    expr("({ $body; Result.Ok<(), ()>(()) })", "Result<(), #FmtError>")
+}
+
 priv struct FormatArg {
     name: str,
     value: Expr,
@@ -143,6 +180,9 @@ priv fn padded(value: str, numeric: bool, spec: literal.Spec) -> str {
     if spec.width == "" && !plus && prefix == "" { return value.clone() }
     let width = if spec.width == "" { "0u64" } else { spec.width.clone() }
     let align = if spec.align == "" && !numeric { "<" } else { spec.align.clone() }
+    if spec.capture_error && !numeric && (spec.mode == "" || spec.mode.ends_with("?")) {
+        return "({ let raw = $value; if tt_failed { raw.clone() } else { tt_pad(raw, $width, ${literal.quote(spec.fill)}, ${literal.quote(align)}, $plus, $zero, ${literal.quote(prefix)}) } })"
+    }
     "tt_pad($value, $width, ${literal.quote(spec.fill)}, ${literal.quote(align)}, $plus, $zero, ${literal.quote(prefix)})"
 }
 
@@ -156,7 +196,10 @@ priv fn debug_indent(depth: u64) -> str {
 // input. The nested formatter carries through hexadecimal and pretty modes.
 priv fn Parser.debug_value(p: Parser, code: str, ty: str, spec: literal.Spec,
                            depth: u64, at: lex.Token) -> str fails { Diagnostic } {
-    let inner = literal.Spec { mode: spec.mode.clone(), alternate: spec.alternate }
+    let inner = literal.Spec { mode: spec.mode.clone(), alternate: spec.alternate, capture_error:spec.capture_error }
+    let guard = if spec.capture_error { "if !tt_failed { " } else { "" }
+    let done = if spec.capture_error { " }; " } else { "" }
+    let stop = if spec.capture_error { "if tt_failed { break }; " } else { "" }
     let tmp = "debug$depth"
     let pretty = spec.alternate
     let line = if pretty { debug_indent(depth + 1) } else { "" }
@@ -171,7 +214,7 @@ priv fn Parser.debug_value(p: Parser, code: str, ty: str, spec: literal.Spec,
         let result = "({ let pair = $code; let a = pair.1; let bits = 0u64; while a > 1 { a /= 2; bits += 1 }; "
         result.push("let $tmp = ${literal.quote(open)}; $tmp.push(\"size: \"); $tmp.push($size); ")
         result.push("$tmp.push(${literal.quote("$sep${line}align: ")}); $tmp.push(std.text.show(pair.1)); ")
-        result.push("$tmp.push(\" (1 << \"); $tmp.push(std.text.show(bits)); $tmp.push(${literal.quote(close)}); $tmp })")
+        result.push("$tmp.push(\" (1 << \"); $tmp.push(std.text.show(bits)); ${guard}$tmp.push(${literal.quote(close)}); ${done}$tmp })")
         return result
     }
     let ordered = ty.starts_with("#BTreeMap<") || ty.starts_with("#BTreeSet<")
@@ -182,15 +225,16 @@ priv fn Parser.debug_value(p: Parser, code: str, ty: str, spec: literal.Spec,
         let value_code = if ordered { "table$depth.entries[idx$depth].1" } else { "table$depth.values_view()[idx$depth]" }
         let entries = if ordered { "table$depth.entries" } else { "table$depth" }
         let key = p.render(key_code, args[0], inner, depth+1, at)?
-        let result = "({ let table$depth = $code; let $tmp = \"{\"; for idx$depth in 0u64..$entries.len() { "
+        let result = "({ let table$depth = $code; let $tmp = \"{\"; for idx$depth in 0u64..$entries.len() { $stop"
         result.push("if idx$depth != 0 { $tmp.push(${literal.quote(sep)}) }; $tmp.push(${literal.quote(line)}); $tmp.push($key); ")
         if !set {
             let value = p.render(value_code, args[1], inner, depth+1, at)?
-            result.push("$tmp.push(\": \"); $tmp.push($value); ")
+            result.push("${guard}$tmp.push(\": \"); $tmp.push($value); $done")
         }
         result.push("}; ")
+        result.push(guard)
         if pretty { result.push("if !$entries.is_empty() { $tmp.push(${literal.quote(tail)}) }; ") }
-        result.push("$tmp.push(\"}\"); $tmp })")
+        result.push("$tmp.push(\"}\"); ${done}$tmp })")
         return result
     }
     let set = ty.starts_with("HashSet<")
@@ -200,11 +244,12 @@ priv fn Parser.debug_value(p: Parser, code: str, ty: str, spec: literal.Spec,
         let value = p.render(name, item, inner, depth + 1, at)?
         let open = if set { "{" } else { "[" }
         let source = if set { "($code).items_view()" } else { "($code)" }
-        let result = "({ let $tmp = ${literal.quote(open)}; let sep$depth = \"\"; for $name in $source { "
+        let result = "({ let $tmp = ${literal.quote(open)}; let sep$depth = \"\"; for $name in $source { $stop"
         result.push("$tmp.push(sep$depth); $tmp.push(${literal.quote(line)}); $tmp.push($value); sep$depth = ${literal.quote(sep)} }; ")
+        result.push(guard)
         if pretty { result.push("if sep$depth != \"\" { $tmp.push(${literal.quote(tail)}) }; ") }
         let close = if set { "}" } else { "]" }
-        result.push("$tmp.push(${literal.quote(close)}); $tmp })")
+        result.push("$tmp.push(${literal.quote(close)}); ${done}$tmp })")
         return result
     }
     if option_type(ty) {
@@ -212,11 +257,11 @@ priv fn Parser.debug_value(p: Parser, code: str, ty: str, spec: literal.Spec,
         let first = if ty.starts_with("Option") { "Some" } else { "Ok" }
         let name = "payload$depth"
         let value = p.render(name, args[0], inner, depth + 1, at)?
-        let result = "(match $code { .$first($name) => ({ let $tmp = ${literal.quote("$first($line")}; $tmp.push($value); $tmp.push(${literal.quote("$tail)")}); $tmp }), "
+        let result = "(match $code { .$first($name) => ({ let $tmp = ${literal.quote("$first($line")}; $tmp.push($value); ${guard}$tmp.push(${literal.quote("$tail)")}); ${done}$tmp }), "
         if first == "Some" { result.push(".None => \"None\", ") }
         else {
             let err = p.render(name, args[1], inner, depth + 1, at)?
-            result.push(".Err($name) => ({ let $tmp = ${literal.quote("Err($line")}; $tmp.push($err); $tmp.push(${literal.quote("$tail)")}); $tmp }), ")
+            result.push(".Err($name) => ({ let $tmp = ${literal.quote("Err($line")}; $tmp.push($err); ${guard}$tmp.push(${literal.quote("$tail)")}); ${done}$tmp }), ")
         }
         result.push("})")
         return result
@@ -244,7 +289,7 @@ priv fn Parser.debug_value(p: Parser, code: str, ty: str, spec: literal.Spec,
                 let value = p.render(name, member.ty, inner, depth + 1, at)?
                 let prefix = literal.quote("${member.name}($line")
                 let suffix = literal.quote("$tail)")
-                result.push("$tag($name) => ({ let $tmp = $prefix; $tmp.push($value); $tmp.push($suffix); $tmp }), ")
+                result.push("$tag($name) => ({ let $tmp = $prefix; $tmp.push($value); ${guard}$tmp.push($suffix); ${done}$tmp }), ")
             }
         }
         result.push("})")
@@ -280,9 +325,9 @@ priv fn Parser.debug_value(p: Parser, code: str, ty: str, spec: literal.Spec,
         let prefix = if i == 0 { line.clone() } else { "$sep$line" }
         if named { prefix.push("${field.name}: ") }
         let value = p.render("($code).${field.code}", field.ty, inner, depth + 1, at)?
-        result.push("$tmp.push(${literal.quote(prefix)}); $tmp.push($value); ")
+        result.push("${guard}$tmp.push(${literal.quote(prefix)}); $tmp.push($value); $done")
     }
-    result.push("$tmp.push(${literal.quote("$tail$close")}); $tmp })")
+    result.push("${guard}$tmp.push(${literal.quote("$tail$close")}); ${done}$tmp })")
     result
 }
 
@@ -355,11 +400,11 @@ fn Parser.render(p: Parser, code: str, source: str, spec: literal.Spec,
         return padded(value, false, spec)
     }
     if debug && p.implements.contains("$ty:Debug") {
-        let text = p.custom_debug(code, ty, at, spec.alternate)?
+        let text = p.custom_debug(code, ty, at, spec.alternate, spec.capture_error)?
         if spec.alternate && depth > 0 { text = "($text).replace(\"\\n\", ${literal.quote(debug_indent(depth))})" }
         return padded(text, false, spec)
     }
-    if !debug && p.implements.contains("$ty:Display") { return padded(p.display_value(code, ty, at)?, false, spec) }
+    if !debug && p.implements.contains("$ty:Display") { return padded(p.display_value(code, ty, at, spec.alternate, spec.capture_error)?, false, spec) }
     if !debug { fail error_at(at, "use '{:?}' to format $ty") }
     if ty == "()" { return "\"()\"" }
     p.debug_value(code, ty, spec, depth, at)?
@@ -386,20 +431,23 @@ fn Parser.instantiate_builtin(mut p: Parser, ty: str, interface: str, method: st
 }
 
 priv fn Parser.format_value(mut p: Parser, parts: Vec<literal.Part>, move args: Vec<FormatArg>,
-                            newline: bool, at: lex.Token) -> str fails { Diagnostic } {
+                            newline: bool, at: lex.Token, capture:bool) -> str fails { Diagnostic } {
     let pad = "${p.indent()}    "
     let explicit = args.len()
     let next = 0u64
     let body = ""
     let capacity = 0u64
+    let guard = if capture { "if !tt_failed { " } else { "" }
+    let done = if capture { " }" } else { "" }
     let decimal = false
     for part in parts {
         if part.kind == "text" {
             capacity += part.text.len()
-            body.push("${pad}formatted.push(${literal.quote(part.text)})\n")
+            body.push("${pad}${guard}formatted.push(${literal.quote(part.text)})$done\n")
             continue
         }
         let spec = part.options.clone()
+        spec.capture_error = capture
         spec.width = count_code(p, mut args, explicit, mut next, part.options.width, at)?
         spec.precision = count_code(p, mut args, explicit, mut next, part.options.precision, at)?
         let index = index_arg(p, mut args, explicit, mut next, part.text, at)?
@@ -419,13 +467,13 @@ priv fn Parser.format_value(mut p: Parser, parts: Vec<literal.Part>, move args: 
             let target = integer.target(ty)
             let wide = if target.starts_with("i") { "i64" } else { "u64" }
             let cast = if target == wide { "" } else { ".to_$wide()" }
-            body.push("${pad}std.text.push_$wide(mut formatted, arg$index$cast)\n")
+            body.push("${pad}${guard}std.text.push_$wide(mut formatted, arg$index$cast)$done\n")
             continue
         }
         if spec.mode.ends_with("?") { p.instantiate_builtin(ty, "Debug", "debug#fmt", at)? }
         else { p.instantiate_builtin(ty, "Display", "fmt", at)? }
         let rendered = p.render_argument("arg$index", args[index].value, spec, at)?
-        body.push("${pad}formatted.push($rendered)\n")
+        body.push("${pad}${guard}formatted.push($rendered)$done\n")
     }
     if args.is_empty() {
         let text = if parts.is_empty() { "" } else { parts[0].text.clone() }
@@ -453,7 +501,7 @@ priv fn Parser.format_value(mut p: Parser, parts: Vec<literal.Part>, move args: 
         out.push("${pad}let formatted: str = std.text.with_capacity($capacity)\n")
     } else { out.push("${pad}let formatted: str = \"\"\n") }
     out.push(body)
-    if newline { out.push("${pad}formatted.push(\"\\n\")\n") }
+    if newline { out.push("${pad}${guard}formatted.push(\"\\n\")$done\n") }
     out.push("${pad}formatted\n${p.indent()}})")
     out
 }
@@ -492,8 +540,8 @@ priv fn Parser.render_argument(p: Parser, slot: str, value: Expr, spec: literal.
         let arg = value.clone()
         arg.byte_backing = .Some(p.byte_record_backing(value, at)?)
         arg.code = slot.clone()
-        let input = p.byte_record_argument(arg, "&$ty", "FmtResult", at, mut setup)?
-        let rendered = p.custom_debug(input, ty, at, spec.alternate)?
+        let input = p.byte_record_argument(arg, "&$ty", "Result<(), #FmtError>", at, mut setup)?
+        let rendered = p.custom_debug(input, ty, at, spec.alternate, spec.capture_error)?
         return padded("({ ${setup}$rendered })", false, spec)
     }
     p.render(slot, value.ty, spec, 0, at)?
@@ -502,29 +550,30 @@ priv fn Parser.render_argument(p: Parser, slot: str, value: Expr, spec: literal.
 // Chained DebugTuple and DebugStruct builders evaluate fields in order.
 fn Parser.debug_builder(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
     let named = at.text == "debug_struct"
-    let pretty = if p.defining_function is .Some(idx) && p.functions[idx].name.contains("::debug#fmt") { "tt_alternate" } else { "false" }
+    let pretty = "${recv.code}.alternate"
     p.expect("(")?
     let label = p.arg_code("&str")?
     p.finish_args()?
     let dest = recv.code
-    let code = "({ let label = $label; $dest.push(label); "
+    let code = "({ let tt_failed = false; let label = $label; tt_fmt_push($dest, label); "
     let count = 0u64
     while p.eat(".") {
         let partial = named && p.eat("finish_non_exhaustive")
         if partial || p.eat("finish") {
             p.expect("(")?
             p.expect(")")?
+            code.push("if !tt_failed { ")
             if named {
                 let close = if partial { if count == 0 { " { .. }" } else { ", .. }" } }
                     else if count == 0 { "" } else { " }" }
                 let end = if count == 0 { close.clone() } else if partial { ",\n    ..\n}" } else { ",\n}" }
-                code.push("$dest.push(if $pretty { ${literal.quote(end)} } else { ${literal.quote(close)} }); ")
+                code.push("tt_fmt_push($dest, if $pretty { ${literal.quote(end)} } else { ${literal.quote(close)} }); ")
             } else if count > 0 {
-                if count == 1 { code.push("if !$pretty && label.is_empty() { $dest.push(\",\"); }; ") }
-                code.push("$dest.push(if $pretty { \",\\n)\" } else { \")\" }); ")
+                if count == 1 { code.push("if !$pretty && label.is_empty() { tt_fmt_push($dest, \",\"); }; ") }
+                code.push("tt_fmt_push($dest, if $pretty { \",\\n)\" } else { \")\" }); ")
             }
-            code.push("() })")
-            return expr(code, "FmtResult")
+            code.push("}; if tt_failed { Result.Err<(), ()>(()) } else { Result.Ok<(), ()>(()) } })")
+            return expr(code, "Result<(), #FmtError>")
         }
         p.expect("field")?
         p.expect("(")?
@@ -542,20 +591,20 @@ fn Parser.debug_builder(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails 
         if !atomic_format_place(field) {
             code.push("let $slot = ${field.code}; ")
         }
-        let text = p.render_argument(slot, field, literal.Spec { mode: "?" }, at)?
+        let text = p.render_argument(slot, field, literal.Spec { capture_error:true, mode: "?" }, at)?
         let sep = literal.quote(if count > 0 { ", " } else if named { " { " } else { "(" })
         let line = literal.quote(if count > 0 { ",\n    " } else if named { " {\n    " } else { "(\n    " })
-        code.push("$dest.push(if $pretty { $line } else { $sep }); ")
-        let inner = p.render_argument(slot, field, literal.Spec { mode: "?", alternate: true }, at)?
+        code.push("if !tt_failed { tt_fmt_push($dest, if $pretty { $line } else { $sep }); ")
+        let inner = p.render_argument(slot, field, literal.Spec { capture_error:true, mode: "?", alternate: true }, at)?
         if inner != text { text = "(if $pretty { ($inner).replace(\"\\n\", \"\\n    \") } else { $text })" }
-        if named { code.push("$dest.push(debug_key_$count); $dest.push(\": \"); ") }
-        code.push("$dest.push($text); ")
+        if named { code.push("tt_fmt_push($dest, debug_key_$count); tt_fmt_push($dest, \": \"); ") }
+        code.push("tt_fmt_push($dest, $text) }; ")
         count += 1
     }
     fail error_at(at, "expected debug builder finish")
 }
 
-fn Parser.format_message(mut p: Parser, newline: bool) -> str fails { Diagnostic } {
+fn Parser.format_message(mut p: Parser, newline: bool, capture:bool = false) -> str fails { Diagnostic } {
     let t = p.take()?
     if t.kind != "str" { fail error_at(t, "expected a format string literal") }
     let parts = try { literal.format(literal.decode(t.text)?)? } catch {
@@ -564,7 +613,7 @@ fn Parser.format_message(mut p: Parser, newline: bool) -> str fails { Diagnostic
     p.depth += 1
     let args = p.format_args()?
     p.depth -= 1
-    p.format_value(parts, move args, newline, t)?
+    p.format_value(parts, move args, newline, t,capture)?
 }
 
 fn Parser.format_macro(mut p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic } {
@@ -580,11 +629,10 @@ fn Parser.format_macro(mut p: Parser, name: str, at: lex.Token) -> Expr fails { 
     let value = if newline && p.eat(")") {
         literal.quote("\n")
     } else {
-        p.format_message(newline)?
+        p.format_message(newline,dest!="")?
     }
     if dest != "" {
-        let propagate = p.eat("?")
-        return expr("$dest.push($value)", if propagate { "()" } else { "FmtResult" })
+        return formatter_attempt("tt_fmt_push($dest, $value)")
     }
     match name {
         "print" | "println" | "eprint" | "eprintln" => {
@@ -612,6 +660,26 @@ test "format rejects unavailable traits and missing count arguments" {
     for source in cases { assert (try translate(source)).is_err() }
 }
 
+fn Parser.delegate_debug(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
+    let input = p.expression(0, "")?
+    if !tracked_reference(input.ty) { fail error_at(at, "Debug::fmt requires a borrowed value") }
+    p.expect(",")?
+    let dest = p.arg_code("&mut Formatter")?
+    p.finish_args()?
+    let result = "Result<(), #FmtError>"
+    let ty = pointee(input.ty)
+    p.instantiate_builtin(ty, "Debug", "debug#fmt", at)?
+    if p.implements.contains("$ty:Debug") && p.function("$ty::debug#fmt") is .Some(i) {
+        let f = p.functions[i]
+        let suffix = if f.io { "?" } else { "" }
+        let heap = if p.cell_mode { "heap, " } else { "" }
+        return expr("${target_fn(f,i)}($heap${input.code}, $dest)$suffix", result)
+    }
+    let text = p.render_argument("debug_input",input,literal.Spec { capture_error:true, mode:"?" },at)?
+    let pretty = p.render_argument("debug_input",input,literal.Spec { capture_error:true, mode:"?", alternate:true },at)?
+    formatter_attempt("let debug_input = ${input.code}; tt_fmt_push($dest, if $dest.alternate { $pretty } else { $text })")
+}
+
 fn Parser.delegate_display(mut p: Parser, at:lex.Token) -> Expr fails { Diagnostic } {
     let input = p.expression(0,"")?
     if !is_ref(input.ty) { fail error_at(at,"Display::fmt requires a borrowed value") }
@@ -620,23 +688,24 @@ fn Parser.delegate_display(mut p: Parser, at:lex.Token) -> Expr fails { Diagnost
     let dest = p.local(name,at)?
     require_type(at,"&mut Formatter",dest.ty)?
     p.finish_args()?
-    let result = if p.result == "FmtResult" && p.eat("?") { "()" } else { "FmtResult" }
+    let result = "Result<(), #FmtError>"
     let ty = pointee(input.ty)
     if p.implements.contains("$ty:Display") && p.function("$ty::fmt") is .Some(i) {
         let f = p.functions[i]
         let suffix = if f.io { "?" } else { "" }
-        return expr("${target_fn(f,i)}(${input.code}, mut ${dest.code})$suffix",result)
+        let heap = if p.cell_mode { "heap, " } else { "" }
+        return expr("${target_fn(f,i)}($heap${input.code}, ${dest.code})$suffix",result)
     }
-    let text = p.render_argument(input.code,input,literal.Spec {},at)?
-    expr("${dest.code}.push($text)",result)
+    let text = p.render_argument(input.code,input,literal.Spec { capture_error:true },at)?
+    formatter_attempt("tt_fmt_push(${dest.code}, $text)")
 }
 
-fn Parser.display_value(p: Parser, code: str, ty: str, at: lex.Token) -> str fails { Diagnostic } {
+fn Parser.display_value(p: Parser, code: str, ty: str, at: lex.Token, alternate: bool = false, capture_error: bool = false) -> str fails { Diagnostic } {
     let .Some(i) = p.function("$ty::fmt") else { fail error_at(at, "missing Display::fmt") }
     let f = p.functions[i]
     if !f.generic.is_empty() { fail error_at(at, "unsupported Display method") }
-    let suffix = if f.io { "?" } else { "" }
-    "({ let rendered: str = \"\"; ${target_fn(f, i)}($code, mut rendered)$suffix; rendered })"
+    let heap = if p.cell_mode { "heap, " } else { "" }
+    formatter_render("${target_fn(f, i)}($heap$code, formatter)", alternate, f.io, capture_error)
 }
 
 test "decimal slots reserve a bounded initial capacity without changing formatting" {
