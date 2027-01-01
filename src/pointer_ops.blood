@@ -290,18 +290,12 @@ fn Parser.byte_pointer_address(mut p: Parser, recv: Expr, at: lex.Token) -> Expr
     expr("(TtByteAddress.base($root) + (${recv.code}).start)", "usize")
 }
 
-fn Parser.byte_cursor_read(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
-    p.pos += 2
-    let types = p.type_list()?
-    if types.len() != 1 { fail error_at(at, "pointer cast requires one pointee type") }
-    let ty = types[0]
+fn Parser.byte_cursor_read(mut p: Parser, recv: Expr, at: lex.Token, ty: str) -> Expr fails { Diagnostic } {
     let target = integer.target(ty)
     let width = (std.num.parse_u64(target[1..]) ?? 0)/8
     if !integer.valid(ty) || (width != 2 && width != 4 && width != 8) {
         fail error_at(at, "expected a native integer pointee")
     }
-    p.expect("(")?
-    p.finish_args()?
     p.expect(".")?
     let aligned = p.eat("read")
     if !aligned { p.expect("read_unaligned")? }

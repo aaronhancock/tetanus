@@ -453,9 +453,6 @@ priv fn Parser.shared_member(mut p: Parser, recv: Expr, target: str, at: lex.Tok
 
 fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
-    if byte_cursor(recv.ty) && sequence_at(p.tokens, p.pos, ["cast", "::", "<"]) {
-        return p.byte_cursor_read(recv, at)?
-    }
     if at.text == "into_boxed_str" && recv.ty == "String" && p.tokens[p.pos+1].text == "(" {
         p.pos += 1
         p.expect("(")?
@@ -774,16 +771,18 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         }
         fail error_at(at, "unsupported raw slice pointer method")
     }
-    if name == "cast" && recv.ty.starts_with("#BoundMut<") && p.eat("::") {
+    if name == "cast" && (recv.ty.starts_with("#BoundMut<") || byte_cursor(recv.ty)) && p.eat("::") {
         let args = p.type_list()?
+        if args.len() != 1 { fail error_at(at, "pointer cast requires one pointee type") }
         p.expect("(")?
         p.expect(")")?
-        if args.len() != 1 || !args[0].starts_with("[") || slice_type(args[0]) {
-            fail error_at(at, "expected a fixed array pointee, got ${std.text.join(args, ", ")}")
+        let target = args[0]
+        if recv.ty.starts_with("#BoundMut<") && target.starts_with("[") && !slice_type(target) {
+            require_type(at, element(target), type_args(recv.ty)[0])?
+            return Expr { code: recv.code.clone(), ty: "#ArrayPtr<$target>", slice_origin: recv.slice_origin.clone() }
         }
-        let array = args[0]
-        require_type(at, element(array), type_args(recv.ty)[0])?
-        return Expr { code: recv.code.clone(), ty: "#ArrayPtr<$array>", slice_origin: recv.slice_origin.clone() }
+        if byte_cursor(recv.ty) { return p.byte_cursor_read(recv, at, target)? }
+        fail error_at(at, "expected a fixed array pointee, got $target")
     }
     if p.at("(") && ty.starts_with("[") && (name == "get_unchecked" || name == "get_unchecked_mut") {
         if p.unsafe_depth == 0 { fail error_at(at, "'$name' requires unsafe") }

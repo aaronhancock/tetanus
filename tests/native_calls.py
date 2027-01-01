@@ -61,6 +61,18 @@ union Bits { words: Words, packed: u64 }
 #[repr(C)]
 #[derive(Copy, Clone)]
 struct Words { low: u32, high: u32 }
+#[derive(Copy, Clone)]
+union ScalarBits { wide: u64, word: u32, bytes: [u8; 8] }
+
+fn scalar_bits() -> (u8, u8, u8, u32, usize, usize) {
+    let mut bits = ScalarBits { wide: 0x8877665544332211 };
+    let before = bits;
+    bits.word = 0x04030201;
+    match bits { ScalarBits { bytes: _ | _ } => {} }
+    let bytes = unsafe { bits.bytes };
+    (bytes[0], bytes[3], bytes[4], unsafe { before.word },
+        std::mem::size_of::<ScalarBits>(), std::mem::align_of::<ScalarBits>())
+}
 
 fn union_words() -> (u64, u32, u32) {
     let mut value = Bits { words: Words { low: 0x44332211, high: 0x88776655 } };
@@ -103,6 +115,7 @@ fn main() {
     let bytes = [7u8; 8];
     let prefix = [7u8; 2];
     println!("{:?} {}", address_delta(&bytes[..]), prefix_offset(&bytes[..], &prefix[..]));
+    println!("{:?}", scalar_bits());
     println!("{:?} {} {}", union_words(), std::mem::size_of::<Bits>(), std::mem::align_of::<Bits>());
 }
 """

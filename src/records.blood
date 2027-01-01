@@ -308,9 +308,12 @@ priv fn Parser.native_union_member(p: Parser, ty: str, depth: u64) -> bool {
 }
 
 fn Parser.native_union_layout(p: Parser, record: Record) -> bool {
-    if record.union_members.is_empty() || !record.derives.contains("repr(C)") { return false }
+    if record.union_members.is_empty() { return false }
+    // rustc 1.94.1 places supported primitive fields at offset zero on
+    // the pinned target. Keep aggregate layouts under an explicit C repr.
+    let c_layout = record.derives.contains("repr(C)")
     for field in record.union_members {
-        if !p.native_union_member(field.ty, 0) { return false }
+        if !native_union_field(field.ty) && !(c_layout && p.native_union_member(field.ty, 0)) { return false }
     }
     true
 }

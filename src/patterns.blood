@@ -1292,6 +1292,7 @@ fn Parser.field_pattern(mut p: Parser, ty: str, r: u64, mut checks: Vec<str>) ->
             if !seen.is_empty() { fail p.error("union patterns require one field") }
             let pat = if p.eat(":") { p.match_pattern(member.ty, mut checks)? } else { p.bind(label, member.ty, false) }
             let ignored = for part in pat.split(" | ") { if part != "_" { break false } } else { true }
+            ignored_fields = ignored
             if ignored { pat = "_" }
             else {
                 if p.unsafe_depth == 0 { fail p.error("matching a union field requires unsafe") }
@@ -1332,7 +1333,10 @@ fn Parser.field_pattern(mut p: Parser, ty: str, r: u64, mut checks: Vec<str>) ->
         seen.push(name)
         if !p.eat(",") { p.expect("}")?; break }
     }
-    if seen.len() != record.fields.len() && !fields.contains("..") { fail p.error("missing fields in pattern") }
+    if !record.union_members.is_empty() {
+        if seen.len() != 1 { fail p.error("union patterns require one field") }
+        if record.native_union() && ignored_fields { return "_" }
+    } else if seen.len() != record.fields.len() && !fields.contains("..") { fail p.error("missing fields in pattern") }
     if ignored_fields && record.union_members.is_empty() && p.unsafe_depth > 0 { return "_" }
     "Rs_${record.name} { ${std.text.join(fields, ", ")} }"
 }
