@@ -384,7 +384,53 @@ fn main() {
 }
 """
 
+PIN_PROJECTION = """
+use std::cell::Cell;
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+struct Tick { polls: Cell<u32> }
+impl Future for Tick {
+    type Output = u32;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u32> {
+        let polls = &self.polls;
+        polls.set(polls.get() + 1);
+        let n = polls.get();
+        print!("child{n} ");
+        if n == 1 { cx.waker().wake_by_ref(); Poll::Pending } else { Poll::Ready(42) }
+    }
+}
+
+struct Wrap<F> { child: F }
+struct Projection<'a, F> { child: Pin<&'a mut F> }
+impl<F> Wrap<F> {
+    fn project(self: Pin<&mut Self>) -> Projection<'_, F> {
+        unsafe {
+            let Self { child } = self.get_unchecked_mut();
+            Projection { child: (core::pin::Pin::new_unchecked(child)) }
+        }
+    }
+}
+impl<F: Future> Future for Wrap<F> {
+    type Output = F::Output;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let me = self.project();
+        if let Poll::Ready(ret) = me.child.poll(cx) {
+            Poll::Ready(ret)
+        } else {
+            Poll::Pending
+        }
+    }
+}
+fn main() {
+    let w = Wrap { child: Tick { polls: Cell::new(0) } };
+    println!("{}", pollster::block_on(w));
+}
+"""
+
 PASS = {
+    "pinned_projection": (PIN_PROJECTION, "child1 child2 42\n"),
     "owned_context_waker_outlives_driver": (OWNED_CONTEXT_WAKER, "true false\n"),
     "owned_waker_returned_from_poll": ("""
 use std::future::poll_fn;
@@ -716,6 +762,15 @@ fn main() {
 # Some of these are valid Rust that requires an external wake or ownership
 # rules outside the supported subset. They must never become a busy loop.
 REJECT = {
+    "pinned_projection_requires_a_valid_binding": (
+        PIN_PROJECTION.replace("let me =", "let crate =").replace("me.child", "crate.child"),
+        "expected a module or item name"),
+    "pinned_projection_requires_method_bounds": (
+        PIN_PROJECTION.replace("impl<F> Wrap<F>", "impl<F: Unpin> Wrap<F>"),
+        "pinned projection requires Unpin"),
+    "pinned_projection_cannot_extend_receiver_lifetime": (
+        PIN_PROJECTION.replace("-> Projection<'_, F>", "-> Projection<'static, F>"),
+        "projected field lifetime must follow the pinned receiver"),
     "callback_cannot_reuse_waker_written_into_slot": (
         MUTABLE_WAKER_SLOT.replace("        });\n    }\n\n    unsafe fn take_task",
                                    "        });\n        incoming.wake();\n    }\n\n    unsafe fn take_task"),

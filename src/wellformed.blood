@@ -606,6 +606,70 @@ priv fn Parser.check_poll_projections(p: Parser, f: Function) fails { Diagnostic
     }
 }
 
+fn Parser.check_projection_method(p: Parser, f: Function, site: u64) -> str fails { Diagnostic } {
+    let at = p.tokens[site]
+    let owner = pointee(f.params[0].ty)
+    let field = p.tokens[site-3].text.clone()
+    let .Some(index) = p.function("${type_name(owner)}::${at.async_method}") else { fail error_at(at,"missing projection method") }
+    let method = p.functions[index]
+    if method.private_scope != "" && method.private_scope != "crate" && at.scope != method.private_scope &&
+        !at.scope.starts_with("${method.private_scope}::") {
+        fail error_at(at, "projection method is private")
+    }
+    if !f.params[0].ty.starts_with("&mut ") || method.params.len() != 1 || method.params[0].name != "self" ||
+        method.params[0].ty != "#Pin<&mut ${method.owner}>" || method.unsafe_fn {
+        fail error_at(at, "projection needs a safe pinned mutable receiver")
+    }
+    if method.regions.inputs.len() != 1 || method.regions.output_args.len() != 1 ||
+        method.regions.outlives(method.regions.inputs[0].1, "'static") ||
+        method.regions.output_args[0] != method.regions.inputs[0].1 {
+        fail error_at(at, "projected field lifetime must follow the pinned receiver")
+    }
+    let args = method.generic.clone()
+    infer(mut args, method.owner, owner, at)?
+    require_type(at, owner, substitute(method.owner, args))?
+    for arg in args {
+        if arg.ty == "" || arg.static_bound { fail error_at(at, "projection requires an inferred receiver type") }
+        if arg.code == "" { continue }
+        for bound in arg.code.split("+") {
+            if !p.prove_bound(arg.ty, substitute(bound, args), f.generic, []) {
+                fail error_at(at, "pinned projection requires $bound")
+            }
+        }
+    }
+    let .Some(parent) = p.record(method.owner) else { fail error_at(at,"expected projection owner") }
+    let .Some(result) = p.record(method.result) else { fail error_at(at,"expected projection record") }
+    let source = p.records[parent]
+    let target = p.records[result]
+    if source.fields.len() != 1 || target.fields.len() != 1 || source.fields[0].name != field || target.fields[0].name != field ||
+        target.lifetimes.len() != 1 || target.fields[0].type_lifetimes != target.lifetimes ||
+        p.destructors.contains(target.name) || substitute(target.fields[0].ty, target.types_for(method.result)) !=
+        "#Pin<&mut ${substitute(source.fields[0].ty, source.types_for(method.owner))}>" {
+        fail error_at(at, "projection must pin the selected field")
+    }
+    target.fields[0].visible(at)?
+    let child = substitute(source.fields[0].ty, source.types_for(owner))
+    if p.function("${type_name(child)}::poll").is_some() {
+        fail error_at(at, "projected field has an inherent poll method")
+    }
+    for param in f.generic {
+        if param.name != child { continue }
+        for bound in param.code.split("+") {
+            if p.trait_index(type_name(bound)) is .Some(i) {
+                for candidate in p.traits[i].methods {
+                    if candidate.name == "poll" { fail error_at(at, "projected field has another poll bound") }
+                }
+            }
+        }
+    }
+    let words: Vec<str> = ["{","unsafe","{","let","Self","{",field.clone(),"}","=","self",".","get_unchecked_mut","(",")",";",
+        target.name.clone(),"{",field.clone(),":","(","core","::","pin","::","Pin","::","new_unchecked","(",field.clone(),")",")","}","}","}"]
+    if !sequence_at(p.tokens,method.start,words) || method.end != method.start+words.len() {
+        fail error_at(at,"unsupported projection method body")
+    }
+    target.name.clone()
+}
+
 fn Parser.check_declarations(p: Parser) fails { Diagnostic } {
     for rule in p.trait_impls {
         if rule.name == "Ord" && p.trait_index("Ord").is_none() &&

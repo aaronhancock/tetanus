@@ -709,6 +709,13 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
         let type_lifetimes = p.type_lifetimes(p.pos)
         let start = p.pos
         let ty = p.field_type(lifetimes, variant)?
+        if pin_reference(ty) != "" {
+            for i in start..p.pos-1 {
+                if p.tokens[i].text == "&" && explicit_lifetime(p.tokens[i+1]) {
+                    type_lifetimes.push(p.tokens[i+1].text.clone())
+                }
+            }
+        }
         if boxed_signature(ty).is_some() { p.callback_regions(start, lifetimes, mut callback_regions) }
         p.invariant_field_regions(start, lifetimes, mut invariant_lifetimes)
         if ty.starts_with("&mut &") { fail p.error("mutable fields containing references require invariant lifetime checking") }
@@ -1248,7 +1255,17 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     out.push(p.definitions)
     out.push(p.static_definitions())
     out.push(p.enum_code()?)
+    let projections: Vec<str> = []
+    for f in p.functions {
+        if p.tokens[f.start].kind != "manual_once" { continue }
+        for j in f.start+1..f.end {
+            if p.tokens[j].kind == "poll_child" && p.tokens[j].async_method != "" {
+                projections.push(p.check_projection_method(f,j)?)
+            }
+        }
+    }
     for record in p.records {
+        if projections.contains(record.name) { continue }
         for member in record.union_members {
             p.validate_type(member.ty)?
             if !p.copy_capture(member.ty) { fail p.error("union fields must be Copy") }
@@ -1346,6 +1363,13 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     if out.contains("TtMapped") { out.push("\nstruct TtMapped<S> { source: S }\n") }
     if out.contains("tt_utf8(") { out.push(utf8_support()) }
     if p.cell_mode { out.push(p.cell_support(out)?) }
+    if !projections.is_empty() {
+        for token in move lex.tokenize(out) {
+            if token.kind == "id" && token.text.starts_with("Rs_") && projections.contains(token.text[3..]) {
+                fail p.error("a pinned projection may only be used for an immediate child poll")
+            }
+        }
+    }
     if modules { let apis = library_runtime(out); out.push(apis) }
     let system = os_support(out)
     out.push(system)
