@@ -188,11 +188,15 @@ fn Parser.variant_name(p: Parser, owner: str, field: str) -> bool {
 }
 
 fn Parser.enum_member(mut p: Parser, at: lex.Token) -> Binding fails { Diagnostic } {
+    p.expect("::")?
+    let name = p.ident()?
+    p.variant_member(at, name)?
+}
+
+fn Parser.variant_member(p: Parser, at: lex.Token, name: str) -> Binding fails { Diagnostic } {
     let .Some(index) = p.enum_index(at.text) else {
         fail error_at(at, "unknown enum '${at.text}'")
     }
-    p.expect("::")?
-    let name = p.ident()?
     for member in p.enums[index].variants {
         if member.name == name { return member.clone() }
     }
@@ -249,6 +253,24 @@ fn Parser.variant(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagn
         if explicit { fail error_at(at, "duplicate enum type arguments") }
         selected = p.variant_args(e, at)?
     }
+    p.construct_variant(e, move member, at, hint, selected)?
+}
+
+fn Parser.imported_constructor(mut p: Parser, at: lex.Token, move owner: str, hint: str) -> Expr fails { Diagnostic } {
+    let .Some(i) = p.enum_index(owner) else { fail error_at(at, "unknown enum '$owner'") }
+    let e = p.enums[i].clone()
+    let target = at.clone()
+    target.text = owner
+    let member = p.variant_member(target, at.text)?
+    let omitted: Vec<str> = []
+    let selected = if p.at("::") && p.tokens[p.pos+1].text == "<" {
+        p.variant_args(e, at)?
+    } else { (hint.clone(), omitted) }
+    p.construct_variant(e, move member, target, hint, selected)?
+}
+
+priv fn Parser.construct_variant(mut p: Parser, e: Enumeration, move member: Binding, at: lex.Token,
+                                 hint: str, move selected: (str, Vec<str>)) -> Expr fails { Diagnostic } {
     let (actual, args) = move selected
     for i in 0..member.type_lifetimes.len() {
         let label = member.type_lifetimes[i].clone()
@@ -742,6 +764,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         }
     }
     if expected == "" && p.at("(") { expected = p.option_tuple_hint() }
+    if expected == "" { expected = p.constructor_match_hint() }
     let start = p.pos
     let subject = p.array_subject(expected, true)?
     p.expect("{")?
@@ -1040,6 +1063,14 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
             let start = p.tokens[p.pos].clone()
             let guard = p.expression(0, "bool")?
             require_type(start, "bool", guard.ty)?
+            let copies = ""
+            for i in base..p.locals.len() {
+                let binding = p.locals[i]
+                if binding.ref_pattern && i+1 < p.locals.len() && binding.subpattern == p.locals[i+1].code {
+                    copies.push("let ${binding.subpattern} = ${binding.code}; ")
+                }
+            }
+            if copies != "" { guard.code = "({ $copies${guard.code} })" }
             // Rust retries the guard for each matching alternative.
             if start.text == "{" && copy_scalar(subject.ty) && choices.is_empty() && checks.is_empty() &&
                 p.locals.len() == base+1 && pattern == p.locals[base].code {
@@ -1283,7 +1314,7 @@ fn Parser.import_variants(mut p: Parser, i: u64) fails { Diagnostic } {
     for v in e.variants {
         if !all && !names.contains(v.name) { continue }
         for b in p.imported { if b.name == v.name { fail p.error("conflicting import '${v.name}'") } }
-        p.imported.push(Binding { name: v.name.clone(), code: e.name.clone(), ty: v.ty.clone() })
+        p.imported.push(Binding { name: v.name.clone(), code: e.name.clone(), ty: "#EnumVariant" })
         count += 1
     }
     if !all && count != names.len() { fail p.error("unknown imported variant") }

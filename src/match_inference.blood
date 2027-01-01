@@ -1,0 +1,225 @@
+namespace tetanus
+
+struct MatchConstructor {
+    owner: str,
+    params: Vec<Binding>,
+    fields: Vec<str>,
+    after: u64,
+}
+
+// Use the same declared payload types as the ordinary constructor parser.
+priv fn Parser.match_constructor(p: Parser, pos: u64) -> Option<MatchConstructor> {
+    let at = p.tokens[pos]
+    if at.kind != "id" { return .None }
+    let owner = ""
+    let field = at.text.clone()
+    let end = pos+1
+    if p.tokens[pos+1].text == "::" && p.tokens[pos+2].kind == "id" {
+        owner = at.text.clone()
+        field = p.tokens[pos+2].text.clone()
+        end = pos+3
+    } else {
+        for b in p.imported {
+            if b.ty == "#EnumVariant" && b.name == field { owner = b.code.clone(); break }
+        }
+    }
+    if p.enum_index(owner) is .Some(i) {
+        let e = p.enums[i]
+        for v in e.variants {
+            if v.name != field { continue }
+            for arg in e.generic { if arg.const_usize { return .None } }
+            let fields: Vec<str> = []
+            if e.multi.contains(field) { fields = type_args(v.ty) }
+            else if v.ty != "" { fields.push(v.ty.clone()) }
+            return .Some(MatchConstructor { owner, params: e.generic.clone(), fields, after: end })
+        }
+        return .None
+    }
+    if (owner == "" || owner == "Result") && (field == "Ok" || field == "Err") {
+        let left = Binding { name: "OkType", code: "", ty: "" }
+        let right = Binding { name: "ErrType", code: "", ty: "" }
+        let payload = if field == "Ok" { left.name.clone() } else { right.name.clone() }
+        return .Some(MatchConstructor { owner: "Result", params: [left, right], fields: [payload], after: end })
+    }
+    if (owner == "" || owner == "Option") && (field == "Some" || field == "None") {
+        let fields: Vec<str> = []
+        if field == "Some" { fields.push("Item") }
+        return .Some(MatchConstructor { owner: "Option", params: [Binding { name: "Item", code: "", ty: "" }],
+                                       fields, after: end })
+    }
+    .None
+}
+
+priv fn match_variable(ty: str) -> u64 {
+    if !ty.starts_with("#MatchType") { return std.u64.MAX }
+    std.num.parse_u64(ty[10..]) ?? std.u64.MAX
+}
+
+priv fn fresh_match_type(mut values: Vec<str>) -> str {
+    let name = "#MatchType${values.len()}"
+    values.push("")
+    name
+}
+
+priv fn resolve_match_type(ty: str, values: Vec<str>, depth: u64 = 0) -> str {
+    if depth >= 96 { return ty.clone() }
+    let variable = match_variable(ty)
+    if variable < values.len() && values[variable] != "" {
+        return resolve_match_type(values[variable], values, depth+1)
+    }
+    if !ty.contains("#MatchType") || variable != std.u64.MAX { return ty.clone() }
+    if is_ref(ty) {
+        let prefix = if ty.starts_with("&mut ") { "&mut " } else { "&" }
+        return "$prefix${resolve_match_type(pointee(ty), values, depth+1)}"
+    }
+    if ty.starts_with("[") {
+        let item = element(ty)
+        return "[${resolve_match_type(item, values, depth+1)}${ty[item.len()+1..]}"
+    }
+    compound(type_name(ty), [resolve_match_type(part, values, depth+1) for part in type_args(ty)])
+}
+
+priv fn unify_match_types(left: str, right: str, mut values: Vec<str>, at: lex.Token, depth: u64 = 0)
+    fails { Diagnostic } {
+    if depth >= 96 { fail error_at(at, "recursive match type") }
+    let a = resolve_match_type(left, values)
+    let b = resolve_match_type(right, values)
+    if a == b { return }
+    let x = match_variable(a)
+    let y = match_variable(b)
+    if x < values.len() || y < values.len() {
+        let slot = if x < values.len() { x } else { y }
+        let inferred = if x < values.len() { b.clone() } else { a.clone() }
+        if mentions_parameter(inferred, "#MatchType$slot") { fail error_at(at, "recursive match type") }
+        values[slot] = inferred
+        return
+    }
+    if is_ref(a) && is_ref(b) && a.starts_with("&mut ") == b.starts_with("&mut ") {
+        return unify_match_types(pointee(a), pointee(b), mut values, at, depth+1)?
+    }
+    if a.starts_with("[") && b.starts_with("[") && array_extent(a) == array_extent(b) {
+        return unify_match_types(element(a), element(b), mut values, at, depth+1)?
+    }
+    let args = type_args(a)
+    let other = type_args(b)
+    if type_name(a) != type_name(b) || args.is_empty() || args.len() != other.len() {
+        fail error_at(at, "inconsistent types in pattern alternatives")
+    }
+    for i in 0..args.len() { unify_match_types(args[i], other[i], mut values, at, depth+1)? }
+}
+
+priv fn MatchConstructor.shape(c: MatchConstructor, mut values: Vec<str>) -> (str, Vec<Binding>) {
+    let subst = c.params.clone()
+    for i in 0..subst.len() { subst[i].ty = fresh_match_type(mut values) }
+    let ty = if subst.is_empty() { c.owner.clone() } else { compound(c.owner, [arg.ty.clone() for arg in subst]) }
+    (ty, subst)
+}
+
+priv fn Parser.match_subject_type(mut p: Parser, mut values: Vec<str>, depth: u64) -> str fails { Diagnostic } {
+    if depth >= 96 { fail p.error("match subject nesting limit reached") }
+    if p.eat("&") {
+        let inner = p.match_subject_type(mut values, depth+1)?
+        return "&$inner"
+    }
+    let .Some(c) = p.match_constructor(p.pos) else { return p.expression(0, "")?.ty }
+    // A complete explicit path or a compound expression goes through the
+    // ordinary parser so its type and evaluation rules are preserved.
+    if p.tokens[c.after].text == "::" { return p.expression(0, "")?.ty }
+    let at = p.tokens[p.pos].clone()
+    p.pos = c.after
+    let (ty, subst) = c.shape(mut values)
+    if !c.fields.is_empty() {
+        p.expect("(")?
+        for i in 0..c.fields.len() {
+            if i != 0 { p.expect(",")? }
+            let child = p.match_subject_type(mut values, depth+1)?
+            unify_match_types(substitute(c.fields[i], subst), child, mut values, at)?
+        }
+        p.finish_args()?
+    }
+    ty
+}
+
+priv fn Parser.match_pattern_types(mut p: Parser, expected: str, mut values: Vec<str>,
+                                  mut bindings: Map<str, str>, inherited: bool, depth: u64) fails { Diagnostic } {
+    if depth >= 96 { fail p.error("pattern nesting limit reached") }
+    let at = p.tokens[p.pos].clone()
+    let ty = resolve_match_type(expected, values)
+    if p.eat("_") { return }
+    if p.eat("&") {
+        if inherited && p.edition2024 { fail error_at(at, "explicit reference requires a move binding mode") }
+        let inner = if ty.starts_with("&") && !ty.starts_with("&mut ") { pointee(ty) }
+            else { fresh_match_type(mut values) }
+        unify_match_types(ty, "&$inner", mut values, at)?
+        return p.match_pattern_types(inner, mut values, mut bindings, false, depth+1)?
+    }
+    if p.match_constructor(p.pos) is .Some(c) {
+        let automatic = inherited
+        while is_ref(ty) {
+            if ty.starts_with("&mut ") { fail error_at(at, "mutable pattern inference is unsupported") }
+            automatic = true
+            ty = pointee(ty)
+        }
+        let (shape, subst) = c.shape(mut values)
+        unify_match_types(ty, shape, mut values, at)?
+        p.pos = c.after
+        if !c.fields.is_empty() {
+            p.expect("(")?
+            for i in 0..c.fields.len() {
+                if i != 0 { p.expect(",")? }
+                let field = substitute(c.fields[i], subst)
+                p.match_pattern_types(field, mut values, mut bindings, automatic, depth+1)?
+            }
+            p.finish_args()?
+        }
+        return
+    }
+    if inherited { fail error_at(at, "implicit reference pattern inference is unsupported") }
+    let shared = p.eat("ref")
+    let name = p.ident()?
+    let binding = if shared { "&$ty" } else { ty.clone() }
+    if bindings.lookup(name) is .Some(previous) {
+        unify_match_types(previous, binding, mut values, at)?
+    } else { bindings.insert(name.clone(), binding) }
+    if p.eat("@") { p.match_pattern_types(ty, mut values, mut bindings, false, depth+1)? }
+}
+
+priv fn Parser.solve_match_type(mut p: Parser, open: u64) -> str fails { Diagnostic } {
+    let values: Vec<str> = []
+    let subject = p.match_subject_type(mut values, 0)?
+    if p.pos != open || !resolve_match_type(subject, values).contains("#MatchType") { return "" }
+    p.expect("{")?
+    let end = p.outer_token(p.pos, p.tokens.len(), "}")
+    while p.pos < end {
+        let bindings = Map.new<str, str>()
+        let _ = p.eat("|")
+        loop {
+            p.match_pattern_types(subject, mut values, mut bindings, false, 0)?
+            if !p.eat("|") { break }
+        }
+        if p.eat("if") { p.pos = p.outer_token(p.pos, end, "=>") }
+        p.expect("=>")?
+        if p.eat("{") {
+            p.pos = p.outer_token(p.pos, end, "}")
+            p.expect("}")?
+        } else { p.pos = p.outer_token(p.pos, end, ",") }
+        let _ = p.eat(",")
+    }
+    let inferred = resolve_match_type(subject, values)
+    if inferred.contains("#MatchType") { return "" }
+    inferred
+}
+
+fn Parser.constructor_match_hint(p: Parser) -> str {
+    let .Some(c) = p.match_constructor(p.pos) else { return "" }
+    if c.params.is_empty() { return "" }
+    let name = p.peek()
+    if p.function(name).is_some() || p.record(name).is_some() { return "" }
+    for local in p.locals { if local.name == name { return "" } }
+    let open = p.outer_token(p.pos, p.tokens.len(), "{")
+    if open == p.tokens.len() { return "" }
+    let arrow = p.outer_token(open+1, p.tokens.len(), "=>")
+    if p.outer_token(open+1, arrow, "|") == arrow { return "" }
+    let probe = p.clone()
+    (try probe.solve_match_type(open)).ok() ?? ""
+}

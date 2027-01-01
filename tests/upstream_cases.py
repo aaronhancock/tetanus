@@ -103,6 +103,23 @@ SLICE_FIELD = ("struct Window<'a>{data:&'a mut [i32]} "
                "fn bad(){let mut a=[1,2];let w=Window{data:&mut a};")
 
 INVALID = {
+    "unconstrained_imported_variant": (
+        "enum E<A,B>{L(A),R(B)} use self::E::*; fn f(){match L(3){L(_)|R(_)=>()}}",
+        "cannot infer enum parameter",
+    ),
+    "unconstrained_nested_variant": (
+        "enum E<A,B>{L(A),R(B)} use self::E::*; "
+        "fn f(){match R(&L(&3)){L(L(&a))|L(R(&a))|R(L(&a))=>{let _=a;},_=>()}}",
+        "cannot infer enum parameter",
+    ),
+    "incompatible_imported_patterns": (
+        "enum E<A,B>{L(A),R(B)} use self::E::*; fn f(){match L::<i32,u32>(3){L(a)|R(a)=>{let _=a;}}}",
+        "or-pattern bindings must have the same",
+    ),
+    "alternative_moves_borrowed_payload": (
+        "fn f(){match Ok(String::from(\"x\")){Ok(ref a @ b)|Err(b @ ref a)=>{let _=&a;drop(b);}}}",
+        "cannot move both",
+    ),
     "whole_shared_reference_escape": (
         "fn f<'a>(_: &'a i32) -> &'a (i32,i32) { let local=(1,2); let a @ &(x,y)=&local; a }",
         "borrow escapes a local binding",
@@ -799,6 +816,28 @@ fn main() {
 
 def run(driver, work):
     runtime = {"drop_order": DROP, "inference": INFERENCE, "boxed": BOXED}
+    runtime["infer_imported_enum_alternatives"] = """
+use self::Either::{Left, Right};
+enum Either<A, B> { Left(A), Right(B) }
+fn fold(value: Either<u8, u8>) -> u8 {
+    match value { Left(n) | Right(n) => n }
+}
+fn main() {
+    let left: Either<u8, u8> = Left(2);
+    let right = Right::<u8, u8>(3);
+    let inferred = match Left(5i32) {
+        Left(n) | Right(n) => n
+    };
+    let nested = match Right(&Left(&7i32)) {
+        Left(Left(&n)) | Left(Right(&n)) | Right(Left(&n)) | Right(Right(&n)) => n
+    };
+    let paired = match Ok(11i32) {
+        Ok(ref a @ b) | Err(b @ ref a) if *a == b => b,
+        _ => 0,
+    };
+    println!("{} {} {} {}", fold(left) + fold(right), inferred, nested, paired);
+}
+"""
     runtime["whole_shared_reference_pattern"] = """
 #[derive(Copy, Clone)]
 struct Field(i32);

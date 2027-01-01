@@ -839,8 +839,10 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
                 if b.code == "unreachable_unchecked" { return p.unreachable_hint(t, hint)? }
                 return p.memory_function(t, b.code.clone(), hint, statement)?
             }
-            let owner = lex.Token { kind: "id", line: t.line, col: t.col, text: b.code.clone() }
-            return p.variant_value(owner, Binding { name: name.clone(), code: "V_$name", ty: b.ty.clone() }, hint)?
+            if b.ty == "#EnumVariant" {
+                let owner = b.code.clone()
+                return p.imported_constructor(t, move owner, hint)?
+            }
         }
     }
     if (name == "size_of" || name == "align_of") && p.at("::") { return p.memory_function(t, name)? }

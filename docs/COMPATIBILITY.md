@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 907/987 standalone programs that passed rustc metadata checks (+378 since 0.22), rejected 1,311/1,311 invalid ones and matched 553/572 valid run-pass programs (+210). The [reviewed list](../tests/upstream-runtime.csv) includes 491 nonempty and 62 empty entry points. All earlier compile agreements and runtime matches held. The remaining 80 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 908/987 standalone programs that passed rustc metadata checks (+379 since 0.22), rejected 1,311/1,311 invalid ones and matched 553/572 valid run-pass programs (+210). The [reviewed list](../tests/upstream-runtime.csv) includes 491 nonempty and 62 empty entry points. All earlier compile agreements and runtime matches held. The remaining 79 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
 Four remaining check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The upstream `pattern/bindings-after-at/borrowck-pat-by-copy-bindings-in-at` program passes. Imported generic variants use the same constructor and payload typing as qualified variants. For constructor scrutinees, shared binding types across pattern alternatives can resolve otherwise unknown enum parameters, including in nested variants with explicit reference patterns. The [differential tests](../tests/upstream_cases.py) cover both orders of a shared and copied `@` binding, and check rejection when alternatives supply insufficient type information, disagree on the binding type, or require moving a borrowed payload.
 
 The upstream `lifetimes/elided-lifetime-in-path-in-type-relative-expression` case now passes. Tetanus resolves paths such as `<Owner as Trait>::Item::default()`, including an elided lifetime on the trait. The [resolution tests](../tests/resolution_cases.py) cover calls and constants on the projected type and rejection of missing methods and undeclared lifetimes.
 
@@ -848,11 +850,11 @@ These results cover the current compiler. The runtime denominator includes valid
 | match | 26/28 | 40/40 | 21/22 | 2 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
-| pattern | 56/60 | 133/133 | 31/32 | 4 |
+| pattern | 57/60 | 133/133 | 31/32 | 3 |
 | regions | 83/88 | 104/104 | 61/63 | 5 |
 | traits | 195/210 | 189/189 | 134/140 | 15 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 907/987 | 1311/1311 | 553/572 | 80 |
+| Total | 908/987 | 1311/1311 | 553/572 | 79 |
 
 ## Language changes in 0.22
 

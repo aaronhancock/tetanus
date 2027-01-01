@@ -883,9 +883,14 @@ priv fn operator_trait(name: str) -> bool {
 }
 
 fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
-    if p.eat("crate") { p.expect("::")? }
+    let current = p.eat("self")
+    if current || p.eat("crate") { p.expect("::")? }
     let origin = p.ident()?
     p.expect("::")?
+    if current {
+        let .Some(i) = p.enum_index(origin) else { fail p.error("expected a local enum after self::") }
+        return p.import_variants(i)?
+    }
     let standard = origin == "std" || origin == "core"
     if standard && (p.at("{") || ((p.at("io") || p.at("hash") || p.at("ptr") || p.at("cmp") || p.at("mem") || p.at("ops") || p.at("borrow")) && p.pos+2 < p.tokens.len() &&
         p.tokens[p.pos+2].text == "{")) { return p.standard_group()? }
