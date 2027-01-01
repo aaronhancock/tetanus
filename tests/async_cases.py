@@ -49,6 +49,25 @@ fn main() { accept(work); }
 """
 
 PASS = {
+    "enum_variant_imports_in_modules": ("""
+mod state {
+    pub enum Item { Value(i32), Empty }
+}
+mod public_api {
+    use super::state::Item as Alias;
+    pub use Alias::Value as Entry;
+    pub use super::state::Item::*;
+}
+mod worker {
+    use super::public_api::{Empty, Entry};
+    pub async fn value() -> i32 {
+        use super::state::Item::Value as Payload;
+        let data = Entry(42);
+        match data { Payload(n) => n, Empty => 0 }
+    }
+}
+fn main() { println!("{}", pollster::block_on(worker::value())); }
+""", "42\n"),
     "qualified_async_functions": ("""
 mod outer {
     pub mod first {
@@ -901,6 +920,11 @@ fn main() { println!("{}", futures::executor::block_on(count())); }
 }
 
 REJECT = {
+    "unused_unknown_variant_import": ("""
+mod data { pub enum Entry { Present } }
+mod test { use super::data::Entry::Missing; }
+fn main() {}
+""", "unknown variant"),
     "unsafe_named_poller": ("""
 mod tasks {
     use std::task::{Context, Poll};

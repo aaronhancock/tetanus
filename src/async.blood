@@ -177,6 +177,7 @@ priv fn async_builtin(path: str) -> str {
         "futures::executor::block_on" | "futures_lite::future::block_on" | "pollster::block_on" => "drive",
         "std::mem::drop" | "core::mem::drop" => "discard",
         "std::future::Future" | "core::future::Future" => "future_trait",
+        "std::pin::Pin" | "core::pin::Pin" => "pin_type",
         "std::pin::pin" | "core::pin::pin" => "stack_pin",
         "std::task::*" | "core::task::*" => "task_glob",
         "std::task::Waker" | "core::task::Waker" => "waker",
@@ -251,9 +252,9 @@ priv fn AsyncPass.factory(a: AsyncPass, i: u64, last: u64) -> bool {
     let arrow = a.mates[params]+1
     if arrow+2 >= last || a.ts[arrow].text != "->" { return false }
     let start = arrow+2
-    if !a.box_shadowed && a.pin_import && sequence_at(a.ts, arrow+1, ["Pin", "<", "Box", "<", "dyn"]) {
-        start = arrow+6
-    } else if a.ts[arrow+1].text != "impl" { return false }
+    let boxed = a.boxed_future_start(arrow+1, last)
+    if boxed != 0 { start = boxed }
+    else if a.ts[arrow+1].text != "impl" { return false }
     if sequence_at(a.ts, start, ["Send", "{", "async"]) { return true }
     if start >= last { return false }
     let (kind, end) = a.builtin(start, last)
@@ -262,6 +263,13 @@ priv fn AsyncPass.factory(a: AsyncPass, i: u64, last: u64) -> bool {
     let open = end
     while open+1 < last && a.ts[open].text == "+" { open += 2 }
     open < last && a.ts[open].text == "{" && a.factory_tail(open) < a.mates[open]
+}
+
+priv fn AsyncPass.boxed_future_start(a: AsyncPass, start: u64, end: u64) -> u64 {
+    if a.box_shadowed { return 0 }
+    let (kind, after) = a.builtin(start, end)
+    let open = if kind == "pin_type" { after } else if a.pin_import && a.ts[start].text == "Pin" { start+1 } else { return 0 }
+    if a.has_path(open, end, ["<", "Box", "<", "dyn"]) { open+4 } else { 0 }
 }
 
 // Delimit the eager prefix without treating an async expression nested
@@ -746,8 +754,10 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
         let eager_start = 0u64
         let captures: Vec<Binding> = []
         let implicit_output = false
-        let boxed = factory && a.ts[arrow+1].text == "Pin"
-        let send_only = factory && a.ts[arrow+2].text == "Send"
+        let boxed_start = if factory { a.boxed_future_start(arrow+1, last) } else { 0 }
+        let boxed = boxed_start != 0
+        let factory_start = if boxed { boxed_start } else { arrow+2 }
+        let send_only = factory && a.ts[factory_start].text == "Send"
         let send = send_only
         let diverges = false
         if refinement != std.u64.MAX {
@@ -757,10 +767,10 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
         } else if factory {
             if boxed && container == "trait" { fail parser.error("concrete boxed trait returns require an exact type match") }
             if send_only {
-                parser.pos = arrow+3
-                output_at = arrow+2
+                parser.pos = factory_start+1
+                output_at = factory_start
             } else {
-                let (_, open) = a.builtin(if boxed { arrow+6 } else { arrow+2 }, last)
+                let (_, open) = a.builtin(factory_start, last)
                 if !boxed && a.ts[open].text != "<" {
                     implicit_output = true
                     parser.pos = open
@@ -2752,9 +2762,20 @@ fn module_async_items(ts: Vec<lex.Token>) -> bool {
             if !groups.is_empty() && !(groups.pop() ?? true) { blocks -= 1 }
         } else if word == "async" && ts[i+1].text == "fn" && !groups.is_empty() && blocks == 0 {
             return true
+        } else if word == "use" && !groups.is_empty() && blocks == 0 && i+4 < ts.len() &&
+            (ts[i+1].text == "std" || ts[i+1].text == "core") && ts[i+2].text == "::" &&
+            standard_async_module(ts[i+3].text) && i > 0 &&
+            (ts[i-1].text == "pub" || ts[i-1].text == ")") {
+            return true
         }
     }
     false
+}
+
+priv fn AsyncPass.poll_signature_type(a: AsyncPass, mut parser: Parser, kind: str, spelling: str) fails { Diagnostic } {
+    let (actual, after) = a.builtin(parser.pos, a.ts.len()-1)
+    if actual == kind { parser.pos = after }
+    else { parser.expect(spelling)? }
 }
 
 fn lower_async(ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
@@ -2793,7 +2814,7 @@ fn lower_async(ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
     }
     if a.typed_poll {
         let mark = a.output.len()+1
-        a.emit(0, "struct ${a.prefix}Context { ${a.prefix}woken: bool }
+        a.emit(0, "struct ${a.prefix}Context { pub ${a.prefix}woken: bool }
             enum ${a.prefix}Poll<T> { Ready(T), Pending }")
         a.output[mark].poll_context = true
     }
@@ -3139,12 +3160,7 @@ priv fn AsyncPass.poll_impl(mut a: AsyncPass, mut parser: Parser, begin: u64, he
     let writable = parser.eat("mut")
     parser.expect("self")?
     parser.expect(":")?
-    if parser.eat("std") || parser.eat("core") {
-        parser.expect("::")?
-        parser.expect("pin")?
-        parser.expect("::")?
-    }
-    parser.expect("Pin")?
+    a.poll_signature_type(mut parser, "pin_type", "Pin")?
     parser.expect("<")?
     parser.expect("&")?
     parser.expect("mut")?
@@ -3161,17 +3177,12 @@ priv fn AsyncPass.poll_impl(mut a: AsyncPass, mut parser: Parser, begin: u64, he
     parser.expect(":")?
     parser.expect("&")?
     parser.expect("mut")?
-    if parser.eat("std") || parser.eat("core") {
-        parser.expect("::")?
-        parser.expect("task")?
-        parser.expect("::")?
-    }
-    parser.expect("Context")?
+    a.poll_signature_type(mut parser, "context", "Context")?
     if parser.eat("<") { parser.expect("'_")?; parser.expect(">")? }
     let _ = parser.eat(",")
     parser.expect(")")?
     parser.expect("->")?
-    parser.expect("Poll")?
+    a.poll_signature_type(mut parser, "poll_type", "Poll")?
     parser.open_type()?
     let qualified = parser.eat("<")
     if qualified || parser.at("Self") {

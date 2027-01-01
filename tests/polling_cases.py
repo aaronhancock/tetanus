@@ -255,6 +255,29 @@ fn main() {
 """
 
 PASS = {
+    "manual_poll_through_standard_reexports": ("""
+mod primitives {
+    pub use core::future::{Future as AsyncValue, ready};
+    pub use core::pin as pinned;
+    pub use std::task::{Context as TaskContext, Poll as Status, ready};
+}
+mod worker {
+    use super::primitives::{AsyncValue, pinned::Pin as Pinned, TaskContext, Status, ready};
+    struct Value(u32);
+    impl AsyncValue for Value {
+        type Output = u32;
+        fn poll(mut self: Pinned<&mut Self>, cx: &mut TaskContext<'_>) -> Status<u32> {
+            self.0 += 1;
+            print!("poll{} ", self.0);
+            if self.0 == 1 { cx.waker().wake_by_ref(); return Status::Pending; }
+            let value = ready!(Status::Ready(40u32));
+            Status::Ready(value)
+        }
+    }
+    pub async fn result() -> u32 { Value(0).await + ready(2u32).await }
+}
+fn main() { println!("{}", pollster::block_on(worker::result())); }
+""", "poll1 poll2 42\n"),
     "named_poll_callback": ("""
 mod step {
     use std::cell::Cell;

@@ -28,6 +28,7 @@ priv struct ModuleTable {
     dependencies: Map<str, str> = Map.new<str, str>(),
     names: Map<str, ModuleName> = Map.new<str, ModuleName>(),
     items: Vec<ModuleItem> = [],
+    variant_declarations: Set<u64> = Set.new<u64>(),
     globs: Vec<ModuleName> = [],
     macro_scope: bool = false,
     prefix: str = "__tt_",
@@ -49,6 +50,12 @@ priv fn module_ident(t: lex.Token) fails { Diagnostic } {
 priv fn ModuleTable.register_name(mut m: ModuleTable, at: lex.Token, move symbol: ModuleName) fails { Diagnostic } {
     module_ident(at)?
     let key = "${symbol.owner}::${at.text}"
+    if symbol.kind == "standard_macro" {
+        key.push("#macro")
+        if m.names.contains(key) { fail error_at(at, "duplicate macro binding '${at.text}'") }
+        m.names.insert(key, move symbol)
+        return
+    }
     // A module occupies the type namespace. A function with the same
     // spelling (including a re-export of a function in that module) is a
     // value. Resolve imports before deciding whether they really collide.
@@ -140,7 +147,7 @@ priv fn ModuleTable.read_standard_use(mut m: ModuleTable, ts: Vec<lex.Token>, it
             token
         }
         if alias.text != "_" {
-            let kind = if module_alias { "standard" } else { "standard_item" }
+            let kind = if module_alias { "standard" } else { standard_kind(module, name.text) }
             let target = if name.text == "self" { prefix.clone() } else { "$prefix::${name.text}" }
             m.register_name(alias, ModuleName { owner: item.scope.clone(), visible: item.visible.clone(),
                 kind, target })?
@@ -158,6 +165,20 @@ priv fn ModuleTable.read_standard_use(mut m: ModuleTable, ts: Vec<lex.Token>, it
 priv fn standard_export(module: str, name: str) -> bool {
     if module == "atomic" { return atomic_export(name) }
     if module == "atomic_ordering" { return atomic_orders().contains(name) }
+    if module == "pin" { return name == "Pin" || name == "pin" }
+    if module == "future" {
+        return match name {
+            "Future" | "IntoFuture" | "poll_fn" | "pending" | "ready" | "Pending" | "Ready" | "PollFn" => true,
+            _ => false,
+        }
+    }
+    if module == "task" {
+        return match name {
+            "Context" | "Poll" | "Waker" | "RawWaker" | "RawWakerVTable" | "LocalWaker" | "ready" => true,
+            _ => false,
+        }
+    }
+    if module == "result" { return name == "Result" }
     if module == "sync" {
         match name {
             "Arc" | "Weak" | "Barrier" | "BarrierWaitResult" | "Condvar" | "Mutex" | "MutexGuard" |
@@ -173,6 +194,15 @@ priv fn standard_export(module: str, name: str) -> bool {
             _ => false,
         }
     }
+}
+
+fn standard_async_module(name: str) -> bool {
+    name == "pin" || name == "future" || name == "task"
+}
+
+priv fn standard_kind(module: str, name: str) -> str {
+    if (module == "pin" && name == "pin") || (module == "task" && name == "ready") { "standard_macro" }
+    else { "standard_item" }
 }
 
 priv fn module_visibility(ts: Vec<lex.Token>, scope: str, mut i: u64) -> str fails { Diagnostic } {
@@ -193,6 +223,35 @@ priv fn module_visibility(ts: Vec<lex.Token>, scope: str, mut i: u64) -> str fai
     }
     if visible != scope && !scope.starts_with("$visible::") { fail error_at(start, "visibility must name an ancestor module") }
     visible
+}
+
+priv fn ModuleTable.scan_variants(mut m: ModuleTable, ts: Vec<lex.Token>, mates: Vec<u64>,
+                                  enum_name: str, visible: str, start: u64, end: u64) fails { Diagnostic } {
+    let i = start
+    while i < end {
+        if sequence_at(ts, i, ["#", "["]) { i = mates[i+1]+1; continue }
+        let name = ts[i]
+        if name.kind != "id" || (!name.raw && reserved(name.text)) || name.text == "_" {
+            fail error_at(name, "expected an enum variant name")
+        }
+        let key = "$enum_name::${name.text}"
+        if m.names.contains(key) { fail error_at(name, "duplicate variant '${name.text}'") }
+        let spelling = if name.raw { "r#${name.text}" } else { name.text.clone() }
+        m.names.insert(key, ModuleName { owner: enum_name.clone(), visible: visible.clone(),
+                                        kind: "variant", target: "$enum_name::$spelling" })
+        let _ = m.variant_declarations.insert(i)
+        i += 1
+        let generic = 0u64
+        while i < end {
+            if mates[i] > i { i = mates[i]+1; continue }
+            let word = ts[i].text
+            if word == "," && generic == 0 { i += 1; break }
+            if word == "<" && (generic != 0 || ts[i-1].text == "::") { generic += 1 }
+            if word == ">" && generic != 0 { generic -= 1 }
+            if word == ">>" { generic -= std.num.min(generic, 2) }
+            i += 1
+        }
+    }
 }
 
 // Collect declarations and imports before resolving references, including
@@ -321,10 +380,12 @@ priv fn ModuleTable.scan(mut m: ModuleTable, ts: Vec<lex.Token>, mates: Vec<u64>
         }
         let import = kind == "use" && ts[i].text != "std" && ts[i].text != "core" && ts[i].text != "alloc" &&
             !(m.async_early && executor_import(ts, keyword))
+        let registered = ""
         if kind == "fn" || kind == "struct" || kind == "union" || kind == "enum" || kind == "type" ||
             kind == "const" || kind == "static" || kind == "trait" {
             if kind != "const" || ts[i].text != "_" {
                 let target = if depth == 0 && ts[i].text == "main" { "main" } else { "${m.prefix}${m.names.len()}_${ts[i].text}" }
+                if kind == "enum" { registered = target.clone() }
                 m.register_name(ts[i], ModuleName { owner: scope.clone(), visible: visible.clone(), kind: kind.clone(), target })?
             }
         } else if kind != "impl" && kind != "use" {
@@ -339,6 +400,9 @@ priv fn ModuleTable.scan(mut m: ModuleTable, ts: Vec<lex.Token>, mates: Vec<u64>
             if token.text == "}" { fail error_at(token, "expected ';' before '}'") }
             if token.text == ";" { i += 1; closed = true; break }
             if mates[i] > i {
+                if token.text == "{" && registered != "" {
+                    m.scan_variants(ts, mates, registered, visible, i+1, mates[i])?
+                }
                 i = mates[i]+1
                 if token.text == "{" && !semi { closed = true; break }
             } else { i += 1 }
@@ -369,7 +433,7 @@ priv fn ModuleTable.dependency(m: ModuleTable, scope: str, name: str) -> str {
 }
 
 priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: lex.Token,
-                                depth: u64, prefer_module: bool) -> ModuleName fails { Diagnostic } {
+                                depth: u64, prefer_module: bool, prefer_macro: bool = false) -> ModuleName fails { Diagnostic } {
     if depth >= 48 { fail error_at(at, "cyclic or overly nested module import") }
     let current = scope.clone()
     let i = 0u64
@@ -383,7 +447,9 @@ priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: 
     }
     while i < path.len() {
         let key = "$current::${path[i]}"
-        if (prefer_module || i+1 < path.len()) && m.names.contains("$key#module") {
+        if i+1 == path.len() && (prefer_macro || !m.names.contains(key)) && m.names.contains("$key#macro") {
+            key = "$key#macro"
+        } else if (prefer_module || i+1 < path.len()) && m.names.contains("$key#module") {
             key = "$key#module"
         }
         if i == 0 && !m.names.contains(key) {
@@ -402,7 +468,7 @@ priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: 
             fail error_at(at, "private item '$key'")
         }
         let target = if entry.kind == "use" {
-            let resolved = m.lookup_name(entry.target, entry.path, at, depth + 1, false)?
+            let resolved = m.lookup_name(entry.target, entry.path, at, depth + 1, false, prefer_macro)?
             let restriction = resolved.visible
             if restriction != "" && vis != restriction && !vis.starts_with("$restriction::") {
                 fail error_at(at, "cannot re-export a more private item as '$key'")
@@ -426,6 +492,14 @@ priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: 
             return ModuleName { owner: target.target.clone(), visible: "", kind: "standard_item",
                                 target: "${target.target}::${path[i]}" }
         }
+        if target.kind == "standard" && (target.target.starts_with("std::") || target.target.starts_with("core::")) {
+            let module = target.target.split("::")[1]
+            if (standard_async_module(module) || module == "result") &&
+                i+1 == path.len() && standard_export(module, path[i]) {
+                return ModuleName { owner: target.target.clone(), visible: "", kind: standard_kind(module, path[i]),
+                                    target: "${target.target}::${path[i]}" }
+            }
+        }
         if target.kind == "standard" {
             let base = target.target
             if (base == "std::sync" || base == "core::sync") && path[i] == "atomic" {
@@ -445,6 +519,12 @@ priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: 
             i+1 == path.len() && atomic_orders().contains(path[i]) {
             return ModuleName { owner: target.owner.clone(), visible: "", kind: "standard_item",
                                 target: "${target.target}::${path[i]}" }
+        }
+        if target.kind == "enum" && i+1 == path.len() {
+            let .Some(variant) = m.names.lookup("${target.target}::${path[i]}") else {
+                fail error_at(at, "unknown variant '${path[i]}'")
+            }
+            return variant.clone()
         }
         if target.kind != "mod" { fail error_at(at, "'$key' is not a module") }
         current = target.target.clone()
@@ -479,7 +559,7 @@ priv fn ModuleTable.expand_globs(mut m: ModuleTable, ts: Vec<lex.Token>) fails {
             else if g.path.len() == 1 && g.path[0] == "crate" { "crate" }
             else {
                 let resolved = m.lookup_name(g.owner, g.path, at, 0, true)?
-                if resolved.kind != "mod" { fail error_at(at, "glob requires a module") }
+                if resolved.kind != "mod" && resolved.kind != "enum" { fail error_at(at, "glob requires a module or enum") }
                 resolved.target.clone()
             }
         if source == g.owner { fail error_at(at, "cannot glob-import a module into itself") }
@@ -646,13 +726,16 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
             let found = false
             while n > 0 {
                 n -= 1
-                if locals[n].name == word &&
+                if locals[n].name == word && (after == "!") == (locals[n].ty == "standard_macro") &&
                     (!callable_name(locals[n].ty, locals[n].code) || after == "(" || after == "::" ||
                      (value_position && unshadowed_function_value(ts, item, i))) {
                     let token = t.clone()
                     token.text = locals[n].code.clone()
                     if locals[n].ty == "api" { token.kind = "api" }
-                    output.push(move token)
+                    if locals[n].ty == "standard_item" || locals[n].ty == "standard" ||
+                        locals[n].ty == "standard_macro" || locals[n].ty == "variant" {
+                        append_item_path(mut output, t, token.text)
+                    } else { output.push(move token) }
                     found = true
                     break
                 }
@@ -663,14 +746,17 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
         // equality belongs to the trait, even if the module imports a type
         // with the same spelling.
         let associated_binding = after == "=" && (before == "<" || before == ",")
-        if t.kind != "id" || before == "." || before == "::" || after == "!" || item.kind == "use" || associated_binding ||
+        if t.kind != "id" || before == "." || before == "::" || item.kind == "use" || associated_binding ||
+            m.variant_declarations.contains(i) ||
             (before == "fn" && item.kind != "fn") ||
             ((item.kind == "trait" || item.kind == "impl") && (before == "type" || before == "const")) {
             output.push(t.clone()); i += 1; continue
         }
         let explicit = after == "::" && (word == "self" || word == "super" || word == "crate")
         let key = "$scope::$word"
-        if !explicit && !m.names.contains(key) && (after != "::" || m.dependency(scope, word) == "") {
+        let macro = after == "!" && m.async_early && m.names.contains("$key#macro")
+        if after == "!" && !m.async_early { output.push(t.clone()); i += 1; continue }
+        if !explicit && !macro && !m.names.contains(key) && (after != "::" || m.dependency(scope, word) == "") {
             output.push(t.clone()); i += 1; continue
         }
         let path: Vec<str> = [word.clone()]
@@ -684,11 +770,21 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
                 path.push(ts[j].text.clone())
             }
         }
-        let target = m.lookup_name(scope, path, t, 0, ts[j+1].text == "::" && ts[j+2].kind == "id")?
+        let target = m.lookup_name(scope, path, t, 0, ts[j+1].text == "::" && ts[j+2].kind == "id", ts[j+1].text == "!")?
         while target.kind == "mod" && ts[j+1].text == "::" && ts[j+2].kind == "id" {
             j += 2
             path.push(ts[j].text.clone())
-            target = m.lookup_name(scope, path, t, 0, ts[j+1].text == "::" && ts[j+2].kind == "id")?
+            target = m.lookup_name(scope, path, t, 0, ts[j+1].text == "::" && ts[j+2].kind == "id", ts[j+1].text == "!")?
+        }
+        if ts[j+1].text == "!" && target.kind != "standard_macro" {
+            for k in i..j+1 { output.push(ts[k].clone()) }
+            i = j+1
+            continue
+        }
+        if target.kind == "standard_macro" && ts[j+1].text != "!" {
+            for k in i..j+1 { output.push(ts[k].clone()) }
+            i = j+1
+            continue
         }
         if target.kind == "mod" && item.kind == "impl" && before == "for" {
             fail error_at(t, "expected a type, found a module")
@@ -698,11 +794,16 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
             i = j+1
             continue
         }
-        if target.kind == "standard_item" {
+        if target.kind == "standard_item" || target.kind == "standard_macro" {
             let local_fence = target.target.ends_with("::atomic::fence") && j == i &&
                 (after != "(" || !unshadowed_function_value(ts, item, i))
             if local_fence { output.push(t.clone()) }
-            else { append_fragment(mut output, target.target) }
+            else { append_item_path(mut output, t, target.target) }
+            i = j+1
+            continue
+        }
+        if target.kind == "variant" {
+            append_item_path(mut output, t, target.target)
             i = j+1
             continue
         }
@@ -737,6 +838,18 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
         if target.kind == "api" { token.kind = "api" }
         output.push(move token)
         i = j + 1
+    }
+}
+
+priv fn append_item_path(mut output: Vec<lex.Token>, at: lex.Token, path: str) {
+    let spelling = if path == "std::result::Result" || path == "core::result::Result" { "Result" } else { path.clone() }
+    for part in move lex.tokenize(spelling) {
+        if part.kind == "eof" { continue }
+        let token = at.clone()
+        token.kind = part.kind
+        token.text = part.text
+        token.raw = part.raw
+        output.push(move token)
     }
 }
 
@@ -867,6 +980,24 @@ fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.
             m.read_standard_use(tokens, item, standard_module)?
             continue
         }
+        if item.kind == "use" && standard_root && m.async_early &&
+            (standard_async_module(standard_module) || standard_module == "result") {
+            if sequence_at(tokens, item.keyword+2, ["::", standard_module.clone(), "::"]) &&
+               tokens[item.keyword+6].text != "::" && tokens[item.keyword+5].text != "*" {
+                m.read_standard_use(tokens, item, standard_module, root)?
+                // A method-form poll also requires Future in scope even
+                // when the expression contains no explicit trait path.
+                if standard_module == "future" && tokens[item.keyword+5].text == "Future" {
+                    m.items.push(move item)
+                }
+                continue
+            }
+            if sequence_at(tokens, item.keyword+2, ["::", standard_module.clone(), "as"]) && item.end == item.keyword+7 {
+                m.register_name(tokens[item.keyword+5], ModuleName { owner: item.scope.clone(),
+                    visible: item.visible.clone(), kind: "standard", target: "$root::$standard_module" })?
+                continue
+            }
+        }
         if item.kind == "use" && (root == "std" || root == "core") &&
             sequence_at(tokens, item.keyword+2, ["::", "default", "::", "Default", ";"]) {
             if m.names.lookup("${item.scope}::Default") is .Some(target) &&
@@ -901,8 +1032,8 @@ fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.
             if external && !m.names.contains("$scope::alloc") && m.dependency(scope, "alloc") == "" {
                 m.items.push(move item)
             } else { m.read_use(tokens, scope, item.visible, item.keyword+1, item.end-1)? }
-        } else if item.kind == "use" && tokens[item.keyword+1].text == "core" &&
-            (m.names.contains("${item.scope}::core") || m.dependency(item.scope, "core") != "") {
+        } else if item.kind == "use" && (root == "core" || root == "std") &&
+            (m.names.contains("${item.scope}::$root") || m.dependency(item.scope, root) != "") {
             m.read_use(tokens, item.scope, item.visible, item.keyword+1, item.end-1)?
         } else { m.items.push(move item) }
     }
