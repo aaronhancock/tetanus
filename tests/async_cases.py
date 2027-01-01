@@ -49,6 +49,33 @@ fn main() { accept(work); }
 """
 
 PASS = {
+    "returned_ready": ("""
+use std::future::Future;
+mod worker {
+    use std::future;
+    pub trait Work {
+        type Task: future::Future<Output = Box<i32>>;
+        fn task(value: i32) -> Self::Task;
+    }
+    pub struct Worker;
+    impl Work for Worker {
+        type Task = future::Ready<Box<i32>>;
+        fn task(value: i32) -> Self::Task {
+            let result = future::ready({ print!("made "); Box::new(value) });
+            result
+        }
+    }
+}
+fn consume<F: Future<Output = Box<i32>> + Unpin>(value: F) -> i32 {
+    *pollster::block_on(value)
+}
+fn main() {
+    use worker::{Work, Worker};
+    let value = Worker::task(42);
+    print!("poll ");
+    println!("{}", consume(value));
+}
+""", "made poll 42\n"),
     "plain_future_module_import": ("""
 mod worker {
     use std::future;

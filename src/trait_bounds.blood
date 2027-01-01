@@ -706,6 +706,7 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
             if p.record(ty) is .Some(i) {
                 let record = p.records[i]
                 if record.poll_context && (bound == "Send" || bound == "Sync") { return false }
+                if record.ready_future && bound == "Unpin" { return true }
                 // An async function's future is !Unpin. With suspension,
                 // its auto traits also depend on live locals in the body.
                 if record.async_frame && (bound == "Unpin" ||
