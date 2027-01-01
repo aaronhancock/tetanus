@@ -352,7 +352,9 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
         let at = p.tokens[p.pos].clone()
         p.pos += if p.at("std") { 5 } else { 1 }
         let ty = compound("#Heap", p.type_list()?)
-        let _ = heap_item(ty, at)?
+        // Declaration signatures may still contain T. Validate the concrete
+        // element at specialization and whenever constructing or using a heap.
+        if type_args(ty).len() != 1 { fail error_at(at,"BinaryHeap requires one element type") }
         return ty
     }
     if p.cow_path(p.peek(),p.pos+1) is .Some(width) {
@@ -864,7 +866,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
 }
 
 fn copy_scalar(ty: str) -> bool {
-    if wrapping_type(ty) || ty.starts_with("#NonZero<") || ty.starts_with("#CmpReverse<") { return true }
+    if wrapping_type(ty) || ty.starts_with("#NonZero<") || ty.starts_with("#CmpReverse<") { return integer.valid(type_args(ty)[0]) }
     if ty.starts_with("#uint") && neon_type(ty[1..]) { return true }
     ty.starts_with("#FieldFn") || stored_fn(ty) || ty == "bool" || ty == "()" || ty == "#AtomicOrdering" ||
         integer.valid(ty) || scalar_type(ty) || ty.starts_with("#PhantomData<") || network_address(ty)

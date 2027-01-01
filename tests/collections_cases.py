@@ -787,6 +787,23 @@ fn main() {
     println!("{}", front);
 }
 """
+REJECT["unbounded_heap_in_unused_function"] = """
+use std::collections::BinaryHeap;
+fn top<T>(mut heap: BinaryHeap<T>) -> Option<T> { heap.pop() }
+fn main() {}
+"""
+REJECT["unbounded_heap_in_tuple"] = """
+use std::collections::BinaryHeap;
+fn top<T>(heap: BinaryHeap<T>) -> Option<T> {
+    let mut tuple = (heap,);
+    tuple.0.pop()
+}
+fn main() {
+    let mut heap = BinaryHeap::new();
+    heap.push(7);
+    let _ = top(heap);
+}
+"""
 REJECT["ordered_map_escaping_value"] = """
 use std::collections::BTreeMap;
 fn bad() -> BTreeMap<i32, &'static String> {

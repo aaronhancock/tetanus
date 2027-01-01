@@ -1,5 +1,5 @@
 use core::cmp::Reverse;
-use std::collections::{HashMap, LinkedList, VecDeque};
+use std::collections::{BinaryHeap, HashMap, LinkedList, VecDeque};
 use std::ffi::CString;
 use std::hash::{BuildHasher, RandomState};
 use std::num::{NonZeroI32, Saturating, Wrapping};
@@ -10,7 +10,20 @@ fn map_len<S: BuildHasher>(map: &std::collections::HashMap<u32, i32, S>) -> usiz
 
 const LABELS: &[&str] = &["list", "deque"];
 
+fn heap_max<T>(mut heap: BinaryHeap<T>) -> T
+where
+    T: Ord,
+{
+    heap.pop().unwrap()
+}
+
 fn collections() {
+    let mut heap = BinaryHeap::new();
+    heap.push(9);
+    heap.push(17);
+    heap.push(5);
+    println!("heap {}", heap_max(heap));
+
     let mut list = LinkedList::new();
     list.push_back(String::from("back"));
     list.push_front(String::from("front"));

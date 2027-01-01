@@ -121,6 +121,11 @@ fn Parser.declared_type(p: Parser, ty: str, env: Vec<Binding>, interface: str,
             if alias.name != "Self::Output" { fail p.error("unknown associated type '${alias.name}' in '$base'") }
         }
     }
+    // Blood's heap requires Ord on its element type. Check before
+    // specialization so an ordered caller cannot hide a missing bound.
+    if base == "#Heap" && !p.prove_bound(args[0],"Ord",env,[]) {
+        fail p.error("BinaryHeap element '${args[0]}' requires Ord")
+    }
     if base == "#Opaque" {
         let standard: Vec<str> = ["Copy", "Clone", "Debug", "Display", "ToString", "Eq", "Ord", "PartialEq", "PartialOrd",
             "Sized", "#RelaxedSize", "Send", "Sync", "Unpin", "Default", "Hash", "Into", "From", "AsRef", "Iterator", "IntoIterator", "Deref"]
