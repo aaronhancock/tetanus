@@ -456,6 +456,26 @@ priv fn Parser.static_family_borrow(p: Parser, f: Function, at: u64) fails { Dia
     fail error_at(p.tokens[at], "associated type may not live long enough for 'static")
 }
 
+// An explicit argument or receiver borrow stays live while the next
+// argument is evaluated. Match only direct uses of the same place.
+priv fn Parser.check_explicit_call_loan(p: Parser, f: Function, i: u64) fails { Diagnostic } {
+    if i+6 >= f.end || p.tokens[i+1].text != "mut" || p.tokens[i+2].kind != "id" { return }
+    let owner = p.tokens[i+2].text
+    let next = std.u64.MAX
+    if p.tokens[i-1].text == "(" && p.tokens[i-2].kind == "id" && p.tokens[i-2].text != "if" &&
+        p.tokens[i-2].text != "while" && p.tokens[i-2].text != "match" && p.tokens[i-2].text != "return" &&
+        p.tokens[i+3].text == "," {
+        next = i+4
+    } else if p.tokens[i-1].text == "(" && p.tokens[i+4].text == "." &&
+        p.tokens[i+3].text == ")" && p.tokens[i+5].kind == "id" && p.tokens[i+6].text == "(" {
+        next = i+7
+    }
+    if next != std.u64.MAX && next+1 < f.end && p.tokens[next].text == owner &&
+        (p.tokens[next+1].text == "," || p.tokens[next+1].text == ")") {
+        fail error_at(p.tokens[next], "cannot use '$owner' while an explicit mutable call argument is live")
+    }
+}
+
 // A concrete argument in an uninstantiated body must still satisfy
 // the callee's obligations. An input vector fixes its element lifetime.
 priv fn Parser.check_generic_arguments(p: Parser, f: Function) fails { Diagnostic } {
@@ -503,7 +523,10 @@ priv fn Parser.check_generic_arguments(p: Parser, f: Function) fails { Diagnosti
                 }
             }
         }
-        if t.text == "&" && p.tokens[i+1].text == "'static" { p.static_family_borrow(f, i)? }
+        if t.text == "&" {
+            if p.tokens[i+1].text == "'static" { p.static_family_borrow(f, i)? }
+            else { p.check_explicit_call_loan(f, i)? }
+        }
         if t.text == "let" {
             if !p.traits.is_empty() { p.projected_moves(f, i)? }
             // A concrete instantiation cannot justify assigning a literal

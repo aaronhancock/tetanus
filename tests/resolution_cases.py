@@ -67,6 +67,18 @@ impl<T: Copy> Unpin for Origin<T> {}
 """
 
 PAIRS = {
+    "explicit_mutable_argument_overlaps_next_argument": (
+        "use std::ops::AddAssign; fn f<T: AddAssign + Copy>(mut x: T, y: T) { "
+        "<T as AddAssign>::add_assign(&mut x, y); x += x; }",
+        "use std::ops::AddAssign; fn f<T: AddAssign + Copy>(mut x: T) { "
+        "<T as AddAssign>::add_assign(&mut x, x); }",
+        "while an explicit mutable call argument is live",
+    ),
+    "explicit_mutable_receiver_overlaps_next_argument": (
+        "use std::ops::AddAssign; fn f<T: AddAssign + Copy>(mut x: T, y: T) { (&mut x).add_assign(y); }",
+        "use std::ops::AddAssign; fn f<T: AddAssign + Copy>(mut x: T) { (&mut x).add_assign(x); }",
+        "while an explicit mutable call argument is live",
+    ),
     "trait_pattern_requires_body": (
         "trait Sum { fn sum((x, y): (u8, u8)) -> u8 { x + y } }",
         "trait Sum { fn sum((x, y): (u8, u8)) -> u8; }",
