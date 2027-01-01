@@ -85,6 +85,36 @@ fn Parser.declared_type(p: Parser, ty: str, env: Vec<Binding>, interface: str,
     }
     if ty.starts_with("#Projection") {
         let parts = type_args(ty)
+        if interface != "" && parts.len() == 1 && parts[0] != "Self" {
+            let field = type_name(ty)[11..].clone()
+            for arg in env {
+                if arg.name != parts[0] { continue }
+                let found = ""
+                let work: Vec<str> = arg.code.split("+")
+                let seen: Vec<str> = []
+                let i = 0u64
+                while i < work.len() {
+                    if i >= 256 || work[i].len() > 4096 { fail p.error("associated type bound limit exceeded") }
+                    let (plain, _) = trait_parts(work[i])
+                    i += 1
+                    let path = p.trait_path(arg.name, plain)
+                    if seen.contains(path) { continue }
+                    seen.push(path.clone())
+                    let base = type_name(path)
+                    if p.trait_index(base) is .Some(j) {
+                        let map = p.trait_context(arg.name, path)
+                        for parent in p.traits[j].parents { work.push(substitute(parent, map)) }
+                        if !p.traits[j].associated.contains(field) { continue }
+                    } else if !p.declares_member(base,field) && !(base == "#FromStr" && field == "Err") &&
+                        !(field == "Item" && (base == "Iterator" || base == "IntoIterator")) &&
+                        !(field == "Output" && arithmetic_bound(base)) && !(field == "Target" && base == "Deref") &&
+                        !(field == "Owned" && base == "ToOwned") { continue }
+                    if found != "" && found != path { fail p.error("ambiguous associated type '$field'") }
+                    found = path.clone()
+                }
+                if found == "" { fail p.error("unknown associated type '$field' for '${arg.name}'") }
+            }
+        }
         if type_name(ty) == "#ProjectionErr" && parts.len() == 1 {
             for arg in env {
                 if arg.name != parts[0] || !arg.code.split("+").contains("#FromStr") { continue }

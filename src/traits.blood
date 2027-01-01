@@ -644,7 +644,13 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
                     if !allowed { fail p.error("implementation adds a method bound '$need'") }
                 }
             }
-            let expected = p.concrete_type(method.result, names, p.tokens[actual.start])?
+            // Compare method-generic projections under alpha-renaming.
+            // Their witnesses are checked when every trait is declared,
+            // then resolved with concrete method arguments at the call.
+            let symbolic = substitute(method.result,names)
+            let expected = if !method.generic.is_empty() && symbolic == actual.result && symbolic.contains("#Projection") {
+                symbolic.clone()
+            } else { p.concrete_type(method.result, names, p.tokens[actual.start])? }
             if actual.params.len() != method.params.len() || (!method.opaque_result && actual.result != expected) {
                 fail p.error("wrong signature for '${method.name}'")
             }
@@ -671,7 +677,9 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
                         fail p.error("trait parameter lifetime arguments do not match Self")
                     }
                 }
-                if actual.params[j].ty != p.concrete_type(method.params[j].ty, names, p.tokens[actual.start])? ||
+                let same_projection = !method.generic.is_empty() && method.params[j].ty.contains("#Projection") &&
+                    substitute(method.params[j].ty,names) == actual.params[j].ty
+                if (!same_projection && actual.params[j].ty != p.concrete_type(method.params[j].ty, names, p.tokens[actual.start])?) ||
                     (actual.params[j].name == "self") != (method.params[j].name == "self") {
                     fail p.error("trait parameter type mismatch")
                 }

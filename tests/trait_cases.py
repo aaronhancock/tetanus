@@ -299,6 +299,35 @@ fn endpoints<T>() -> (Writer<T>, Reader<T>) {
 """
 
 VALID = {
+    "forward_projection_with_duplicate_supertrait_path": """
+        trait Decode {
+            fn decode<F: Child + Source<u8>>(&self, input: F) -> F::Error;
+        }
+
+        struct Reader;
+        impl Decode for Reader {
+            fn decode<T: Child + Source<u8>>(&self, input: T) -> T::Error {
+                input.into_error()
+            }
+        }
+
+        trait Source<T> {
+            type Error;
+            fn into_error(self) -> Self::Error;
+        }
+        trait Child: Source<u8> {}
+
+        impl Source<u8> for i32 {
+            type Error = i16;
+            fn into_error(self) -> Self::Error { self as i16 }
+        }
+        impl Child for i32 {}
+
+        fn main() {
+            let reader = Reader;
+            println!("{}", reader.decode(8i32));
+        }
+    """,
     "associated_constant_forwarded_by_reference_impl": """
         trait Flag { const ON: bool; }
         struct Yes;
@@ -1603,6 +1632,13 @@ fn main() {
 }
 
 INVALID = {
+    "different_arguments_make_a_projection_ambiguous": """
+        trait Source<T> { type Error; }
+        trait Decode {
+            fn run<F: Source<u8> + Source<u16>>(&self, input: F) -> F::Error;
+        }
+        fn main() {}
+    """,
     "ambiguous_from_str_projection_in_unused_function": """
         trait Other { type Err; }
         fn parse<T: std::str::FromStr + Other>(value: &str) -> Result<T, T::Err> {
