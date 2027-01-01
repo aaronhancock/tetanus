@@ -130,6 +130,49 @@ fn check_entry_wrappers() {
 
 }
 
+struct SharedEntries<'a> { iter: btree_map::Iter<'a, i32, Payload> }
+
+impl<'a> Iterator for SharedEntries<'a> {
+    type Item = (&'a i32, &'a Payload);
+
+    fn next(&mut self) -> Option<Self::Item> { self.iter.next() }
+}
+
+impl<'a> DoubleEndedIterator for SharedEntries<'a> {
+    fn next_back(&mut self) -> Option<Self::Item> { self.iter.next_back() }
+}
+
+fn check_ordered_iterators() {
+    let mut table = BTreeMap::new();
+    table.insert(2, Payload { value: String::from("two") });
+    table.insert(1, Payload { value: String::from("one") });
+    table.insert(3, Payload { value: String::from("three") });
+
+    let mut cursor = SharedEntries { iter: table.iter() };
+    let (first_key, first) = cursor.next().unwrap();
+    let (last_key, last) = cursor.next_back().unwrap();
+    let (middle_key, middle) = cursor.next().unwrap();
+    assert!(cursor.next_back().is_none());
+    assert_eq!((*first_key, *middle_key, *last_key), (1, 2, 3));
+    assert_eq!(first.value, "one");
+    assert_eq!(middle.value, "two");
+    assert_eq!(last.value, "three");
+
+    let mut keys = table.range(1..=3).map(|(key, _)| key);
+    assert_eq!(keys.size_hint(), (0, None));
+    assert_eq!(*keys.next().unwrap(), 1);
+    assert_eq!(*keys.next_back().unwrap(), 3);
+    for key in keys { assert_eq!(*key, 2); }
+    assert_eq!(*table.iter().next().unwrap().0, 1);
+
+    let mut values = table.into_values();
+    assert_eq!(values.next_back().unwrap().value, "three");
+    assert_eq!(values.size_hint(), (2, Some(2)));
+    assert_eq!(values.next().unwrap().value, "one");
+    assert_eq!(values.next().unwrap().value, "two");
+    assert!(values.next().is_none());
+}
+
 enum Node {
     Empty,
     Name(String),
@@ -304,6 +347,7 @@ impl<'a> Decode<'a> for &'a [u8] {
 fn main() {
     clone_map();
     check_entry_wrappers();
+    check_ordered_iterators();
     compare_maps();
     format_ordered_collections();
     let bytes = [3u8, 6];

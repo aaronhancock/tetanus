@@ -1334,7 +1334,9 @@ fn Parser.lower_fn(mut p: Parser, index: u64, output_start: u64 = 0) -> str fail
     let shared_slots = p.shared_storage(sig) != ""
     let projection = !shared_slots && p.projection_return(sig)
     p.view_result = projection
-    if promoted { out.push(" -> Vec<${blood_type(element(pointee(sig.result)))}>") }
+    let tree_step = p.tree_step_field(sig)
+    if tree_step is .Some(field) { out.push(" -> ${tree_step_result(field.ty)} from { ${sig.params[0].code} }") }
+    else if promoted { out.push(" -> Vec<${blood_type(element(pointee(sig.result)))}>") }
     else if shared_slots || mutable_slice(sig.result) || p.slot_provider(sig) { out.push(" -> TtSpan") }
     else if sig.result.starts_with("&mut ") { if !sig.returns_input() { out.push(" -> u64") } }
     else if sig.opaque_view_return { out.push(" -> ${view_tuple_type(sig.result)}") }
@@ -1349,7 +1351,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64, output_start: u64 = 0) -> str fail
     let cursor_result = if p.record(sig.result) is .Some(id) {
         for field in p.records[id].fields { if field.bounded_input { break true } } else { false }
     } else { false }
-    if !shared_slots && (projection || cursor_result || p.slice_enum_view(sig.result) || p.result_slice_value(sig.result) || sig.opaque_view_return || native_option_view(sig.result) || p.record_option_view(sig.result) || sig.result == "#IoSlice" ||
+    if tree_step.is_none() && !shared_slots && (projection || cursor_result || p.slice_enum_view(sig.result) || p.result_slice_value(sig.result) || sig.opaque_view_return || native_option_view(sig.result) || p.record_option_view(sig.result) || sig.result == "#IoSlice" ||
         sig.result == "#IoBytes<&[u8]>" || sig.result.starts_with("#TreeCursor<") || shared_slice_cursor(sig.result) || (shared_slice(sig.result) && !promoted)) {
         let origins: Vec<str> = []
         for i in 0..sig.regions.inputs.len() {
@@ -1782,6 +1784,7 @@ priv fn translate_native(move tokens: Vec<lex.Token>, panic_tests: bool, release
     if out.contains("Dyn_") || !p.object_cases.is_empty() || !p.upcasts.is_empty() { out.push(p.object_code(out)?) }
     if out.contains("TtAny") || !p.any_queries.is_empty() { out.push(p.any_code()?) }
     if out.contains("TtBTreeMap") || out.contains("tt_btree_") { out.push(ordered_map_code()) }
+    if out.contains("tt_btree_next_") { out.push(tree_step_code()) }
     if out.contains("tt_uninhabited") {
         out.push("\nfn tt_uninhabited<T>() -> T {\n    let empty: Option<T> = .None\n")
         out.push("    let .Some(v) = move empty else { assert false }\n    v\n}\n")

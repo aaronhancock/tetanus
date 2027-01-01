@@ -365,7 +365,8 @@ fn Parser.tree_cursor(p: Parser, recv: Expr, code: str, kind: str = "") -> Expr 
     let args = type_args(pointee(recv.ty))
     if pointee(recv.ty).starts_with("#BTreeSet<") { args.push("()") }
     if kind != "" { args.push(kind.clone()) }
-    Expr { code: code.clone(), ty: compound("#TreeCursor", args), roots: borrow_roots(recv) }
+    Expr { code: code.clone(), ty: compound("#TreeCursor", args), roots: borrow_roots(recv),
+           slice_origin: if recv.named_place { recv.code.clone() } else { "" } }
 }
 
 fn owned_tree_cursor(ty: str) -> bool {
@@ -376,12 +377,16 @@ fn mutable_tree_cursor(ty: str) -> bool {
     ty.starts_with("#TreeCursor<") && (ty.ends_with(", #TreeIterMut>") || ty.ends_with(", #TreeValuesMut>"))
 }
 
+priv fn tree_key_projection(tag: str) -> bool {
+    tag == "#TreeKey" || tag == "#TreeKeys" || tag == "#TreeRangeKey"
+}
+
 fn tree_cursor_item(ty: str) -> str {
     let args = type_args(ty)
     if args.len() == 3 && args[2] == "#TreeIterMut" { return "(&${args[0]}, &mut ${args[1]})" }
     if args.len() == 3 && args[2] == "#TreeValuesMut" { return "&mut ${args[1]}" }
     if args.len() == 3 && args[2] != "#TreeRange" {
-        let key = args[2] == "#TreeKey" || args[2] == "#TreeKeys"
+        let key = tree_key_projection(args[2])
         return "&${args[if key { 0u64 } else { 1u64 }]}"
     }
     "(&${args[0]}, &${args[1]})"
@@ -392,14 +397,73 @@ fn tree_cursor_type(ty: str) -> bool {
         (ty.starts_with("#Hidden") && type_args(ty)[0].starts_with("#TreeCursor<"))
 }
 
+// A pure forwarding body can use the same, disjoint cursor places at its
+// call site. In particular, the returned item must not borrow the counters.
+fn Parser.tree_step_field(p: Parser, f: Function) -> Option<Binding> {
+    if !p.ordered_maps || (f.source_name != "next" && f.source_name != "next_back") ||
+        f.params.len() != 1 || !f.params[0].ty.starts_with("&mut ") { return .None }
+    let start = f.start
+    if f.end != start+9 || !sequence_at(p.tokens,start,["{","self","."]) ||
+        !sequence_at(p.tokens,start+4,[".",f.source_name.clone(),"(",")","}"]) { return .None }
+    let .Some(id) = p.record(pointee(f.params[0].ty)) else { return .None }
+    for field in p.records[id].fields {
+        if field.name == p.tokens[start+3].text && field.ty.starts_with("#TreeCursor<") &&
+            !mutable_tree_cursor(field.ty) && f.result == "Option<${tree_cursor_item(field.ty)}>" {
+            return .Some(field.clone())
+        }
+    }
+    .None
+}
+
+fn tree_step(cursor: Expr, back: bool) -> Expr {
+    let args = type_args(cursor.ty)
+    let item = tree_cursor_item(cursor.ty)
+    let state = cursor.code
+    let helper = if item.starts_with("(") { "pair" }
+        else if tree_key_projection(args[2]) { "key" } else { "value" }
+    let advance = "tt_btree_next_$helper($state.0, mut $state.1, mut $state.2, $back)"
+    let code = if cursor.named_place { advance.clone() } else {
+        "({ let (_, lo, hi) = move ($state); tt_btree_next_$helper(${cursor.slice_origin}, mut lo, mut hi, $back) })"
+    }
+    Expr { code, ty:"Option<$item>", roots:borrow_roots(cursor) }
+}
+
+fn tree_step_result(cursor: str) -> str {
+    let item = tree_cursor_item(cursor)
+    let payload = if item.starts_with("(") { view_tuple_type(item) } else { "view ${blood_type(item)}" }
+    "Option<$payload>"
+}
+
 fn Parser.tree_cursor_method(mut p: Parser, cursor: Expr) -> Expr fails { Diagnostic } {
     let at = p.take()?
     p.expect("(")?
     if owned_tree_cursor(cursor.ty) {
-        if at.text != "len" && at.text != "count" { fail error_at(at,"expected len or count on an owning map iterator") }
+        let entries = "${cursor.code}.entries"
+        if at.text == "next" || at.text == "next_back" {
+            if !cursor.writable { fail error_at(at, "owning map iterator needs a mutable receiver") }
+            p.finish_args()?
+            let args = type_args(cursor.ty)
+            let pairs = cursor.ty.starts_with("#TreeIntoIter<")
+            let key = cursor.ty.starts_with("#TreeIntoKeys<")
+            let item = if pairs { compound("",args) } else { args[if key { 0u64 } else { 1u64 }].clone() }
+            let take = if at.text == "next_back" { "$entries.try_pop()" }
+                else { "if $entries.is_empty() { .None } else { .Some($entries.remove(0u64) catch { std.NotFound {} => assert false }) }" }
+            let pair = "(${p.storage_type(args[0])?}, ${p.storage_type(args[1])?})"
+            let take_pair = "let taken: Option<$pair> = $take;"
+            if pairs { return expr("({ $take_pair move taken })", "Option<$item>") }
+            let pattern = if key { "(kept, _)" } else { "(_, kept)" }
+            let target = p.storage_type(item)?
+            return expr("({ $take_pair let projected: Option<$target> = match move taken { .Some($pattern) => .Some(move kept), .None => .None }; move projected })", "Option<$item>")
+        }
+        if at.text != "len" && at.text != "count" && at.text != "size_hint" {
+            fail error_at(at,"unsupported owning map iterator method")
+        }
         p.finish_args()?
         if at.text == "count" && cursor.named_place { p.check_move(cursor,at)?; p.transfer_local(cursor.code) }
-        return expr("${cursor.code}.entries.len()","usize")
+        if at.text == "size_hint" {
+            return expr("({ let remaining = $entries.len(); (remaining, Option.Some<u64>(remaining)) })", "(usize, Option<usize>)")
+        }
+        return expr("$entries.len()","usize")
     }
     if mutable_tree_cursor(cursor.ty) {
         if cursor.exclusive_root == "" || (at.text != "count" && at.text != "len") {
@@ -409,6 +473,25 @@ fn Parser.tree_cursor_method(mut p: Parser, cursor: Expr) -> Expr fails { Diagno
         if at.text == "count" && cursor.named_place { p.transfer_local(cursor.code) }
         return expr(cursor.code,"usize")
     }
+    let cursor_args = type_args(cursor.ty)
+    let range = cursor_args.len() == 3 && cursor_args[2].starts_with("#TreeRange")
+    if at.text == "next" || at.text == "next_back" {
+        if cursor.named_place && !cursor.writable { fail error_at(at, "ordered map iterator needs a mutable receiver") }
+        if !cursor.named_place && cursor.slice_origin == "" { fail error_at(at, "ordered map iterator needs a stable backing map") }
+        p.finish_args()?
+        return tree_step(cursor, at.text == "next_back")
+    }
+    if at.text == "len" || at.text == "size_hint" {
+        p.finish_args()?
+        if range {
+            if at.text == "len" { fail error_at(at, "ordered map ranges have no exact length") }
+            return expr("(0u64, Option.None<u64>)", "(usize, Option<usize>)")
+        }
+        let n = "remaining_${p.pos}"
+        let remaining = "({ let (_, lo, hi) = ${cursor.code}; hi - lo })"
+        if at.text == "len" { return expr(remaining, "usize") }
+        return expr("({ let $n = $remaining; ($n, Option.Some<u64>($n)) })", "(usize, Option<usize>)")
+    }
     p.check_move(cursor, at)?
     if cursor.named_place { p.transfer_local(cursor.code) }
     if at.text == "count" {
@@ -417,7 +500,7 @@ fn Parser.tree_cursor_method(mut p: Parser, cursor: Expr) -> Expr fails { Diagno
     }
     let args = type_args(cursor.ty)
     if args.len() == 3 && args[2] == "#TreeRange" { args.truncate(2) }
-    if at.text != "map" || args.len() != 2 { fail error_at(at, "unsupported ordered map iterator method") }
+    if at.text != "map" || args.len() != 2 { fail error_at(at, "unsupported ordered map iterator method '${at.text}'") }
     // A component projection is lazy and preserves the provenance of
     // the reference. Its selector is static; the cursor need not change.
     let _ = p.eat("move")
@@ -437,8 +520,10 @@ fn Parser.tree_cursor_method(mut p: Parser, cursor: Expr) -> Expr fails { Diagno
     if selected == "_" || (selected != key && selected != value) {
         fail error_at(at, "ordered iterator map needs a key or value projection")
     }
-    args.push(if selected == key { "#TreeKey" } else { "#TreeValue" })
-    Expr { code: "(move ${cursor.code})", ty: compound("#TreeCursor", args), roots: cursor.roots.clone() }
+    args.push(if range {
+        if selected == key { "#TreeRangeKey" } else { "#TreeRangeValue" }
+    } else if selected == key { "#TreeKey" } else { "#TreeValue" })
+    Expr { code: "(move ${cursor.code})", ty: compound("#TreeCursor", args), roots: cursor.roots.clone(), slice_origin:cursor.slice_origin.clone() }
 }
 
 fn Parser.tree_cursor_loop(mut p: Parser, bindings: Vec<IterPattern>, source: Expr, at: lex.Token) -> str fails { Diagnostic } {
@@ -498,7 +583,7 @@ fn Parser.tree_cursor_loop(mut p: Parser, bindings: Vec<IterPattern>, source: Ex
     for n in 0..bindings.len() {
         let binding = bindings[n]
         if binding.name == "_" { continue }
-        let field = if projected { if args[2] == "#TreeKey" || args[2] == "#TreeKeys" { 0u64 } else { 1u64 } } else { n }
+        let field = if projected { if tree_key_projection(args[2]) { 0u64 } else { 1u64 } } else { n }
         let ty = args[field]
         if binding.deref && !copy_scalar(ty) && ty != "&str" {
             fail error_at(at, "reference pattern requires a Copy value")
@@ -591,6 +676,33 @@ fn tt_btree_range<K: std.Ord, V>(table: TtBTreeMap<K, V>, lo: Option<K>, hi: Opt
         }
     }
     (table, start, end)
+}
+"#
+}
+
+fn tree_step_code() -> str {
+    r#"
+fn tt_btree_step(mut lo: u64, mut hi: u64, back: bool) -> Option<u64> {
+    if lo == hi { return .None }
+    if back { hi -= 1u64; return .Some(hi) }
+    let i = lo
+    lo += 1u64
+    .Some(i)
+}
+
+fn tt_btree_next_pair<K,V>(table: TtBTreeMap<K,V>, mut lo: u64, mut hi: u64, back: bool) -> Option<(view K, view V)> from { table } {
+    let .Some(i) = tt_btree_step(mut lo, mut hi, back) else { return .None }
+    .Some((table.entries[i].0, table.entries[i].1))
+}
+
+fn tt_btree_next_key<K,V>(table: TtBTreeMap<K,V>, mut lo: u64, mut hi: u64, back: bool) -> Option<view K> from { table } {
+    let .Some(i) = tt_btree_step(mut lo, mut hi, back) else { return .None }
+    .Some(table.entries[i].0)
+}
+
+fn tt_btree_next_value<K,V>(table: TtBTreeMap<K,V>, mut lo: u64, mut hi: u64, back: bool) -> Option<view V> from { table } {
+    let .Some(i) = tt_btree_step(mut lo, mut hi, back) else { return .None }
+    .Some(table.entries[i].1)
 }
 "#
 }

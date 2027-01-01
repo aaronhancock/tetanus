@@ -997,6 +997,14 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     if !shared_views.is_empty() && (f.io || !p.region_free_result(result)) {
         fail error_at(at, "shared field arguments need a non-escaping return value")
     }
+    if p.tree_step_field(p.functions[target]) is .Some(field) {
+        let .Some(recv) = receiver else { fail error_at(at, "iterator receiver required") }
+        if !recv.named_place || recv.projected_slot != "" {
+            fail error_at(at, "ordered map iterator needs a stable receiver")
+        }
+        let cursor = Expr { code:"${recv.code}.${field.code}", ty:field.ty.clone(), roots:borrow_roots(recv), named_place:true }
+        return tree_step(cursor, p.functions[target].source_name == "next_back")
+    }
     if p.shared_entry_map(p.functions[target]) != "" {
         let .Some(recv) = receiver else { fail error_at(at, "entry receiver required") }
         if recv.exclusive_root == "" { fail error_at(at, "entry requires a stable map owner") }

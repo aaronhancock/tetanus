@@ -35,6 +35,11 @@ if untested:
 
 
 REJECT = {
+    "projected_map_range_is_not_exact_size": (
+        "use std::collections::BTreeMap; fn main() { "
+        "let mut table = BTreeMap::new(); table.insert(1, 2); "
+        "let keys = table.range(1..=2).map(|(key, _)| key); let _ = keys.len(); }"
+    ),
     "borrow_from_local_enum_payload": (
         "struct Key { text: String } impl Key { fn key(&self) -> &String { &self.text } } "
         "enum Entry { Vacant(Key), Occupied(Key) } fn borrowed<'a>() -> &'a String { "
