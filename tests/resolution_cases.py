@@ -67,6 +67,20 @@ impl<T: Copy> Unpin for Origin<T> {}
 """
 
 PAIRS = {
+    "grouped_self_import_selects_type_namespace": (
+        "mod parent { pub mod both { pub fn work() {} } pub fn both() {} } "
+        "use parent::both::{self}; fn use_path() { both::work(); }",
+        "mod parent { pub mod both {} pub fn both() {} } "
+        "use parent::both::{self}; fn use_path() { both(); }",
+        "unknown function 'both'",
+    ),
+    "grouped_self_import_excludes_tuple_constructor": (
+        "mod parent { pub struct Entry(pub u8); } "
+        "use parent::Entry::{self}; fn check() { let _: Option<Entry> = None; }",
+        "mod parent { pub struct Entry(pub u8); } "
+        "use parent::Entry::{self}; fn check() { let _ = Entry(1); }",
+        "constructor is unavailable through a type-only import",
+    ),
     "explicit_mutable_argument_overlaps_next_argument": (
         "use std::ops::AddAssign; fn f<T: AddAssign + Copy>(mut x: T, y: T) { "
         "<T as AddAssign>::add_assign(&mut x, y); x += x; }",
@@ -504,6 +518,16 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "normal_import_can_select_either_namespace": """
+mod parent {
+    pub mod both { pub fn work() -> u8 { 9 } }
+    pub fn both() -> u8 { 7 }
+}
+use parent::both;
+use parent::both::{self as alias};
+fn alias() -> u8 { 4 }
+fn main() { println!("{} {} {} {}", both(), both::work(), alias(), alias::work()); }
+""",
     "default_method_uses_pattern_bindings": """
 struct Example;
 trait Sum {

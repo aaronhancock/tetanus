@@ -12,6 +12,7 @@ priv fn use_tree(ts: Vec<lex.Token>, mut i: u64, prefix: Vec<lex.Token>, lead: V
                  mut out: Vec<lex.Token>, depth: u64) fails { Diagnostic } {
     if depth >= 64 { fail error_at(ts[i], "import nesting limit reached") }
     let path = prefix.clone()
+    let type_only = false
     loop {
         if ts[i].text == "{" {
             i += 1
@@ -28,6 +29,7 @@ priv fn use_tree(ts: Vec<lex.Token>, mut i: u64, prefix: Vec<lex.Token>, lead: V
         if ts[i].text == "self" && !path.is_empty() {
             path.truncate(path.len()-1)
             i += 1
+            type_only = true
             break
         }
         path.push(ts[i].clone())
@@ -43,7 +45,11 @@ priv fn use_tree(ts: Vec<lex.Token>, mut i: u64, prefix: Vec<lex.Token>, lead: V
         path.push(ts[i].clone())
         i += 1
     }
-    for t in lead { out.push(t.clone()) }
+    for t in lead {
+        let token = t.clone()
+        if token.text == "use" && type_only { token.type_only_import = true }
+        out.push(move token)
+    }
     for t in move path { out.push(move t) }
     append_fragment(mut out, ";")
 }

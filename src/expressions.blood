@@ -1415,6 +1415,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             }
         }
         if p.record(name) is .Some(i) && p.records[i].unit && sequence_at(p.tokens, p.pos, ["::", "<", ">"]) {
+            if t.type_only_import { fail error_at(t, "constructor is unavailable through a type-only import") }
             p.pos += 3
             return p.construct(t, hint)?
         }
@@ -1422,6 +1423,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         return p.associated(t, hint)?
     }
     if p.record(name) is .Some(i) && (p.records[i].tuple || p.records[i].unit) {
+        if t.type_only_import && !p.at("{") { fail error_at(t, "constructor is unavailable through a type-only import") }
         return p.construct(t, hint)?
     }
     if p.at("(") && !p.foreign.is_empty() {
