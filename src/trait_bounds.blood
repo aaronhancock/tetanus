@@ -739,11 +739,28 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
                 }
                 return true
             }
+            if (bound == "Send" || bound == "Sync") && p.enum_index(type_name(ty)) is .Some(i) {
+                let obligation = "$ty:$bound"
+                if path.contains(obligation) { return true }
+                let next = path.clone()
+                next.push(obligation)
+                let item = p.enums[i]
+                let args = item.arguments(ty)
+                for variant in item.variants {
+                    if variant.ty != "" && !p.prove_bound(substitute(variant.ty,args),bound,assumptions,next) { return false }
+                }
+                return true
+            }
             if copy_scalar(ty) || ty == "String" || ty == "&str" { return true }
             if ty.starts_with("[") { return p.prove_bound(element(ty), bound, assumptions, path) }
             let name = type_name(ty)
             if bound == "Send" || bound == "Sync" {
                 if atomic_type(ty) || ty == "#Waker" { return true }
+                if name == "#BTreeMap" {
+                    let fields = type_args(ty)
+                    return fields.len() == 2 && p.prove_bound(fields[0],bound,assumptions,path) &&
+                        p.prove_bound(fields[1],bound,assumptions,path)
+                }
                 let items = type_args(ty)
                 if name == "Arc" && items.len() == 1 && p.enum_index(name).is_none() {
                     let item = items[0]

@@ -1,5 +1,5 @@
 use core::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, LinkedList, VecDeque};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, LinkedList, VecDeque};
 use std::ffi::{CString, OsString};
 use std::fmt::{self, Write};
 use std::hash::{BuildHasher, RandomState};
@@ -14,6 +14,22 @@ fn map_len<S: BuildHasher>(map: &std::collections::HashMap<u32, i32, S>) -> usiz
 }
 
 const LABELS: &[&str] = &["list", "deque"];
+
+enum Node {
+    Empty,
+    Name(String),
+    Table(BTreeMap<String, Node>),
+}
+
+static EMPTY: Node = Node::Empty;
+
+fn node_len(#[allow(unused_variables)] unused: usize, node: &Node) -> usize {
+    match node {
+        Node::Empty => 0,
+        Node::Name(name) => name.len(),
+        Node::Table(table) => table.len(),
+    }
+}
 
 fn heap_max<T>(mut heap: BinaryHeap<T>) -> T
 where
@@ -100,6 +116,9 @@ fn formatting() {
 }
 
 fn main() {
+    assert_eq!(node_len(0, &EMPTY), 0);
+    assert_eq!(node_len(0, &Node::Name(String::from("abc"))), 3);
+    assert_eq!(node_len(0, &Node::Table(BTreeMap::new())), 0);
     collections();
     let mut map: HashMap<u32, i32, RandomState> = HashMap::new();
     map.insert(4, 9);

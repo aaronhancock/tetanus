@@ -34,6 +34,7 @@ priv struct MacroDef { name: str, arms: Vec<MacroArm>, ambiguous: bool = false }
 
 @derive(Copy)
 priv struct Expansion {
+    recursion_limit: u64 = 128,
     calls: u64 = 4096,
     tokens: u64 = 200000,
     bytes: u64 = 8388608,
@@ -1020,20 +1021,21 @@ priv fn Parser.scan_macros(mut p: Parser, depth: u64, mut definitions: Vec<Macro
             }
             if macro_lookup(definitions, token.text) is .Some(index) {
                 if definitions[index].ambiguous { fail error_at(token, "ambiguous generated macro") }
-                if depth >= 32 { fail error_at(token, "macro recursion limit reached") }
+                if depth >= fuel.recursion_limit { fail error_at(token, "macro recursion limit reached") }
                 let tokens = p.expand_call(token, definitions[index], scopes.is_empty() && depth == 0, out, mut fuel)?
                 let child = Parser { tokens, functions: [], records: [], enums: [], locals: [] }
                 child.scan_macros(depth + 1, mut definitions, mut fuel, mut out)?
                 continue
             }
             if token.text == "matches" {
-                if depth >= 32 { fail error_at(token, "macro recursion limit reached") }
+                if depth >= fuel.recursion_limit { fail error_at(token, "macro recursion limit reached") }
                 let tokens = p.matches_macro(token, mut fuel)?
                 let child = Parser { tokens, functions: [], records: [], enums: [], locals: [] }
                 child.scan_macros(depth+1, mut definitions, mut fuel, mut out)?
                 continue
             }
             if token.text == "stringify" {
+                if depth >= fuel.recursion_limit { fail error_at(token, "macro recursion limit reached") }
                 fuel.add(mut out, p.stringify(token)?)?
                 continue
             }
@@ -1057,7 +1059,16 @@ fn expand_macros(tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } 
 
 fn expand_pass(tokens: Vec<lex.Token>, retain_definitions: bool) -> Vec<lex.Token> fails { Diagnostic } {
     let definitions: Vec<MacroDef> = []
+    let attributes = Parser { tokens: tokens.clone(), functions: [], records: [], enums: [], locals: [] }
     let fuel = Expansion { retain_definitions }
+    while sequence_at(tokens, attributes.pos, ["#", "!", "["]) {
+        attributes.pos += 2
+        if sequence_at(tokens, attributes.pos, ["[", "recursion_limit", "="]) {
+            let value = tokens[attributes.pos+3]
+            fuel.recursion_limit = std.num.min(rust_recursion_limit(value)?, 128u64)
+        }
+        let _ = attributes.macro_group()?
+    }
     // Large library inputs can contain hundreds of generated impls. Keep
     // small inputs at the existing cap and bound total intermediate tokens.
     fuel.tokens += std.num.min(324288u64, tokens.len()*3)

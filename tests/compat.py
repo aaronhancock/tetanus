@@ -35,6 +35,15 @@ if untested:
 
 
 REJECT = {
+    "macro_recursion_limit": (
+        '#![recursion_limit = "4"]\n'
+        "macro_rules! m {() => {m!(1);}; (1) => {m!(2);}; (2) => {m!(3);}; "
+        "(3) => {m!(4);}; (4) => {}; } fn main() { m!(); }"
+    ),
+    "static_enum_requires_sync": (
+        "use std::cell::Cell; enum Node { Empty, Value(Cell<u8>) } "
+        "static EMPTY: Node = Node::Empty; fn main() {}"
+    ),
     "shared_result": 'fn view(s:&String)->&str{s.as_str()} fn main(){let mut s=String::from("a");let v=view(&s);s.clear();println!("{v}");}',
     "shared_direct": 'fn main(){let mut s=String::from("a");let v=s.as_str();s.clear();println!("{v}");}',
     "moved_some": 'fn main(){let s=Some(String::from("a"));if let Some(_val)=s {} println!("{s:?}");}',

@@ -217,6 +217,32 @@ fn Parser.neon_call(mut p: Parser, op:str, at:lex.Token) -> Expr fails { Diagnos
     expr(code,"#uint8x16_t")
 }
 
+// AArch64 native targets use little-endian lane order. The narrow
+// integer arrays and these vector types have no invalid bit patterns.
+fn neon_transmute(source:str,target:str,code:str) -> Option<str> {
+    if (source == "u64" && target == "#uint64x1_t") || (source == "#uint64x1_t" && target == "u64") { return .Some(code.clone()) }
+    let vector = if source.starts_with("[") { target.clone() } else { source.clone() }
+    let width = if vector == "#int16x8_t" { 2u64 } else if vector == "#int32x4_t" { 4u64 } else { return .None }
+    let item = if width == 2 { "i16" } else { "i32" }
+    let count = 16u64/width
+    let array = "[$item; $count]"
+    if source == array {
+        let body = "({ let lanes: $array = $code; let bytes = [0u8;16]; "
+        body.push("for i in 0u64..${count}u64 { let n = lanes[i].to_i64(); ")
+        body.push("for j in 0u64..${width}u64 { bytes[i*${width}u64+j] = ((n >> (8*j).to_i64()) & 255i64).to_u8() } }; ")
+        body.push("std.simd.u8x16.from_array(bytes) })")
+        return .Some(body)
+    }
+    if target == array {
+        let sign = 1u64 << (8*width-1)
+        let body = "({ let bytes = std.simd.u8x16.to_array($code); let lanes: $array = [0$item;$count]; "
+        body.push("for i in 0u64..${count}u64 { let n = 0u64; for j in 0u64..${width}u64 { n = n | (bytes[i*${width}u64+j].to_u64() << (8*j)) }; ")
+        body.push("lanes[i] = ((n ^ ${sign}u64).to_i64() - ${sign}i64).to_$item() }; lanes })")
+        return .Some(body)
+    }
+    .None
+}
+
 const NEON_SUPPORT: str = r#"
 fn tt_neon_widen(x:u64, shift:u64) -> simd<u8,16> {
     let lo = ((x & 65535u64) | (((x >> 16) & 65535u64) << 32)) << shift
