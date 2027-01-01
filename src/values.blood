@@ -726,6 +726,17 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         p.expect(")")?
         return Expr { code: inner.code.clone(), ty: "&${inner.ty}", roots: borrow_roots(recv) }
     }
+    if name == "deref_mut" && p.at("(") {
+        let source = recv.clone()
+        source.ty = ty.clone()
+        source.writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
+        if p.project_deref(source, at, true)? is .Some(inner) && atomic_type(inner.ty) {
+            p.expect("(")?
+            p.expect(")")?
+            return Expr { code: inner.code.clone(), ty: "&mut ${inner.ty}", roots: borrow_roots(recv),
+                exclusive_root: recv.code.clone(), box_setup: inner.box_setup.clone(), projected_slot: inner.projected_slot.clone() }
+        }
+    }
     if p.at("(") && (name == "into" || name == "try_into") { return p.convert_into(recv, at, hint)? }
     if ty.starts_with("Vec<") && name == "push" && p.handle_record(element(ty)) {
         if !recv.writable { fail error_at(at, "push requires a mutable vector") }
@@ -761,9 +772,18 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
             }
         }
         for entry in p.trait_impls {
-            if entry.name != "Deref" || !entry.accepts(ty) || !entry.associated[0].ty.starts_with("dyn ") { continue }
+            if entry.name != "Deref" || !entry.accepts(ty) || entry.associated.is_empty() { continue }
+            let target_type = entry.associated[0].ty
+            if !target_type.starts_with("dyn ") && !atomic_type(target_type) { continue }
             let source = Expr { code: recv.code.clone(), ty: ty.clone(), roots: borrow_roots(recv) }
             if p.project_deref(source, at)? is .Some(target) {
+                if atomic_type(target.ty) {
+                    // The wrapper's Deref provides a shared borrow of the
+                    // same atomic, so a by-value operation cannot consume it.
+                    p.pos -= 1
+                    target.ty = "&${target.ty}"
+                    return p.member(target, hint)?
+                }
                 return p.dynamic_call(target, at)?
             }
         }

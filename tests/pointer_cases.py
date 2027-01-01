@@ -7,6 +7,27 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 VALID = {
+    "unsafe_cell_atomic_deref": """
+use std::cell::UnsafeCell;
+use std::ops::{Deref, DerefMut};
+use std::sync::atomic::{AtomicUsize, Ordering};
+struct State { inner: UnsafeCell<AtomicUsize> }
+impl Deref for State {
+    type Target = AtomicUsize;
+    fn deref(&self) -> &Self::Target { unsafe { &*self.inner.get() } }
+}
+impl DerefMut for State {
+    fn deref_mut(&mut self) -> &mut Self::Target { unsafe { &mut *self.inner.get() } }
+}
+fn main() {
+    let mut state = State { inner: UnsafeCell::new(AtomicUsize::new(1)) };
+    state.store(40, Ordering::Release);
+    let previous = state.deref().load(Ordering::Acquire);
+    *state.deref_mut() = AtomicUsize::new(previous + 1);
+    (*state).fetch_add(1, Ordering::Relaxed);
+    println!("{}", state.load(Ordering::Acquire));
+}
+""",
     "unsafe_cell_shared_place": """
 use core::cell::UnsafeCell as Slot;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -429,6 +450,53 @@ fn main() {
     let c = std::cell::UnsafeCell::new(42);
     needs_sync(&c);
 }
+""",
+    "unsafe_cell_atomic_deref_requires_unsafe": """
+use std::cell::UnsafeCell;
+use std::ops::Deref;
+use std::sync::atomic::AtomicUsize;
+struct State(UnsafeCell<AtomicUsize>);
+impl Deref for State {
+    type Target = AtomicUsize;
+    fn deref(&self) -> &Self::Target { &*self.0.get() }
+}
+fn main() {}
+""",
+    "unsafe_cell_atomic_deref_wrong_target": """
+use std::cell::UnsafeCell;
+use std::ops::Deref;
+use std::sync::atomic::{AtomicU32, AtomicUsize};
+struct State(UnsafeCell<AtomicU32>);
+impl Deref for State {
+    type Target = AtomicUsize;
+    fn deref(&self) -> &Self::Target { unsafe { &*self.0.get() } }
+}
+fn main() {}
+""",
+    "unsafe_cell_atomic_deref_private_field": """
+use std::ops::Deref;
+use std::sync::atomic::AtomicUsize;
+mod storage {
+    use std::cell::UnsafeCell;
+    use std::sync::atomic::AtomicUsize;
+    pub struct State { inner: UnsafeCell<AtomicUsize> }
+}
+impl Deref for storage::State {
+    type Target = AtomicUsize;
+    fn deref(&self) -> &Self::Target { unsafe { &*self.inner.get() } }
+}
+fn main() {}
+""",
+    "unsafe_cell_atomic_deref_cannot_move": """
+use std::cell::UnsafeCell;
+use std::ops::Deref;
+use std::sync::atomic::AtomicUsize;
+struct State(UnsafeCell<AtomicUsize>);
+impl Deref for State {
+    type Target = AtomicUsize;
+    fn deref(&self) -> &Self::Target { unsafe { &*self.0.get() } }
+}
+fn main() { let state = State(UnsafeCell::new(AtomicUsize::new(1))); state.into_inner(); }
 """,
     "write_shared": "let a = [1u8]; unsafe { a.as_ptr().write(3); }",
     "wrong_item": "let mut a = [1u8]; unsafe { a.as_mut_ptr().write(3u32); }",

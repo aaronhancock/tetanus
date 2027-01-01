@@ -1,6 +1,6 @@
 namespace tetanus
 
-// A direct field projection uses a Blood view. A slice can compute
+// A direct field projection uses a Blood view or an atomic place. A slice can compute
 // its range and a trait object can select its concrete payload.
 // Both need a callable body.
 fn Parser.deref_impl(mut p: Parser, owner: str, interface: str) fails { Diagnostic } {
@@ -68,16 +68,29 @@ fn Parser.deref_impl(mut p: Parser, owner: str, interface: str) fails { Diagnost
     }
     let checks: Option<(u64, u64)> = if start == p.pos { .None } else { .Some((start, p.pos)) }
     let explicit = p.eat("return")
+    let atomic_cell = p.eat("unsafe")
+    if atomic_cell {
+        if !atomic_type(target) { fail p.error("UnsafeCell dereference requires an atomic target") }
+        p.expect("{")?
+    }
     p.expect("&")?
     if mutable { p.expect("mut")? }
+    if atomic_cell { p.expect("*")? }
     p.expect("self")?
     p.expect(".")?
     let field = p.take()?
     if field.kind != "id" && field.kind != "num" { fail error_at(field, "expected a field") }
+    if atomic_cell {
+        p.expect(".")?
+        p.expect("get")?
+        p.expect("(")?
+        p.expect(")")?
+        p.expect("}")?
+    }
     if explicit { let _ = p.eat(";") }
     p.expect("}")?
     p.expect("}")?
-    if !mutable {
+    if !mutable && !atomic_type(target) {
         let id = p.trait_impls.len()
         let generic = ["Rs_${b.name}" for b in p.impl_types]
         let name = if generic.is_empty() { "tt_deref_$id" } else { compound("tt_deref_$id", generic) }
@@ -85,10 +98,23 @@ fn Parser.deref_impl(mut p: Parser, owner: str, interface: str) fails { Diagnost
     }
     p.associated_types[0].code = field.text.clone()
     p.trait_impls.push(TraitImpl { name: interface.clone(), owner: owner.clone(), generic: p.impl_types.clone(),
-        associated: p.associated_types.clone(), methods: [], deref_checks: checks })
+        associated: p.associated_types.clone(), methods: [], deref_checks: checks,
+        deref_atomic_cell: if atomic_cell { .Some(start) } else { .None } })
     p.owner = ""
     p.impl_types.clear()
     p.associated_types.clear()
+}
+
+fn Parser.deref_field(p: Parser, entry: TraitImpl, owner: str, target: str, at: lex.Token) -> Binding fails { Diagnostic } {
+    let .Some(r) = p.record(owner) else { fail error_at(at, "expected a struct wrapper") }
+    let record = p.records[r]
+    let field = for f in record.fields {
+        if f.name == entry.associated[0].code { break f.clone() }
+    } else { fail error_at(at, "unknown field in Deref projection") }
+    if entry.deref_atomic_cell is .Some(start) { field.visible(p.tokens[start])? }
+    let expected = if entry.deref_atomic_cell.is_some() { "#UnsafeCell<$target>" } else { target.clone() }
+    require_type(at, expected, substitute(field.ty, record.types_for(owner)))?
+    return field
 }
 
 // Run the preconditions on the original receiver before accessing the
@@ -178,12 +204,7 @@ fn Parser.project_deref(mut p: Parser, v: Expr, at: lex.Token, mutable: bool = f
                                 borrowed_place: true, roots: borrow_roots(v) })
         }
         let target = substitute(entry.associated[0].ty, args)
-        let .Some(r) = p.record(v.ty) else { fail error_at(at, "expected a struct wrapper") }
-        let record = p.records[r]
-        let field = for f in record.fields {
-            if f.name == entry.associated[0].code { break f.clone() }
-        } else { fail error_at(at, "unknown field in Deref projection") }
-        require_type(at, target, substitute(field.ty, record.types_for(v.ty)))?
+        let field = p.deref_field(entry, v.ty, target, at)?
         let checks = p.deref_preconditions(entry, v, args)?
         if mutable {
             if !v.writable { fail error_at(at, "DerefMut requires a mutable binding") }
@@ -191,7 +212,9 @@ fn Parser.project_deref(mut p: Parser, v: Expr, at: lex.Token, mutable: bool = f
             let slot = "${v.code}.${field.code}"
             return .Some(Expr { code: slot.clone(), ty: target, writable: true, box_setup: checks, projected_slot: slot })
         }
-        let view = "tt_deref_$i(${v.code})"
+        // Blood's atomics take the place directly. A view of a cell
+        // cannot be passed to the atomic intrinsics.
+        let view = if atomic_type(target) { "(${v.code}).${field.code}" } else { "tt_deref_$i(${v.code})" }
         if checks != "" { view = "({ $checks$view })" }
         return .Some(Expr { code: view, ty: target, roots: borrow_roots(v), borrowed_place: true })
     }

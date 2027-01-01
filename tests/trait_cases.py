@@ -253,7 +253,20 @@ fn main() {
 }
 """
 
+IO_RESULT_SCOPE = """
+mod file_api {
+    pub use std::io::{Error, Result};
+    pub fn file_value() -> Result<u32> { Ok(17) }
+}
+mod caller {
+    pub fn compute() -> Result<u32, ()> { Ok(25) }
+    pub fn read() -> super::file_api::Result<u32> { super::file_api::file_value() }
+}
+fn main() { println!("{}", caller::compute().unwrap() + caller::read().unwrap()); }
+"""
+
 VALID = {
+    "io_result_alias_scope": IO_RESULT_SCOPE,
     "qualified_unwind_markers": """
 mod state {
     use core::cell::UnsafeCell;
@@ -1278,6 +1291,7 @@ fn main() {
 }
 
 INVALID = {
+    "io_result_alias_arity": IO_RESULT_SCOPE.replace("file_api::Result<u32>", "file_api::Result<u32, ()>"),
     "unsafe_unwind_impl": """
 struct Local;
 unsafe impl std::panic::UnwindSafe for Local {}
