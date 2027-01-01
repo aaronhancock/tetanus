@@ -49,6 +49,53 @@ fn main() { accept(work); }
 """
 
 PASS = {
+    "eager_future_factory": ("""
+use std::future::Future;
+struct Client(String);
+impl Client {
+    fn log(&self) { print!("{} ", self.0); }
+}
+async fn step(n: i32) -> i32 { n + 1 }
+fn make(n: i32) -> impl Future<Output = i32> + Send {
+    print!("make{n} ");
+    let _scratch = std::rc::Rc::new(0);
+    let client = Client(String::from("poll"));
+    let value: i32 = n + 2;
+    async move {
+        client.log();
+        step(value).await
+    }
+}
+fn relay<F: Future + Send>(future: F) -> F { future }
+async fn direct(n: i32) -> i32 { make(n).await }
+fn main() {
+    let first = make(1);
+    let pending = make(2);
+    let second = relay(pending);
+    drop(first);
+    print!("drive ");
+    let result = pollster::block_on(second);
+    println!("{result}");
+    println!("{}", pollster::block_on(direct(3)));
+}
+""", "make1 make2 drive poll 5\nmake3 poll 6\n"),
+    "eager_future_opaque_output": ("""
+use std::future::Future;
+fn make() -> impl Future + Send {
+    print!("make ");
+    let n: i32 = 4;
+    async move {
+        println!("poll {n}");
+        n + 1
+    }
+}
+fn main() {
+    drop(make());
+    let pending = make();
+    print!("drive ");
+    let _ = pollster::block_on(pending);
+}
+""", "make make drive poll 4\n"),
     "borrowed_function_item": (BORROWED_ITEM + """
 fn main() {
     let mut input = 41;
@@ -595,6 +642,25 @@ fn main() { println!("{}", futures::executor::block_on(count())); }
 }
 
 REJECT = {
+    "eager_factory_send_capture": ("""
+use std::future::Future;
+use std::rc::Rc;
+struct Client(Rc<i32>);
+impl Client { fn value(&self) -> i32 { *self.0 } }
+fn make() -> impl Future<Output = i32> + Send {
+    let client = Client(Rc::new(7));
+    async move { client.value() }
+}
+fn main() {}
+""", "future is not Send"),
+    "eager_factory_opaque_output_hidden": ("""
+use std::future::Future;
+fn make() -> impl Future + Send {
+    let n: i32 = 4;
+    async move { println!("{n}"); }
+}
+fn main() { let _: () = pollster::block_on(make()); }
+""", "expected ()"),
     "function_item_opaque_output": ("""
 async fn work() -> impl Send { 42i32 }
 fn main() {

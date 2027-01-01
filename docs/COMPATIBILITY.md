@@ -13,7 +13,7 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 921/987 standalone programs that passed rustc metadata checks (+392 since 0.22), rejected 1,311/1,311 invalid ones and matched 558/572 valid run-pass programs (+215). The [reviewed list](../tests/upstream-runtime.csv) includes 495 nonempty and 63 empty entry points. All earlier compile agreements and runtime matches held. The remaining 66 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 922/987 standalone programs that passed rustc metadata checks (+393 since 0.22), rejected 1,311/1,311 invalid ones and matched 558/572 valid run-pass programs (+215). The [reviewed list](../tests/upstream-runtime.csv) includes 495 nonempty and 63 empty entry points. All earlier compile agreements and runtime matches held. The remaining 65 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
 Four remaining check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
 
@@ -32,6 +32,8 @@ The upstream `match/match-ref-mut-stability.rs` program now runs and matches rus
 The upstream `impl-trait/issues/issue-104815.rs` case builds. A shared slice cursor over records carries a Blood view, so yielded records keep borrowing the source across `next()` calls and after the cursor is consumed. Argument-position `impl Iterator` can preserve that item lifetime in a returned reference, including the tested opaque result that is subsequently boxed as a trait object. The [iterator tests](../tests/iterator_cases.py) cover these loans, moved cursors, and mapping through a record into an owned collection. Returning a mapped iterator whose items contain a cursor with a separate borrow and running custom destructors for erased records during mapping remain open.
 
 The upstream `regions/issue-24085.rs` case also builds. A recursive record can store an optional shared reference to another record of the same type as a view, keeping the layout finite.
+
+The upstream `async-await/issue-64130-4-async-move.rs` case builds. A synchronous factory can execute setup statements, move supported owned captures into a frame, and return it for polling or cancellation. When the signature omits `Future::Output`, the output stays opaque. The [async tests](../tests/async_cases.py) cover construction order, polling, cancellation before polling, passing the frame through a generic function, and rejecting a non-`Send` capture for a `Send` future. This path currently supports non-generic factories and whole owned captures with known types.
 
 The upstream `traits/issue-38033` program now matches rustc. Stored maps over bounded integer ranges can carry a noncapturing callback and its result type through generic calls. The [iterator tests](../tests/iterator_cases.py) cover lazy construction, partial consumption, early exit, drop, collection and callback effects. The [memory tests](../tests/memory_cases.py) cover `std::mem::replace` on owned locals, fields and indexed places, including evaluation and destructor order. Stored maps with captured state and replacement of storage carrying borrows remain open.
 
@@ -868,7 +870,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | Rust UI topic | Valid accepted | Invalid rejected | Runtime matched | Valid blocked |
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 46/46 | 17/17 | 43/43 | 0 |
-| async-await | 84/94 | 132/132 | 9/12 | 10 |
+| async-await | 85/94 | 132/132 | 9/12 | 9 |
 | borrowck | 67/73 | 261/261 | 43/45 | 6 |
 | closures | 83/91 | 80/80 | 55/57 | 8 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
@@ -882,7 +884,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 84/88 | 104/104 | 61/63 | 4 |
 | traits | 198/210 | 189/189 | 137/140 | 12 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 921/987 | 1311/1311 | 558/572 | 66 |
+| Total | 922/987 | 1311/1311 | 558/572 | 65 |
 
 ## Language changes in 0.22
 

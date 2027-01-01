@@ -707,7 +707,8 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
                 let record = p.records[i]
                 // An async function's future is !Unpin. With suspension,
                 // its auto traits also depend on live locals in the body.
-                if record.async_frame && (bound == "Unpin" || record.async_suspends) { return false }
+                if record.async_frame && (bound == "Unpin" ||
+                    (record.async_suspends && !(bound == "Send" && record.async_send_checked))) { return false }
                 // Auto traits are structural. A recursive occurrence on
                 // the same obligation is coinductive through indirection.
                 let obligation = "$ty:$bound"
