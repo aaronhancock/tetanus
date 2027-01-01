@@ -45,6 +45,9 @@ fn infer(mut params: Vec<Binding>, pattern: str, actual: str, at: lex.Token) fai
             return
         }
     }
+    if pattern.starts_with("#Cow<") && type_args(pattern)[1] == actual {
+        return infer(mut params,type_args(pattern)[0],"str",at)?
+    }
     if is_ref(pattern) && actual == "&str" && !pattern.starts_with("&mut ") {
         // &str is stored as a native string, but &Q still infers Q = str.
         infer(mut params, pointee(pattern), "str", at)?

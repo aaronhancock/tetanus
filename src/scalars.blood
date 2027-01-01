@@ -322,6 +322,49 @@ fn bit_count(recv: Expr, name: str) -> Expr {
     expr("($code).to_u32()", "u32")
 }
 
+fn wrapping_method(ty: str, name: str) -> bool {
+    integer.valid(ty) && (name == "wrapping_add" || name == "wrapping_sub" || name == "wrapping_mul" ||
+        name == "wrapping_neg" || name == "wrapping_shl" || name == "wrapping_shr")
+}
+
+fn wrapping_binary(ty: str, name: str, lhs: str, rhs: str) -> Expr {
+    if ty == "i128" {
+        return expr("tt_i128_from_bits(tt_u128_$name(tt_i128_bits($lhs), tt_i128_bits($rhs)))", ty)
+    }
+    if ty == "u128" { return expr("tt_u128_$name($lhs, $rhs)", ty) }
+    expr("std.${integer.target(ty)}.$name($lhs, $rhs)", ty)
+}
+
+fn Parser.wrapping_call(mut p: Parser, recv: Expr, name: str) -> Expr fails { Diagnostic } {
+    let ty = pointee(recv.ty)
+    if name == "wrapping_neg" {
+        p.finish_args()?
+        if integer.wide(ty) {
+            let zero = "${integer.target(ty)} { hi: 0, lo: 0 }"
+            return wrapping_binary(ty, "wrapping_sub", zero, recv.code)
+        }
+        return expr("std.${integer.target(ty)}.wrapping_neg(${recv.code})", ty)
+    }
+    if name == "wrapping_shl" || name == "wrapping_shr" {
+        let rhs = p.arg_code("u32")?
+        p.finish_args()?
+        let width = p.rust_width(ty, p.tokens[p.pos-1], 0)? * 8
+        let count = "(($rhs).to_u64() & ${width-1}u64)"
+        let left = name == "wrapping_shl"
+        if integer.wide(ty) {
+            let direction = if left { "shl" } else { "shr" }
+            return expr("tt_${ty}_$direction(${recv.code}, $count)", ty)
+        }
+        let target = integer.target(ty)
+        let amount = if target == "u64" { count } else { "$count.to_$target()" }
+        let operator = if left { "<<" } else { ">>" }
+        return expr("(${recv.code} $operator $amount)", ty)
+    }
+    let rhs = p.arg_code(ty)?
+    p.finish_args()?
+    wrapping_binary(ty, name, recv.code, rhs)
+}
+
 fn native_checked_method(ty: str, name: str) -> bool {
     if !integer.valid(ty) || integer.wide(ty) { return false }
     name == "checked_add" || name == "checked_sub" || name == "checked_mul" ||

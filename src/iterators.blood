@@ -353,6 +353,72 @@ fn Parser.repeat_items(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { 
     expr(code, ty)
 }
 
+// A shared collection has a finite physical window. Skip and take can
+// adjust it without pulling skipped items or evaluating the source twice.
+priv fn Parser.window_loop(p: Parser) -> bool {
+    let i = p.pos
+    let bounded = false
+    while i+2 < p.tokens.len() && p.tokens[i].text == "." && p.tokens[i+2].text == "(" {
+        let name = p.tokens[i+1].text
+        if name == "skip" || name == "take" || name == "rev" { bounded = true }
+        else if name != "enumerate" && name != "copied" { return false }
+        let end = p.outer_token(i+3, p.tokens.len(), ")")
+        if end+1 >= p.tokens.len() { return false }
+        i = end+1
+    }
+    bounded && p.tokens[i].text == "{"
+}
+
+priv fn Parser.slice_window_loop(mut p: Parser, recv: Expr, base: str, item: str) -> Expr fails { Diagnostic } {
+    let id = p.pos
+    let source = "window_$id"
+    let first = "first_$id"
+    let end = "end_$id"
+    let offset = "offset_$id"
+    let index = "index_$id"
+    let anchor = "anchor_$id"
+    let pad = p.indent()
+    let view = if base.starts_with("Vec<") { "(${recv.code}).view_of()" }
+        else if slice_type(base) { recv.code.clone() }
+        else { "${recv.code}[0u64..${array_extent(base)}u64]" }
+    let code = "let $source = $view\n${pad}let $first = 0u64\n${pad}let $end = $source.len()\n"
+    let reverse = false
+    let indexed_from = ""
+    let ty = "&$item"
+    let reserved = p.reservations.len()
+    let roots = borrow_roots(recv)
+    for place in roots { p.reservations.push(place.clone()) }
+    while p.eat(".") {
+        let method = p.take()?
+        p.expect("(")?
+        if method.text == "skip" || method.text == "take" {
+            let size = p.arg_code("usize")?
+            let count = "count_${p.pos}"
+            code.push("${pad}let $count = std.num.min($size, $end - $first)\n")
+            if method.text == "skip" {
+                code.push(if reverse { "$pad$end -= $count\n" } else { "$pad$first += $count\n" })
+            } else {
+                code.push(if reverse { "$pad$first = $end - $count\n" } else { "$pad$end = $first + $count\n" })
+            }
+        } else if method.text == "rev" {
+            reverse = !reverse
+        } else if method.text == "copied" {
+            if !is_ref(ty) || !copy_scalar(item) { fail error_at(method, "copied requires a shared Copy item") }
+            ty = item.clone()
+        } else if method.text == "enumerate" {
+            if indexed_from != "" { fail error_at(method, "use a single enumerate in a sliced loop") }
+            indexed_from = if reverse { "$anchor - $index - 1u64" } else { "$index - $anchor" }
+            code.push("${pad}let $anchor = ${if reverse { end } else { first }}\n")
+        } else { fail error_at(method, "unsupported slice window adapter") }
+        p.finish_args()?
+    }
+    p.reservations.truncate(reserved)
+    let physical = if reverse { "$end - 1u64 - $offset" } else { "$first + $offset" }
+    code.push("${pad}for $offset in 0u64..($end - $first) { let $index = $physical; ")
+    Expr { code, ty: if indexed_from == "" { "#AdaptedLoop<$ty>" } else { "#Enumerate<$ty>" },
+           entry_slot: "$source[$index]", entry_setup: indexed_from, roots }
+}
+
 fn Parser.iterator(mut p: Parser, recv: Expr, hint: str, statement: bool) -> Expr fails { Diagnostic } {
     let method = p.take()?
     let base = pointee(recv.ty)
@@ -401,6 +467,9 @@ fn Parser.iterator(mut p: Parser, recv: Expr, hint: str, statement: bool) -> Exp
         }
         if !p.at("{") { fail error_at(method, "use a for loop to mutate iterator items") }
         return expr(recv.code, "&mut $base")
+    }
+    if borrowed && iter_scalar(item) && p.window_loop() {
+        return p.slice_window_loop(recv, base, item)?
     }
     if p.at("{") {
         // A plain iterator used directly as a for loop's source.

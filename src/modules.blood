@@ -184,6 +184,7 @@ priv fn standard_export(module: str, name: str) -> bool {
     }
     if module == "result" { return name == "Result" }
     if module == "hint" { return name == "spin_loop" || name == "black_box" || name == "unreachable_unchecked" }
+    if module == "borrow" { return name == "Cow" || name == "ToOwned" || name == "Borrow" || name == "BorrowMut" }
     if module == "io" { return io_import(name) }
     if module == "collections" {
         return hash_name(name) || name == "BTreeMap" || name == "BTreeSet" ||
@@ -681,6 +682,33 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
     let i = item.start
     let locals: Vec<Binding> = []
     let bases: Vec<u64> = []
+    // Generic parameters shadow module type names in
+    // signatures, predicates and bodies. Keep qualified paths resolvable.
+    let parameters: Vec<str> = []
+    if (item.kind == "fn" || item.kind == "struct" || item.kind == "enum" || item.kind == "type") && item.identifier+1 < item.end && ts[item.identifier+1].text == "<" {
+        let depth = 1u64
+        let groups = 0u64
+        for k in item.identifier+2..item.end {
+            let word = ts[k].text
+            if closer(word) != "" { groups += 1; continue }
+            if closing(word) {
+                if groups == 0 { break }
+                groups -= 1
+                continue
+            }
+            if groups > 0 { continue }
+            if word == "<" { depth += 1; continue }
+            if word == ">" || word == ">>" {
+                depth -= std.num.min(depth,if word == ">" { 1u64 } else { 2u64 })
+                if depth == 0 { break }
+                continue
+            }
+            if depth == 1 && ts[k].kind == "id" && word != "const" &&
+                (k == item.identifier+2 || ts[k-1].text == ",") && m.names.contains("$scope::$word") {
+                parameters.push(word.clone())
+            }
+        }
+    }
     while i < item.keyword && ts[i].text != "pub" { output.push(ts[i].clone()); i += 1 }
     i = item.keyword
     while i < item.end {
@@ -901,6 +929,10 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
             i += 1
             continue
         }
+        if j == i && i > item.identifier && parameters.contains(word) &&
+            (target.kind == "trait" || target.kind == "struct" || target.kind == "type" || target.kind == "enum") {
+            output.push(t.clone()); i += 1; continue
+        }
         let declaration = i == item.identifier && item.kind != "impl"
         let callable = callable_name(target.kind, target.target)
         let unshadowed = !m.async_early || !callable || j != i || declaration || unshadowed_function_value(ts, item, i)
@@ -927,6 +959,7 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
 priv fn append_item_path(mut output: Vec<lex.Token>, at: lex.Token, path: str) {
     let spelling = if path == "std::result::Result" || path == "core::result::Result" { "Result" }
         else if path.starts_with("std::result::Result::") || path.starts_with("core::result::Result::") { path.split("::")[3].clone() }
+        else if path == "std::borrow::ToOwned" { "ToOwned" }
         else if path == "std::ops::Drop" || path == "core::ops::Drop" { "Drop" }
         else if path.starts_with("core::net::") { "std::${path[6..]}" }
         else if path.starts_with("core::marker::") || path.starts_with("std::marker::") {
@@ -1094,7 +1127,7 @@ fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.
             }
         }
         if item.kind == "use" && standard_root && root == "std" && item.visible != item.scope &&
-            (standard_module == "collections" || standard_module == "num" || standard_module == "ffi" || standard_module == "hash" || standard_module == "time") &&
+            (standard_module == "collections" || standard_module == "borrow" || standard_module == "num" || standard_module == "ffi" || standard_module == "hash" || standard_module == "time") &&
             sequence_at(tokens,item.keyword+2,["::",standard_module.clone(),"::"]) && tokens[item.keyword+6].text != "::" &&
             (tokens[item.keyword+5].text == "{" || standard_export(standard_module,tokens[item.keyword+5].text)) {
             m.read_standard_use(tokens,item,standard_module)?

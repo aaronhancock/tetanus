@@ -35,6 +35,10 @@ Boolean and integer atomics lower to Blood's native atomics. [Memory tests](../t
 
 The standalone and Cargo emit commands can write a complete Blood package. `std::hint::spin_loop` uses a generated C shim with a single FFI symbol grant. On the measured ARM64 host, the independently built Blood program emitted the same `isb` instruction as rustc. [Native call tests](../tests/native_calls.py) compare the package's output with Rust and check that emission refuses to replace an existing directory.
 
+Bounded byte pointers support `addr`, casts to `usize`, and immediate aligned or unaligned integer loads after a pointer cast. The generated package includes a small C shim when it needs a native address. The [native package comparison](../tests/native_calls.py) verifies the symbol grants and compares the emitted Blood build with Rust. General casts and arithmetic across multiple pointer backings remain open.
+
+Shared slice loops support `skip`, `take`, `rev`, `copied`, and a single `enumerate` in a windowed chain. The [iterator fixture](../tests/pass/iterator_adapters.rs) checks reverse order, original enumeration indices, and empty windows. The [integer fixture](../tests/pass/integers.rs) compares wraparound arithmetic and shift counts for native and 128-bit integers.
+
 The three `SeekFrom` variants retain their Rust offset types. `File::seek` uses Blood's native file descriptor seek. [Memory tests](../tests/memory_cases.py) compare all three origins, negative offsets, an out-of-range start offset, and subsequent reads. They also compare `IoSlice` construction, indexing, and read-only views, including Rust's rejection of a view that outlives its backing bytes. Mutable `IoSlice` storage and vectored I/O remain open.
 
 Tetanus supports `thread_local!` keys with supported constant initializers and payloads without custom destructors. Each translated native thread has its own storage. [Cell tests](../tests/cell_cases.py) compare reentrant `with` and `try_with` access, worker isolation and rejection of an escaped borrow. Lazy initialization and thread-local destructors still need support. [Cargo tests](../tests/cargo.py) also verify that reachable mode retains textual macros and restores dependencies referenced by a generated module.
@@ -1097,9 +1101,9 @@ The trusted path uses Cargo for resolution and validation. The executable in eac
 | cfg-if 1.0.4 | Conditional function selection by pointer width | Requires expansion. Only the 64-bit branch runs on this host. |
 | rustversion 1.0.23 | Select a function using compiler version attributes | Requires expansion. The tested compiler takes the branch for 1.70 or newer. |
 | itoa 1.0.19 | Buffer formatting with signed and unsigned integers | Both callers pass from Rust source, including a separate build of the emitted Blood. The full upstream test suite remains unmeasured. |
-| memchr 2.8.4 | Forward, reverse and substring byte searches, missing and empty matches | The normal registry run uses scalar search. Source translation of the base caller gets through borrowed byte cursor records and callbacks, then stops at a raw pointer cast used for vector alignment. The extended caller gets through enum variants containing borrowed and boxed slices and the unsafe function pointer alias. It first stops at a `#[non_exhaustive]` enum. |
+| memchr 2.8.4 | Forward, reverse and substring byte searches, missing and empty matches | The base caller builds from Rust source and runs as a standalone Blood package with a generated C address shim. The extended caller reaches a search function that takes separate raw pointer ranges for the haystack and needle. The normal registry run also tests the scalar API lowering. |
 | smallvec 1.16.7 | Typed creation, append, indexing, reversal, pop and conversion | The base and extended callers pass with `--source-only --extended smallvec` and rebuild as standalone Blood. The extended caller exercises the inline-to-heap transition, reversal, pop and conversion into `Vec`. The normal registry run tests the Blood API path, and the full upstream SmallVec suite remains unmeasured. |
-| serde_json 1.0.157 | Decode typed integers, booleans and integer vectors, encode a vector, reject malformed input | Uses Blood JSON and its error type. Custom Serde implementations and exact error details are unverified. Source translation gets through the borrowed result in the byte-slice deserializer and the standard `Error` supertrait. It first stops at Serde's `BinaryHeap<T>` serialization implementation, which uses a shared receiver without requiring `T: Ord`. |
+| serde_json 1.0.157 | Decode typed integers, booleans and integer vectors, encode a vector, reject malformed input | Uses Blood JSON and its error type. Source translation gets through shared heap use, iterator associated types, `Cow<str>` and forward result aliases. It stops at `std::io::Error::new` with a custom error payload. Custom Serde implementations and exact error details are unverified. |
 | tokio 1.55.0 with `sync` | Send, try to receive, close, handle a failed send and drop endpoints | The standard and extended one-shot callers pass directly from Rust source with `--source-only --extended tokio` and rebuild in isolated Blood packages. The normal registry run also exercises the Blood API path. Tokio's executor and broader crate coverage remain unverified. |
 
 Eligibility for API lowering requires `--trusted --reachable`, the crates.io identity, a pinned version, the local Cargo registry source directory, and matching fingerprints for the manifest, build script if present and every file under `src`. The emitter labels these operations. Local modules and imports take precedence over dependency aliases. [Guard tests](../tests/registry_guards.py) cover changed vendor sources, patches, local names, Cargo rejection and opt-out behavior. Configuration queries for target CPU features and supported atomic widths can invoke `rustc --print cfg`. Projecting items from a dependency using `#![no_std]` does not establish bare-metal support.
@@ -1108,7 +1112,7 @@ The [standard-library comparison](../tests/pass/serde_std_support.rs) exercises 
 
 `VecDeque` uses Blood's double-ended queue. `LinkedList` keeps elements in individual boxes and supports insertion, removal and borrowing at either end. The comparison also covers constant string slice arrays. Linked-list iterators and elements with custom Rust destructors remain unsupported.
 
-Generic `BinaryHeap<T>` declarations require a provable `T: Ord` bound. Rust permits some uses of an unbounded heap, including inspecting its length. Those declarations remain unsupported.
+Shared `BinaryHeap<T>` receivers can use selected observers such as `len`, `is_empty` and `peek` without a `T: Ord` bound. Operations that require ordering still need a provable bound.
 
 On Unix, supported `OsString` operations preserve arbitrary bytes, including embedded NUL and invalid UTF-8. Byte views borrow stable named storage. The Unix conversion methods require the corresponding extension traits in scope.
 
@@ -1141,7 +1145,7 @@ python3 tests/registry_cases.py --source-only
 make upstream
 ```
 
-The source-only run passes eight of ten pinned callers, including the two that require macro expansion. The `memchr` and `serde_json` callers remain blocked on the stock toolchain. The [upstream setup](../tests/UPSTREAM.md) identifies the pinned archive, and the [standalone results](../tests/upstream-standalone.csv) record the current disagreements.
+The source-only run passes nine of ten pinned base callers, including the two that require macro expansion. The extended `memchr` caller and source-only `serde_json` remain incomplete on the stock toolchain. The [upstream setup](../tests/UPSTREAM.md) identifies the pinned archive, and the [standalone results](../tests/upstream-standalone.csv) record the current disagreements.
 
 ## Performance criteria
 

@@ -35,6 +35,11 @@ if untested:
 
 
 REJECT = {
+    "cyclic_iterator_item": "trait T: Iterator<Item = Option<Self::Item>> {} fn main() {}",
+    "mutate_slice_during_skip_count": (
+        "fn main() { let mut values = vec![1u8, 2]; "
+        "for _ in values.iter().skip({ values.push(3); 1 }) {} }"
+    ),
     "unimported_error_trait": (
         '#[derive(Debug)] struct Failure; impl std::fmt::Display for Failure { '
         "fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { "

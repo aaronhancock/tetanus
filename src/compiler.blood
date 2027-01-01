@@ -149,6 +149,8 @@ struct Record {
 struct Parser {
     seek_type: str = "",
     spin_hint: bool = false,
+    byte_address: bool = false,
+    used_byte_address: bool = false,
     allocation_failure: bool = false,
     ordered_maps: bool = false,
     scalar_loan_cells: bool = false,
@@ -1323,6 +1325,19 @@ fn translate_tokens(move tokens: Vec<lex.Token>) -> str fails { Diagnostic } {
 }
 
 priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: bool) -> str fails { Diagnostic } {
+    // Retain the input only when the source or a macro can spell a pointer
+    // projection. Add the native capability only if typed lowering used it.
+    let may_project = for t in tokens {
+        if t.kind == "id" && (t.text == "addr" || t.text == "as" || t.text == "cast") { break true }
+    } else { false }
+    if !may_project { return translate_native(move tokens, panic_tests, release, false)?.0 }
+    let (code, used) = translate_native(tokens.clone(), panic_tests, release, false)?
+    if !used { return move code }
+    translate_native(move tokens, panic_tests, release, true)?.0
+}
+
+priv fn translate_native(move tokens: Vec<lex.Token>, panic_tests: bool, release: bool,
+                         byte_address: bool) -> (str, bool) fails { Diagnostic } {
     let cfg = false
     let macros = false
     let asynchronous = false
@@ -1440,7 +1455,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         if tokens[i].kind == "id" && (tokens[i].text == "std" || tokens[i].text == "alloc") &&
             sequence_at(tokens,i+1,["::","alloc","::","handle_alloc_error","("]) { break true }
     } else { false }
-    let p = Parser { raw_vectors, allocations, allocation_failure, local_box, cell_mode, services, panic_tests, indirect, tokens, borrow_aliases, ordered_maps, spin_hint,
+    let p = Parser { raw_vectors, allocations, allocation_failure, local_box, cell_mode, services, panic_tests, indirect, tokens, borrow_aliases, ordered_maps, spin_hint, byte_address,
                      functions: [], records: [], enums: [], locals: [] }
     if ordering { p.install_ordering() }
     if range_bound { p.install_range_bound() }
@@ -1647,6 +1662,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     out.push(system)
     if out.contains("tt_seek_fd(") && p.seek_type != "" { out.push(seek_support(p.seek_type)) }
     if p.spin_hint { out.push(SPIN_SERVICE) }
+    if p.byte_address { out.push(BYTE_ADDRESS_SERVICE) }
     let memory = memory_support(out)
     out.push(memory)
     let helpers = method_support(out)
@@ -1656,5 +1672,5 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     let signed_wide = out.contains("TtI128") || out.contains("tt_i128_")
     if signed_wide || out.contains("TtU128") || out.contains("tt_u128_") { out.push(wide_support()) }
     if signed_wide { out.push(signed_wide_support()) }
-    out
+    (out, p.used_byte_address)
 }

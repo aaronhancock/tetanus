@@ -245,6 +245,12 @@ struct Callback {
 fn Parser.callback(mut p: Parser, parameter: str, hint: str, inline: bool) -> Callback fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
     let arg = if parameter.is_empty() { "" } else { "mapper_${p.pos}" }
+    if !arg.is_empty() && sequence_at(p.tokens,p.pos,["Into","::","into"]) &&
+        p.trait_index("Into").is_none() && p.record("Into").is_none() && p.enum_index("Into").is_none() {
+        p.pos += 3
+        let body = p.convert_value(expr(arg,parameter),hint,"into",at)?
+        return Callback { arg, body }
+    }
     if p.eat("From") {
         p.expect("::")?
         p.expect("from")?
@@ -436,7 +442,7 @@ priv fn Parser.closure_method(mut p: Parser, recv: Expr, at: lex.Token, types: V
     if name == "map" && ((result && expected.starts_with("Result<")) || (!result && expected.starts_with("Option<"))) {
         let item = type_args(expected)[0]
         let end = p.outer_token(p.pos, p.tokens.len(), ")")
-        if numeric_type(item) && end+1 < p.tokens.len() && p.tokens[end+1].text != "." && p.tokens[end+1].text != "?" {
+        if (numeric_type(item) || sequence_at(p.tokens,p.pos,["Into","::","into"])) && end+1 < p.tokens.len() && p.tokens[end+1].text != "." && p.tokens[end+1].text != "?" {
             hint = item.clone()
         }
     }

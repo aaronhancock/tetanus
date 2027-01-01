@@ -75,6 +75,9 @@ fn Parser.standard_type_name(p: Parser, ty: str, at: lex.Token, depth: u64) -> s
 }
 
 fn compound(name: str, args: Vec<str>) -> str {
+    // Keep a generic Cow receiver distinct until its borrowed type
+    // selects the installed Cow<str> representation.
+    if name == "#Cow" && args.len() == 2 && args[0] == "str" { return args[1].clone() }
     // The error type may become concrete only after projecting Self::Error.
     if name == "Result" && args.len() == 2 && args[0] == "()" && args[1] == "#FmtError" { return "FmtResult" }
     // An explicit default hasher and the omitted default denote one Rust type.
@@ -416,11 +419,13 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
         p.pos += width+1
         p.open_type()?
         if p.tokens[p.pos].kind == "lifetime" { p.pos += 1; p.expect(",")? }
-        p.expect("str")?
+        let item = if p.at("str") || (p.impl_receiver && for param in p.impl_types {
+            if p.at(param.name) { break true }
+        } else { false }) { p.ident()? } else { fail p.error("expected str or a generic Cow receiver") }
         let _ = p.eat(",")
         p.close_type()?
         p.install_cow_str()
-        return p.cow_str.clone()
+        return compound("#Cow",[item,p.cow_str.clone()])
     }
     let vec_module = sequence_at(p.tokens,p.pos+1,["::","IntoIter","<"]) &&
         (for b in p.imported { if b.ty == "#StandardModule" && b.code == "vec" && b.name == p.peek() && b.private_scope == p.tokens[p.pos].scope { break true } } else { false })
@@ -473,6 +478,7 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
         let owner = p.read_type()?
         p.expect("as")?
         let lifetimes = if p.checking_ranked_cast || p.signature_trait != "" { p.type_lifetimes(p.pos) } else { [] }
+        let into_iter = p.at("IntoIterator") && p.tokens[p.pos+1].text == ">"
         let trait_name = p.read_type()?
         if p.checking_ranked_cast {
             p.check_ranked_projection(owner, trait_name, lifetimes, at)?
@@ -491,6 +497,10 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
                     if b.name == "Self::$field" { return b.ty.clone() }
                 }
             }
+        }
+        if into_iter && field == "IntoIter" && (owner.starts_with("Vec<") || owner.starts_with("#BTreeMap<")) &&
+            p.trait_index("IntoIterator").is_none() && p.later_interface("IntoIterator") == 0 {
+            return p.concrete_type("#Projection$field<$owner, $trait_name>",p.substitutions,at)?
         }
         let projected = "#Projection$field<$owner, $trait_name>"
         if for f in p.functions { if f.start < p.pos && p.pos < f.end { break true } } else { false } {

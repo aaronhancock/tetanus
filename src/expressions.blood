@@ -74,7 +74,8 @@ fn binary(lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
                 let result = saturating_value(item,lhs.code,rhs.code,"saturating_$op_name")
                 return expr(result.code,ty)
             }
-            return expr("std.${integer.target(item)}.wrapping_$op_name(${lhs.code}, ${rhs.code})",ty)
+            let result = wrapping_binary(item, "wrapping_$op_name", lhs.code, rhs.code)
+            return expr(result.code, ty)
         }
     }
     if scalar_type(ty) { return scalar_binary(expr(lhs.code, ty), op, expr(rhs.code, other))? }
@@ -315,6 +316,10 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
                 continue
             }
             if is_ref(left.ty) && ty == "#AddrConst<_>" { ty = "#Const<${pointee(left.ty)}>" }
+            if ty == "usize" && byte_cursor(left.ty) {
+                left = p.byte_pointer_address(left, op)?
+                continue
+            }
             if integer_pointer(left.ty) || ty.starts_with("#Const<") || integer_pointer(ty) {
                 if ty == "#Const<[#MaybeUninit<u8>]>" {
                     if !shared_slice(left.ty) { fail error_at(op, "expected a shared byte slice") }

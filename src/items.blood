@@ -327,6 +327,29 @@ fn Parser.constant(mut p: Parser, scope: str, interface: str) fails { Diagnostic
     p.definitions.push("\nconst $code: ${blood_type(value.ty)} = ${value.code}\n")
 }
 
+// Resolve a later projection alias inside a record field. The actual
+// field remains a projection so ordinary declaration and storage checks
+// can prove its bound and select the layout after specialization.
+priv fn Parser.forward_alias(p: Parser, ty: str, name: str, names: Vec<str>, target: str, depth:u64) -> str fails { Diagnostic } {
+    if !ty.contains(name) { return ty.clone() }
+    if depth >= 128 { fail p.error("type alias nesting limit exceeded") }
+    if is_ref(ty) {
+        let prefix = if ty.starts_with("&mut ") { "&mut " } else { "&" }
+        return "$prefix${p.forward_alias(pointee(ty),name,names,target,depth+1)?}"
+    }
+    if ty.starts_with("[") {
+        let inner = element(ty)
+        return "[${p.forward_alias(inner,name,names,target,depth+1)?}${ty[inner.len()+1..]}"
+    }
+    let args = type_args(ty)
+    for i in 0..args.len() { args[i] = p.forward_alias(args[i],name,names,target,depth+1)? }
+    if type_name(ty) != name { return if args.is_empty() { ty.clone() } else { compound(type_name(ty),args) } }
+    if names.len() != args.len() { fail p.error("wrong type argument count for alias") }
+    let mapping:Vec<Binding> = []
+    for i in 0..args.len() { mapping.push(Binding {name:names[i].clone(),code:"",ty:args[i].clone()}) }
+    substitute(target,mapping)
+}
+
 fn Parser.alias(mut p: Parser) fails { Diagnostic } {
     let name = p.type_ident()?
     let generic = p.pos
@@ -340,7 +363,29 @@ fn Parser.alias(mut p: Parser) fails { Diagnostic } {
     }
     p.expect(";")?
     for alias in p.aliases { if alias.name == name { fail p.error("duplicate type alias '$name'") } }
-    if ty.starts_with("#BTreeMap<") || tree_slot(ty) {
+    // Function signatures may precede a result alias. Only expand the
+    // owned form here: borrowed outputs need region analysis at parsing.
+    if ty.starts_with("Result<") && !ty.contains("&") && p.declared_lifetimes(generic).is_empty() {
+        for i in 0..p.functions.len() {
+            let field = p.functions[i].result
+            if type_name(field) != name || field.contains("&") ||
+                (for param in p.functions[i].generic { if param.name == name { break true } } else { false }) { continue }
+            p.functions[i].result = p.forward_alias(field,name,names,ty,0)?
+        }
+    }
+    if ty.starts_with("#Projection") && p.declared_lifetimes(generic).is_empty() {
+        for i in 0..p.records.len() {
+            if for param in p.records[i].generic { if param.name == name { break true } } else { false } { continue }
+            for j in 0..p.records[i].fields.len() {
+                let field = p.records[i].fields[j].ty
+                if !field.contains(name) { continue }
+                p.records[i].fields[j].ty = p.forward_alias(field,name,names,ty,0)?
+            }
+        }
+    }
+    if ty.starts_with("#BTreeMap<") || tree_slot(ty) || ty.starts_with("#TreeCursor<") || owned_tree_cursor(ty) || ty == "Box<str>" {
+        let declared = p.declared_lifetimes(generic)
+        let underlying = p.type_lifetimes(start)
         for i in 0..p.records.len() {
             if for param in p.records[i].generic { if param.name == name { break true } } else { false } { continue }
             for j in 0..p.records[i].fields.len() {
@@ -350,6 +395,17 @@ fn Parser.alias(mut p: Parser) fails { Diagnostic } {
                 if names.len() != args.len() { fail p.error("wrong type argument count for alias") }
                 let mapping: Vec<Binding> = []
                 for n in 0..args.len() { mapping.push(Binding { name: names[n].clone(), code: "", ty: args[n].clone() }) }
+                if ty.starts_with("#TreeCursor<") {
+                    let regions = p.records[i].fields[j].type_lifetimes
+                    if declared.len() != 1 || underlying.len() != 1 || declared[0] != underlying[0] ||
+                        regions.len() != 1 || !p.records[i].lifetimes.contains(regions[0]) {
+                        fail p.error("borrowed iterator field requires a declared lifetime")
+                    }
+                    p.records[i].fields[j].lifetime = regions[0].clone()
+                } else if (ty == "Box<str>" || owned_tree_cursor(ty)) &&
+                    (!declared.is_empty() || !p.records[i].fields[j].type_lifetimes.is_empty()) {
+                    fail p.error("owned alias does not take a lifetime")
+                }
                 p.records[i].fields[j].ty = substitute(ty, mapping)
             }
         }

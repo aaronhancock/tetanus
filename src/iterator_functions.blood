@@ -636,6 +636,11 @@ fn Parser.enumerated_loop(mut p: Parser, start: lex.Token) -> str fails { Diagno
     let base = p.locals.len()
     let idx = p.bind(index, "usize", false)
     let var = p.bind(name, item, false)
+    if source.entry_slot != "" {
+        if !deref && is_ref(ty) { p.locals[p.locals.len()-1].roots = source.roots.clone() }
+        let body = p.iter_body(start, base, source.roots)?
+        return "${source.code}let $idx = ${source.entry_setup}; let $var = ${source.entry_slot}; $body }"
+    }
     let counter = "counter_${p.pos}"
     let body = p.iter_body(start, base)?
     "let $counter = 0u64\n${p.indent()}for $var in ${source.code} { let $idx = $counter; $counter += 1; $body }"

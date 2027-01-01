@@ -104,6 +104,22 @@ fn tt_u128_mul(a: TtU128, b: TtU128) -> TtU128 {
     TtU128 { hi: low.hi + a.hi * b.lo + a.lo * b.hi, lo: low.lo }
 }
 
+fn tt_u128_wrapping_add(a: TtU128, b: TtU128) -> TtU128 {
+    let (lo, carry) = a.lo.carrying_add(b.lo, false)
+    TtU128 { hi: a.hi.carrying_add(b.hi, carry).0, lo }
+}
+
+fn tt_u128_wrapping_sub(a: TtU128, b: TtU128) -> TtU128 {
+    let (lo, borrow) = a.lo.borrowing_sub(b.lo, false)
+    TtU128 { hi: a.hi.borrowing_sub(b.hi, borrow).0, lo }
+}
+
+fn tt_u128_wrapping_mul(a: TtU128, b: TtU128) -> TtU128 {
+    let low = a.lo.mul_wide(b.lo)
+    let cross = std.u64.wrapping_add(std.u64.wrapping_mul(a.hi, b.lo), std.u64.wrapping_mul(a.lo, b.hi))
+    TtU128 { hi: std.u64.wrapping_add(low.hi, cross), lo: low.lo }
+}
+
 fn tt_u128_count(n: TtU128) -> u64 {
     assert n.hi == 0
     n.lo

@@ -305,6 +305,13 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         p.finish_args()?
         return bit_count(recv,name)
     }
+    if wrapping_method(at.text, name) {
+        p.expect("(")?
+        let recv = p.expression(0, at.text)?
+        require_type(at, at.text, recv.ty)?
+        if name != "wrapping_neg" { p.expect(",")? }
+        return p.wrapping_call(recv, name)?
+    }
     if native_checked_method(at.text, name) {
         p.expect("(")?
         let recv = p.expression(0, at.text)?
@@ -429,6 +436,9 @@ priv fn Parser.shared_member(mut p: Parser, recv: Expr, target: str, at: lex.Tok
 
 fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
+    if byte_cursor(recv.ty) && sequence_at(p.tokens, p.pos, ["cast", "::", "<"]) {
+        return p.byte_cursor_read(recv, at)?
+    }
     if at.text == "into_boxed_str" && recv.ty == "String" && p.tokens[p.pos+1].text == "(" {
         p.pos += 1
         p.expect("(")?
@@ -1205,6 +1215,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         return expr("($code).$name(${value.code})", "bool")
     }
     if bit_count_method(ty,name) { p.finish_args()?; return bit_count(recv,name) }
+    if wrapping_method(ty, name) { return p.wrapping_call(recv, name)? }
     if native_checked_method(ty, name) { return p.native_checked_call(recv, at)? }
     p.expect(")")?
     if recv.slice_span != "" && (name == "len" || name == "is_empty") && (p.slot_owner(recv.slice_origin, element(ty)) != "" || p.slice_enum(recv.slice_origin, element(ty), at)?.is_some()) {

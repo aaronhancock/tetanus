@@ -19,6 +19,8 @@ fn Parser.declares_member(p: Parser, base: str, member: str, conservative: bool 
         seen.push(name.clone())
         if member == "Output" && (name == "Index" || name == "IndexMut") && p.trait_index(name).is_none() { return true }
         let .Some(n) = p.trait_index(name) else {
+            if (name == "Iterator" || name == "IntoIterator") && member == "Item" { return true }
+            if name == "IntoIterator" && member == "IntoIter" { return true }
             // Standard traits are not all represented by declarations.
             // For name resolution, an unknown contributor can make an
             // unqualified projection ambiguous.
@@ -35,6 +37,20 @@ fn Parser.declares_member(p: Parser, base: str, member: str, conservative: bool 
         if p.traits[n].associated.contains(member) { return true }
         for parent in p.traits[n].parents { pending.push(type_name(parent)) }
     }
+    false
+}
+
+// An associated equality in a supertrait must obtain its value
+// independently of that same equality.
+priv fn cyclic_supertrait_value(ty: str, head: str, member: str) -> bool {
+    if is_ref(ty) { return cyclic_supertrait_value(pointee(ty), head, member) }
+    if ty.starts_with("[") { return cyclic_supertrait_value(element(ty), head, member) }
+    let name = type_name(ty)
+    if name == member { return true }
+    let args = type_args(ty)
+    if name == "#Projection${member[6..]}" &&
+        args.len() == 2 && args[0] == "Self" && args[1] == head { return true }
+    for arg in args { if cyclic_supertrait_value(arg, head, member) { return true } }
     false
 }
 
@@ -165,6 +181,9 @@ fn Parser.declared_type(p: Parser, ty: str, env: Vec<Binding>, interface: str,
     }
     // Blood's heap requires Ord on its element type. Check before
     // specialization so an ordered caller cannot hide a missing bound.
+    if base == "#Cow" && !p.prove_bound(args[0],"ToOwned",env,[]) {
+        fail p.error("Cow requires ToOwned")
+    }
     if base == "#Heap" && !p.prove_bound(args[0],"Ord",env,[]) {
         fail p.error("BinaryHeap element '${args[0]}' requires Ord")
     }
@@ -180,6 +199,11 @@ fn Parser.declared_type(p: Parser, ty: str, env: Vec<Binding>, interface: str,
     }
     if p.record(base) is .Some(n) {
         p.application_bounds(base, args, p.records[n].generic, env)?
+        for field in p.records[n].fields {
+            if !field.ty.starts_with("&mut #Heap<") { continue }
+            let item = substitute(type_args(pointee(field.ty))[0],p.records[n].types_for(ty))
+            if !p.prove_bound(item,"Ord",env,[]) { fail p.error("BinaryHeap element '$item' requires Ord") }
+        }
         if p.records[n].generic.len() == 1 && p.records[n].generic[0].const_u64 {
             if args[0].starts_with("#U64V_") { return }
             for param in env { if param.const_u64 && param.name == args[0] { return } }
@@ -589,7 +613,36 @@ priv fn Parser.field_shape(p: Parser, field: str, generic: Vec<Binding>) -> str 
     compound(type_name(field), args)
 }
 
+// The collection's optional hasher remains in the Rust type until
+// specialization. RandomState then folds to the default collection.
+fn hasher_parameter(ty: str) -> str {
+    let base = type_name(ty)
+    if !hash_name(base) { return "" }
+    let args = type_args(ty)
+    if (base == "HashSet" && args.len() == 2) || (base == "HashMap" && args.len() == 3) {
+        return args[args.len()-1].clone()
+    }
+    ""
+}
+
 fn Parser.validate_field(p: Parser, field: str, generic: Vec<Binding>, placeholders: Vec<Binding>) fails { Diagnostic } {
+    if field.starts_with("#PhantomData<Hash") || field.starts_with("&mut Hash") {
+        let collection = if is_ref(field) { pointee(field) } else { type_args(field)[0].clone() }
+        let hasher = hasher_parameter(collection)
+        if hasher != "" {
+            for param in generic {
+                if param.name != hasher { continue }
+                let args = type_args(collection)
+                for i in 0..args.len()-1 { p.validate_type(substitute(p.field_shape(args[i],generic)?,placeholders))? }
+                return
+            }
+        }
+    }
+    if field.starts_with("#PhantomData<#Heap<") || field.starts_with("&mut #Heap<") {
+        let heap = if is_ref(field) { pointee(field) } else { type_args(field)[0].clone() }
+        let item = type_args(heap)[0]
+        for param in generic { if item == param.name { return } }
+    }
     // UnsafeCell storage is checked when the generic payload is known.
     if unsafe_cell(field) {
         for param in generic { if type_args(field)[0] == param.name { return } }
@@ -722,6 +775,24 @@ fn Parser.check_projection_method(p: Parser, f: Function, site: u64) -> str fail
     target.name.clone()
 }
 
+// A shared BinaryHeap receiver does not require ordering. Keep the
+// existing Ord proof for ownership, mutation, and construction.
+priv fn Parser.shared_heap_receiver(p: Parser, f: Function) -> bool {
+    if !f.owner.starts_with("#Heap<") || f.params.is_empty() || f.params[0].name != "self" ||
+        f.params[0].ty != "&${f.owner}" || f.impl_trait == "" { return false }
+    let i = f.start+1
+    if i+5 == f.end-1 && p.tokens[i].text == "self" && p.tokens[i+1].text == "." &&
+        sequence_at(p.tokens,i+3,["(",")"]) {
+        let name = p.tokens[i+2].text
+        return name == "len" || name == "is_empty" || name == "capacity" || name == "peek"
+    }
+    if i+6 != f.end-1 || p.tokens[i+1].text != "." || !sequence_at(p.tokens,i+3,["(","self",")"]) { return false }
+    for param in f.params {
+        if param.name != "self" && param.name == p.tokens[i].text { return true }
+    }
+    false
+}
+
 fn Parser.check_declarations(p: Parser) fails { Diagnostic } {
     for f in p.functions {
         if f.owner == "" || f.owner == "Self" { continue }
@@ -764,7 +835,12 @@ fn Parser.check_declarations(p: Parser) fails { Diagnostic } {
     for item in p.records {
         p.declared_bounds(item.generic)?
         for field in item.fields {
-            p.declared_type(field.ty, item.generic, "", 0)?
+            // Phantom storage and an uninstantiated borrowed heap field
+            // do not invoke Ord. Check a borrowed field on use below.
+            if field.ty.starts_with("#PhantomData<#Heap<") || field.ty.starts_with("&mut #Heap<") {
+                let heap = if is_ref(field.ty) { pointee(field.ty) } else { type_args(field.ty)[0].clone() }
+                p.declared_type(type_args(heap)[0],item.generic,"",0)?
+            } else { p.declared_type(field.ty, item.generic, "", 0)? }
             if item.derives.contains("Clone") { p.clone_payload(field.ty)? }
         }
     }
@@ -783,7 +859,15 @@ fn Parser.check_declarations(p: Parser) fails { Diagnostic } {
         let head = if env.is_empty() { item.name.clone() } else { compound(item.name, [t.name.clone() for t in env]) }
         env.push(Binding { name: "Self", ty: "", code: head })
         p.declared_bounds(item.generic)?
-        for parent in item.parents { p.declared_type(parent, env, item.name, 0)? }
+        for parent in item.parents {
+            let (path, aliases) = trait_parts(parent)
+            for alias in aliases {
+                if cyclic_supertrait_value(alias.ty, path, alias.name) {
+                    fail p.error("cyclic associated type equality '${alias.name}' in '$path'")
+                }
+            }
+            p.declared_type(parent, env, item.name, 0)?
+        }
         for member in item.requirements {
             for b in member.code.split("+") { p.declared_type(b, env, item.name, 0)? }
         }
@@ -814,7 +898,10 @@ fn Parser.check_declarations(p: Parser) fails { Diagnostic } {
             let _ = p.deref_field(entry, entry.owner, entry.associated[0].ty, p.tokens[start])?
         }
         p.declared_bounds(entry.generic)?
-        p.declared_type(entry.owner, entry.generic, "", 0)?
+        let shared = entry.owner.starts_with("#Heap<") && !entry.methods.is_empty() &&
+            (for method in entry.methods { if !p.shared_heap_receiver(p.functions[method]) { break false } } else { true })
+        let owner = if shared { type_args(entry.owner)[0].clone() } else { entry.owner.clone() }
+        p.declared_type(owner, entry.generic, "", 0)?
         let args = type_args(entry.name)
         for arg in args { p.declared_type(arg, entry.generic, "", 0)? }
         // Empty marker impls have no method signature to expose a missing
@@ -859,6 +946,7 @@ fn Parser.check_declarations(p: Parser) fails { Diagnostic } {
         p.declared_bounds(f.generic)?
         for arg in f.params {
             if arg.ty.starts_with("dyn ") { fail p.error("a by-value trait object must be Sized") }
+            if arg.name == "self" && p.shared_heap_receiver(f) { continue }
             p.declared_type(arg.ty, f.generic, "", 0)?
         }
         if f.result.starts_with("dyn ") { fail p.error("a returned trait object must be Sized") }

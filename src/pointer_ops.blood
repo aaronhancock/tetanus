@@ -280,8 +280,49 @@ fn Parser.ptr_free_call(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     p.ptr_access(source, op)?
 }
 
+fn byte_cursor(ty: str) -> bool { ty == "#BoundConst<u8>" || ty == "#BoundMut<u8>" }
+
+fn Parser.byte_pointer_address(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let root = recv.slice_origin
+    if root == "" { fail error_at(at, "missing byte pointer backing") }
+    p.check_backing(root, at)?
+    p.used_byte_address = true
+    expr("(TtByteAddress.base($root) + (${recv.code}).start)", "usize")
+}
+
+fn Parser.byte_cursor_read(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    p.pos += 2
+    let types = p.type_list()?
+    if types.len() != 1 { fail error_at(at, "pointer cast requires one pointee type") }
+    let ty = types[0]
+    let target = integer.target(ty)
+    let width = (std.num.parse_u64(target[1..]) ?? 0)/8
+    if !integer.valid(ty) || (width != 2 && width != 4 && width != 8) {
+        fail error_at(at, "expected a native integer pointee")
+    }
+    p.expect("(")?
+    p.finish_args()?
+    p.expect(".")?
+    let aligned = p.eat("read")
+    if !aligned { p.expect("read_unaligned")? }
+    p.expect("(")?
+    p.finish_args()?
+    if p.unsafe_depth == 0 { fail error_at(at, "raw pointer read requires unsafe") }
+    let root = recv.slice_origin
+    p.check_backing(root, at)?
+    let alignment = if aligned {
+        p.used_byte_address = true
+        "let address = TtByteAddress.base($root) + cursor.start; assert (address & ${width-1}u64) == 0u64; "
+    } else { "" }
+    expr("({ let cursor = ${recv.code}; assert ${width}u64 <= cursor.end-cursor.start; ${alignment}std.bytes.load_${target}_le($root, cursor.start) })", ty)
+}
+
 fn Parser.ptr_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
     let name = at.text
+    if name == "addr" && byte_cursor(recv.ty) {
+        p.finish_args()?
+        return p.byte_pointer_address(recv,at)?
+    }
     if name == "is_null" {
         p.expect(")")?
         if backed_ptr(recv.ty) { return expr("({ let _ = ${recv.code}; false })", "bool") }
@@ -297,6 +338,10 @@ fn Parser.ptr_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { D
         name == "copy_from_nonoverlapping" { return p.ptr_copy(recv, at, name.starts_with("copy_from"))? }
     if recv.ty == "#BoundConst<u8>" && sequence_at(p.tokens,p.pos,[")",".","saturating_sub","("]) {
         return p.cursor_difference(recv,at)?
+    }
+    if recv.ty == "#BoundConst<u8>" && p.address_projection_method(at)? {
+        p.finish_args()?
+        return p.byte_pointer_address(recv, at)?
     }
     if name == "wrapping_add" && backed_ptr(recv.ty) {
         // Only the original slice's one-past pointer is known not to wrap.
@@ -722,17 +767,19 @@ fn Parser.copy_allocation(p: Parser, src: Expr, dst: Expr, at: lex.Token) -> str
 // A difference of two addresses in the same allocation is independent
 // of the allocation's numeric base. Admit an extension method only when
 // its resolved body is exactly the side-effect-free pointer cast.
+priv fn Parser.address_projection_method(p: Parser, at: lex.Token) -> bool fails { Diagnostic } {
+    let name = at.text
+    let owner = if p.has_trait_method("#Const<u8>",name) { "#Const<u8>" } else { "#AddrConst<u8>" }
+    if !p.has_trait_method(owner, name) { return false }
+    let index = p.resolve_call(owner, "", name, at, "", false)?
+    let f = p.functions[index]
+    !f.unsafe_fn && f.params.len() == 1 && f.params[0].name == "self" && f.params[0].ty == f.owner &&
+        f.result == "usize" && sequence_at(p.tokens, f.start, ["{", "self", "as", "usize", "}"])
+}
+
 priv fn Parser.cursor_difference(mut p:Parser, recv:Expr, at:lex.Token) -> Expr fails { Diagnostic } {
     let name = at.text
-    if name != "addr" {
-        let owner = if p.has_trait_method("#Const<u8>",name) { "#Const<u8>" } else { "#AddrConst<u8>" }
-        let index = p.resolve_call(owner,"",name,at,"",false)?
-        let f = p.functions[index]
-        if f.unsafe_fn || f.params.len() != 1 || f.params[0].name != "self" || f.params[0].ty != f.owner ||
-            f.result != "usize" || !sequence_at(p.tokens,f.start,["{","self","as","usize","}"]) {
-            fail error_at(at,"expected an address projection")
-        }
-    }
+    if name != "addr" && !p.address_projection_method(at)? { fail error_at(at, "expected an address projection") }
     p.pos += 4
     let root = p.take()?
     let src = p.local(root.text,root)?

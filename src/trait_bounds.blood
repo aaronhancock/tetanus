@@ -111,6 +111,17 @@ priv fn Parser.infer_bound_pass(p: Parser, mut params: Vec<Binding>, at: lex.Tok
                 if signature != "" { infer(mut params, bound, signature, at)? }
                 continue
             }
+            let family = type_name(bound)
+            if (family == "Iterator" || family == "IntoIterator") && p.trait_index(family).is_none() {
+                let (plain, aliases) = trait_parts(bound)
+                if plain == family && aliases.len() == 1 && aliases[0].name == "Self::Item" {
+                    let item = p.standard_iterator_item(params[i].ty,family)
+                    if item != "" {
+                        infer(mut params,aliases[0].ty,item,at)?
+                        continue
+                    }
+                }
+            }
             let candidate = ""
             if params[i].ty.starts_with("#Hidden") {
                 for promised in type_args(params[i].ty)[1].split("+") {
@@ -429,9 +440,22 @@ fn Parser.bound_includes(p: Parser, owner: str, given: str, need: str) -> bool {
     false
 }
 
-priv fn standard_iterator_item(ty: str, family: str) -> str {
+priv fn Parser.standard_iterator_item(p: Parser, ty: str, family: str) -> str {
     // Standard iterators yield the same item through IntoIterator.
     // Borrowing a collection changes the item, not its element type.
+    // A concrete collection's owned iterator has the same Item even
+    // while the enclosing generic impl still carries its projection.
+    if ty.starts_with("#ProjectionIntoIter<") && p.trait_index("IntoIterator").is_none() {
+        let args = type_args(ty)
+        if args.len() != 2 || args[1] != "IntoIterator" { return "" }
+        let base = type_name(args[0])
+        let fields = type_args(args[0])
+        if (base == "Vec" || base == "#BTreeSet" || base == "HashSet") && !fields.is_empty() {
+            return fields[0].clone()
+        }
+        if (base == "#BTreeMap" || base == "HashMap") && fields.len() >= 2 { return "(${fields[0]}, ${fields[1]})" }
+    }
+    if ty.starts_with("#TreeIntoIter<") { return compound("",type_args(ty)) }
     if ty == "#IoBytes<&[u8]>" { return "Result<u8, IoError>" }
     if ty.starts_with("#TreeCursor<") { return tree_cursor_item(ty) }
     if hidden_iterator(ty) { return type_args(type_args(ty)[1])[0].clone() }
@@ -633,6 +657,7 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
                 return p.prove_bound(pointee(ty), bound, assumptions, path)
             }
         }
+        if ty == "str" && (bound == "ToOwned" || bound == "ToOwned<#AssocOwned<String>>") { return true }
         if type_name(bound) == "ToOwned" && slice_type(ty) {
             let item = element(ty)
             if !p.prove_bound(item, "Clone", assumptions, path) { return false }
@@ -668,7 +693,7 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
         }
         if family == "Iterator" || family == "IntoIterator" ||
             (family == "DoubleEndedIterator" && double_ended_sequence(ty)) {
-            let item = standard_iterator_item(ty, family)
+            let item = p.standard_iterator_item(ty, family)
             if item != "" {
                 if bound == family || bound == "$family<#AssocItem<$item>>" { return true }
                 let (plain, aliases) = trait_parts(bound)
@@ -1195,6 +1220,10 @@ priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, ar
         let target = standard_deref_target(ty)
         if target != "" { return target }
     }
+    if key == "IntoIter" && wanted == "IntoIterator" && p.trait_index(wanted).is_none() {
+        if ty.starts_with("Vec<") { return "#Iter<$ty>" }
+        if ty.starts_with("#BTreeMap<") { return compound("#TreeIntoIter",type_args(ty)) }
+    }
     if key == "Item" {
         for family in ["Iterator", "IntoIterator"] {
             if p.trait_index(family).is_some() { continue }
@@ -1205,7 +1234,7 @@ priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, ar
                 }
             }
             if !visible { continue }
-            let item = standard_iterator_item(ty, family)
+            let item = p.standard_iterator_item(ty, family)
             if item == "" { continue }
             if value != "" { fail error_at(at, "ambiguous associated type 'Item'") }
             value = item

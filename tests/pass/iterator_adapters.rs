@@ -16,6 +16,19 @@ fn pairs(first: Vec<i32>, last: Vec<i32>) -> impl Iterator<Item = i32> {
 }
 
 fn main() {
+    let bytes = [2u8, 4, 6, 8, 10, 12];
+    let mut index = 4usize;
+    for (i, &n) in bytes.iter().enumerate().take(5).skip(2).rev() {
+        assert_eq!(i, index);
+        assert_eq!(n, bytes[index]);
+        index -= 1;
+    }
+    assert_eq!(index, 1);
+    let mut sum = 0u8;
+    for n in bytes.iter().rev().copied().skip(1).take(2) { sum += n; }
+    assert_eq!(sum, 18);
+    for _ in bytes.iter().skip(usize::MAX) { assert!(false); }
+    for _ in bytes.iter().take(0) { assert!(false); }
     let mut cycle = pairs(vec![2], vec![3]);
     for _ in 0..4 {
         print!("{} ", cycle.next().unwrap());

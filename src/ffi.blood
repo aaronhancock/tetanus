@@ -173,6 +173,7 @@ fn Parser.native_providers(p: Parser) -> Vec<str> {
     if !p.foreign.is_empty() { providers.push("TtLibm") }
     if p.allocation_failure { providers.push("TtAllocFailure") }
     if p.spin_hint { providers.push("TtSpinHint") }
+    if p.byte_address { providers.push("TtByteAddress") }
     providers
 }
 
@@ -190,6 +191,24 @@ void tt_spin_loop_hint(void) {
 
 fn needs_spin_source(code: str) -> bool { code.contains(SPIN_SERVICE) }
 
+const BYTE_ADDRESS_SERVICE: str = r#"
+shareable extern service TtByteAddress {
+    fn base(bytes: [u8]) -> u64 = "tt_byte_address"
+}
+"#
+
+const BYTE_ADDRESS_SOURCE: str = r#"
+#include <stddef.h>
+#include <stdint.h>
+
+uint64_t tt_byte_address(const uint8_t *bytes, size_t length) {
+    (void)length;
+    return (uint64_t)(uintptr_t)bytes;
+}
+"#
+
+fn needs_byte_address_source(code: str) -> bool { code.contains(BYTE_ADDRESS_SERVICE) }
+
 // Grant only the symbols in validated service declarations. Quoted
 // strings cannot contain raw newlines and mimic these declarations.
 fn converted_package(code: str) -> str {
@@ -197,6 +216,7 @@ fn converted_package(code: str) -> str {
     let symbols: Vec<str> = []
     let math = false
     let spin = needs_spin_source(code)
+    let byte_address = needs_byte_address_source(code)
     let libc = code.contains("std.os.Libc") && (for line in code.split("\n") {
         if line.starts_with("pub fn main()") && line.contains("std.os.Libc") { break true }
     } else { false })
@@ -209,12 +229,16 @@ fn converted_package(code: str) -> str {
     }
     if code.contains(ALLOC_FAILURE_SERVICE) { symbols.push(literal.quote("abort")) }
     if spin { symbols.push(literal.quote("tt_spin_loop_hint")) }
+    if byte_address { symbols.push(literal.quote("tt_byte_address")) }
     if !symbols.is_empty() {
         manifest.push(", ffi: Ffi { symbols: [${std.text.join(symbols, ", ")}]")
-        if math || spin {
+        if math || spin || byte_address {
             let link: Vec<str> = []
             if math { link.push("libs: [\"m\"]") }
-            if spin { link.push("c_sources: [\"spin_hint.c\"]") }
+            let sources: Vec<str> = []
+            if spin { sources.push(literal.quote("spin_hint.c")) }
+            if byte_address { sources.push(literal.quote("byte_address.c")) }
+            if !sources.is_empty() { link.push("c_sources: [${std.text.join(sources, ", ")}]") }
             manifest.push(", common: Link { ${std.text.join(link, ", ")} }")
         }
         manifest.push(" }")
