@@ -6,26 +6,92 @@ namespace tetanus
 // Ordinary Rust identifiers such as a local enum IpAddr remain user types.
 fn network_name(name: str) -> str {
     match name {
-        "IpAddr" | "SocketAddr" | "AddrParseError" => "#$name",
+        "IpAddr" | "Ipv4Addr" | "Ipv6Addr" | "SocketAddr" | "SocketAddrV4" | "SocketAddrV6" | "AddrParseError" => "#$name",
         _ => name.clone(),
     }
 }
 
-fn network_address(ty: str) -> bool { ty == "#IpAddr" || ty == "#SocketAddr" }
+fn network_address(ty: str) -> bool {
+    ty == "#IpAddr" || ty == "#Ipv4Addr" || ty == "#Ipv6Addr" ||
+        ty == "#SocketAddr" || ty == "#SocketAddrV4" || ty == "#SocketAddrV6"
+}
 
 fn network_type(ty: str) -> bool {
     match ty {
-        "#IpAddr" | "#SocketAddr" | "#AddrParseError" | "TcpListener" | "TcpStream" | "BufReader<&TcpStream>" => true,
-        _ => false,
+        "#AddrParseError" | "TcpListener" | "TcpStream" | "BufReader<&TcpStream>" => true,
+        _ => network_address(ty),
     }
 }
 
 fn network_target(ty: str) -> str {
     match ty {
-        "#IpAddr" | "#SocketAddr" => "std.sys.${ty[1..]}",
+        "#IpAddr" | "#Ipv4Addr" | "#Ipv6Addr" | "#SocketAddr" => "std.sys.${ty[1..]}",
+        "#SocketAddrV4" | "#SocketAddrV6" => "Tt${ty[1..]}",
         "#AddrParseError" => "std.Malformed",
         _ => "std.os.Fd",
     }
+}
+
+fn Parser.net_constructor(mut p: Parser, at: lex.Token) -> Option<Expr> fails { Diagnostic } {
+    if !p.at("::") { return .None }
+    let ty = for alias in p.aliases {
+        if alias.name == at.text && alias.code == "" { break alias.ty.clone() }
+    } else { "" }
+    let skip = 0u64
+    if at.text == "std" && sequence_at(p.tokens, p.pos, ["::", "net", "::"]) {
+        ty = network_name(p.tokens[p.pos+3].text)
+        skip = 4
+    } else if at.text == "net" && sequence_at(p.tokens, p.pos+2, ["::"]) {
+        ty = network_name(p.tokens[p.pos+1].text)
+        skip = 2
+    }
+    if !network_address(ty) { return .None }
+    p.pos += skip
+    p.expect("::")?
+    let method = p.ident()?
+    let target = network_target(ty)
+    if (ty == "#Ipv4Addr" || ty == "#Ipv6Addr") && (method == "LOCALHOST" || method == "UNSPECIFIED") {
+        return .Some(expr("$target.$method", ty))
+    }
+    p.expect("(")?
+    if method == "new" && (ty == "#Ipv4Addr" || ty == "#Ipv6Addr") {
+        let v4 = ty == "#Ipv4Addr"
+        let count = if v4 { 4u64 } else { 8u64 }
+        let item = if v4 { "u8" } else { "u16" }
+        let args: Vec<str> = []
+        for i in 0..count {
+            if i != 0 { p.expect(",")? }
+            args.push(p.arg_code(item)?)
+        }
+        p.finish_args()?
+        let values = std.text.join(args, ", ")
+        let value = if v4 { "$target.from_octets([$values])" } else { "tt_net_ipv6_segments([$values])" }
+        return .Some(expr(value, ty))
+    }
+    if method == "new" && (ty == "#SocketAddr" || ty == "#SocketAddrV4" || ty == "#SocketAddrV6") {
+        let ip_type = if ty == "#SocketAddrV4" { "#Ipv4Addr" } else if ty == "#SocketAddrV6" { "#Ipv6Addr" } else { "#IpAddr" }
+        let ip = p.arg_code(ip_type)?
+        p.expect(",")?
+        let port = p.arg_code("u16")?
+        let value = if ty == "#SocketAddr" { "$target.from_ip($ip, $port)" }
+            else if ty == "#SocketAddrV4" { "$target { ip: $ip, port: $port }" }
+            else {
+                p.expect(",")?
+                let flowinfo = p.arg_code("u32")?
+                p.expect(",")?
+                let scope_id = p.arg_code("u32")?
+                "$target { ip: $ip, port: $port, flowinfo: $flowinfo, scope_id: $scope_id }"
+            }
+        p.finish_args()?
+        return .Some(expr(value, ty))
+    }
+    if ty == "#IpAddr" && (method == "V4" || method == "V6") {
+        let kind = if method == "V4" { "#Ipv4Addr" } else { "#Ipv6Addr" }
+        let ip = p.arg_code(kind)?
+        p.finish_args()?
+        return .Some(expr("($target.$method($ip))", ty))
+    }
+    fail error_at(at, "unsupported network address constructor '$method'")
 }
 
 fn Parser.tcp_open(mut p: Parser, at: lex.Token, base: str, method: str) -> Expr fails { Diagnostic } {
@@ -56,6 +122,17 @@ fn Parser.net_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Exp
         p.expect(")")?
         if method == "to_string" { return expr("($code).text()", "String") }
         if ty == "#SocketAddr" && method == "port" { return expr("($code).port()", "u16") }
+        if ty == "#SocketAddr" && method == "ip" { return expr("($code).ip()", "#IpAddr") }
+        if (ty == "#Ipv4Addr" || ty == "#Ipv6Addr") && method == "octets" {
+            let count = if ty == "#Ipv4Addr" { 4u64 } else { 16u64 }
+            return expr("($code).octets()", "[u8;$count]")
+        }
+        if ty == "#SocketAddrV4" || ty == "#SocketAddrV6" {
+            if method == "port" { return expr("($code).port", "u16") }
+            if ty == "#SocketAddrV6" && (method == "flowinfo" || method == "scope_id") {
+                return expr("($code).$method", "u32")
+            }
+        }
         if ty == "#IpAddr" && (method == "is_ipv4" || method == "is_ipv6") {
             let tag = if method == "is_ipv4" { "V4" } else { "V6" }
             return expr("(($code) is .$tag(_))", "bool")

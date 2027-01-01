@@ -2,6 +2,52 @@ namespace tetanus
 
 fn network_support(code: str) -> str {
     let out = ""
+    if code.contains("tt_net_ipv6_segments(") {
+        out.push(r#"
+fn tt_net_ipv6_segments(segments: [u16; 8]) -> std.sys.Ipv6Addr {
+    let bytes: [u8; 16] = [0u8; 16]
+    for i in 0u64..8u64 {
+        bytes[2u64*i] = (segments[i] >> 8u16).to_u8()
+        bytes[2u64*i+1u64] = segments[i].to_u8()
+    }
+    std.sys.Ipv6Addr.from_octets(bytes)
+}
+"#)
+    }
+    if code.contains("TtSocketAddrV4") {
+        out.push(r#"
+@derive(std.Eq, std.Ord, std.Hash, Copy)
+struct TtSocketAddrV4 { ip: std.sys.Ipv4Addr, port: u16 }
+
+fn TtSocketAddrV4.parse(text: str) -> TtSocketAddrV4 fails { std.Malformed } {
+    match std.sys.SocketAddr.parse(text)? {
+        .V4 { ip, port } => TtSocketAddrV4 { ip, port },
+        .V6 { .. } => fail std.Malformed { at: 0 },
+    }
+}
+
+fn TtSocketAddrV4.text(addr: TtSocketAddrV4) -> str {
+    std.sys.SocketAddr.v4(addr.ip, addr.port).text()
+}
+"#)
+    }
+    if code.contains("TtSocketAddrV6") {
+        out.push(r#"
+@derive(std.Eq, std.Ord, std.Hash, Copy)
+struct TtSocketAddrV6 { ip: std.sys.Ipv6Addr, port: u16, flowinfo: u32, scope_id: u32 }
+
+fn TtSocketAddrV6.parse(text: str) -> TtSocketAddrV6 fails { std.Malformed } {
+    match std.sys.SocketAddr.parse(text)? {
+        .V6 { ip, port, scope_id } => TtSocketAddrV6 { ip, port, scope_id, flowinfo: 0u32 },
+        .V4 { .. } => fail std.Malformed { at: 0 },
+    }
+}
+
+fn TtSocketAddrV6.text(addr: TtSocketAddrV6) -> str {
+    std.sys.SocketAddr.v6_scoped(addr.ip, addr.port, addr.scope_id).text()
+}
+"#)
+    }
     let listen = code.contains("tt_net_listen(")
     let connect = code.contains("tt_net_connect(")
     if listen || connect {

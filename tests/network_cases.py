@@ -20,6 +20,19 @@ fn main() {
     let socket = "[::1]:8080".parse::<SocketAddr>().unwrap();
     println!("{ip} {} {v6} {} {}", ip.is_ipv4(), v6.is_ipv6(), socket.port());
     println!("{}", "127.300.0.1".parse::<IpAddr>().is_err());
+    use std::net::{Ipv4Addr as V4, Ipv6Addr, SocketAddrV4, SocketAddrV6};
+    let host = V4::new(192, 0, 2, 45);
+    let segment: u16 = 0xdb8;
+    let host6 = Ipv6Addr::new(0x2001, segment, 0, 0, 0, 0, 0, 9);
+    let a = SocketAddrV4::new(host, 80);
+    let b = SocketAddrV6::new(host6, 443, 19, 7);
+    println!("{a} {b} {} {} {} {}", a.port(), b.port(), b.flowinfo(), b.scope_id());
+    println!("{} {} {}", host.octets()[3], host6.octets()[3], std::net::Ipv6Addr::LOCALHOST);
+    let endpoint = SocketAddr::new(IpAddr::V4(host), 123);
+    println!("{} {}", endpoint.ip(), endpoint.port());
+    println!("{}", "[::1]:80".parse::<SocketAddrV4>().is_err());
+    let parsed: SocketAddrV6 = "[fe80::1%7]:81".parse().unwrap();
+    println!("{parsed} {} {}", parsed.flowinfo(), parsed.scope_id());
 }
 """
 
@@ -233,7 +246,9 @@ def main():
         (work / "other.txt").write_text("?")
         for binary in build(driver, work, "addresses", ADDRESSES):
             output = subprocess.check_output([binary], timeout=TIMEOUT, cwd=work)
-            if output != b"192.0.2.45 true 2001:db8::9 true 8080\ntrue\n":
+            if output != (b"192.0.2.45 true 2001:db8::9 true 8080\ntrue\n"
+                          b"192.0.2.45:80 [2001:db8::9%7]:443 80 443 19 7\n45 184 ::1\n"
+                          b"192.0.2.45 123\ntrue\n[fe80::1%7]:81 0 7\n"):
                 raise AssertionError(f"{binary.name}: {output!r}")
         for binary in build(driver, work, "user_addresses", USER_ADDRESSES):
             output = subprocess.check_output([binary], timeout=TIMEOUT, cwd=work)

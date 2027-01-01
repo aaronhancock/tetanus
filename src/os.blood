@@ -91,10 +91,11 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
             "sync" => ["Arc", "Mutex", "mpsc"],
             "mpsc" => ["Sender", "Receiver"],
             "time" => ["Duration"],
-            "net" => ["TcpListener", "TcpStream", "IpAddr", "SocketAddr", "AddrParseError"],
+            "net" => ["TcpListener", "TcpStream"],
             _ => [],
         }
-        let known = if module == "io" { io_import(t.text) } else { allowed.contains(t.text) }
+        let network_alias = module == "net" && network_name(t.text) != t.text
+        let known = if module == "io" { io_import(t.text) } else { network_alias || allowed.contains(t.text) }
         if !known && !(group && t.text == "self") { fail error_at(t, "unsupported standard library import") }
         if module == "thread" && t.text == "AccessError" {
             let local = if p.eat("as") { p.ident()? } else { t.text.clone() }
@@ -120,8 +121,9 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
             }
         }
         if module == "path" { p.path_imports.push(t.text.clone()) }
-        if module == "net" && network_name(t.text) != t.text {
-            p.aliases.push(Binding { name: t.text.clone(), code: "", ty: network_name(t.text) })
+        if network_alias {
+            let local = if p.eat("as") { p.ident()? } else { t.text.clone() }
+            if local != "_" { p.aliases.push(Binding { name: local, code: "", ty: network_name(t.text) }) }
         }
         if !group || !p.eat(",") || p.at("}") { break }
     }
