@@ -13,6 +13,10 @@ priv struct LocalItem {
     blanket_trait: str = "",
 }
 
+priv fn nominal_local_kind(kind: str) -> bool {
+    kind == "struct" || kind == "enum" || kind == "union"
+}
+
 priv fn local_delimiters(ts: Vec<lex.Token>) -> Vec<u64> fails { Diagnostic } {
     let mates = Vec.filled<u64>(ts.len(), 0)
     let stack: Vec<u64> = []
@@ -96,8 +100,11 @@ priv fn scan_locals(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64, b
         let kind = ts[k].text
         let initialized = k+2 < end && ts[k+1].kind == "id" &&
             (kind == "const" || kind == "static") && ts[k+2].text == ":"
-        if (kind == "fn" && ts[k+1].kind == "id") || kind == "struct" ||
-            kind == "enum" || kind == "trait" || kind == "impl" || initialized ||
+        // Unlike struct and enum, union is also a valid binding name.
+        let nominal = nominal_local_kind(kind) && (kind != "union" || (k+2 < end &&
+            ts[k+1].kind == "id" && (ts[k+2].text == "{" || ts[k+2].text == "<" || ts[k+2].text == "where")))
+        if (kind == "fn" && ts[k+1].kind == "id") || nominal ||
+            kind == "trait" || kind == "impl" || initialized ||
             (block && kind == "type" && k+2 < end && ts[k+1].kind == "id" && ts[k+2].text == "=") {
             let j = k + 1
             while j < end && (initialized || ts[j].text != "{") && ts[j].text != ";" {
@@ -166,7 +173,7 @@ priv fn local_names(ts: Vec<lex.Token>, mates: Vec<u64>, items: Vec<LocalItem>, 
     let module_types = Set.new<str>()
     let cursor = 0u64
     while cursor+1 < ts.len() {
-        if (ts[cursor].text == "struct" || ts[cursor].text == "enum") && ts[cursor].scope == "" {
+        if nominal_local_kind(ts[cursor].text) && ts[cursor].scope == "" {
             let _ = module_types.insert(ts[cursor+1].text.clone())
         }
         cursor = if mates[cursor] == 0 { cursor+1 } else { mates[cursor]+1 }
@@ -178,7 +185,7 @@ priv fn local_names(ts: Vec<lex.Token>, mates: Vec<u64>, items: Vec<LocalItem>, 
         for other in items {
             if other.scope != item.scope || other.name != name || other.start == item.start { continue }
             if item.kind != "impl" && other.kind != "impl" { fail error_at(at, "duplicate local item '$name'") }
-            if other.kind == "struct" || other.kind == "enum" { owner = true }
+            if nominal_local_kind(other.kind) { owner = true }
         }
         if item.kind == "impl" {
             // An impl has no block scope in Rust. A module-level nominal
@@ -188,7 +195,7 @@ priv fn local_names(ts: Vec<lex.Token>, mates: Vec<u64>, items: Vec<LocalItem>, 
                 for j in 0..ts.len()-1 {
                     if ts[j].text == "{" { depth += 1 }
                     if ts[j].text == "}" { depth -= 1 }
-                    if depth == 0 && (ts[j].text == "struct" || ts[j].text == "enum") && ts[j+1].text == name {
+                    if depth == 0 && nominal_local_kind(ts[j].text) && ts[j+1].text == name {
                         owner = true
                         break
                     }
@@ -251,8 +258,8 @@ priv fn local_names(ts: Vec<lex.Token>, mates: Vec<u64>, items: Vec<LocalItem>, 
             for j in 0..ts.len() {
                 if (j < item.scope || j >= item.limit) && ts[j].text == name {
                     let declared = for other in items {
-                        if (item.kind == "struct" || item.kind == "enum") &&
-                            (other.kind == "struct" || other.kind == "enum") && other.name == name &&
+                        if nominal_local_kind(item.kind) &&
+                            nominal_local_kind(other.kind) && other.name == name &&
                             (other.limit <= item.scope || other.scope >= item.limit) &&
                             other.scope <= j && j < other.limit { break true }
                     } else { false }
@@ -292,7 +299,7 @@ priv fn local_pin_path(ts: Vec<lex.Token>, mates: Vec<u64>, item: LocalItem, at:
         let found = ""
         while i < end {
             let kind = ts[i].text
-            if (kind == "struct" || kind == "enum" || kind == "type" || kind == "trait" || kind == "mod") &&
+            if (nominal_local_kind(kind) || kind == "type" || kind == "trait" || kind == "mod") &&
                 ts[i+1].text == name { return "" }
             if kind == "use" {
                 let paths: Vec<lex.Token> = []

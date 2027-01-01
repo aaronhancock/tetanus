@@ -13,6 +13,11 @@ SAFE = 'unsafe extern "C" { safe fn abs(input: i32) -> i32; }'
 UNGUARDED = 'fn main() { let n = abs(-2); }'
 
 REJECT = {
+    "unguarded_local_union_read": (
+        "fn main() { union Bits { bits: u32, float: f32 } "
+        "let value = Bits { bits: 1 }; let _ = value.float; }",
+        "reading a union field requires unsafe",
+    ),
     "unguarded_aggregate_union_read": (
         "#[repr(C)] #[derive(Copy, Clone)] struct Words { low: u32, high: u32 } "
         "#[repr(C)] union Bits { words: Words, packed: u64 } "
@@ -81,6 +86,24 @@ fn union_words() -> (u64, u32, u32) {
     let words = unsafe { value.words };
     (packed, words.low, words.high)
 }
+fn local_unions() -> (f32, i32) {
+    let union = 0x40000000u32;
+    let first = {
+        #[repr(C)]
+        union View { bits: u32, float: f32 }
+        impl View {
+            fn read(&self) -> f32 { unsafe { self.float } }
+        }
+        let value = View { bits: union };
+        value.read()
+    };
+    let second = {
+        union View { bits: u32, signed: i32 }
+        let value = View { bits: u32::MAX };
+        unsafe { value.signed }
+    };
+    (first, second)
+}
 fn spin<T: exported::Unpin>(_: exported::PhantomData<T>) {
     let _state = State;
     use exported::hints::spin_loop as wait;
@@ -117,6 +140,7 @@ fn main() {
     println!("{:?} {}", address_delta(&bytes[..]), prefix_offset(&bytes[..], &prefix[..]));
     println!("{:?}", scalar_bits());
     println!("{:?} {} {}", union_words(), std::mem::size_of::<Bits>(), std::mem::align_of::<Bits>());
+    println!("{:?}", local_unions());
 }
 """
 

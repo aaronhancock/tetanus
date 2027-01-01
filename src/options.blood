@@ -77,10 +77,20 @@ fn Parser.variant_path(mut p: Parser, at: lex.Token) -> VariantPath fails { Diag
 }
 
 fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let direct_initializer = p.initializer != 0 && p.initializer+1 == p.pos
     let path = p.variant_path(at)?
     let name = path.name
     let family = path.family
     let args = path.args
+    if direct_initializer && args.is_empty() && family == "Option" && hint != "" && hint != "_" && !hint.contains("#Return<") {
+        let after = if p.at("(") { p.outer_token(p.pos+1, p.tokens.len(), ")")+1 } else { p.pos }
+        if after+1 < p.tokens.len() && p.tokens[after].text == "?" {
+            let next = p.tokens[after+1].text
+            if next == ";" || next == "}" || next == ")" || next == "," || next == "]" {
+                args.push(hint.clone())
+            }
+        }
+    }
     if args.is_empty() && hint.starts_with("$family<") {
         args = type_args(hint)
         // map constrains the output, leaving the receiver's item independent.

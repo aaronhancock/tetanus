@@ -23,7 +23,25 @@ fn even(n: i32) -> Option<i32> {
     if n % 2 == 0 { Some(n) } else { None }
 }
 
+fn inferred_some() -> Option<u8> {
+    let value = Some(255)?;
+    Some(value)
+}
+
+fn inferred_none() -> Option<u8> {
+    let value = None?;
+    Some(value)
+}
+
+fn typed_nested_option() -> Option<Option<u16>> {
+    let value: Option<u16> = Some(Some(42))?;
+    Some(value)
+}
+
 fn main() {
+    assert_eq!(inferred_some(), Some(255));
+    assert_eq!(inferred_none(), None);
+    assert_eq!(typed_nested_option().unwrap(), Some(42));
     let mut score = Score { value: 40 };
     increment_twice(&mut score);
     assert_eq!(score.value, 42);
