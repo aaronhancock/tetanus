@@ -103,6 +103,27 @@ SLICE_FIELD = ("struct Window<'a>{data:&'a mut [i32]} "
                "fn bad(){let mut a=[1,2];let w=Window{data:&mut a};")
 
 INVALID = {
+    "explicit_record_pattern_move": ("""
+struct Tuple<T>(T);
+fn bad() {
+    let pair = Tuple(String::from("x"));
+    let Tuple::<String>(value) = pair;
+    println!("{}", value);
+    println!("{}", pair.0);
+}
+""", "use of moved field"),
+    "default_import_type_collision": ("""
+use std::default::Default;
+trait Default {}
+""", "duplicate type name 'Default'"),
+    "explicit_record_pattern_mismatch": ("""
+struct Tuple<T>(T);
+fn bad() { let input = Tuple(2u16); let Tuple::<u8>(_) = input; }
+""", "expected Tuple<u8>"),
+    "explicit_record_pattern_arity": ("""
+struct Tuple<T>(T);
+fn bad() { let Tuple::<u8, u16>(_) = Tuple(2u8); }
+""", "wrong type argument count in record pattern"),
     "callable_constant_field_evaluated": (
         'struct R { n:u32, cb:fn(i32)->i32 } const VALUE:R=R{n:100/(5-5),cb:|n|n+1}; '
         'fn exercise(){println!("{}",VALUE.n);}', "division by zero",
@@ -774,6 +795,31 @@ fn main() {
 
 def run(driver, work):
     runtime = {"drop_order": DROP, "inference": INFERENCE, "boxed": BOXED}
+    runtime["explicit_generic_patterns"] = """
+use std::default::Default;
+#[derive(Default)]
+struct Tuple<T>(T);
+struct Record<T> { value: T }
+trait Item { type Value; }
+impl<T> Item for Tuple<T> { type Value = T; }
+fn main() {
+    let Tuple::<u16>(x) = Default::default();
+    let input = Record { value: 42u8 };
+    let crate::Record::<<Tuple<u8> as Item>::Value> { value } = input;
+    if let Some::<u8> { .. } = Some(3) {
+        println!("{x} {value}");
+    }
+}
+"""
+    runtime["explicit_generic_pattern_partial_move"] = """
+struct Pair<T>(T, u8);
+fn main() {
+    let pair = Pair(String::from("one"), 42);
+    let Pair::<String>(mut text, ..) = pair;
+    text.push_str(" more");
+    println!("{} {}", text, pair.1);
+}
+"""
     runtime["constant_path_callback"] = """
 use std::path::Path;struct Factory{f:fn(Option<&Path>)->i32}
 const MAKE:Factory=Factory{f:|b| if let Some(parent)=b.and_then(|p|p.parent()){ if parent.to_str()==Some("a"){1}else{2} }else{0}};

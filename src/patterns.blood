@@ -376,6 +376,9 @@ priv fn Parser.tuple_fields(mut p: Parser, types: Vec<str>, mut checks: Vec<str>
             let begin = p.locals.len()
             pieces.push(p.match_pattern(types[index], mut checks)?)
             for i in begin..p.locals.len() {
+                if !names.is_empty() && !p.locals[i].ref_pattern && !p.copy_capture(p.locals[i].ty) {
+                    p.locals[i].pattern_move = ".${names[index]}${p.locals[i].pattern_move}"
+                }
                 if p.locals[i].ref_pattern || types[index] == "Vec<_>" { p.locals[i].pattern_index = index }
                 if p.locals[i].mutable_payload {
                     let suffix = p.locals[i].payload_path
@@ -641,6 +644,14 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>,
         return pattern
     }
     if ty == "IoKind" && at.text == "ErrorKind" { return p.io_kind()? }
+    if p.record(at.text) is .Some(i) && p.at("::") &&
+        (p.tokens[p.pos+1].text == "<" || p.tokens[p.pos+1].text == "<<") {
+        let written = p.record_pattern_type(i, at)?
+        require_type(at, written, ty)?
+        if !p.at("(") && !p.at("{") && !p.records[i].unit {
+            fail error_at(at, "expected fields in record pattern")
+        }
+    }
     if p.record(at.text) is .Some(r) && p.records[r].unit && !p.at("{") {
         require_type(at, at.text, ty)?
         return "_"
@@ -674,7 +685,7 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>,
         if type_name(ty) != path.family || !option_type(ty) {
             fail error_at(at, "variant '${path.name}' does not match $ty")
         }
-        if !path.args.is_empty() { require_type(at, ty, compound(path.family, path.args))? }
+        if !path.args.is_empty() { require_type(at, compound(path.family, path.args), ty)? }
         pattern = ".${path.name}"
         if path.name != "None" {
             let index = if path.name == "Err" { 1u64 } else { 0u64 }
@@ -685,6 +696,15 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>,
                 }
                 if !sequence_at(p.tokens, p.pos, ["(", "ref"]) { payload = "&$payload" }
             }
+        }
+        if p.eat("{") {
+            if p.eat("..") {
+                p.expect("}")?
+                return if payload == "" { pattern.clone() } else { "$pattern(_)" }
+            }
+            if payload != "" { fail error_at(at, "expected a payload or '..' in variant pattern") }
+            p.expect("}")?
+            return pattern
         }
     } else if p.at("::") {
         require_type(at, type_name(ty), at.text)?
@@ -915,6 +935,47 @@ priv fn Parser.or_let(mut p: Parser, value: Expr, eq: u64, fallback: str) -> str
     "${setup}let $dest = match ${compound("", parts)} { ${std.text.join(arms, ", ")} }"
 }
 
+priv fn Parser.record_pattern_type(mut p: Parser, index: u64, at: lex.Token) -> str fails { Diagnostic } {
+    let record = p.records[index].clone()
+    p.expect("::")?
+    let start = p.pos
+    let args = p.type_arguments(record.generic)?
+    p.check_type_regions(p.regions, start, p.pos)?
+    let written = p.default_type(compound(record.name, args))
+    if type_args(written).len() != record.generic.len() { fail error_at(at, "wrong type argument count in record pattern") }
+    p.concrete_type(written, p.substitutions, at)?
+}
+
+fn Parser.pattern_type_hint(mut p: Parser) -> str fails { Diagnostic } {
+    if p.tokens[p.pos+1].text != "::" { return "" }
+    let start = p.pos
+    let mark = p.split_tokens.len()
+    let hint = ""
+    if p.record(p.peek()) is .Some(record) && (p.tokens[start+2].text == "<" || p.tokens[start+2].text == "<<") {
+        let at = p.take()?
+        hint = p.record_pattern_type(record, at)?
+    } else if option_variant(p.peek()) {
+        let path = p.variant_path(p.take()?)?
+        if !path.args.is_empty() { hint = compound(path.family, path.args) }
+    }
+    p.restore_tokens(mark)
+    p.pos = start
+    hint
+}
+
+priv fn Parser.record_pattern_move_type(p: Parser, owner: str, path: str, at: lex.Token) -> str fails { Diagnostic } {
+    let ty = owner.clone()
+    for field in path[1..].clone().split(".") {
+        let .Some(index) = p.record(ty) else { return "" }
+        let record = p.records[index]
+        let mapping = record.types_for(ty)
+        ty = for member in record.fields {
+            if member.code == field { break p.concrete_type(member.ty, mapping, at)? }
+        } else { return "" }
+    }
+    ty
+}
+
 fn Parser.let_pattern(mut p: Parser, eq: u64, unreachable: bool) -> str fails { Diagnostic } {
     let start = p.pos
     let stop = p.outer_token(start, eq, ":")
@@ -923,9 +984,9 @@ fn Parser.let_pattern(mut p: Parser, eq: u64, unreachable: bool) -> str fails { 
         p.pos = stop+1
         hint = p.read_type()?
         if p.pos != eq { fail p.error("unexpected token after pattern type") }
-    }
+    } else { hint = p.pattern_type_hint()? }
     p.pos = eq + 1
-    let value = p.expression(0, if hint.contains("_") { "" } else { hint })?
+    let value = p.expression(0, if mentions_parameter(hint, "_") { "" } else { hint })?
     require_type(p.tokens[start], hint, value.ty)?
     let fallback = ""
     if p.eat("else") {
@@ -966,7 +1027,31 @@ fn Parser.let_pattern(mut p: Parser, eq: u64, unreachable: bool) -> str fails { 
     let pattern = p.match_pattern(value.ty, mut checks, whole, unreachable)?
     let setup = ""
     let input = value.code.clone()
+    let field_moves = ""
+    let moved = false
     for i in base..p.locals.len() {
+        if p.locals[i].pattern_move != "" {
+            p.check_move(value, p.tokens[start])?
+            if p.destructors.contains(type_name(value.ty)) {
+                fail error_at(p.tokens[start], "cannot move fields out of a type implementing Drop")
+            }
+            moved = true
+            for j in 0..base {
+                if p.locals[j].code == value.code && !is_ref(value.ty) {
+                    let field = p.locals[i].pattern_move.clone()
+                    p.locals[j].moved_fields.push(field.clone())
+                    let binding = p.locals[i].code.clone()
+                    if p.record_pattern_move_type(value.ty, field, p.tokens[start])? == p.locals[i].ty {
+                        let separate = pattern.replace(": $binding,", ": _,").replace(": $binding }", ": _ }")
+                        if separate != pattern {
+                            pattern = separate
+                            field_moves.push("; let $binding = move ${value.code}$field")
+                        }
+                    }
+                    break
+                }
+            }
+        }
         if p.locals[i].code == whole {
             if p.locals[i].ref_pattern { fail p.error("borrowed whole bindings require a match") }
             p.check_move(value, p.tokens[start])?
@@ -994,8 +1079,16 @@ fn Parser.let_pattern(mut p: Parser, eq: u64, unreachable: bool) -> str fails { 
     }
     if !checks.is_empty() || p.pos != stop { fail p.error("unsupported let pattern") }
     p.pos = resume
+    if moved && field_moves == "" && value.named_place && !is_ref(value.ty) {
+        for j in 0..base {
+            if p.locals[j].code == value.code && p.last_local_use(p.locals[j].name) == 0 {
+                input = "move $input"
+                break
+            }
+        }
+    }
     if fallback != "" { fallback = " else $fallback" }
-    let code = "${setup}let $pattern = $input$fallback"
+    let code = "${setup}let $pattern = $input$fallback$field_moves"
     for i in base..p.locals.len() {
         let b = p.locals[i]
         if b.subpattern != "" { code.push("; let ${b.subpattern} = ${b.code}") }
@@ -1049,6 +1142,9 @@ fn Parser.field_pattern(mut p: Parser, ty: str, r: u64, mut checks: Vec<str>) ->
                 code
             } else { p.bind(label, fty, writable) }
         for i in first..p.locals.len() {
+            if !p.locals[i].ref_pattern && !p.copy_capture(p.locals[i].ty) {
+                p.locals[i].pattern_move = ".f_$name${p.locals[i].pattern_move}"
+            }
             if p.locals[i].ref_pattern {
                 p.locals[i].pattern_owner = ".f_$name${p.locals[i].pattern_owner}"
             }

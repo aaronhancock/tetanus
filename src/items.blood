@@ -1001,6 +1001,22 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             p.aliases.push(Binding { name: local, code: "T", ty })
             return
         }
+        if part == "default" && name == "Default" {
+            let at = p.tokens[p.pos-1]
+            for i in 1..p.tokens.len()-1 {
+                if p.tokens[i].text != "Default" || p.tokens[i].scope != at.scope { continue }
+                let previous = p.tokens[i-1].text
+                if previous == "trait" || previous == "type" || previous == "struct" || previous == "enum" ||
+                    previous == "union" || previous == "mod" { fail error_at(at, "duplicate type name 'Default'") }
+                if i < p.pos-1 && i >= 5 && p.tokens[i-5].text == "use" &&
+                    (p.tokens[i-4].text == "std" || p.tokens[i-4].text == "core") &&
+                    sequence_at(p.tokens, i-3, ["::", "default", "::", "Default", ";"]) {
+                    fail error_at(at, "duplicate import 'Default'")
+                }
+            }
+            p.expect(";")?
+            return
+        }
         if (part == "pin" && name == "Pin") || (part == "task" && name == "Poll") ||
             (part == "iter" && (name == "FromIterator" || name == "Extend" || name == "IntoIterator" || name == "FusedIterator")) ||
             (part == "ops" && (name == "RangeBounds" || name == "Range")) ||

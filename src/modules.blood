@@ -573,8 +573,10 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
         // Only a call or a declaration belongs to the function namespace here.
         let lifetime_ref = i >= 3 && ts[i-2].kind == "lifetime" && ts[i-3].text == "&"
         let mut_binding = before == "mut" && !lifetime_ref && (i < 2 || (ts[i-2].text != "&" && ts[i-2].text != "raw"))
+        let constructor_pattern = after == "::" || (target.kind == "struct" && (after == "(" || after == "{"))
         if j == i && !declaration && (target.kind == "mod" ||
-            (callable_name(target.kind, target.target) && !function_use) || after == ":" || before == "let" || mut_binding) {
+            (callable_name(target.kind, target.target) && !function_use) || after == ":" ||
+            (before == "let" && !constructor_pattern) || mut_binding) {
             output.push(t.clone()); i += 1; continue
         }
         if target.kind == "mod" { fail error_at(t, "expected an item in module path") }
@@ -681,6 +683,13 @@ fn resolve_modules(input: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic }
     m.items = []
     for item in move pending {
         let root = tokens[item.keyword+1].text
+        if item.kind == "use" && (root == "std" || root == "core") &&
+            sequence_at(tokens, item.keyword+2, ["::", "default", "::", "Default", ";"]) {
+            if m.names.lookup("${item.scope}::Default") is .Some(target) &&
+                target.kind != "fn" && target.kind != "const" && target.kind != "static" {
+                fail error_at(tokens[item.keyword+5], "duplicate type name 'Default'")
+            }
+        }
         if item.kind == "use" && root == "std" && item.end == item.keyword+7 &&
             sequence_at(tokens, item.keyword+2, ["::", "io", "as"]) &&
             !m.names.contains("${item.scope}::std") && m.dependency(item.scope, root) == "" {

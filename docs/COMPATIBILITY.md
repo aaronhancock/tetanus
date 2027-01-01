@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 904/987 standalone programs that passed rustc metadata checks (+375 since 0.22), rejected 1,311/1,311 invalid ones and matched 551/572 valid run-pass programs (+208). The [reviewed list](../tests/upstream-runtime.csv) includes 490 nonempty and 61 empty entry points. All earlier compile agreements and runtime matches held. The remaining 83 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 905/987 standalone programs that passed rustc metadata checks (+376 since 0.22), rejected 1,311/1,311 invalid ones and matched 552/572 valid run-pass programs (+209). The [reviewed list](../tests/upstream-runtime.csv) includes 491 nonempty and 61 empty entry points. All earlier compile agreements and runtime matches held. The remaining 82 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
-Four of the 91 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+Four remaining check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The upstream `pattern/issue-22546` program matches Rust at runtime. Explicit type arguments on tuple and named record patterns can constrain the initializer, including a generic `Default::default()` call. Qualified associated-type projections are resolved in record patterns, and brace patterns can ignore all fields of a standard `Option` or `Result` variant. A record pattern can move a field while leaving its siblings available. The [differential tests](../tests/upstream_cases.py) check partial moves and reject incorrect type arguments and access to the moved field.
 
 The upstream `impl-trait/not_general_enough_regression_106630` case matches Rust 2018. A free async function used as a generic callback can retain its opaque output identity while its future carries a mutable scalar loan. The [async tests](../tests/async_cases.py) compare argument evaluation, dropping a future before execution, polling through a generic `Future::Output` bound and measuring nonsuspending frame layout. They reject conflicting access to a borrowed owner, a `'static` requirement on a local borrow, a callback output that varies across independently higher-ranked inputs and assigning an opaque output to its concrete representation. Opaque lifetime captures, other borrowed arguments, layout and auto-trait proofs across suspension remain incomplete in this path.
 
@@ -840,11 +842,11 @@ These results cover the current compiler. The runtime denominator includes valid
 | match | 26/28 | 40/40 | 21/22 | 2 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
-| pattern | 55/60 | 133/133 | 30/32 | 5 |
+| pattern | 56/60 | 133/133 | 31/32 | 4 |
 | regions | 82/88 | 104/104 | 60/63 | 6 |
 | traits | 195/210 | 189/189 | 134/140 | 15 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 904/987 | 1311/1311 | 551/572 | 83 |
+| Total | 905/987 | 1311/1311 | 552/572 | 82 |
 
 ## Language changes in 0.22
 

@@ -393,8 +393,10 @@ priv fn Parser.let_guard(mut p: Parser) -> (str, str, str) fails { Diagnostic } 
     let begin = p.pos
     let eq = p.outer_token(begin, p.tokens.len(), "=")
     if eq == p.tokens.len() { fail p.error("expected '=' in let condition") }
+    let explicit = p.pattern_type_hint()?
     p.pos = eq+1
-    let hint = if eq == begin+4 && sequence_at(p.tokens, begin, ["Some", "("]) &&
+    let hint = if explicit != "" && !mentions_parameter(explicit, "_") { explicit.clone() }
+    else if eq == begin+4 && sequence_at(p.tokens, begin, ["Some", "("]) &&
         p.tokens[begin+2].kind == "id" && p.tokens[begin+3].text == ")" {
         p.match_context(p.tokens[begin+2].text, true)?
     } else { "" }
