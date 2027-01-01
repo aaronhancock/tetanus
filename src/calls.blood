@@ -363,7 +363,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             v.roots.push("#statement")
             v.writable = true
         }
-        if ty.starts_with("&mut ") && !(v.writable || v.ty.starts_with("&mut ")) {
+        if ty.starts_with("&mut ") && (v.guard_frozen || !(v.writable || v.ty.starts_with("&mut "))) {
             fail error_at(at, "method requires mutable self")
         }
         if !is_ref(ty) && is_ref(v.ty) { fail error_at(at, "cannot move self from a borrow") }
@@ -441,6 +441,9 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         } else if stored_fn(expected) && p.choice_value(expected, ")")? is .Some(callback) {
             callback.clone()
         } else { p.expression(0, suggestion)? }
+        if value.guard_frozen && expected.starts_with("&mut ") {
+            fail error_at(first, "cannot mutably borrow a pattern binding in its guard")
+        }
         if optional_split_item(value.ty) != "" { fail error_at(at, "match the optional split before passing its parts") }
         if p.at("..") { value = p.stored_range(value, first)? }
         // With an unresolved element type there was no expression hint.

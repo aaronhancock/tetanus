@@ -1143,10 +1143,11 @@ fn Parser.ordering_call(mut p: Parser, at: lex.Token, op: str) -> Expr fails { D
 fn Parser.swap_call(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
     p.expect("(")?
     let a = p.expression(0, "")?
-    if !a.ty.starts_with("&mut ") { fail error_at(at, "swap requires two mutable references") }
+    if !a.ty.starts_with("&mut ") || a.guard_frozen { fail error_at(at, "swap requires two mutable references") }
     p.expect(",")?
     let b = p.expression(0, a.ty)?
     require_type(at, a.ty, b.ty)?
+    if b.guard_frozen { fail error_at(at, "swap requires two mutable references") }
     p.finish_args()?
     // Two disjoint pattern bindings can still have the same Blood base.
     // Index that base once instead of lending it twice to mem.swap.
@@ -1173,7 +1174,7 @@ priv fn Parser.replace_call(mut p: Parser, at: lex.Token, hint: str) -> Expr fai
     }
     p.expect("(")?
     let destination = p.expression(0, if item == "" { "" } else { "&mut $item" })?
-    if !destination.ty.starts_with("&mut ") || !sized_type(pointee(destination.ty)) {
+    if !destination.ty.starts_with("&mut ") || destination.guard_frozen || !sized_type(pointee(destination.ty)) {
         fail error_at(at, "replace requires a mutable reference to a sized place")
     }
     require_type(at, item, pointee(destination.ty))?
@@ -1412,6 +1413,7 @@ fn Parser.drop_value(mut p: Parser) -> Expr fails { Diagnostic } {
     }
     let argument = p.pos
     let v = p.expression(0, hint)?
+    if v.guard_frozen { fail error_at(at, "cannot move a pattern binding in its guard") }
     let direct = p.pos == argument+1 && p.tokens[argument].kind == "id"
     p.finish_args()?
     require_type(at, hint, v.ty)?

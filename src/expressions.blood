@@ -244,6 +244,15 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
                 if left.ty != ty { left = p.borrow_object(left, ty, op)? }
                 continue
             }
+            if left.match_slot != "" && ty.starts_with("&") && !ty.starts_with("&mut ") && is_ref(left.ty) {
+                let target = pointee(ty)
+                if target != "_" { require_type(op, target, pointee(left.ty))? }
+                left.ty = "&${pointee(left.ty)}"
+                left.guard_frozen = false
+                left.roots = borrow_roots(left)
+                left.roots.push(left.match_slot.clone())
+                continue
+            }
             if wide_ptr(ty) {
                 if left.ty == "#Const<[#MaybeUninit<u8>]>" && ty == "#WideConst<u8>" {
                     left.ty = "#InitBytes"
@@ -267,20 +276,36 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
                     if target == "_" { target = pointee(left.ty) }
                     require_type(op, target, pointee(left.ty))?
                     let mut_ptr = ty.starts_with("#AddrMut<")
-                    if mut_ptr && !left.ty.starts_with("&mut ") { fail error_at(op, "mutable pointer requires a mutable reference") }
+                    if mut_ptr && (!left.ty.starts_with("&mut ") || left.guard_frozen) {
+                        fail error_at(op, "mutable pointer requires a mutable reference")
+                    }
                     // Raw places are emitted at use sites, so never accept a
                     // computed expression whose effects could be repeated.
                     let named = for b in p.locals {
                         if b.code == left.code || (!mut_ptr && b.ty.starts_with("Box<") && left.code == "(${b.code}).view()") { break true }
                     } else { false }
-                    if !copy_scalar(target) { fail error_at(op, "pointer cast requires a scalar place") }
-                    if !named {
+                    if !copy_scalar(target) && !(is_ref(target) && !mut_ptr && left.address_place != "") {
+                        fail error_at(op, "pointer cast requires a scalar place")
+                    }
+                    if !named && left.address_place == "" {
                         if p.initializer == 0 || !p.at(";") || (left.temporary_storage != target && !left.roots.contains("#static")) {
                             fail error_at(op, "pointer cast requires a named scalar place")
                         }
                         left.temporary_storage = target.clone()
                     }
+                    if left.address_place == "" && (integer.valid(target) || scalar_type(target) || target == "bool") && left.static_slot == "" {
+                        // Only addressable owners and whole mutable patterns
+                        // establish a known allocation. Other borrows may alias.
+                        let owner = for b in p.locals {
+                            if b.code == left.code && b.ty == target && b.scalar_loan == "" { break true }
+                        } else { false }
+                        if owner || left.match_slot != "" { left.address_place = left.code.clone() }
+                    }
                     left.ty = if mut_ptr { "#RawMut<$target>" } else { "#RawConst<$target>" }
+                    if left.guard_frozen {
+                        left.guard_frozen = false
+                        left.borrowed_place = false
+                    }
                 } else { left = pointer_cast(left, ty, op)? }
                 continue
             }
@@ -481,7 +506,11 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         let exclusive = p.eat("mut")
         if !exclusive && hint.starts_with("#Const<") {
             let item = type_args(hint)[0]
+            let start = p.pos
             let value = p.expression(11, item)?
+            if value.match_slot != "" && p.pos == start+1 && sequence_at(p.tokens, p.pos, ["as", "*", "const"]) {
+                return Expr { code: value.code.clone(), ty: "&&mut ${pointee(value.ty)}", address_place: value.match_slot.clone() }
+            }
             if p.at("as") {
                 return Expr { code: value.code.clone(), ty: "&${value.ty}",
                               roots: if value.literal_num != "" { ["#static"] } else { borrow_roots(value) } }
@@ -493,6 +522,9 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             sequence_at(p.tokens, p.pos, ["<", "["])
         let start = p.pos
         let v = p.expression(11, pointee(hint))?
+        if !exclusive && v.match_slot != "" && p.pos == start+1 && sequence_at(p.tokens, p.pos, ["as", "*", "const"]) {
+            return Expr { code: v.code.clone(), ty: "&&mut ${pointee(v.ty)}", address_place: v.match_slot.clone() }
+        }
         if !exclusive && v.ty == "()" && p.pos == start+2 && sequence_at(p.tokens, start, ["(", ")"]) {
             v.roots = ["#static"]
         }
@@ -637,6 +669,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         }
         if v.ty.starts_with("#RawConst<") || v.ty.starts_with("#RawMut<") {
             if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
+            if is_ref(type_args(v.ty)[0]) { fail error_at(t, "cannot dereference this pointer to a binding slot") }
             return Expr { code: v.code.clone(), ty: type_args(v.ty)[0].clone(), writable: v.ty.starts_with("#RawMut<"), static_slot: v.static_slot.clone() }
         }
         if v.ty == "#InitBytes" {
@@ -701,7 +734,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             v.roots.truncate(v.roots.len()-1)
         }
         return Expr { code: v.code.clone(), ty: pointee(v.ty),
-                      writable: v.ty.starts_with("&mut ") && !(v.scalar_loan != "" && v.borrowed_place),
+                      writable: v.ty.starts_with("&mut ") && !v.guard_frozen && !(v.scalar_loan != "" && v.borrowed_place),
                       scalar_loan: v.scalar_loan.clone(),
                       roots: v.roots.clone(), borrowed_place: true, entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone(),
                       box_setup: v.box_setup.clone(), projected_slot: v.projected_slot.clone(),
@@ -1047,7 +1080,8 @@ fn Parser.assertion(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
         if token.kind == "num" && integer.valid(y.ty) && x.code == number(token, "", false)?.code {
             x = number(token, y.ty, false)?
         }
-        let comparison = collection_comparison(x, op, y)
+        let comparison = p.address_comparison(x, op, y, at)?
+        if comparison == "" { comparison = collection_comparison(x, op, y) }
         if pointee(x.ty).starts_with("(") && pointee(x.ty) != "()" {
             if !p.supports_bound(x.ty, "Debug") { fail error_at(at, "assertion requires Debug") }
             comparison = p.tuple_equality(x, y, at, op == "!=")?

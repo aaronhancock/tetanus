@@ -7,6 +7,9 @@ pub struct Diagnostic {
 }
 
 struct Binding {
+    address_place: str = "",
+    match_slot: str = "",
+    guard_frozen: bool = false,
     scope_depth: u64 = std.u64.MAX,
     scalar_loan: str = "",
     callback_field: str = "",
@@ -209,6 +212,9 @@ struct Parser {
 }
 
 struct Expr {
+    address_place: str = "",
+    match_slot: str = "",
+    guard_frozen: bool = false,
     scalar_loan: str = "",
     callable_environment: Option<u64> = .None,
     branch_borrow: Option<(str, str, str)> = .None,
@@ -339,7 +345,7 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
                 if p.closures[id].target == std.u64.MAX { return expr("()", b.ty) }
                 return expr("()", "#FnItem${p.closures[id].target}")
             }
-            if b.ty == "#uninitialized" { fail error_at(at, "use of uninitialized binding '$name'") }
+            if b.ty == "#uninitialized" || b.ty == "#guard_only" { fail error_at(at, "use of uninitialized binding '$name'") }
             if b.ty == "#dropped" || b.ty == "#consumed_receiver" { fail error_at(at, "use after drop") }
             if b.cell_lock { return cell_guard_read(b) }
             if !p.reservations.is_empty() && p.reservations.contains("#exclusive:${b.code}") {
@@ -365,7 +371,9 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
                 }
                 if p.locals[j].loan_end >= p.pos && !p.locals[j].ref_pattern && p.locals[j].pattern_owner != "" &&
                     overlapping_fields(p.locals[j].pattern_owner, "${b.code}${field}") {
-                    if p.locals[j].ty.starts_with("&mut ") { fail error_at(at, "field is already mutably borrowed") }
+                    if p.locals[j].ty.starts_with("&mut ") && !p.locals[j].guard_frozen {
+                        fail error_at(at, "field is already mutably borrowed")
+                    }
                     writable = false
                 }
                 // Pattern conflicts are checked after evaluating the RHS,
@@ -374,7 +382,8 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
                     (p.locals[j].shared_owner == b.code || p.locals[j].roots.contains(b.code)) &&
                     (p.locals[j].pattern_owner == "" || overlapping_fields(p.locals[j].pattern_owner, "${b.code}${field}")) {
                     if (p.locals[j].ty.starts_with("&mut ") || p.locals[j].ty.starts_with("[&mut ") ||
-                        optional_split_item(p.locals[j].ty) != "" || p.exclusive_record(p.locals[j].ty)) && p.locals[j].roots.contains(b.code) {
+                        optional_split_item(p.locals[j].ty) != "" || p.exclusive_record(p.locals[j].ty)) &&
+                        !p.locals[j].guard_frozen && p.locals[j].roots.contains(b.code) {
                         fail error_at(at, "cannot use '$name' while exclusively borrowed")
                     }
                     if p.locals[j].drop_writeback != "" {
@@ -401,12 +410,12 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
                     }
                     fail error_at(at, "cannot use '$name' while its field is exclusively borrowed")
                 }
-                if p.locals[j].loan_end >= p.pos && p.locals[j].code == b.code {
+                if p.locals[j].loan_end >= p.pos && p.locals[j].code == b.code && !p.locals[j].guard_frozen {
                     fail error_at(at, "cannot use '$name' while it is exclusively borrowed")
                 }
             }
             let code = if b.scalar_loan == "" { b.code.clone() } else { "${b.scalar_loan}.get()" }
-            return Expr { code, ty: access, scalar_loan: b.scalar_loan.clone(), box_setup: b.box_setup.clone(), projected_slot: b.projected_slot.clone(), dynamic_case: b.dynamic_case, writable, named_place: true, borrowed_place: borrowed, shared_owner: b.shared_owner.clone(), roots: b.roots.clone(),
+            return Expr { code, ty: access, address_place: b.address_place.clone(), match_slot: b.match_slot.clone(), guard_frozen: b.guard_frozen, scalar_loan: b.scalar_loan.clone(), box_setup: b.box_setup.clone(), projected_slot: b.projected_slot.clone(), dynamic_case: b.dynamic_case, writable, named_place: true, borrowed_place: borrowed || b.guard_frozen, shared_owner: b.shared_owner.clone(), roots: b.roots.clone(),
                           array_loan: b.array_loan.clone(), field_borrows: b.field_borrows.clone(), static_slot: b.static_slot.clone(), slice_origin: b.slice_origin.clone(), slice_span: b.slice_span.clone() }
         }
     }

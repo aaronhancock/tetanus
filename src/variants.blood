@@ -763,6 +763,64 @@ priv fn Parser.option_tuple_hint(p: Parser) -> str {
     ""
 }
 
+priv fn Parser.scalar_mut_guard(p: Parser, start: u64) -> bool {
+    start+3 < p.tokens.len() && sequence_at(p.tokens, start, ["ref", "mut"]) &&
+        p.tokens[start+2].kind == "id" && p.tokens[start+3].text == "if"
+}
+
+fn Parser.scalar_guard_write(p: Parser, start: u64, name: str) -> bool {
+    p.scalar_mut_guard(start) && sequence_at(p.tokens, start+4, ["{", name.clone(), "="])
+}
+
+// A first write in the guard is visible in the selected arm. Its
+// storage encloses the condition and arm and stays unreadable on the
+// fallback path. Capture the RHS before making the destination visible.
+priv fn Parser.guard_first_write(mut p: Parser, start: u64, base: u64) -> str fails { Diagnostic } {
+    if !p.at("{") { return "" }
+    let name = p.tokens[p.pos+1].text.clone()
+    if !p.scalar_guard_write(start, name) { return "" }
+    let slot = base
+    while slot > 0 {
+        slot -= 1
+        if p.locals[slot].name == name { break }
+    }
+    if slot >= base || p.locals[slot].name != name || p.locals[slot].ty != "#uninitialized" { return "" }
+    if p.locals[base].name == name { fail p.error("pattern shadows uninitialized binding '$name'") }
+    let at = p.tokens[p.pos+1].clone()
+    p.pos += 3
+    let hint = p.locals[slot].pending_type.clone()
+    let value = p.expression(0, hint)?
+    require_type(at, hint, value.ty)?
+    p.expect(";")?
+    p.check_move(value, at)?
+    let address = value.ty.starts_with("#RawConst<") && value.address_place != ""
+    let shared = scalar_reference(value.ty) && !value.ty.starts_with("&mut ")
+    if !address && !shared && !copy_scalar(value.ty) { fail error_at(at, "unsupported first write in match guard") }
+    if (address || shared) && p.locals[slot].writable {
+        fail error_at(at, "guard reference or pointer initialization requires an immutable binding")
+    }
+    p.locals[slot].ty = "#guard_only"
+    let code = p.bind(name, value.ty, p.locals[slot].writable)
+    let local = p.locals.len()-1
+    if address {
+        p.locals[local].code = value.code.clone()
+        p.locals[local].address_place = value.address_place.clone()
+        return ""
+    }
+    if shared {
+        p.locals[local].roots = borrow_roots(value)
+        p.locals[local].loan_end = p.last_local_use(name)
+        let resume = p.pos
+        p.pos = p.outer_token(resume, p.tokens.len(), "}")+1
+        if p.pos < p.tokens.len() && p.at("=>") {
+            p.locals[local].loan_end = std.num.max(p.locals[local].loan_end, p.last_local_use(name))
+        }
+        p.pos = resume
+    }
+    let mode = if shared { "view " } else { "" }
+    "let $code: $mode${blood_type(pointee(value.ty))} = ${value.code}; "
+}
+
 fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr fails { Diagnostic } {
     p.expect("match")?
     let expected = p.parse_match_hint(hint)
@@ -874,7 +932,8 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
             return Expr { code: "({ $setup; ${arm.code} })", ty: arm.ty.clone(), block_like: true, roots: arm.roots.clone() }
         }
     }
-    if !singleton && !p.whole_binding() && p.eat("ref") {
+    let guarded_mut = !singleton && copy_scalar(subject.ty) && p.scalar_mut_guard(p.pos)
+    if !singleton && !guarded_mut && !p.whole_binding() && p.eat("ref") {
         let exclusive = p.eat("mut")
         if exclusive && !subject.writable { fail p.error("ref mut requires a mutable value") }
         let name = p.ident()?
@@ -918,6 +977,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
     let covered = 0u64
     let projected_match = false
     let payload_match = false
+    let ref_subject = ""
     while !p.eat("}") {
         let checks: Vec<str> = []
         let start = p.pos
@@ -925,9 +985,29 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         let bracket = singleton && (!borrowed || p.eat("&")) && p.eat("[")
         if singleton && !bracket && !p.at("_") && constant.is_none() { fail p.error("expected an array pattern") }
         let key = "range_$start"
-        let loans = p.variant_loans(subject)?
+        let whole_mut = !singleton && copy_scalar(subject.ty) && (p.scalar_mut_guard(start) ||
+            (ref_subject != "" && start+3 < p.tokens.len() && sequence_at(p.tokens, start, ["ref", "mut"]) &&
+             p.tokens[start+2].kind == "id" && p.tokens[start+3].text == "=>"))
+        if whole_mut && ref_subject == "" {
+            // Preserve a writable local's place. Evaluate a temporary once
+            // into a slot that lives through every guard and selected arm.
+            if subject.named_place || subject.borrowed_place || subject.indexed {
+                let direct = for b in p.locals[..base] {
+                    if b.code == subject.code && b.ty == subject.ty && b.scalar_loan == "" { break true }
+                } else { false }
+                if !subject.writable || !direct || !subject.roots.is_empty() {
+                    fail error_at(p.tokens[start], "ref mut requires a writable scalar local")
+                }
+                ref_subject = subject.code.clone()
+            } else {
+                ref_subject = "match_place_$start"
+                prefix.push("let $ref_subject: ${blood_type(subject.ty)} = ${subject.code}; ")
+                subject.code = ref_subject.clone()
+            }
+        }
+        let loans = if whole_mut { [] } else { p.variant_loans(subject)? }
         let choices: Vec<str> = []
-        if loans.is_empty() { choices = p.scalar_alternatives(subject.ty, key)? }
+        if loans.is_empty() && !whole_mut { choices = p.scalar_alternatives(subject.ty, key)? }
         let pair_complete = false
         if !gaps.is_empty() {
             choices = p.pair_choices(subject.ty, key, mut gaps)?
@@ -938,7 +1018,18 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         let guarded_prefix = !choices.is_empty() && p.at("if") && code == ""
         let prior_mutable = p.mutable_patterns
         p.mutable_patterns = initializing == "" && !singleton
-        let pattern = if pair_complete { "_" } else if constant is .Some(c) {
+        let pattern = if whole_mut {
+            p.pos += 2
+            let at = p.tokens[p.pos].clone()
+            if !p.fresh_pattern_name(at) { fail error_at(at, "expected a named mutable pattern binding") }
+            p.pos += 1
+            let slot = "binding_$start"
+            p.locals.push(Binding { name: at.text.clone(), code: ref_subject.clone(), ty: "&mut ${subject.ty}",
+                roots: [ref_subject.clone(), slot.clone()], match_slot: slot, scope_depth: p.depth,
+                pattern_owner: ref_subject.clone(), loan_end: std.u64.MAX,
+                guard_frozen: p.at("if") })
+            if p.at("if") { key.clone() } else { "_" }
+        } else if pair_complete { "_" } else if constant is .Some(c) {
             require_type(p.tokens[start], array_ty, c.ty)?
             if c.immutable_static || c.writable { fail p.error("static variable cannot be used as a pattern") }
             p.pos += 1
@@ -1093,10 +1184,13 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         let mark = p.reservations.len()
         if !loans.is_empty() { p.reservations.push("#exclusive:${subject.code}") }
         let block_guard = ""
+        let guard_setup = ""
         if p.eat("if") {
-            let start = p.tokens[p.pos].clone()
-            let guard = p.expression(0, "bool")?
-            require_type(start, "bool", guard.ty)?
+            let at = p.tokens[p.pos].clone()
+            let before = p.pos
+            if whole_mut { guard_setup = p.guard_first_write(start, base)? }
+            let guard = if p.pos != before { p.block_tail("bool")? } else { p.expression(0, "bool")? }
+            require_type(at, "bool", guard.ty)?
             let copies = ""
             for i in base..p.locals.len() {
                 let binding = p.locals[i]
@@ -1106,13 +1200,17 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
             }
             if copies != "" { guard.code = "({ $copies${guard.code} })" }
             // Rust retries the guard for each matching alternative.
-            if start.text == "{" && copy_scalar(subject.ty) && choices.is_empty() && checks.is_empty() &&
-                p.locals.len() == base+1 && pattern == p.locals[base].code {
+            if whole_mut || (at.text == "{" && copy_scalar(subject.ty) && choices.is_empty() && checks.is_empty() &&
+                p.locals.len() == base+1 && pattern == p.locals[base].code) {
                 block_guard = guard.code.clone()
             } else if choices.is_empty() { checks.push("(${guard.code})") }
             else {
                 for j in 0..choices.len() { choices[j].push(" && (${guard.code})") }
             }
+        }
+        if whole_mut {
+            p.locals[base].guard_frozen = false
+            p.locals[base].loan_end = p.last_local_use(p.locals[base].name)
         }
         if !choices.is_empty() { checks.push("(${std.text.join(choices, " || ")})") }
         if !checks.is_empty() { pattern.push(" if ${std.text.join(checks, " && ")}") }
@@ -1152,6 +1250,10 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         let expected_arm = if ty != "!" { ty } else if choice != "" { choice } else { hint }
         let arm = if initializing != "" { p.initializing_arm(initializing, expected_arm, base)? }
             else if p.choice_value(expected_arm, "}")? is .Some(v) { v.clone() } else { p.match_arm(expected_arm)? }
+        if whole_mut && (tracked_reference(arm.ty) || place_ptr(arm.ty)) &&
+            (borrow_roots(arm).contains(ref_subject) || borrow_roots(arm).contains(p.locals[base].match_slot)) {
+            fail error_at(at, "borrow escapes match arm")
+        }
         if has_payload && arm.ty.contains("&") {
             fail error_at(at, "cannot return a loan of an extracted option payload")
         }
@@ -1227,7 +1329,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         } else if block_guard != "" && !exhaustive {
             // A block guard can mutate or jump. Evaluate it in the arm,
             // retrying the remaining patterns on the same scalar if false.
-            code.push("$pad$pattern => { if ($block_guard) { ${arm.code} } else { match $pattern {\n")
+            code.push("$pad$pattern => { ${guard_setup}if ($block_guard) { ${arm.code} } else { match $pattern {\n")
             guard_ends.push("} } },\n")
         } else if guarded_prefix {
             prefix.push("let $key = ${subject.code}; if ${checks[0]} { ${arm.code} } else { ")

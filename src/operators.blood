@@ -185,6 +185,8 @@ fn Parser.tuple_equality(mut p: Parser, lhs: Expr, rhs: Expr, at: lex.Token, neg
 }
 
 fn Parser.overload(mut p: Parser, lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
+    let addresses = p.address_comparison(lhs, op.text, rhs, op)?
+    if addresses != "" { return expr(addresses, "bool") }
     if !p.trait_impls.is_empty() && p.custom_operator(lhs, op, rhs)? is .Some(v) { return v.clone() }
     if (op.text == "==" || op.text == "!=") && pointee(lhs.ty).starts_with("(") && pointee(lhs.ty) != "()" {
         return expr(p.tuple_equality(lhs, rhs, op, op.text == "!=")?, "bool")

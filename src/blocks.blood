@@ -189,6 +189,10 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         p.locals.push(Binding { name: name.clone(), ty: "#uninitialized", code: "", writable, pending_type: hint.clone() })
     } else { p.expect("=")? }
     let at = p.tokens[p.pos].clone()
+    if delayed && p.at("match") {
+        let open = p.outer_token(p.pos+1, p.tokens.len(), "{")
+        if p.scalar_guard_write(open+1, name) { return "" }
+    }
     if delayed && !p.at("match") && !p.at("if") && !p.at("loop") && !p.at(name) { return "" }
     if name == "_" && hint == "" && !by_ref && p.at("(") &&
         (p.tokens[p.pos+1].text == "|" || p.tokens[p.pos+1].text == "||") {
@@ -515,7 +519,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
             let place = p.bind(name, value.ty, false)
             return "let $place: ${blood_type(value.temporary_storage)} = ${value.code}"
         }
-        p.locals.push(Binding { name, code: value.code.clone(), ty: value.ty.clone(), static_slot: value.static_slot.clone() })
+        p.locals.push(Binding { name, code: value.code.clone(), ty: value.ty.clone(), address_place: value.address_place.clone(), static_slot: value.static_slot.clone() })
         return "// raw borrow of a scalar place"
     }
     let code = p.bind(name, value.ty, writable)
@@ -733,6 +737,16 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     }
     let shift = op.text == "<<=" || op.text == ">>="
     let rhs = p.expression(0, if shift { "" } else { lhs.ty.clone() })?
+    if !rhs.roots.is_empty() && (tracked_reference(rhs.ty) || rhs.ty.contains("&")) {
+        for pattern in p.locals {
+            if pattern.match_slot == "" || !rhs.roots.contains(pattern.match_slot) { continue }
+            let local = for b in p.locals {
+                if b.code == lhs.code && b.scope_depth >= pattern.scope_depth &&
+                    b.scope_depth != std.u64.MAX { break true }
+            } else { false }
+            if !local { fail error_at(op, "borrow escapes match arm") }
+        }
+    }
     let expected = lhs.ty.clone()
     if op.text == "=" && expected.starts_with("&dyn ") && is_ref(rhs.ty) {
         let (destination, source) = p.opaque_object_witness(expected, rhs.ty, op)?

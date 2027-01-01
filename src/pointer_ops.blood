@@ -71,6 +71,23 @@ fn place_ptr(ty: str) -> bool {
     ty.starts_with("#RawMut<") || ty.starts_with("#RawConst<") || ty.starts_with("#Const<")
 }
 
+// Address equality for local places whose identities survive lowering.
+// Allocation identities are never exposed as numeric addresses.
+fn Parser.address_comparison(p: Parser, x: Expr, op: str, y: Expr, at: lex.Token) -> str fails { Diagnostic } {
+    if op != "==" && op != "!=" { return "" }
+    if !(x.ty.starts_with("#Raw") || y.ty.starts_with("#Raw")) { return "" }
+    for place in [x.address_place.clone(), y.address_place.clone()] {
+        if place == "" || !(for b in p.locals {
+            if b.match_slot != "" && (b.match_slot == place || b.code == place) { break true }
+            if b.code == place && copy_scalar(b.ty) && b.ty != "()" { break true }
+        } else { false }) {
+            fail error_at(at, "pointer equality requires known local places")
+        }
+    }
+    require_type(at, type_args(x.ty)[0], type_args(y.ty)[0])?
+    if (x.address_place == y.address_place) == (op == "==") { "true" } else { "false" }
+}
+
 priv fn mutable_ptr(ty: str) -> bool {
     ty.starts_with("#BoundMut<") || ty.starts_with("#RawMut<")
 }
@@ -106,7 +123,9 @@ fn Parser.raw_reborrow(p: Parser, ptr: Expr, mutable: bool, at: lex.Token) -> Ex
     if is_ref(ptr.ty) && copy_scalar(pointee(ptr.ty)) {
         let named = for b in p.locals { if b.code == ptr.code { break true } } else { false }
         if !named { fail error_at(at, "raw reborrow needs a named scalar place") }
-        if mutable && !ptr.ty.starts_with("&mut ") { fail error_at(at, "cannot take a mutable address through a shared reference") }
+        if mutable && (!ptr.ty.starts_with("&mut ") || ptr.guard_frozen) {
+            fail error_at(at, "cannot take a mutable address through a shared reference")
+        }
         let tag = if mutable { "#RawMut" } else { "#RawConst" }
         return Expr { ty: "$tag<${pointee(ptr.ty)}>", code: ptr.code.clone(), static_slot: ptr.static_slot.clone() }
     }

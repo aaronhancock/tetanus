@@ -13,7 +13,7 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 918/987 standalone programs that passed rustc metadata checks (+389 since 0.22), rejected 1,311/1,311 invalid ones and matched 557/572 valid run-pass programs (+214). The [reviewed list](../tests/upstream-runtime.csv) includes 494 nonempty and 63 empty entry points. All earlier compile agreements and runtime matches held. The remaining 69 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 919/987 standalone programs that passed rustc metadata checks (+390 since 0.22), rejected 1,311/1,311 invalid ones and matched 558/572 valid run-pass programs (+215). The [reviewed list](../tests/upstream-runtime.csv) includes 495 nonempty and 63 empty entry points. All earlier compile agreements and runtime matches held. The remaining 68 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
 Four remaining check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
 
@@ -26,6 +26,8 @@ The upstream `impl-trait/issues/issue-49376.rs` and `impl-trait/dyn-trait-elided
 Tetanus lowers supported `BTreeMap` keys to ordered storage with binary-search lookup. Insertion retains the existing key on replacement and returns the old value. Direct iteration and ranges borrow the stored entries in ascending order. The storage shifts entries during insertion and removal. Functions can return supported ranges as opaque iterators, with key and value projections borrowing the original storage. The upstream `impl-trait/issues/issue-52128.rs` RangeMap case passes with its original `deny(warnings)`.
 
 The `warnings` group promotes supported warning-level lints, including dead declarations and explicit late-bound lifetime arguments in direct calls. Specific lint levels still apply. The [lint tests](../tests/loans_cases.py) cover overrides, inherent method reachability and calls inside uninstantiated generic functions. Coverage remains partial. Unused imports and variables, dead fields and nested lint scopes still need work. For receivers whose type is unknown to the reachability scan, methods with the matching name are conservatively treated as potentially live.
+
+The upstream `match/match-ref-mut-stability.rs` program now runs and matches rustc. A whole scalar `ref mut` pattern uses the same storage in its guard and arm. The guard checks read-only access, and a shared reborrow created in the guard can remain live into the arm. Pointer equality resolves known live local places, including the distinct identity of the reference binding itself. General numeric address conversion and initialization that must stay visible after the match remain open. The [pointer tests](../tests/pointer_cases.py) cover mutation after a successful guard, fallback after a false guard, equal-valued distinct places and rejection of escaping loans.
 
 The upstream `traits/issue-38033` program now matches rustc. Stored maps over bounded integer ranges can carry a noncapturing callback and its result type through generic calls. The [iterator tests](../tests/iterator_cases.py) cover lazy construction, partial consumption, early exit, drop, collection and callback effects. The [memory tests](../tests/memory_cases.py) cover `std::mem::replace` on owned locals, fields and indexed places, including evaluation and destructor order. Stored maps with captured state and replacement of storage carrying borrows remain open.
 
@@ -869,14 +871,14 @@ These results cover the current compiler. The runtime denominator includes valid
 | generics | 35/36 | 35/35 | 33/33 | 1 |
 | impl-trait | 99/116 | 150/150 | 19/19 | 17 |
 | lifetimes | 33/40 | 100/100 | 7/8 | 7 |
-| match | 26/28 | 40/40 | 21/22 | 2 |
+| match | 27/28 | 40/40 | 22/22 | 1 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 59/60 | 133/133 | 31/32 | 1 |
 | regions | 83/88 | 104/104 | 61/63 | 5 |
 | traits | 198/210 | 189/189 | 137/140 | 12 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 918/987 | 1311/1311 | 557/572 | 69 |
+| Total | 919/987 | 1311/1311 | 558/572 | 68 |
 
 ## Language changes in 0.22
 

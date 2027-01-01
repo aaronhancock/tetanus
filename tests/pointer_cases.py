@@ -7,6 +7,45 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 VALID = {
+    "guarded_scalar_reference": """
+let mut n = 3i32;
+let equal = 3i32;
+let other = &equal as *const i32;
+let before;
+match n {
+    ref mut z if { before = z as *const _; *z == 3 } => {
+        assert_ne!(before, other);
+        *z += 2;
+        assert!(before == z as *const _);
+    }
+    _ => unreachable!(),
+}
+let mut tries = 0;
+match n {
+    2 => unreachable!(),
+    ref mut z if { tries += 1; *z == 3 } => unreachable!(),
+    ref mut z => *z += 1,
+}
+println!("{} {}", n, tries);
+""",
+    "guarded_binding_address": """
+let before;
+match 12i32 {
+    ref mut z if { before = &z as *const _; true } => {
+        assert_eq!(before, &z as *const _);
+    }
+    _ => unreachable!(),
+}
+let r;
+match 8i32 {
+    ref mut z if { r = z as &_; true } => {
+        println!("{}", *r);
+        *z += 1;
+        println!("{}", *z);
+    }
+    _ => unreachable!(),
+}
+""",
     "slice_pointer_window": """
 let mut a = [11u8, 22, 33, 44];
 let wide = &mut a[1..3] as *mut [u8];
@@ -313,6 +352,14 @@ fn main() {
 """,
 }
 INVALID = {
+    "mutate_guard_binding": "match 0 { ref mut z if { *z = 2; true } => (), _ => () }",
+    "move_guard_binding": "match 0 { ref mut z if { drop(z); true } => (), _ => () }",
+    "replace_guard_binding": "match 0 { ref mut z if { std::mem::replace(z, 2); true } => (), _ => () }",
+    "guard_mut_address": "match 0 { ref mut z if { let _ = z as *mut i32; true } => (), _ => () }",
+    "guard_borrow_used_in_arm": "let r; match 0 { ref mut z if { r = z as &_; true } => { *z = 1; println!(\"{}\", *r); }, _ => () }",
+    "guard_borrow_escapes": "let r; match 0 { ref mut z if { r = z as &_; true } => (), _ => return, }; println!(\"{}\", *r);",
+    "guard_false_path_uninitialized": "let n; match 0 { ref mut z if { n = *z; false } => (), _ => println!(\"{}\", n) }",
+    "guard_assign_reference_outside_arm": "let mut r = &0; match 1 { ref mut z if true => { r = &*z; }, _ => () }; println!(\"{}\", *r);",
     "slice_mut_from_shared": "let a=[1u8];let _p=&a as *mut [u8];",
     "slice_wrong_element": "let a=[1u8];let _p=&a as *const [u16];",
     "slice_safe_deref": "let a=[1u8];let p=&a as *const [u8];let _s=&*p;",
