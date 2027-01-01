@@ -1,0 +1,209 @@
+namespace tetanus
+
+priv fn atomic_scalar(name: str) -> str {
+    match name {
+        "AtomicBool" => "bool",
+        "AtomicI8" => "i8", "AtomicU8" => "u8",
+        "AtomicI16" => "i16", "AtomicU16" => "u16",
+        "AtomicI32" => "i32", "AtomicU32" => "u32",
+        "AtomicI64" => "i64", "AtomicU64" => "u64",
+        "AtomicIsize" => "isize", "AtomicUsize" => "usize",
+        _ => "",
+    }
+}
+
+fn atomic_export(name: str) -> bool {
+    atomic_scalar(name) != "" || name == "AtomicPtr" || name == "Ordering" ||
+        name == "fence" || name == "compiler_fence"
+}
+
+fn atomic_type(ty: str) -> bool { ty.starts_with("#Atomic<") }
+
+fn atomic_orders() -> Vec<str> { ["Relaxed", "Acquire", "Release", "AcqRel", "SeqCst"] }
+
+fn Parser.atomic_import(mut p: Parser) fails { Diagnostic } {
+    p.expect("sync")?
+    p.expect("::")?
+    p.expect("atomic")?
+    if p.eat("::") {
+        if p.at("Ordering") && p.tokens[p.pos+1].text == "::" {
+            p.pos += 2
+            let orders = atomic_orders()
+            if p.eat("*") {
+                for name in orders {
+                    p.imported.push(Binding { name: name.clone(), code: "Ordering::$name", ty: "#AtomicImport" })
+                }
+            } else {
+                let group = p.eat("{")
+                while true {
+                    let name = p.ident()?
+                    if !orders.contains(name) { fail p.error("unknown atomic ordering '$name'") }
+                    let alias = if p.eat("as") { p.ident()? } else { name.clone() }
+                    if alias != "_" { p.imported.push(Binding { name: alias, code: "Ordering::$name", ty: "#AtomicImport" }) }
+                    if !group || !p.eat(",") || p.at("}") { break }
+                }
+                if group { p.expect("}")? }
+            }
+            p.expect(";")?
+            return
+        }
+        let group = p.eat("{")
+        while true {
+            let at = p.tokens[p.pos].clone()
+            let name = p.ident()?
+            if name != "self" && !atomic_export(name) { fail error_at(at, "unknown atomic import '$name'") }
+            let local = if p.eat("as") { p.ident()? } else if name == "self" { "atomic" } else { name.clone() }
+            if local != "_" { p.imported.push(Binding { name: local, code: name, ty: "#AtomicImport" }) }
+            if !group || !p.eat(",") || p.at("}") { break }
+        }
+        if group { p.expect("}")? }
+    } else {
+        let local = if p.eat("as") { p.ident()? } else { "atomic" }
+        if local != "_" { p.imported.push(Binding { name: local, code: "self", ty: "#AtomicImport" }) }
+    }
+    p.expect(";")?
+}
+
+// Called after reading the first identifier of a value or type path.
+priv fn Parser.atomic_path(p: Parser, name: str, start: u64) -> (str, u64) {
+    if (name == "std" || name == "core") && sequence_at(p.tokens, start, ["::", "sync", "::", "atomic", "::"]) {
+        return (p.tokens[start+5].text.clone(), 6)
+    }
+    let i = p.imported.len()
+    while i > 0 {
+        i -= 1
+        let b = p.imported[i]
+        if b.name != name || b.ty != "#AtomicImport" { continue }
+        if b.code == "self" && p.tokens[start].text == "::" { return (p.tokens[start+1].text.clone(), 2) }
+        return (b.code.clone(), 0)
+    }
+    ("", 0)
+}
+
+fn Parser.atomic_read_type(mut p: Parser) -> str {
+    let (name, extra) = p.atomic_path(p.tokens[p.pos].text, p.pos+1)
+    let scalar = atomic_scalar(name)
+    if name != "Ordering" && scalar == "" { return "" }
+    p.pos += extra+1
+    if scalar == "" { "#AtomicOrdering" } else { "#Atomic<$scalar>" }
+}
+
+fn Parser.atomic_expression(mut p: Parser, at: lex.Token) -> Option<Expr> fails { Diagnostic } {
+    let (name, extra) = p.atomic_path(at.text, p.pos)
+    if name == "" { return .None }
+    let scalar = atomic_scalar(name)
+    let variant = name.starts_with("Ordering::")
+    if (name == "fence" || variant) && extra == 0 {
+        for b in p.locals { if b.name == at.text { return .None } }
+    }
+    if scalar == "" && name != "Ordering" && name != "fence" && !variant { return .None }
+    if (scalar != "" || name == "Ordering") && p.tokens[p.pos+extra].text != "::" { return .None }
+    p.pos += extra
+    if name == "Ordering" || variant {
+        let order = if variant { name[10..].clone() } else { p.expect("::")?; p.ident()? }
+        if !atomic_orders().contains(order) { fail error_at(at, "unknown atomic ordering '$order'") }
+        return .Some(expr("std.sync.Ordering.$order", "#AtomicOrdering"))
+    }
+    if name == "fence" {
+        if p.const_context { fail error_at(at, "fence is not a const function") }
+        p.expect("(")?
+        let order = p.atomic_order(at, "fence")?
+        p.finish_args()?
+        return .Some(expr("std.sync.fence($order)", "()"))
+    }
+    p.expect("::")?
+    p.expect("new")?
+    p.expect("(")?
+    let value = p.arg_code(scalar)?
+    p.finish_args()?
+    .Some(expr("std.sync.Atomic.new<${blood_type(scalar)}>($value)", "#Atomic<$scalar>"))
+}
+
+priv fn Parser.atomic_order(mut p: Parser, at: lex.Token, operation: str) -> str fails { Diagnostic } {
+    let order = p.arg_code("#AtomicOrdering")?
+    let forbidden: Vec<str> = match operation {
+        "load" | "failure" => ["Release", "AcqRel"],
+        "store" => ["Acquire", "AcqRel"],
+        "fence" => ["Relaxed"],
+        _ => [],
+    }
+    if forbidden.is_empty() { return order }
+    let checks = [("ordering != std.sync.Ordering.$variant") for variant in forbidden]
+    let valid = std.text.join(checks, " && ")
+    if order.starts_with("std.sync.Ordering.") {
+        if forbidden.contains(order[18..]) { fail error_at(at, "invalid ordering for atomic $operation") }
+        return order
+    }
+    "({ let ordering = $order; assert $valid; ordering })"
+}
+
+fn Parser.atomic_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    if p.const_context { fail error_at(at, "atomic methods are not const") }
+    let name = at.text
+    let cell = recv.code
+    let shared = recv.static_slot != ""
+    let ty = type_args(pointee(recv.ty))[0]
+    if name == "into_inner" {
+        if is_ref(recv.ty) { fail error_at(at, "cannot move out of a borrowed atomic") }
+        p.check_move(recv, at)?
+        if recv.named_place { p.transfer_local(recv.code) }
+        p.finish_args()?
+        return expr("std.sync.Atomic.into_inner(move ($cell))", ty)
+    }
+    if name == "compare_exchange" || name == "compare_exchange_weak" {
+        let expected = p.arg_code(ty)?
+        p.expect(",")?
+        let desired = p.arg_code(ty)?
+        p.expect(",")?
+        let success = p.atomic_order(at, name)?
+        p.expect(",")?
+        let failure = p.atomic_order(at, "failure")?
+        p.finish_args()?
+        let target = blood_type(ty)
+        // A strong exchange is a permitted implementation of the weak operation.
+        let operation = if shared { "${cell}_compare_exchange" } else { "($cell).compare_exchange" }
+        return expr("({ let (prior, changed) = $operation($expected, $desired, $success, $failure); if changed { Result.Ok<$target, $target>(prior) } else { Result.Err<$target, $target>(prior) } })", "Result<$ty, $ty>")
+    }
+    let takes_value = match name {
+        "load" => false,
+        "store" | "swap" | "fetch_and" | "fetch_or" => true,
+        "fetch_add" | "fetch_sub" if ty != "bool" => true,
+        _ => fail error_at(at, "unsupported atomic method '$name'"),
+    }
+    let value = if takes_value {
+        let value = p.arg_code(ty)?
+        p.expect(",")?
+        "$value, "
+    } else { "" }
+    let order = p.atomic_order(at, name)?
+    p.finish_args()?
+    let operation = if shared { "${cell}_$name" } else { "($cell).$name" }
+    expr("$operation($value$order)", if name == "store" { "()" } else { ty })
+}
+
+fn atomic_static_methods(b: Binding) -> (str, str) {
+    let ty = type_args(b.ty)[0]
+    let target = blood_type(ty)
+    let ordering = "std.sync.Ordering"
+    let slot = b.code
+    let signatures = ""
+    let definitions = ""
+    for name in ["load", "store", "swap", "fetch_and", "fetch_or", "fetch_add", "fetch_sub", "compare_exchange"] {
+        if ty == "bool" && (name == "fetch_add" || name == "fetch_sub") { continue }
+        let (parameters, arguments) = match name {
+            "load" => ("order: $ordering", "order"),
+            "compare_exchange" => ("expected: $target, value: $target, order: $ordering, failure: $ordering",
+                                   "expected, value, order, failure"),
+            _ => ("value: $target, order: $ordering", "value, order"),
+        }
+        let result = match name {
+            "store" => "",
+            "compare_exchange" => " -> ($target, bool)",
+            _ => " -> $target",
+        }
+        let signature = "    fn ${slot}_$name($parameters)$result"
+        signatures.push("$signature\n")
+        definitions.push("$signature { cell_$slot.with({ value_cell => value_cell.$name($arguments) }) }\n")
+    }
+    (signatures, definitions)
+}

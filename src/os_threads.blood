@@ -316,6 +316,8 @@ priv fn Parser.spawn_thread(mut p: Parser, at: lex.Token) -> Expr fails { Diagno
     }
     let captures: Vec<str> = []
     let names: Vec<str> = []
+    let atomics = p.atomic_statics()
+    let types: Vec<str> = []
     let cleanup = ""
     let on_failure = ""
     for i in 0..p.locals.len() {
@@ -325,6 +327,7 @@ priv fn Parser.spawn_thread(mut p: Parser, at: lex.Token) -> Expr fails { Diagno
         // move marker on the closure. Failed spawn returns ownership here.
         if i < original.len() && original[i] == "TcpStream" && (moved || local.ty == "#dropped") {
             names.push(local.code.clone())
+            if !atomics.is_empty() { types.push(p.storage_type(original[i])?) }
             captures.push("move ${local.code}")
             let close = "defer std.sys.Net.close_quiet(move ${local.code}); "
             if local.ty == "#dropped" { on_failure.push(close) } else { cleanup.push(close) }
@@ -338,6 +341,7 @@ priv fn Parser.spawn_thread(mut p: Parser, at: lex.Token) -> Expr fails { Diagno
             local.ty = original[i].clone()
             p.check_thread_type(local.ty, at)?
             names.push(local.code.clone())
+            if !atomics.is_empty() { types.push(p.storage_type(local.ty)?) }
             captures.push("move ${local.code}")
             on_failure.push("defer ${p.release_handle(local)}; ")
             continue
@@ -347,6 +351,7 @@ priv fn Parser.spawn_thread(mut p: Parser, at: lex.Token) -> Expr fails { Diagno
             fail error_at(p.tokens[start], "expected a movable, owned thread capture")
         }
         names.push(local.code.clone())
+        if !atomics.is_empty() { types.push(p.storage_type(local.ty)?) }
         if local.ty.starts_with("Arc<") || local.ty.starts_with("Sender<") {
             captures.push("move ${local.code}")
             p.locals[i].ty = "#dropped"
@@ -355,11 +360,32 @@ priv fn Parser.spawn_thread(mut p: Parser, at: lex.Token) -> Expr fails { Diagno
         else if copy_scalar(local.ty) { captures.push(local.code.clone()) }
         else { captures.push("move ${local.code}") }
     }
+    let storage_args: Vec<str> = []
+    for b in atomics {
+        let slot = b.code
+        let name = "thread_cell_$slot"
+        names.push(name.clone())
+        captures.push("move TtStatics.share_$slot()")
+        types.push(atomic_handle(b.ty))
+        storage_args.push("move $name")
+        on_failure.push("tt_close_$slot(move $name); ")
+    }
     let arg = compound("", captures)
     let bind = if names.is_empty() { "" } else { "let ${compound("", names)} = move captured; " }
     let value = if fallible { "try ${body.code} catch { _ => tt_abort<${blood_type(body.ty)}>() }" } else { body.code.clone() }
     let heap = if p.cell_mode { "let heap = tt_heap(); defer tt_finish(move heap); " } else { "" }
     let enter = "{ move captured => $heap$bind$cleanup$value }"
+    if !storage_args.is_empty() {
+        // A dedicated thread owns its service frame. Only the shared atomic
+        // handles cross the boundary, and nested workers can retain them again.
+        let helper = "tt_atomic_thread_${p.definitions.len()}"
+        let needs = p.services.clone()
+        if p.defining_function is .Some(i) && p.functions[i].io { needs.push(", std.sys.Stdio") }
+        if !p.foreign.is_empty() { needs.push(", TtLibm") }
+        let effects = if needs == "" { "" } else { " needs { ${needs[2..]} }" }
+        p.definitions.push("\nfn $helper(move captured: ${compound("", types)}) -> ${blood_type(body.ty)}$effects { $bind provide { TtStorage(${std.text.join(storage_args, ", ")}) } { $heap$cleanup$value } }\n")
+        enter = "{ move captured => $helper(move captured) }"
+    }
     cleanup.push(on_failure)
     let failed = if cleanup == "" { "_" } else { "err" }
     let drop = if cleanup == "" { "" } else { "let ${compound("", names)} = move err.arg; $cleanup" }

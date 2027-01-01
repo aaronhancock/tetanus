@@ -181,7 +181,8 @@ fn Parser.constant(mut p: Parser, scope: str, interface: str) fails { Diagnostic
         p.validate_type(ty)?
     }
     let borrowed = shared_slice(ty) && p.constant_data(element(pointee(ty)), !immutable_static)
-    if !borrowed && !integer_pointer(ty) && !p.constant_data(ty, !immutable_static) && ty != "&str" &&
+    let atomic_static = immutable_static && atomic_type(ty)
+    if !atomic_static && !borrowed && !integer_pointer(ty) && !p.constant_data(ty, !immutable_static) && ty != "&str" &&
         (immutable_static || !p.constant_variant(ty, p.owner, p.pos+1)) {
         fail p.error("unsupported constant type '$ty'")
     }
@@ -235,6 +236,11 @@ fn Parser.constant(mut p: Parser, scope: str, interface: str) fails { Diagnostic
     require_type(at, ty, value.ty)?
     p.expect(";")?
     let code = if p.owner == "" && item_name != "_" { "C_$name" } else { "AC_${p.constants.len()}_$item_name" }
+    if atomic_static {
+        p.constants.push(Binding { name, code, ty, const_start, immutable_static, private_scope: scope.clone(),
+                                   atomic_initializer: value.code })
+        return
+    }
     // A slice alias can reuse its constant backing array. A Blood slice
     // view cannot itself be stored as an escaping constant.
     if shared_slice(ty) && shared_slice(value.ty) {
@@ -963,6 +969,9 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
         return p.import_variants(i)?
     }
     let standard = origin == "std" || origin == "core"
+    if standard && sequence_at(p.tokens, p.pos, ["sync", "::", "atomic", "::", "{"]) { return p.standard_group()? }
+    if standard && sequence_at(p.tokens, p.pos, ["sync", "::", "atomic"]) { return p.atomic_import()? }
+    if standard && sequence_at(p.tokens, p.pos, ["sync", "::", "{"]) { return p.standard_group()? }
     if standard && (p.at("{") || ((p.at("io") || p.at("hash") || p.at("ptr") || p.at("cmp") || p.at("mem") || p.at("ops") || p.at("borrow")) && p.pos+2 < p.tokens.len() &&
         p.tokens[p.pos+2].text == "{")) { return p.standard_group()? }
     if origin == "core" && p.at("cell") { return p.os_import()? }

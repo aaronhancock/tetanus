@@ -53,14 +53,21 @@ fn expand_groups(tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } 
     let out: Vec<lex.Token> = []
     while i+1 < tokens.len() {
         let t = tokens[i]
-        if t.text == "use" && tokens[i+1].text != "std" {
+        if t.text == "use" && (tokens[i+1].text != "std" ||
+            sequence_at(tokens, i+1, ["std", "::", "sync", "::"])) {
             let j = i+1
             while j < tokens.len() && tokens[j].text != ";" && tokens[j].text != "{" { j += 1 }
             if j < tokens.len() && tokens[j].text == "{" {
                 let lead: Vec<lex.Token> = []
-                if i > 0 && tokens[i-1].text == "pub" && !out.is_empty() {
-                    lead.push(tokens[i-1].clone())
-                    out.truncate(out.len()-1)
+                let first = i
+                if first > 0 && tokens[first-1].text == ")" {
+                    first -= 1
+                    while first > 0 && tokens[first].text != "(" { first -= 1 }
+                }
+                if first > 0 && tokens[first-1].text == "pub" {
+                    first -= 1
+                    for k in first..i { lead.push(tokens[k].clone()) }
+                    out.truncate(out.len()-(i-first))
                 }
                 lead.push(t.clone())
                 i += 1

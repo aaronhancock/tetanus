@@ -140,6 +140,7 @@ fn Parser.os_read_type(mut p: Parser) -> str fails { Diagnostic } {
 }
 
 fn os_type(ty: str) -> bool {
+    if atomic_type(ty) || ty == "#AtomicOrdering" { return true }
     if network_type(ty) { return true }
     match ty {
         "Path" | "PathBuf" | "IoError" | "RecvError" | "File" | "Command" | "Output" | "ExitStatus" |
@@ -150,6 +151,8 @@ fn os_type(ty: str) -> bool {
 }
 
 fn os_target(ty: str) -> str {
+    if atomic_type(ty) { return "std.sync.Atomic<${blood_type(type_args(ty)[0])}>" }
+    if ty == "#AtomicOrdering" { return "std.sync.Ordering" }
     if cell_type(ty) { return "TtHandle" }
     if network_type(ty) { return network_target(ty) }
     match ty {
@@ -367,6 +370,7 @@ fn Parser.os_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr
     }
     if ty == "Child" || ty == "PipedChild" { return p.child_member(recv, at)? }
     p.expect("(")?
+    if atomic_type(ty) { return p.atomic_method(recv, at)? }
     if network_type(ty) { return p.net_member(recv, at, hint)? }
     if ty == "BufReader<File>" && name == "lines" {
         p.expect(")")?

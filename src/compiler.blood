@@ -29,6 +29,7 @@ struct Binding {
     dynamic_case: u64 = std.u64.MAX,
     folded: Option<u64> = .None,
     immutable_static: bool = false,
+    atomic_initializer: str = "",
     const_start: u64 = 0,
     const_usize: bool = false,
     const_trait: str = "",
@@ -425,6 +426,10 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
         }
     }
     for b in p.constants {
+        if b.name == name && b.atomic_initializer != "" {
+            if !p.at(".") { fail error_at(at, "atomic statics require a direct method call") }
+            return Expr { code: "TtStatics.${b.code}", ty: b.ty.clone(), borrowed_place: true, roots: ["#static"], static_slot: b.code.clone() }
+        }
         if b.name == name && b.writable {
             if p.unsafe_depth == 0 { fail error_at(at, "accessing a mutable static requires unsafe") }
             return static_value(b)
@@ -1021,7 +1026,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     }
     require_type(p.tokens[sig.end - 1], sig.result, body.ty)?
     p.regions.require(body, p.regions.output, p.tokens[sig.end-1])?
-    if storage && sig.name == "main" { body.code = "{ provide { TtStorage } ${body.code} }" }
+    if storage && sig.name == "main" { body.code = p.provide_statics(body.code) }
     if native && entry { out.push(" { provide { TtLibm } ${body.code} }\n") }
     else { out.push(" ${body.code}\n") }
     if fallible {

@@ -13,17 +13,50 @@ fn Parser.mutable_static(mut p: Parser) fails { Diagnostic } {
 }
 
 fn Parser.has_statics(p: Parser) -> bool {
-    for b in p.constants { if b.writable { return true } }
+    for b in p.constants { if b.writable || b.atomic_initializer != "" { return true } }
     false
+}
+
+fn Parser.atomic_statics(p: Parser) -> Vec<Binding> {
+    [b.clone() for b in p.constants if b.atomic_initializer != ""]
+}
+
+fn atomic_handle(ty: str) -> str { "std.sync.Shared<${blood_type(ty)}>" }
+
+fn Parser.provide_statics(p: Parser, body: str) -> str {
+    let atomics = p.atomic_statics()
+    if atomics.is_empty() { return "{ provide { TtStorage } $body }" }
+    let values = ""
+    for b in atomics {
+        let ty = blood_type(type_args(b.ty)[0])
+        values.push("let cell_${b.code} = std.sync.Shared.new_atomic<$ty>(std.sync.Atomic.into_inner(move (${b.atomic_initializer}))); ")
+    }
+    let args = [("move cell_${b.code}") for b in atomics]
+    "{ $values provide { TtStorage(${std.text.join(args, ", ")}) } $body }"
 }
 
 fn Parser.static_definitions(p: Parser) -> str {
     if !p.has_statics() { return "" }
-    let interface = "\nservice TtStatics {\n"
-    let layer = "\nlayer TtStorage(): TtStatics {\n"
+    let atomics = p.atomic_statics()
+    let args = [("move cell_${b.code}: ${atomic_handle(b.ty)}") for b in atomics]
+    let interface = if atomics.is_empty() { "\nservice TtStatics {\n" } else { "\nshareable service TtStatics {\n" }
+    let layer = "\nlayer TtStorage(${std.text.join(args, ", ")}): TtStatics {\n"
     let methods = ""
     let cleanup = ""
     for b in p.constants {
+        if b.atomic_initializer != "" {
+            let (signatures, definitions) = atomic_static_methods(b)
+            interface.push(signatures)
+            let slot = b.code
+            let handle = atomic_handle(b.ty)
+            let share = "    fn share_$slot() -> $handle"
+            interface.push("$share\n")
+            methods.push("$share { cell_$slot.share() }\n")
+            layer.push("    defer tt_close_$slot(move cell_$slot)\n")
+            cleanup.push("fn tt_close_$slot(move cell: $handle) { cell.release_atomic() }\n")
+            methods.push(definitions)
+            continue
+        }
         if !b.writable { continue }
         let slot = b.code
         let ty = blood_type(b.ty)

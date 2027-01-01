@@ -136,6 +136,50 @@ fn complete(frame: Frame<'_>) {
 """
 
 POSITIVE = {
+    "atomic_reexports": """
+mod upstream {
+    pub(crate) use core::sync::atomic::{self as operations, AtomicBool, AtomicU8 as Count, Ordering};
+}
+mod caller {
+    use super::upstream::{operations, AtomicBool as Flag, Count, Ordering as Order};
+    use std::sync::atomic::Ordering::{Relaxed, Release};
+
+    struct Block { flag: Flag, count: Count }
+    fn set(slot: &Block, order: Order) {
+        println!("{} {}", slot.flag.swap(true, Release), slot.count.fetch_add(2u8, order));
+    }
+    pub fn run() {
+        use super::upstream::Ordering::Acquire;
+        let data = Block { flag: Flag::new(false), count: Count::new(255) };
+        set(&data, Relaxed);
+        operations::fence(Order::SeqCst);
+        println!("{} {}", data.flag.load(Acquire), data.count.load(Relaxed));
+        println!("{}", data.count.compare_exchange(1, 42, Order::AcqRel, Acquire).unwrap());
+        println!("{}", data.count.compare_exchange_weak(1, 0, Order::SeqCst, Relaxed).unwrap_err());
+        data.count.store(17, Release);
+        println!("{}", data.count.into_inner());
+    }
+}
+fn main() { caller::run(); }
+""",
+    "atomic_statics_across_threads": """
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
+use std::thread;
+static FLAG: AtomicBool = AtomicBool::new(false);
+static COUNT: AtomicUsize = AtomicUsize::new(5);
+fn flip(delta: usize) -> bool {
+    COUNT.fetch_add(delta, Relaxed);
+    FLAG.swap(true, SeqCst)
+}
+fn main() {
+    let delta = 3usize;
+    let a = thread::spawn(move || flip(delta));
+    let b = thread::spawn(|| flip(1));
+    let x = a.join().unwrap();
+    let y = b.join().unwrap();
+    println!("{} {} {}", x != y, FLAG.load(Acquire), COUNT.load(Relaxed));
+}
+""",
     "replace_place": """
 use core::mem::replace as update;
 struct Pair { a: i32, b: i32 }
@@ -423,6 +467,15 @@ fn main() {
 }
 
 INVALID = {
+    "atomic_invalid_ordering": """
+use std::sync::atomic::{AtomicU16, Ordering};
+fn main() { let value = AtomicU16::new(1); value.load(Ordering::Release); }
+""",
+    "atomic_move_out_of_static": """
+use std::sync::atomic::AtomicBool;
+static FLAG: AtomicBool = AtomicBool::new(false);
+fn main() { let _n = FLAG.into_inner(); }
+""",
     "replace_shared_destination": "fn main(){let x=1;let _=std::mem::replace(&x,2);}",
     "replace_conflicting_read": "fn main(){let mut x=1;let _=std::mem::replace(&mut x,x);}",
     "replace_wrong_type": "fn main(){let mut x=1i32;let _=std::mem::replace(&mut x,2u32);}",

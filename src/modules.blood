@@ -103,13 +103,30 @@ priv fn ModuleTable.read_use(mut m: ModuleTable, ts: Vec<lex.Token>, scope: str,
     } else { m.register_name(ts[alias], move entry)? }
 }
 
-priv fn ModuleTable.read_standard_use(mut m: ModuleTable, ts: Vec<lex.Token>, item: ModuleItem, module: str) fails { Diagnostic } {
-    let i = item.keyword+5
+priv fn ModuleTable.read_standard_use(mut m: ModuleTable, ts: Vec<lex.Token>, item: ModuleItem, module: str,
+                                      root: str = "std", offset: u64 = 5) fails { Diagnostic } {
+    let i = item.keyword+offset
+    let prefix = match module {
+        "atomic" => "$root::sync::atomic",
+        "atomic_ordering" => "$root::sync::atomic::Ordering",
+        _ => "$root::$module",
+    }
+    if module == "atomic_ordering" && ts[i].text == "*" && ts[i+1].text == ";" {
+        let owner = "#$prefix"
+        for name in atomic_orders() {
+            m.names.insert("$owner::$name", ModuleName { owner: owner.clone(), visible: "",
+                kind: "standard_item", target: "$prefix::$name" })
+        }
+        m.globs.push(ModuleName { owner: item.scope.clone(), visible: item.visible.clone(),
+            kind: "standard", target: owner, origin: i })
+        return
+    }
     let grouped = ts[i].text == "{"
     if grouped { i += 1 }
     while i < item.end-1 && ts[i].text != "}" {
         let name = ts[i]
-        let module_alias = (grouped && name.text == "self") || (module == "sync" && name.text == "mpsc")
+        let module_alias = (grouped && name.text == "self") ||
+            (module == "sync" && (name.text == "mpsc" || name.text == "atomic"))
         if !module_alias && !standard_export(module, name.text) {
             fail error_at(name, "unsupported std::$module import '${name.text}'")
         }
@@ -124,7 +141,7 @@ priv fn ModuleTable.read_standard_use(mut m: ModuleTable, ts: Vec<lex.Token>, it
         }
         if alias.text != "_" {
             let kind = if module_alias { "standard" } else { "standard_item" }
-            let target = if name.text == "self" { "std::$module" } else { "std::$module::${name.text}" }
+            let target = if name.text == "self" { prefix.clone() } else { "$prefix::${name.text}" }
             m.register_name(alias, ModuleName { owner: item.scope.clone(), visible: item.visible.clone(),
                 kind, target })?
         }
@@ -139,6 +156,8 @@ priv fn ModuleTable.read_standard_use(mut m: ModuleTable, ts: Vec<lex.Token>, it
 }
 
 priv fn standard_export(module: str, name: str) -> bool {
+    if module == "atomic" { return atomic_export(name) }
+    if module == "atomic_ordering" { return atomic_orders().contains(name) }
     if module == "sync" {
         match name {
             "Arc" | "Weak" | "Barrier" | "BarrierWaitResult" | "Condvar" | "Mutex" | "MutexGuard" |
@@ -407,6 +426,26 @@ priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: 
             return ModuleName { owner: target.target.clone(), visible: "", kind: "standard_item",
                                 target: "${target.target}::${path[i]}" }
         }
+        if target.kind == "standard" {
+            let base = target.target
+            if (base == "std::sync" || base == "core::sync") && path[i] == "atomic" {
+                if i+1 == path.len() {
+                    return ModuleName { owner: base.clone(), visible: "", kind: "standard", target: "$base::atomic" }
+                }
+                i += 1
+                if i+1 == path.len() && atomic_export(path[i]) {
+                    return ModuleName { owner: base.clone(), visible: "", kind: "standard_item", target: "$base::atomic::${path[i]}" }
+                }
+            }
+            if base.ends_with("::sync::atomic") && i+1 == path.len() && atomic_export(path[i]) {
+                return ModuleName { owner: base.clone(), visible: "", kind: "standard_item", target: "$base::${path[i]}" }
+            }
+        }
+        if target.kind == "standard_item" && target.target.ends_with("::atomic::Ordering") &&
+            i+1 == path.len() && atomic_orders().contains(path[i]) {
+            return ModuleName { owner: target.owner.clone(), visible: "", kind: "standard_item",
+                                target: "${target.target}::${path[i]}" }
+        }
         if target.kind != "mod" { fail error_at(at, "'$key' is not a module") }
         current = target.target.clone()
     }
@@ -569,6 +608,11 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
             if path.is_empty() { fail error_at(t, "empty import") }
             let target = m.lookup_name(scope, path, t, 0, false)?
             if ts[i].text == "*" {
+                if target.kind == "standard_item" && target.target.ends_with("::atomic::Ordering") && ts[i+1].text == ";" {
+                    append_fragment(mut output, "use ${target.target}::*;")
+                    i += 2
+                    continue
+                }
                 if target.kind != "enum" || ts[i+1].text != ";" { fail error_at(t, "expected a local enum glob import") }
                 // Keep the import inside its block. The ordinary enum pass
                 // resolves the variants and drops the bindings at block exit.
@@ -589,7 +633,11 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
                 i += 1
             }
             if ts[i].text != ";" { fail error_at(t, "expected ';' after import") }
-            if alias != "_" { locals.push(Binding { name: alias, ty: target.kind.clone(), code: target.target.clone() }) }
+            if alias != "_" {
+                if (target.kind == "standard_item" || target.kind == "standard") && target.target.contains("::sync::atomic") {
+                    append_fragment(mut output, "use ${target.target} as $alias;")
+                } else { locals.push(Binding { name: alias, ty: target.kind.clone(), code: target.target.clone() }) }
+            }
             i += 1
             continue
         }
@@ -651,7 +699,10 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
             continue
         }
         if target.kind == "standard_item" {
-            append_fragment(mut output, target.target)
+            let local_fence = target.target.ends_with("::atomic::fence") && j == i &&
+                (after != "(" || !unshadowed_function_value(ts, item, i))
+            if local_fence { output.push(t.clone()) }
+            else { append_fragment(mut output, target.target) }
             i = j+1
             continue
         }
@@ -792,10 +843,27 @@ fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.
             m.read_use(tokens, item.scope, item.visible, item.keyword+1, item.end-1)?
             continue
         }
+        let standard_root = (root == "std" || root == "core") &&
+            !m.names.contains("${item.scope}::$root") && m.dependency(item.scope, root) == ""
+        if item.kind == "use" && standard_root &&
+            sequence_at(tokens, item.keyword+2, ["::", "sync", "::", "atomic", "::", "Ordering", "::"]) {
+            m.read_standard_use(tokens, item, "atomic_ordering", root, 9)?
+            continue
+        }
+        if item.kind == "use" && standard_root &&
+            sequence_at(tokens, item.keyword+2, ["::", "sync", "::", "atomic", "::"]) {
+            m.read_standard_use(tokens, item, "atomic", root, 7)?
+            continue
+        }
+        if item.kind == "use" && standard_root &&
+            sequence_at(tokens, item.keyword+2, ["::", "sync", "::", "atomic"]) &&
+            (tokens[item.keyword+6].text == ";" || tokens[item.keyword+6].text == "as") {
+            m.read_standard_use(tokens, item, "sync", root)?
+            continue
+        }
         if item.kind == "use" && root == "std" && (standard_module == "thread" || standard_module == "sync") &&
             sequence_at(tokens, item.keyword+2, ["::", standard_module.clone(), "::"]) &&
-            tokens[item.keyword+6].text != "::" && tokens[item.keyword+5].text != "atomic" &&
-            !m.names.contains("${item.scope}::std") && m.dependency(item.scope, root) == "" {
+            tokens[item.keyword+6].text != "::" && standard_root {
             m.read_standard_use(tokens, item, standard_module)?
             continue
         }
