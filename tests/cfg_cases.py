@@ -589,6 +589,38 @@ pub fn value() -> u32 {
     call(*run, "--manifest-path", manifest, reject=b"cargo check failed")
     print("ok transitive no_std dependency retains Cargo validation")
 
+    outer = transitive / "outer/src/lib.rs"
+    source = """
+#![no_std]
+#[macro_export]
+macro_rules! choose {
+    (live) => { $crate::support::Answer(42).get() };
+    (other) => { $crate::unused::answer() };
+}
+pub mod support {
+    pub struct Answer(pub u32);
+}
+mod hidden {
+    impl super::support::Answer {
+        pub fn get(&self) -> u32 { self.0 }
+    }
+}
+pub mod unused {
+    use core::mem::ManuallyDrop;
+    pub fn answer() -> u32 { ManuallyDrop::into_inner(ManuallyDrop::new(7)) }
+}
+"""
+    write(inner, source)
+    write(outer, "pub fn value() -> u32 { inner::choose!(live) }")
+    expected = call("cargo", "run", "--offline", "--quiet", "--manifest-path", manifest)
+    assert expected == b"42\n" and call(*run, "--manifest-path", manifest) == expected
+    write(outer, "pub fn value() -> u32 { inner::choose!(other) }")
+    write(inner, source.replace("    use core::mem::ManuallyDrop;\n", "")
+          .replace("ManuallyDrop::into_inner(ManuallyDrop::new(7))", "7"))
+    expected = call("cargo", "run", "--offline", "--quiet", "--manifest-path", manifest)
+    assert expected == b"7\n" and call(*run, "--manifest-path", manifest) == expected
+    print("ok transitive exported macro projects selected arms and preserves hidden methods")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

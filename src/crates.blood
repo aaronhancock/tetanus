@@ -250,7 +250,65 @@ fn cargo_tokens(nodes: Vec<CrateNode>, target: CargoTarget, mode: CargoMode, fil
     append_crate(mut out, ts, edges, "")?
     if library && !testing { append_fragment(mut out, "fn main() {}") }
     out.push(ts[ts.len()-1].clone())
-    if !exports.is_empty() { return expand_exports(out, exports)? }
+    if !exports.is_empty() {
+        out = expand_exports(out, exports)?
+        if mode.reachable && !mode.expanded {
+            for i in 1..nodes.len() {
+                let name = "__tetanus_crate_$i"
+                if direct_import(nodes, name) != "" { continue }
+                if !for e in exports { if e.owner == name { break true } } else { false } { continue }
+                out = project_macro_dependency(move out, name)?
+            }
+        }
+    }
+    out
+}
+
+// Expanded exported macros carry absolute paths to their owning crate.
+// A crate reached exclusively through those paths can be projected using
+// the selected macro arms. Ordinary extern aliases and namespace imports
+// can expose items through implicit lookup, so leave those crates intact.
+priv fn project_macro_dependency(move ts: Vec<lex.Token>, name: str) -> Vec<lex.Token> fails { Diagnostic } {
+    let mates = local_delimiters(ts)?
+    let open = 0u64
+    let i = 0u64
+    while i+2 < ts.len() {
+        if sequence_at(ts, i, ["mod", name.clone(), "{"]) { open = i+2; break }
+        i = if mates[i] > i { mates[i]+1 } else { i+1 }
+    }
+    if open == 0 { return move ts }
+    let close = mates[open]
+    let aliases = Set.new<str>()
+    for t in ts {
+        if t.kind == "dependency" && t.scope == name { let _ = aliases.insert(t.text.clone()) }
+    }
+    let roots: Vec<str> = []
+    let exported_path = false
+    for j in 0..ts.len()-1 {
+        if (j >= open-2 && j <= close) || ts[j].kind != "id" { continue }
+        if aliases.contains(ts[j].text) { return move ts }
+        if ts[j].text != name { continue }
+        if j < 2 || !sequence_at(ts, j-2, ["crate", "::"]) ||
+            (j >= 3 && ts[j-3].text == "use") { return move ts }
+        if ts[j-2].exported_macro_crate { exported_path = true }
+        let k = j
+        while k+2 < ts.len() && ts[k+1].text == "::" && ts[k+2].kind == "id" {
+            k += 2
+            if !roots.contains(ts[k].text) { roots.push(ts[k].text.clone()) }
+        }
+        if k == j || ts[k+1].text == "::" { return move ts }
+    }
+    if !exported_path { return move ts }
+    let start = open+1
+    while ts[start].kind == "dependency" { start += 1 }
+    let body = [ts[j].clone() for j in start..close]
+    body.push(ts[ts.len()-1].clone())
+    let selected = reachable_items(body, roots, true, false, true) catch {
+        Diagnostic { .. } => { return move ts }
+    }
+    let out = [ts[j].clone() for j in 0..start]
+    for j in 0..selected.len()-1 { out.push(selected[j].clone()) }
+    for j in close..ts.len() { out.push(ts[j].clone()) }
     out
 }
 

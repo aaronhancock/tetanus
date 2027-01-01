@@ -1,9 +1,8 @@
 namespace tetanus
 
-// Optional source projection for a direct dependency of a Cargo-checked
-// target. Names are conservative except where a declaration establishes
-// that an implementation belongs to its own module.
-// Never slice the application, indirect dependencies or shared imports.
+// Optional source projection for a dependency of a Cargo-checked target.
+// Names are conservative except where a declaration establishes that an
+// implementation belongs to its own module.
 priv struct ReachItem {
     start: u64,
     end: u64,
@@ -42,7 +41,7 @@ priv fn mention_names(mut names: Vec<str>, ts: Vec<lex.Token>, start: u64, end: 
 // signature, import tree or macro argument do not terminate a declaration.
 priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
                    owner: str, parent: u64, nesting: u64, mut items: Vec<ReachItem>,
-                   macro_scope: bool = false) fails { Diagnostic } {
+                   macro_scope: bool = false, whole_inherent: bool = false) fails { Diagnostic } {
     if nesting >= 64 { fail error_at(ts[start], "dependency module nesting limit exceeded") }
     let i = start
     while i < end {
@@ -113,7 +112,7 @@ priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
             let exports_macros = name == "*"
             items.push(ReachItem { start: begin, end: block+1, name, owner: "", parent,
                 declaration: "mod", shadows_standard: standard_binding(ts[keyword+1].text) })
-            reach_items(ts, mates, block+1, i-1, "", id, nesting+1, mut items, exports_macros) catch {
+            reach_items(ts, mates, block+1, i-1, "", id, nesting+1, mut items, exports_macros, whole_inherent) catch {
                 Diagnostic { .. } => {
                     // If we cannot split the module, leave its contents intact.
                     items.truncate(id+1)
@@ -170,13 +169,17 @@ priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
             // For both impl Store and impl<T> Store<T>, keep the complete
             // header and follow references to methods and constants. A
             // trait impl must retain its complete set of required items.
-            if inherent && block < end && head < block && owner == "" && ts[head].kind == "id" &&
+            if !whole_inherent && inherent && block < end && head < block && owner == "" && ts[head].kind == "id" &&
                 (head+1 == block || ts[head+1].text == "<" || ts[head+1].text == "where") {
                 items.push(ReachItem { start: begin, end: block+1, name: name.clone(), owner: "", parent,
                     implementation: true, local_receiver: bare_head })
                 reach_items(ts, mates, block+1, i-1, name, parent, nesting+1, mut items)?
                 items.push(ReachItem { start: i-1, end: i, name: name.clone(), owner: "", parent })
                 continue
+            }
+            if whole_inherent && inherent {
+                implementation = true
+                local_receiver = bare_head
             }
             // A primitive receiver alone does not make every overloaded
             // operator in a dependency reachable. The local operand in
@@ -198,6 +201,10 @@ priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
             }
         }
         if kind == "use" || (kind == "extern" && name == "crate") { name = ts[i-2].text.clone() }
+        if whole_inherent && kind == "const" && name == "_" {
+            name = "*"
+            implementation = true
+        }
         let declaration = if kind == "struct" || kind == "enum" || kind == "union" { "type" }
             else if kind == "trait" { if public { "public_trait" } else { "trait" } } else { "" }
         let standard_group = if kind == "use" && name == "}" { standard_group_prefix(ts, keyword+1, i-2) } else { 0u64 }
@@ -237,9 +244,9 @@ priv fn standard_group_prefix(ts: Vec<lex.Token>, start: u64, end: u64) -> u64 {
 }
 
 priv fn reachable_items(ts: Vec<lex.Token>, wanted: Vec<str>, expanded: bool = false,
-                       standard_groups: bool = false) -> Vec<lex.Token> fails { Diagnostic } {
+                       standard_groups: bool = false, whole_inherent: bool = false) -> Vec<lex.Token> fails { Diagnostic } {
     let items: Vec<ReachItem> = []
-    reach_items(ts, local_delimiters(ts)?, 0, ts.len()-1, "", std.u64.MAX, 0, mut items)?
+    reach_items(ts, local_delimiters(ts)?, 0, ts.len()-1, "", std.u64.MAX, 0, mut items, false, whole_inherent)?
     let declarations = Set.new<str>()
     let modules = Map.new<str, u64>()
     let shadowed = Set.new<str>()
@@ -288,7 +295,9 @@ priv fn reachable_items(ts: Vec<lex.Token>, wanted: Vec<str>, expanded: bool = f
                         (names.contains(ts[j].text) || ts[j].text == "*") { break true }
                 } else { false }
                 if !used { continue }
-            } else if item.name != "*" && !names.contains(item.name) { continue }
+            } else if item.name != "*" && !names.contains(item.name) &&
+                !(whole_inherent && item.implementation && (!item.local_receiver ||
+                    !declarations.contains("${item.parent}:type:${item.name}"))) { continue }
             // Rust can find implementations declared in a module the
             // caller never names. Include their containing modules.
             let j = i
