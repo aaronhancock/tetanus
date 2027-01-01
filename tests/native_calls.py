@@ -135,6 +135,26 @@ fn wrapped_union() -> (u32, u32, usize, usize) {
     let _ = unsafe { make().empty };
     (before, unsafe { value.bits }, std::mem::size_of::<Value>(), std::mem::align_of::<Value>())
 }
+fn enum_layouts() -> (u32, u8, usize, usize, usize, usize) {
+    #[repr(u32)]
+    #[derive(Clone, Copy)]
+    enum Tag { First, Last }
+    #[repr(C)]
+    union Overlay { tag: Tag, bits: u32 }
+    #[repr(C)]
+    enum Wide { Entry(u8), Empty }
+    #[repr(C, u8)]
+    enum Compact { Entry(u8), Empty }
+    #[repr(C, u16)]
+    enum Medium { Entry(u8), Empty }
+    #[repr(C)]
+    struct Mixed { first: u8, second: u32, third: u16 }
+    let overlay = Overlay { bits: 1 };
+    let tag = unsafe { overlay.tag };
+    let data = match Compact::Entry(42) { Compact::Entry(value) => value, Compact::Empty => 0 };
+    (tag as u32, data, std::mem::size_of::<Wide>(), std::mem::size_of::<Compact>(),
+     std::mem::size_of::<Option<Medium>>(), std::mem::size_of::<Mixed>())
+}
 fn spin<T: exported::Unpin>(_: exported::PhantomData<T>) {
     let _state = State;
     use exported::hints::spin_loop as wait;
@@ -173,6 +193,7 @@ fn main() {
     println!("{:?} {} {}", union_words(), std::mem::size_of::<Bits>(), std::mem::align_of::<Bits>());
     println!("{:?}", local_unions());
     println!("{:?}", wrapped_union());
+    println!("{:?}", enum_layouts());
 }
 """
 

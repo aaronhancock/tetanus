@@ -348,6 +348,10 @@ priv fn Parser.native_union_member(p: Parser, ty: str, depth: u64) -> bool {
     if ty.starts_with("[") && !slice_type(ty) {
         return array_extent(ty) != "0" && p.native_union_member(element(ty), depth+1)
     }
+    if p.enum_index(ty) is .Some(i) {
+        let item = p.enums[i]
+        return item.native_tag != "" && item.derives.contains("Copy")
+    }
     let .Some(i) = p.record(ty) else { return false }
     let record = p.records[i]
     if (!record.derives.contains("repr(C)") && record.fields.len() != 1) || !record.derives.contains("Copy") ||

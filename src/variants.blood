@@ -11,6 +11,7 @@ struct Enumeration {
     derives: Vec<str> = [],
     multi: Vec<str> = [],
     tags: Vec<i64> = [],
+    native_tag: str = "",
 }
 
 fn Parser.enum_index(p: Parser, name: str) -> Option<u64> {
@@ -157,8 +158,38 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
             }
         }
     }
+    let c_layout = derives.contains("repr(C)")
+    let explicit = ""
+    for attr in derives {
+        if !attr.starts_with("integer_repr:") { continue }
+        let candidate = attr[13..]
+        if explicit != "" && explicit != candidate { fail p.error("conflicting enum representations") }
+        explicit = candidate.clone()
+    }
+    if variants.is_empty() && (c_layout || explicit != "") { fail p.error("represented enums require a variant") }
+    if explicit != "" && c_layout && !(for variant in variants { if variant.ty != "" { break true } } else { false }) {
+        fail p.error("conflicting fieldless enum representations")
+    }
+    let native_tag = ""
+    if c_layout || explicit != "" {
+        let tag = if explicit == "" { "u32" } else { explicit.clone() }
+        let width = scalar_width(tag) ?? fail p.error("expected an integer representation")
+        let limit = if width == 8 { std.i64.MAX } else {
+            ((1u64 << (width * 8 - (if tag.starts_with("i") { 1 } else { 0 }))) - 1).to_i64()
+        }
+        let native = !variants.is_empty() && params.is_empty() && lifetimes.is_empty() &&
+            !derives.contains("repr(usize)") &&
+            (for i in 0..variants.len() {
+                if tags[i] != i.to_i64() || tags[i] > limit { break false }
+                if variants[i].ty != "" && (!c_layout || !native_union_field(variants[i].ty) || !copy_scalar(variants[i].ty)) {
+                    break false
+                }
+            } else { true })
+        if native { native_tag = tag }
+        else if explicit != "" { fail p.error("integer enum representation requires sequential tags and supported payload storage") }
+    }
     p.enums.push(Enumeration { name, view_parameter, lifetimes, recursive_borrow, generic: params, variants,
-        multi, tags, derives: derives.clone(), non_exhaustive_crate })
+        multi, tags, native_tag, derives: derives.clone(), non_exhaustive_crate })
 }
 
 fn Parser.check_ord(p: Parser, name: str, fields: Vec<str>) fails { Diagnostic } {
@@ -182,6 +213,10 @@ fn Parser.enum_code(p: Parser) -> str fails { Diagnostic } {
         let traits: Vec<str> = []
         if item.derives.contains("Copy") { traits.push("Copy") }
         if item.derives.contains("PartialEq") { traits.push("Eq") }
+        if item.native_tag != "" {
+            let repr = if item.derives.contains("repr(C)") { "C, ${item.native_tag}" } else { item.native_tag.clone() }
+            out.push("\n@repr($repr)")
+        }
         if !traits.is_empty() { out.push("\n@derive(${std.text.join(traits, ", ")})") }
         let names = ["Rs_${arg.name}" for arg in item.generic]
         for member in item.variants {

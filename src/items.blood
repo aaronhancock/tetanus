@@ -56,6 +56,14 @@ fn Parser.attributes(mut p: Parser, pattern: bool = false) -> Vec<str> fails { D
                     continue
                 }
             }
+            if integer.valid(p.peek()) && !integer.wide(p.peek()) && !p.at("usize") && !p.at("isize") {
+                let width = p.take()?.text
+                let _ = p.eat(",")
+                p.expect(")")?
+                p.expect("]")?
+                result.push("integer_repr:$width")
+                continue
+            }
             p.expect("align")?
             p.expect("(")?
             let at = p.take()?
@@ -2079,6 +2087,25 @@ priv fn Parser.rust_layout(p: Parser, ty: str, at: lex.Token, depth: u64, align_
         if n == 0 { inner.niches = 0 }
         return inner
     }
+    if p.enum_index(ty) is .Some(i) {
+        let item = p.enums[i]
+        let width = scalar_width(item.native_tag) ?? fail error_at(at, "unsupported Rust layout '$ty'")
+        let size = width
+        let align = width
+        let payload = 0u64
+        let payload_align = 1u64
+        for variant in item.variants {
+            if variant.ty == "" { continue }
+            let part = p.rust_layout(variant.ty, at, depth+1, align_only)?
+            payload = std.num.max(payload, part.size)
+            payload_align = std.num.max(payload_align, part.align)
+        }
+        align = std.num.max(width, payload_align)
+        size = (width + payload_align - 1) / payload_align * payload_align + payload
+        size = (size + align - 1) / align * align
+        let max_tag = if width == 8 { std.u64.MAX } else { (1u64 << (width * 8)) - 1 }
+        return RustLayout { size, align, niches: max_tag - (item.variants.len() - 1) }
+    }
     if p.record(ty) is .Some(i) {
         let r = p.records[i]
         let subst = r.types_for(ty)
@@ -2099,6 +2126,17 @@ priv fn Parser.rust_layout(p: Parser, ty: str, at: lex.Token, depth: u64, align_
                 let part = p.rust_layout(substitute(f.ty, subst), at, depth+1, align_only)?
                 layout.align = std.num.max(layout.align, part.align)
                 layout.size = std.num.max(layout.size, part.size)
+            }
+        } else if r.derives.contains("repr(C)") {
+            for f in r.fields {
+                let part = p.rust_layout(substitute(f.ty, subst), at, depth+1, align_only)?
+                let pad = part.align - 1
+                if layout.size > std.u64.MAX / 2 - pad { fail error_at(at, "aligned record size overflow") }
+                layout.size = (layout.size + pad) / part.align * part.align
+                if part.size > std.u64.MAX / 2 - layout.size { fail error_at(at, "record size overflow") }
+                layout.size += part.size
+                layout.align = std.num.max(layout.align, part.align)
+                layout.niches = std.num.max(layout.niches, part.niches)
             }
         } else if !r.fields.is_empty() {
             let first = r.fields[0].ty
