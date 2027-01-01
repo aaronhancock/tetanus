@@ -216,7 +216,56 @@ fn main(){
 }
 """
 
+CHILD_POLL = """
+use std::cell::Cell;
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+struct Tick { polls: Cell<u32> }
+impl Future for Tick {
+    type Output = u32;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u32> {
+        let polls = &self.polls;
+        polls.set(polls.get() + 1);
+        let n = polls.get();
+        print!("child{n} ");
+        if n == 1 { cx.waker().wake_by_ref(); Poll::Pending } else { Poll::Ready(42) }
+    }
+}
+struct Wrapper<F> { child: F, polls: Cell<u32> }
+impl<F: Future> Future for Wrapper<F> {
+    type Output = F::Output;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let polls = &self.polls;
+        polls.set(polls.get() + 1);
+        let n = polls.get();
+        print!("parent{n} ");
+        if n == 1 {
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        let child = unsafe { self.map_unchecked_mut(|state| &mut state.child) };
+        child.poll(cx)
+    }
+}
+fn main() {
+    let wrapped = Wrapper { child: Tick { polls: Cell::new(0) }, polls: Cell::new(0) };
+    println!("{}", pollster::block_on(wrapped));
+}
+"""
+
 PASS = {
+    "delegated_child_poll": (CHILD_POLL, "parent1 parent2 child1 parent3 child2 42\n"),
+    "nested_delegated_child_poll": (
+        CHILD_POLL.replace(
+            "child: Tick { polls: Cell::new(0) }",
+            "child: Wrapper { child: Tick { polls: Cell::new(0) }, polls: Cell::new(0) }",
+        ).replace(
+            "let child = unsafe { self.map_unchecked_mut(|state| &mut state.child) };\n        child.poll(cx)",
+            "unsafe { self.map_unchecked_mut(|state| &mut state.child) }.poll(cx)",
+        ),
+        "parent1 parent2 parent1 parent3 parent2 child1 parent4 parent3 child2 42\n",
+    ),
     "forward_poll_context": (HELPER_CONTEXT, "helper1 helper2 helper3 suffix 42 4\n"),
     "forward_poll_fn_context": (HELPER_CONTEXT.split("struct Task", 1)[0] + """
 fn main() {
@@ -349,6 +398,15 @@ fn main() {
 # Some of these are valid Rust that requires an external wake or ownership
 # rules outside the supported subset. They must never become a busy loop.
 REJECT = {
+    "pin_projection_requires_unsafe": (
+        CHILD_POLL.replace("unsafe { self.map_unchecked_mut(|state| &mut state.child) }",
+                           "self.map_unchecked_mut(|state| &mut state.child)"),
+        "expected an unsafe field projection",
+    ),
+    "projected_pin_consumed_by_poll": (
+        CHILD_POLL.replace("child.poll(cx)", "child.poll(cx); child.poll(cx)"),
+        "projected pinned child must be polled once",
+    ),
     "context_fields_are_private": (
         HELPER_CONTEXT.replace("*count += 1;", "cx.woken = false; *count += 1;"), "no field 'woken'"),
     "poll_consumes_noncopy_record": (

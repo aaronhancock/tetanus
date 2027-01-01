@@ -83,6 +83,7 @@ priv struct PollImpl {
     typed: bool = false,
     writable: bool,
     unit: bool,
+    delegates: bool = false,
 }
 
 priv struct AsyncPass {
@@ -104,6 +105,11 @@ priv struct AsyncPass {
     ready_macros: Vec<str> = [],
     namespaces: Vec<(str, u64, u64)> = [],
     typed_poll: bool = false,
+    delegated_polls: bool = false,
+    pinned_receiver: str = "",
+    pinned_context: str = "",
+    pinned_body_start: u64 = 0,
+    pinned_body_end: u64 = 0,
     poll_label: str = "",
     poll_retry: str = "",
     poll_wake: str = "",
@@ -1403,6 +1409,20 @@ fn Parser.poll_value(mut p: Parser, move value: Expr, at: lex.Token, hint: str) 
     p.invoke(target, at, .Some(move value), hint)?
 }
 
+fn Parser.poll_child(mut p: Parser, move value: Expr, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    p.pos += 1
+    if !value.ty.starts_with("&mut ") { fail error_at(at, "poll requires a pinned mutable child") }
+    let target = for i in 0..p.functions.len() {
+        let f = p.functions[i]
+        if p.tokens[f.start].kind != "manual_once" || f.params.is_empty() ||
+            type_name(pointee(f.params[0].ty)) != type_name(pointee(value.ty)) { continue }
+        break i
+    } else { fail error_at(at, "child future needs a single-poll implementation") }
+    let call = at.clone()
+    call.kind = "poll_value"
+    p.invoke(target, call, .Some(move value), hint)?
+}
+
 // These markers exist only in compiler-generated tokens. Type-check the
 // stored environment before the body and the locals at every suspension.
 // A shared capture requires Sync. A moved capture requires Send.
@@ -2200,7 +2220,7 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
                 continue
             }
         }
-        if !a.constructors.is_empty() && kind == "future_trait" && i > 0 &&
+        if (!a.constructors.is_empty() || a.delegated_polls) && kind == "future_trait" && i > 0 &&
             (a.ts[i-1].text == ":" || a.ts[i-1].text == "+" || a.ts[i-1].text == "as" || a.ts[i-1].text == "impl") {
             a.emit(i, "${a.prefix}future")
             i = open
@@ -2536,7 +2556,7 @@ fn lower_async(ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
             enum ${a.prefix}Poll<T> { Ready(T), Pending }")
         a.output[mark].poll_context = true
     }
-    if !a.constructors.is_empty() {
+    if !a.constructors.is_empty() || a.delegated_polls {
         let future = "${a.prefix}future"
         let poll_frame = "${a.prefix}poll_frame"
         a.emit(0, "trait $future { type Output; fn $poll_frame(self) -> Self::Output; }
@@ -2596,6 +2616,10 @@ priv fn AsyncPass.has_path(a: AsyncPass, start: u64, limit: u64, words: Vec<str>
 
 priv fn AsyncPass.typed_poll_token(mut a: AsyncPass, start: u64, end: u64, kind: str, open: u64) -> u64 fails { Diagnostic } {
     let name = a.ts[start].text
+    if a.pinned_receiver != "" && (name == "let" || name == "unsafe") {
+        let after = a.project_child(start, end)?
+        if after != start { return after }
+    }
     let poll = "${a.prefix}Poll"
     let macro_end = if kind == "ready_macro" { open } else { start+1 }
     if (kind == "ready_macro" || a.ready_macros.contains(name)) && a.has_path(macro_end, end, ["!", "("]) {
@@ -2620,6 +2644,48 @@ priv fn AsyncPass.typed_poll_token(mut a: AsyncPass, start: u64, end: u64, kind:
         return open
     }
     start
+}
+
+// Lower a direct field projection used immediately for one poll. The
+// projected Pin must neither escape nor be used as an unrestricted borrow.
+priv fn AsyncPass.project_child(mut a: AsyncPass, start: u64, end: u64) -> u64 fails { Diagnostic } {
+    let binding = a.ts[start].text == "let"
+    let at = if binding { start+3 } else { start }
+    if binding && (at >= end || a.ts[start+1].kind != "id" || a.ts[start+2].text != "=") { return start }
+    if !a.has_path(at, end, ["unsafe", "{", "self", ".", "map_unchecked_mut", "(", "|"]) ||
+        at+17 > end { return start }
+    let parameter = a.ts[at+7].text.clone()
+    if a.ts[at+7].kind != "id" || !a.has_path(at+8, end, ["|", "&", "mut", parameter, "."]) ||
+        a.ts[at+13].kind != "id" || !a.has_path(at+14, end, [")", "}"]) { return start }
+    let member = a.ts[at+13].text.clone()
+    let call = at+16
+    let name = if binding { a.ts[start+1].text.clone() } else { "" }
+    if binding {
+        if !a.has_path(call, end, [";", name.clone()]) { return start }
+        call += 2
+    }
+    if !a.has_path(call, end, [".", "poll", "(", a.pinned_context.clone(), ")"]) { return start }
+    if binding {
+        module_ident(a.ts[start+1])?
+        if name == a.pinned_context { fail error_at(a.ts[start+1], "the pinned child shadows its poll context") }
+        for j in call+5..a.pinned_body_end {
+            if a.ts[j].text == name { fail error_at(a.ts[j], "projected pinned child must be polled once") }
+        }
+    }
+    for j in a.pinned_body_start..start {
+        let token = a.ts[j].text
+        if token == "loop" || token == "while" || token == "for" || token == "||" || token == "|" {
+            fail error_at(a.ts[start], "projecting a pinned child across a loop or closure is unsupported")
+        }
+    }
+    for j in call+5..a.pinned_body_end {
+        if a.ts[j].text == "self" { fail error_at(a.ts[j], "pinned receiver was moved into the projection") }
+    }
+    a.emit(start, "(&mut ${a.pinned_receiver}.$member).")
+    let mark = a.output.len()
+    a.emit(call+1, "${a.prefix}poll_child(${a.pinned_context})")
+    a.output[mark].kind = "poll_child"
+    call+5
 }
 
 priv fn AsyncPass.retry_poll(mut a: AsyncPass, at: u64) {
@@ -2869,7 +2935,11 @@ priv fn AsyncPass.poll_impl(mut a: AsyncPass, mut parser: Parser, begin: u64, he
     parser.restore_tokens(mark)
     let body = parser.pos
     parser.expect("{")?
-    let typed = a.poll_needs_context(body+1, a.mates[body], context)
+    let delegates = for k in body+1..a.mates[body] {
+        if sequence_at(a.ts, k, ["self", ".", "map_unchecked_mut", "("]) { break true }
+    } else { false }
+    if delegates { a.delegated_polls = true }
+    let typed = delegates || a.poll_needs_context(body+1, a.mates[body], context)
     if typed { a.typed_poll = true }
     parser.pos = a.mates[body]+1
     parser.expect("}")?
@@ -2877,7 +2947,7 @@ priv fn AsyncPass.poll_impl(mut a: AsyncPass, mut parser: Parser, begin: u64, he
     a.poll_sites.insert(begin, a.pollers.len())
     a.poll_lookup.insert(name.clone(), a.pollers.len())
     a.pollers.push(PollImpl { name, poll, begin, parameters_end: header, owner_start, owner_end, clauses_end,
-        output_start, output_end, body, end: parser.pos, output, context, typed, writable, unit: a.ts[fields].text == ";" })
+        output_start, output_end, body, end: parser.pos, output, context, typed, writable, delegates, unit: a.ts[fields].text == ";" })
 }
 
 priv fn AsyncPass.emit_poll_impl(mut a: AsyncPass, f: PollImpl) fails { Diagnostic } {
@@ -2887,7 +2957,7 @@ priv fn AsyncPass.emit_poll_impl(mut a: AsyncPass, f: PollImpl) fails { Diagnost
     let i = f.body+1
     let end = a.mates[f.body]
     let project = a.has_path(i, end, ["let"]) && a.has_path(i+2, end, ["=", "self", ".", "get_mut", "(", ")", ";"])
-    let mutable = if f.writable || project { "mut " } else { "" }
+    let mutable = if f.writable || project || f.delegates { "mut " } else { "" }
     a.emit(f.begin, "fn ${f.poll}")
     a.forward_poll_bounds(f.begin+1, f.parameters_end)
     a.emit(f.begin, "(${mutable}$state:")
@@ -2900,8 +2970,14 @@ priv fn AsyncPass.emit_poll_impl(mut a: AsyncPass, f: PollImpl) fails { Diagnost
     a.output[block].kind = "manual_poll"
     a.output[block].poll_unpin = f.writable || project
     a.send_check(f.begin, "#owned")
-    if f.typed {
+    if f.typed || a.delegated_polls {
+        if !f.typed {
+            let mark = a.output.len()
+            a.poll_body(i, end, f.context, wake)?
+            a.output.truncate(mark)
+        }
         a.emit_typed_poll(f, state, project)?
+        if a.delegated_polls { a.emit_manual_future(f) }
         return
     }
     a.emit(f.begin, "(")
@@ -2932,13 +3008,24 @@ priv fn AsyncPass.emit_poll_impl(mut a: AsyncPass, f: PollImpl) fails { Diagnost
     a.emit(f.body, "}) }")
 }
 
+priv fn AsyncPass.emit_manual_future(mut a: AsyncPass, f: PollImpl) {
+    a.emit(f.begin, "impl")
+    a.forward_poll_bounds(f.begin+1, f.parameters_end)
+    a.emit(f.begin, "${a.prefix}future for")
+    a.forward(f.owner_start, f.owner_end)
+    a.forward_poll_bounds(f.owner_end, f.clauses_end)
+    a.emit(f.begin, "{ type Output =")
+    a.forward(f.output_start, f.output_end)
+    a.emit(f.begin, "; fn ${a.prefix}poll_frame(self) -> Self::Output { ${f.poll}(self) } }")
+}
+
 // Both the driver and single-poll helper use the same Future bound as the
 // source declaration after nominal frames have been introduced.
 priv fn AsyncPass.forward_poll_bounds(mut a: AsyncPass, start: u64, end: u64) {
     let i = start
     while i < end {
         let (kind, after) = a.builtin(i, end)
-        if !a.constructors.is_empty() && kind == "future_trait" &&
+        if (!a.constructors.is_empty() || a.delegated_polls) && kind == "future_trait" &&
             (a.ts[i-1].text == ":" || a.ts[i-1].text == "+") {
             a.emit(i, "${a.prefix}future")
             i = after
@@ -2958,7 +3045,7 @@ priv fn AsyncPass.emit_typed_poll(mut a: AsyncPass, f: PollImpl, state: str, pro
     let cx = "${a.prefix}cx"
     let value = "${a.prefix}value"
     let woken = "${a.prefix}woken"
-    let borrow = if project || f.writable { "&mut " } else { "&" }
+    let borrow = if project || f.writable || f.delegates { "&mut " } else { "&" }
     a.emit(f.begin, "loop {
         let mut $cx = $context { $woken: false };
         match $once($borrow$state, &mut $cx) {
@@ -2977,7 +3064,9 @@ priv fn AsyncPass.emit_typed_poll(mut a: AsyncPass, f: PollImpl, state: str, pro
     a.forward(f.output_start, f.output_end)
     a.emit(f.begin, ">")
     a.forward_poll_bounds(f.owner_end, f.clauses_end)
+    let once_body = a.output.len()
     a.emit(f.body, "{")
+    a.output[once_body].kind = "manual_once"
     let body = if project { start+9 } else { start }
     let end = a.mates[f.body]
     for i in body..end {
@@ -2985,12 +3074,24 @@ priv fn AsyncPass.emit_typed_poll(mut a: AsyncPass, f: PollImpl, state: str, pro
             fail error_at(a.ts[i], "only direct access to pinned fields is supported")
         }
     }
+    let shared = "${a.prefix}shared_receiver"
+    if f.delegates && !f.writable { a.emit(f.body, "let $shared = &*$receiver;") }
+    if f.delegates {
+        a.pinned_receiver = receiver.clone()
+        a.pinned_context = f.context.clone()
+        a.pinned_body_start = body
+        a.pinned_body_end = end
+    }
     let first = a.output.len()
     a.span(body, end)?
+    a.pinned_receiver = ""
     let name = if project { receiver.clone() } else { "self" }
     for i in first..a.output.len() {
         if a.output[i].text != name || (i > first && a.output[i-1].text == ".") { continue }
-        a.output[i].text = receiver.clone()
+        if f.delegates && sequence_at(a.output, i+1, [".", "map_unchecked_mut", "("]) {
+            fail error_at(a.output[i], "expected an unsafe field projection followed by one child poll")
+        }
+        a.output[i].text = if f.delegates && !f.writable { shared.clone() } else { receiver.clone() }
         a.output[i].poll_projection = true
     }
     a.emit(f.body, "}")

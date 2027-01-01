@@ -384,6 +384,14 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if ty.starts_with("&mut ") && f.result.starts_with("&") && roots.contains(v.code) {
             exclusive_root = v.code.clone()
         }
+        if at.kind == "poll_value" && !is_ref(ty) && v.named_place {
+            if p.cell_mode && p.cell_release(v.ty, v.code, 0)? != "" {
+                v.code = p.move_handle(v)?
+            } else {
+                let taken = p.take_deferred(v)
+                if taken != v.code { p.move_deferred(v); v.code = taken }
+            }
+        }
         args.push("${mode_for(ty)}${v.code}")
     }
     p.expect("(")?
@@ -624,7 +632,10 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         // Callers see the pointer's promise, even for a known target.
         if pointer_contract != "" { p.check_pointer_input(pointer_contract, i, value, at)? }
         if i == loan_input { add_roots(mut roots, value) }
-        if cell_type(ty) { value.code = p.move_handle(value)? }
+        if cell_type(ty) || (p.cell_mode && p.tokens[f.start].kind == "manual_poll" &&
+            p.cell_release(value.ty, value.code, 0)? != "") {
+            value.code = p.move_handle(value)?
+        }
         if slice_cursor_type(value.ty) && value.named_place {
             p.transfer_local(value.code)
             value.code = slice_cursor_value(value)
