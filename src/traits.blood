@@ -549,8 +549,20 @@ priv fn Parser.impl_constant(mut p: Parser, name:str, mut pending:Vec<Binding>) 
     fail p.error("unexpected associated constant")
 }
 
-priv fn Parser.impl_associated(mut p: Parser, expected: Vec<str>, free: Vec<str>, families: Vec<AssociatedFamily> = [], outer: Vec<str> = []) fails { Diagnostic } {
-    while p.eat("type") {
+priv fn Parser.impl_associated(mut p: Parser, expected: Vec<str>, free: Vec<str>, families: Vec<AssociatedFamily> = [], outer: Vec<str> = [], interleaved: bool = false) -> Vec<(u64, u64)> fails { Diagnostic } {
+    // Method signatures can refer to associated types declared later.
+    // Skip nested method bodies, then replay only the intervening items.
+    let spans: Vec<(u64, u64)> = []
+    let resume = p.pos
+    while true {
+        if interleaved {
+            if p.associated_types.len() == expected.len() { break }
+            let index = p.outer_token(p.pos, p.tokens.len(), "type")
+            if index == p.tokens.len() { break }
+            p.pos = index
+        }
+        if !p.eat("type") { break }
+        let declaration = p.pos - 1
         let field = p.ident()?
         if !expected.contains(field) { fail p.error("unexpected associated type '$field'") }
         for prev in p.associated_types {
@@ -615,8 +627,11 @@ priv fn Parser.impl_associated(mut p: Parser, expected: Vec<str>, free: Vec<str>
         }
         p.expect(";")?
         p.associated_types.push(Binding { name: "Self::$field", family_lifetimes: names, code: "", ty, lifetime, type_lifetimes: labels })
+        if interleaved { spans.push((declaration, p.pos)) }
     }
+    if interleaved { p.pos = resume }
     if p.associated_types.len() != expected.len() { fail p.error("missing associated type") }
+    spans
 }
 
 priv fn Parser.default_method(mut p: Parser, index: u64, mapping: Vec<Binding>) -> u64 {
@@ -653,7 +668,7 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
     let methods: Vec<u64> = []
     if base == "IntoIterator" && p.trait_index(base).is_none() {
         if p.record(pointee(owner)).is_none() { fail p.error("expected a local IntoIterator type, found $owner") }
-        p.impl_associated(["Item", "IntoIter"], free, [], regions.declared)?
+        let _ = p.impl_associated(["Item", "IntoIter"], free, [], regions.declared)?
         let iter = p.associated_types[0].ty.clone()
         if p.associated_types[0].name == "Self::Item" {
             iter = p.associated_types[1].ty.clone()
@@ -669,7 +684,7 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
         p.expect("}")?
     } else if arithmetic_bound(base) && p.trait_index(base).is_none() {
         let assign = base.ends_with("Assign")
-        if !assign { p.impl_associated(["Output"], free)? }
+        if !assign { let _ = p.impl_associated(["Output"], free)? }
         let _ = p.attributes()?
         p.expect("fn")?
         let method = arithmetic_method(base)
@@ -701,7 +716,8 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
             while p.eat("const") { p.impl_constant(name,mut pending)? }
         }
         let last_constant = p.constants.len()
-        p.impl_associated(item.associated, free, item.families, regions.declared)?
+        let declarations = p.impl_associated(item.associated, free, item.families, regions.declared, true)?
+        let next_type = 0u64
         // Inherited projections are visible in this impl's signatures,
         // but remain associated with the trait that declared them.
         let declared = p.associated_types.len()
@@ -740,6 +756,11 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
         let supplied = last_constant-first_constant
         while !p.eat("}") {
             let _ = p.attributes()?
+            if next_type < declarations.len() && declarations[next_type].0 == p.pos {
+                p.pos = declarations[next_type].1
+                next_type += 1
+                continue
+            }
             if p.eat("const") {
                 p.impl_constant(name,mut pending)?
                 if pending.is_empty() {
@@ -759,7 +780,11 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
                     }
                 }
             }
+            p.signature_trait = name.clone()
+            p.signature_regions = regions.owner_args.clone()
             let n = p.trait_signature(inherited)?
+            p.signature_trait = ""
+            p.signature_regions.clear()
             p.functions[n].unsafe_fn = unsafe_fn
             methods.push(n)
         }

@@ -1193,6 +1193,12 @@ fn Parser.bound_name(mut p: Parser) -> str fails { Diagnostic } {
         fail p.error("expected a trait, found a type")
     }
     if p.eat_any() { return "#Any" }
+    let writer = p.io_write_path()
+    if writer > 0 {
+        if !names.is_empty() { fail p.error("std::io::Write has no lifetime parameters") }
+        p.pos += writer
+        return "#StdIoWrite"
+    }
     if sequence_at(p.tokens, p.pos, ["io","::","Read"]) {
         if !names.is_empty() { fail p.error("std::io::Read has no lifetime parameters") }
         p.pos += 3

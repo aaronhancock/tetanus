@@ -470,7 +470,7 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
         let at = p.tokens[p.pos].clone()
         let owner = p.read_type()?
         p.expect("as")?
-        let lifetimes = if p.checking_ranked_cast { p.type_lifetimes(p.pos) } else { [] }
+        let lifetimes = if p.checking_ranked_cast || p.signature_trait != "" { p.type_lifetimes(p.pos) } else { [] }
         let trait_name = p.read_type()?
         if p.checking_ranked_cast {
             p.check_ranked_projection(owner, trait_name, lifetimes, at)?
@@ -481,6 +481,14 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
         if p.trait_index(type_name(trait_name)) is .Some(id) {
             let arity = for f in p.traits[id].families { if f.name == field { break f.lifetimes.len() } } else { 0u64 }
             if p.family_args()?.len() != arity { fail error_at(at, "wrong number of associated lifetimes") }
+            // A qualified Self projection in an impl signature can name
+            // the current witness before the impl itself is registered.
+            if at.text == "Self" && owner == p.owner && arity == 0 && trait_name == p.signature_trait &&
+                p.traits[id].associated.contains(field) && std.text.join(lifetimes,",") == std.text.join(p.signature_regions,",") {
+                for b in p.associated_types {
+                    if b.name == "Self::$field" { return b.ty.clone() }
+                }
+            }
         }
         let projected = "#Projection$field<$owner, $trait_name>"
         if for f in p.functions { if f.start < p.pos && p.pos < f.end { break true } } else { false } {

@@ -880,8 +880,22 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     if method_call && p.function("$owner::$name") is .Some(i) {
         return p.invoke(i, at, .Some(recv.clone()), hint)?
     }
-    if method_call && name == "write_str" && p.function("$owner::fmt#write_str") is .Some(i) {
-        if !(for b in p.imported { if b.ty == "#FmtWrite" && b.private_scope == at.scope { break true } } else { false }) {
+    if method_call && (name == "write" || name == "write_all" || name == "flush") &&
+        p.function("$owner::io#$name") is .Some(i) {
+        let visible = for b in p.imported { if b.ty == "#StdIoWrite" && b.private_scope == at.scope { break true } } else { false }
+        if p.defining_function is .Some(k) && p.functions[k].name.starts_with("$owner::io#") { visible = true }
+        for b in p.locals {
+            if b.code != recv.code || b.generic_receiver == "" { continue }
+            for param in p.substitutions {
+                if param.name == b.generic_receiver && param.code.split("+").contains("#StdIoWrite") { visible = true }
+            }
+        }
+        if !visible { fail error_at(at,"std::io::Write must be in scope") }
+        return p.invoke(i,at,.Some(recv.clone()),hint)?
+    }
+    if method_call && (name == "write_str" || name == "write_char") && p.function("$owner::fmt#$name") is .Some(i) {
+        let local = p.defining_function is .Some(k) && p.functions[k].name.starts_with("$owner::fmt#")
+        if !local && !(for b in p.imported { if b.ty == "#FmtWrite" && b.private_scope == at.scope { break true } } else { false }) {
             fail error_at(at, "fmt::Write must be in scope")
         }
         return p.invoke(i, at, .Some(recv.clone()), hint)?
@@ -922,11 +936,18 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         else { body.push(".Some($compare)") }
         return expr("({ $body; order })", "Option<TtOrdering>")
     }
-    if recv.ty == "&mut Formatter" && (name == "write_str" || name == "write_fmt") {
+    if recv.ty == "&mut Formatter" && (name == "write_str" || name == "write_fmt" || name == "write_char") {
         p.expect("(")?
-        let text = p.arg_code(if name == "write_str" { "&str" } else { "#FmtArguments" })?
+        let text = p.arg_code(if name == "write_str" { "&str" } else if name == "write_char" { "char" } else { "#FmtArguments" })?
         p.finish_args()?
         let propagate = p.result == "FmtResult" && p.eat("?")
+        if name == "write_char" {
+            let local = p.defining_function is .Some(k) && p.functions[k].name.contains("::fmt#")
+            if !local && !(for b in p.imported { if b.ty == "#FmtWrite" && b.private_scope == at.scope { break true } } else { false }) {
+                fail error_at(at, "fmt::Write must be in scope")
+            }
+            text = scalar_show(text,"char",false)
+        }
         return expr("${recv.code}.push($text)",if propagate { "()" } else { "FmtResult" })
     }
     if ty == "#FmtArguments" && name == "as_str" {

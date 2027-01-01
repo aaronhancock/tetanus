@@ -35,6 +35,11 @@ if untested:
 
 
 REJECT = {
+    "unimported_io_write": (
+        "struct Output; impl io::Write for Output { "
+        "fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> { Ok(bytes.len()) } "
+        "fn flush(&mut self) -> std::io::Result<()> { Ok(()) } } fn main() {}"
+    ),
     "macro_recursion_limit": (
         '#![recursion_limit = "4"]\n'
         "macro_rules! m {() => {m!(1);}; (1) => {m!(2);}; (2) => {m!(3);}; "

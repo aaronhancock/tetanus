@@ -473,7 +473,7 @@ priv fn ModuleTable.dependency(m: ModuleTable, scope: str, name: str) -> str {
 }
 
 priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: lex.Token,
-                                depth: u64, prefer_module: bool, prefer_macro: bool = false) -> ModuleName fails { Diagnostic } {
+                                depth: u64, prefer_module: bool, prefer_macro: bool = false, external_root: bool = false) -> ModuleName fails { Diagnostic } {
     if depth >= 48 { fail error_at(at, "cyclic or overly nested module import") }
     let current = scope.clone()
     let i = 0u64
@@ -492,7 +492,7 @@ priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: 
         } else if (prefer_module || i+1 < path.len()) && m.names.contains("$key#module") {
             key = "$key#module"
         }
-        if i == 0 && !m.names.contains(key) {
+        if i == 0 && (external_root || !m.names.contains(key)) {
             let external = m.dependency(current, path[i])
             if external != "" {
                 i += 1
@@ -813,7 +813,16 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
         let associated_binding = after == "=" && (before == "<" || before == ",")
         let associated_declaration = (item.kind == "trait" || item.kind == "impl") &&
             (before == "type" || (before == "const" && (i < 2 || ts[i-2].text != "*")))
-        if t.kind != "id" || before == "." || before == "::" || item.kind == "use" || associated_binding ||
+        // In a type annotation or bound, ::name starts at the extern
+        // prelude even when a local module shadows that dependency.
+        if word == "::" && (before == ":" || before == "+") && item.kind != "use" &&
+            i+2 < item.end && ts[i+2].text == "::" && m.dependency(scope,after) != "" {
+            i += 1
+            continue
+        }
+        let external_root = before == "::" && i >= item.keyword+2 && (ts[i-2].text == ":" || ts[i-2].text == "+") &&
+            after == "::" && m.dependency(scope,word) != ""
+        if t.kind != "id" || before == "." || (before == "::" && !external_root) || item.kind == "use" || associated_binding ||
             m.variant_declarations.contains(i) ||
             (before == "fn" && item.kind != "fn") ||
             associated_declaration {
@@ -837,11 +846,11 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
                 path.push(ts[j].text.clone())
             }
         }
-        let target = m.lookup_name(scope, path, t, 0, ts[j+1].text == "::" && ts[j+2].kind == "id", ts[j+1].text == "!")?
+        let target = m.lookup_name(scope, path, t, 0, ts[j+1].text == "::" && ts[j+2].kind == "id", ts[j+1].text == "!", external_root)?
         while target.kind == "mod" && ts[j+1].text == "::" && ts[j+2].kind == "id" {
             j += 2
             path.push(ts[j].text.clone())
-            target = m.lookup_name(scope, path, t, 0, ts[j+1].text == "::" && ts[j+2].kind == "id", ts[j+1].text == "!")?
+            target = m.lookup_name(scope, path, t, 0, ts[j+1].text == "::" && ts[j+2].kind == "id", ts[j+1].text == "!", external_root)?
         }
         if ts[j+1].text == "!" && target.kind != "standard_macro" {
             for k in i..j+1 { output.push(ts[k].clone()) }
@@ -855,6 +864,11 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
         }
         if target.kind == "mod" && item.kind == "impl" && before == "for" {
             fail error_at(t, "expected a type, found a module")
+        }
+        if target.kind == "io" && target.target == "Write" {
+            append_item_path(mut output,t,"std::io::Write")
+            i = j+1
+            continue
         }
         if target.kind == "io" && (target.target == "Result" || target.target == "Error") {
             append_fragment(mut output, "std::io::${target.target}")

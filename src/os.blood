@@ -194,12 +194,18 @@ fn io_import(name: str) -> bool {
 
 fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
     let module = p.ident()?
-    if p.eat(";") { return }
+    if p.eat(";") {
+        if module == "io" {
+            p.imported.push(Binding { name:"io",code:"",ty:"#StdIoModule",private_scope:p.tokens[p.pos-2].scope.clone() })
+        }
+        return
+    }
     p.expect("::")?
     if module == "io" && p.eat("prelude") {
         p.expect("::")?
         p.expect("*")?
         p.expect(";")?
+        p.imported.push(Binding { name: "Write",code:"",ty:"#StdIoWrite",private_scope:p.tokens[p.pos-1].scope.clone() })
         p.imported.push(Binding { name: "Read", code: "", ty: "#StdIoRead", private_scope: p.tokens[p.pos-1].scope.clone() })
         p.imported.push(Binding { name: "Seek", code: "", ty: "#IoSeekTrait", private_scope: p.tokens[p.pos-1].scope.clone() })
         return
@@ -239,6 +245,9 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
         } else if module == "thread" && t.text == "AccessError" {
             let local = if p.eat("as") { p.ident()? } else { t.text.clone() }
             p.aliases.push(Binding { name: local, code: "", ty: "#LocalAccessError" })
+        } else if module == "io" && t.text == "Write" {
+            let local = if p.eat("as") { p.ident()? } else { t.text.clone() }
+            p.imported.push(Binding {name:local,code:"",ty:"#StdIoWrite",private_scope:t.scope.clone()})
         } else if module == "io" && t.text == "Read" {
             let local = if p.eat("as") { p.ident()? } else { t.text.clone() }
             p.imported.push(Binding { name: local, code:"", ty:"#StdIoRead", private_scope:t.scope.clone() })
@@ -286,6 +295,21 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
     }
     if group { p.expect("}")? }
     p.expect(";")?
+}
+
+fn Parser.io_write_path(p: Parser) -> u64 {
+    if sequence_at(p.tokens,p.pos,["std","::","io","::","Write"]) { return 5 }
+    if sequence_at(p.tokens,p.pos,["io","::","Write"]) {
+        for b in p.imported {
+            if b.ty == "#StdIoModule" && b.private_scope == p.tokens[p.pos].scope { return 3 }
+        }
+        return 0
+    }
+    if p.at("_") { return 0 }
+    for b in p.imported {
+        if b.ty == "#StdIoWrite" && b.name == p.peek() && b.private_scope == p.tokens[p.pos].scope { return 1 }
+    }
+    0
 }
 
 fn Parser.os_type_path(p: Parser) -> bool {

@@ -370,6 +370,50 @@ fn Parser.const_signature(mut p: Parser) fails { Diagnostic } {
 @derive(Copy)
 enum ImplPass { Initial, Deferred }
 
+priv fn Parser.writer_impl(mut p:Parser,owner:str,regions:Vec<str>,io:bool) fails { Diagnostic } {
+    if (io && !p.impl_types.is_empty()) || (p.record(owner).is_none() && p.enum_index(type_name(owner)).is_none()) {
+        fail p.error("expected a local Write receiver")
+    }
+    let family = if io { "io" } else { "fmt" }
+    p.expect("{")?
+    p.owner = owner.clone()
+    let methods:Vec<str> = []
+    while !p.eat("}") {
+        let _ = p.attributes()?
+        p.expect("fn")?
+        let name = p.peek().clone()
+        let valid = if io { name == "write" || name == "write_all" || name == "flush" }
+                    else { name == "write_str" || name == "write_char" }
+        if !valid || p.tokens[p.pos+1].text != "(" { fail p.error("unsupported $family::Write method") }
+        // Both traits require independent, arbitrarily short borrows.
+        let end = p.outer_token(p.pos+2,p.tokens.len(),")")
+        for i in p.pos+2..end {
+            if p.tokens[i].kind == "lifetime" && p.tokens[i].text != "'_" { fail error_at(p.tokens[i],"$family::Write requires independent borrows") }
+        }
+        let index = p.functions.len()
+        p.tokens[p.pos].text = "$family#$name"
+        p.signature()?
+        p.functions[index].source_name = name.clone()
+        p.functions[index].regions.owner_args = regions.clone()
+        let f = p.functions[index]
+        let argument = if io { "&[u8]" } else if name == "write_char" { "char" } else { "&str" }
+        let result = if !io { "FmtResult" } else if name == "write" { "Result<usize, IoError>" } else { "Result<(), IoError>" }
+        if f.params.len() != (if name == "flush" {1u64} else {2u64}) ||
+            f.params[0].name != "self" || f.params[0].ty != "&mut $owner" ||
+            (name != "flush" && f.params[1].ty != argument) || f.result != result {
+            fail p.error("invalid signature for $family::Write::$name")
+        }
+        if !io { p.functions[index].result = "Result<(), #FmtError>" }
+        methods.push(name.clone())
+    }
+    p.owner = ""
+    p.impl_types.clear()
+    if io {
+        if !methods.contains("write") || !methods.contains("flush") { fail p.error("std::io::Write requires write and flush") }
+        p.implements.push("$owner:#StdIoWrite")
+    } else if !methods.contains("write_str") { fail p.error("fmt::Write requires write_str") }
+}
+
 fn Parser.impl_block(mut p: Parser, unchecked: bool, pass: ImplPass = .Initial) fails { Diagnostic } {
     let params_start = p.pos
     let mark = p.split_tokens.len()
@@ -402,7 +446,9 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool, pass: ImplPass = .Initial) 
             if b.ty == "#FmtWrite" && b.name == p.peek() && b.private_scope == p.tokens[p.pos].scope { break true }
         } else { false }) { 1u64 } else { 0u64 }
     let unwind = p.unwind_path()
-    let first = if writer > 0 { p.pos += writer; "#FmtWrite" } else if unwind is .Some((name, after)) {
+    let io_writer = p.io_write_path()
+    let first = if io_writer > 0 && p.tokens[p.pos+io_writer].text == "for" { p.pos += io_writer; "#StdIoWrite" }
+        else if writer > 0 { p.pos += writer; "#FmtWrite" } else if unwind is .Some((name, after)) {
         if p.trait_index(name).is_some() { fail p.error("standard trait '$name' shadowed by a local declaration") }
         p.pos = after
         name.clone()
@@ -513,33 +559,8 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool, pass: ImplPass = .Initial) 
         p.impl_types = []
         return
     }
-    if trait_name == "#FmtWrite" {
-        if p.record(owner).is_none() && p.enum_index(type_name(owner)).is_none() { fail p.error("expected a local fmt::Write receiver") }
-        p.expect("{")?
-        let _ = p.attributes()?
-        p.expect("fn")?
-        if !p.at("write_str") || p.tokens[p.pos+1].text != "(" { fail p.error("expected fmt::Write::write_str") }
-        // The method must accept independent, arbitrarily short borrows.
-        let end = p.outer_token(p.pos+2,p.tokens.len(),")")
-        for i in p.pos+2..end {
-            if p.tokens[i].kind == "lifetime" && p.tokens[i].text != "'_" {
-                fail error_at(p.tokens[i],"fmt::Write requires independent borrows")
-            }
-        }
-        p.tokens[p.pos].text = "fmt#write_str"
-        let index = p.functions.len()
-        p.owner = owner.clone()
-        p.signature()?
-        p.owner = ""
-        p.expect("}")?
-        p.functions[index].regions.owner_args = owner_regions.clone()
-        let f = p.functions[index]
-        if f.params.len() != 2 || f.params[0].name != "self" || f.params[0].ty != "&mut $owner" ||
-            f.params[1].ty != "&str" || f.result != "FmtResult" { fail p.error("expected write_str(&mut self, &str) -> fmt::Result") }
-        p.functions[index].result = "Result<(), #FmtError>"
-        p.functions[index].source_name = "write_str"
-        p.impl_types.clear()
-        return
+    if trait_name == "#StdIoWrite" || trait_name == "#FmtWrite" {
+        return p.writer_impl(owner,owner_regions,trait_name == "#StdIoWrite")?
     }
     if trait_name == "Hash" && p.trait_index("Hash").is_none() { return p.hash_impl(owner)? }
     if trait_name == "Drop" && p.trait_index("Drop").is_none() { return p.destructor(owner, owner_regions)? }
@@ -1197,6 +1218,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
         if part == "fmt" && p.eat("*") {
             let scope = p.tokens[p.pos-1].scope.clone()
             p.expect(";")?
+            p.imported.push(Binding {name:"Write",code:"",ty:"#FmtWrite",private_scope:scope.clone()})
             p.imported.push(Binding { name: "", code: "", ty: "#DebugTrait", private_scope: scope })
             return
         }

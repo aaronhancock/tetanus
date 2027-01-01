@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BinaryHeap, HashMap, LinkedList, VecDeque};
 use std::ffi::{CString, OsString};
 use std::fmt::{self, Write};
 use std::hash::{BuildHasher, RandomState};
+use std::io::Write as IoWrite;
 use std::num::{NonZeroI32, Saturating, Wrapping};
 use std::ops::{Bound, RangeInclusive};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -102,6 +103,11 @@ impl Write for Counter {
         self.len += value.len();
         Ok(())
     }
+
+    fn write_char(&mut self, _value: char) -> fmt::Result {
+        self.len += 1;
+        Ok(())
+    }
 }
 
 fn formatting() {
@@ -113,9 +119,56 @@ fn formatting() {
     let overflow = counter.write_str("xx").is_err();
     let last = counter.write_str("!").is_ok();
     println!("{} {} {} {}", first, overflow, last, counter.len);
+    counter.write_char('é').unwrap();
+    assert_eq!(counter.len, 4);
+}
+
+struct ByteCounter {
+    len: usize,
+}
+
+impl IoWrite for ByteCounter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.is_empty() { return Ok(0); }
+        self.len += 1;
+        Ok(1)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.len += 10;
+        Ok(())
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.len += bytes.len();
+        Ok(())
+    }
+}
+
+fn write_prefix<W: std::io::Write>(writer: &mut W) -> usize {
+    writer.write(b"abc").unwrap()
+}
+
+trait Sink<'a> {
+    type Error;
+    fn record(&mut self, bytes: &'a [u8]) -> Result<usize, Self::Error>;
+}
+
+impl<'a> Sink<'a> for ByteCounter {
+    fn record(&mut self, bytes: &'a [u8]) -> Result<usize, <Self as Sink<'a>>::Error> {
+        self.write_all(bytes).unwrap();
+        Ok(self.len)
+    }
+
+    type Error = u32;
 }
 
 fn main() {
+    let mut writer = ByteCounter { len: 0 };
+    assert_eq!(write_prefix(&mut writer), 1);
+    assert_eq!(writer.record(b"abcd").unwrap(), 5);
+    writer.flush().unwrap();
+    assert_eq!(writer.len, 15);
     assert_eq!(node_len(0, &EMPTY), 0);
     assert_eq!(node_len(0, &Node::Name(String::from("abc"))), 3);
     assert_eq!(node_len(0, &Node::Table(BTreeMap::new())), 0);
