@@ -701,6 +701,7 @@ fn Parser.array_match(mut p: Parser, subject: Expr, hint: str) -> Expr fails { D
     let ty = "!"
     let done = false
     let roots: Vec<str> = []
+    let exclusive_root = ""
     let origin = ""
     let prior: Vec<SliceShape> = []
     let bytes: Vec<bool> = []
@@ -771,7 +772,10 @@ fn Parser.array_match(mut p: Parser, subject: Expr, hint: str) -> Expr fails { D
         let at = p.tokens[p.pos].clone()
         let expected = if ty == "!" { hint } else { ty }
         let arm = if p.at("{") { p.block(expected)? } else { p.match_arm(expected)? }
-        if tracked_reference(arm.ty) || (option_slice(arm.ty) && !arm.roots.is_empty()) { add_roots(mut roots, arm) }
+        if tracked_reference(arm.ty) || ((p.result_slice_value(arm.ty) || option_slice(arm.ty)) && !arm.roots.is_empty()) { add_roots(mut roots, arm) }
+        if (p.result_slice_value(arm.ty) || shared_slice(arm.ty)) && arm.exclusive_root != "" {
+            exclusive_root = arm.exclusive_root.clone()
+        }
         if optional_split_item(arm.ty) != "" {
             if origin != "" && origin != arm.slice_origin { fail error_at(at, "split arms borrow different inputs") }
             origin = arm.slice_origin.clone()
@@ -784,7 +788,7 @@ fn Parser.array_match(mut p: Parser, subject: Expr, hint: str) -> Expr fails { D
         if !p.eat(",") && !p.at("}") && !arm.block_like { fail p.error("expected ',' between match arms") }
     }
     if !done { fail p.error("array or slice match is not exhaustive") }
-    Expr { code: "$out })", ty, block_like: true, roots, slice_origin: origin }
+    Expr { code: "$out })", ty, block_like: true, roots, slice_origin: origin, exclusive_root }
 }
 
 fn Parser.scan_array_pattern(mut p: Parser) -> u64 fails { Diagnostic } {

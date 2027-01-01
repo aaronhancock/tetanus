@@ -27,7 +27,43 @@ fn main() {
 }
 """
 
+BORROWED_SLICE_RESULT = """
+use std::pin::Pin;
+enum Completion<T> { Ready(T), Pending }
+fn read<'a>(slot: Pin<&'a mut &[u16]>, ready: bool) -> Completion<Result<&'a [u16], u32>> {
+    if ready { Completion::Ready(Ok(*slot)) } else { Completion::Pending }
+}
+fn tail(input: &[u16]) -> Result<&[u16], u32> {
+    if input.is_empty() { Err(42) } else { Ok(&input[1..]) }
+}
+fn relay<'a>(input: &'a [u16], _: &[u16]) -> Result<&'a [u16], u32> {
+    let view = tail(input)?;
+    Ok(view)
+}
+fn main() {
+    let mut input = [10u16, 20, 30];
+    let mut slot = &input[1..];
+    let got = read(Pin::new(&mut slot), true);
+    match got {
+        Completion::Ready(result) => match result {
+            Ok(view) => println!("{} {}", view[0], view.len()),
+            Err(error) => println!("{error}"),
+        },
+        Completion::Pending => (),
+    }
+    input[1] = 66;
+    if let Ok(view) = relay(&input[..], &input[0..0]) {
+        println!("{}", view[0]);
+    }
+    match relay(&input[0..0], &input[..]) {
+        Ok(_) => (),
+        Err(error) => println!("{error}"),
+    }
+}
+"""
+
 VALID = {
+    "borrowed_slice_result": BORROWED_SLICE_RESULT,
     "pinned_slice_binding": PINNED_SLICE,
     "generic_unsafe_cell_storage": """
 use std::cell::UnsafeCell;
@@ -427,6 +463,19 @@ fn main() {
 """,
 }
 INVALID = {
+    "wrapped_slice_result_cannot_escape": BORROWED_SLICE_RESULT.replace(
+        "Completion<Result<&'a [u16], u32>>", "Completion<Result<&'static [u16], u32>>",
+    ),
+    "wrapped_slice_result_keeps_pin_loan": BORROWED_SLICE_RESULT.replace(
+        "    match got {", '    println!("{}", slot.len());\n    match got {',
+    ),
+    "wrapped_slice_result_keeps_loan_inside_match": BORROWED_SLICE_RESULT.replace(
+        'Ok(view) => println!("{} {}", view[0], view.len()),',
+        'Ok(view) => { println!("{}", slot.len()); println!("{} {}", view[0], view.len()); },',
+    ),
+    "slice_result_propagation_cannot_escape": BORROWED_SLICE_RESULT.replace(
+        "    let view = tail(input)?;", "    let local = [50u16, 60];\n    let view = tail(&local[..])?;",
+    ),
     "reborrow_pinned_slice_binding": PINNED_SLICE.replace(
         '    println!("{} {}", got.len(), got[0]);',
         '    consume(Pin::new(&mut slot), 1);\n    println!("{} {}", got.len(), got[0]);',

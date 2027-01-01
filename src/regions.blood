@@ -71,7 +71,32 @@ fn option_slice_element(ty: str) -> str {
 
 fn option_slice(ty: str) -> bool { option_slice_element(ty) != "" }
 
+fn result_slice(ty: str) -> bool {
+    if !ty.starts_with("Result<&[") { return false }
+    let args = type_args(ty)
+    args.len() == 2 && shared_slice(args[0]) && !args[1].contains("&")
+}
+
+// A generic enum with unit variants and unary payloads of its sole type
+// parameter carries the same borrow as that parameter.
+fn Parser.result_slice_value(p: Parser, ty: str) -> bool {
+    if !ty.contains("Result<&[") { return false }
+    let nested = ty.clone()
+    while !result_slice(nested) {
+        let .Some(id) = p.enum_index(type_name(nested)) else { return false }
+        let e = p.enums[id]
+        let args = type_args(nested)
+        if e.generic.len() != 1 || args.len() != 1 || !e.multi.is_empty() { return false }
+        for variant in e.variants {
+            if variant.ty != "" && variant.ty != e.generic[0].name { return false }
+        }
+        nested = args[0].clone()
+    }
+    true
+}
+
 fn reference_collection(ty: str) -> bool {
+    if result_slice(ty) { return true }
     if ty == "#IoSlice" { return true }
     if option_slice(ty) { return true }
     if tree_cursor_type(ty) || slice_cursor_type(ty) { return true }
@@ -284,7 +309,7 @@ fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, param
     for i in 0..params.len() {
         let b = params[i]
         let lifetime = if b.ty.starts_with("&") || b.ty.starts_with("Option<&") || pin_reference(b.ty) != "" { "#input$i" } else { "" }
-        if reference_collection(b.ty) {
+        if reference_collection(b.ty) || p.result_slice_value(b.ty) {
             lifetime = if b.type_lifetimes.is_empty() { "#input$i" } else { b.type_lifetimes[0].clone() }
         }
         if b.lifetime != "" { lifetime = b.lifetime.clone() }
@@ -308,11 +333,12 @@ fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, param
             }
             if r.output_args.len() != 2 { fail p.error("expected two lifetimes in the optional split result") }
         }
-        if reference_collection(result) || (result.starts_with("Option<&") && tracked_reference(type_args(result)[0])) {
+        let collection = reference_collection(result) || p.result_slice_value(result)
+        if collection || (result.starts_with("Option<&") && tracked_reference(type_args(result)[0])) {
             if result == "#IoSlice" && (r.output_args.is_empty() || r.output_args[0] == "'_") {
                 r.output = elided_output_region(params, r, p.tokens[arrow+1])?
                 r.output_args = [r.output.clone()]
-            } else if reference_collection(result) && !r.output_args.is_empty() {
+            } else if collection && !r.output_args.is_empty() {
                 r.output = r.output_args[0].clone()
             } else if sequence_at(p.tokens, arrow+1, ["Option", "<", "&"]) && explicit_lifetime(p.tokens[arrow+4]) {
                 r.output = p.tokens[arrow+4].text.clone()
@@ -442,6 +468,14 @@ fn Parser.type_lifetimes(p: Parser, start: u64) -> Vec<str> {
     }
     if i > start && p.tokens[i].text == "&" && explicit_lifetime(p.tokens[i+1]) {
         return [p.tokens[i+1].text.clone()]
+    }
+    let wrapped = i
+    while wrapped+4 < p.tokens.len() && p.tokens[wrapped].kind == "id" && p.tokens[wrapped+1].text == "<" {
+        if sequence_at(p.tokens, wrapped, ["Result", "<", "&"]) &&
+            explicit_lifetime(p.tokens[wrapped+3]) && p.tokens[wrapped+4].text == "[" {
+            return [p.tokens[wrapped+3].text.clone()]
+        }
+        wrapped += 2
     }
     // A tuple item can carry a collection's input lifetime even when
     // the reference is not the first field.
@@ -698,7 +732,7 @@ fn Parser.require_record(p: Parser, value: Expr, at: lex.Token) fails { Diagnost
         let target = if r.output_args.is_empty() { "'static" } else { r.output_args[0].clone() }
         r.require(value, target, at)?
     }
-    if reference_collection(value.ty) && !value.roots.is_empty() {
+    if (reference_collection(value.ty) || p.result_slice_value(value.ty)) && !value.roots.is_empty() {
         if tree_cursor_type(value.ty) || shared_slice_cursor(value.ty) {
             for label in r.output_args { r.require(value, label, at)? }
         }
@@ -787,7 +821,7 @@ fn Parser.borrow_argument(p: Parser, f: Function, index: u64, v: Expr, at: lex.T
     }
     // A by-value T -> T can carry a shared loan even though no lifetime
     // occurs in the written signature. Preserve every possible input root.
-    if (tracked_reference(v.ty) || reference_collection(v.ty) || v.ty.starts_with("#HiddenView")) &&
+    if (tracked_reference(v.ty) || reference_collection(v.ty) || p.result_slice_value(v.ty) || v.ty.starts_with("#HiddenView")) &&
         f.params[index].ty == f.result {
         for param in f.generic {
             if param.name == f.result { add_roots(mut roots, v); break }

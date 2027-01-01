@@ -551,7 +551,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     p.consume_opaque_view(value)
     if writable && tracked_reference(value.ty) { p.locals[p.locals.len()-1].lifetime = lifetime.clone() }
     p.locals[p.locals.len()-1].field_borrows = value.field_borrows.clone()
-    if reference_collection(hint) && p.tokens[type_start-1].text == ":" {
+    if (reference_collection(hint) || p.result_slice_value(hint)) && p.tokens[type_start-1].text == ":" {
         let labels = p.type_lifetimes(type_start)
         if !labels.is_empty() {
             p.regions.require(value, labels[0], at)?
@@ -573,7 +573,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         p.locals[p.locals.len()-1].type_lifetimes = labels
     }
     if tracked_reference(value.ty) || value.ty == "BufReader<&TcpStream>" || (!value.roots.is_empty() &&
-        (p.record(value.ty).is_some() || p.enum_index(value.ty).is_some() || option_type(value.ty) || reference_collection(value.ty) || value.ty.starts_with("#Iter<Vec<&") || value.ty.starts_with("#Iter<&") || value.ty.starts_with("Box<") ||
+        (p.record(value.ty).is_some() || p.enum_index(value.ty).is_some() || option_type(value.ty) || reference_collection(value.ty) || p.result_slice_value(value.ty) || value.ty.starts_with("#Iter<Vec<&") || value.ty.starts_with("#Iter<&") || value.ty.starts_with("Box<") ||
         value.ty.starts_with("#HiddenView") || hidden_borrow_payload(value.ty) || value.ty.starts_with("#TreeCursor<"))) {
         // Blood may store a copy of a slice. Keep the Rust owner read-only
         // while a named shared result is still used in this block.
@@ -591,7 +591,8 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         p.locals[i].shared_owner = owner
         p.locals[i].roots = borrow_roots(value)
         p.locals[i].loan_end = last
-        if value.exclusive_root != "" && is_ref(value.ty) {
+        if value.exclusive_root != "" && (is_ref(value.ty) || p.result_slice_value(value.ty)) {
+            p.locals[i].exclusive_root = value.exclusive_root.clone()
             for root in value.roots { p.reserve_slice(root.split(".")[0], last) }
         }
         if is_ref(value.ty) && value.field_loans.len() == 1 {
@@ -836,7 +837,7 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     if op.text != "=" && integer.valid(lhs.ty) { require_type(op, lhs.ty, pointee(rhs.ty))? }
     else { require_type(op, expected, rhs.ty)? }
     if lhs.scalar_loan != "" { return p.assign_scalar_loan(lhs, op, rhs)? }
-    if (lhs.ty.starts_with("Option<&") || reference_collection(lhs.ty)) && !rhs.roots.is_empty() {
+    if (lhs.ty.starts_with("Option<&") || reference_collection(lhs.ty) || p.result_slice_value(lhs.ty)) && !rhs.roots.is_empty() {
         for c in p.closures {
             for b in c.params {
                 if !rhs.roots.contains(b.code) { continue }
@@ -851,6 +852,10 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
             add_roots(mut p.locals[i].roots, rhs)
             let last = p.last_local_use(p.locals[i].name)
             p.locals[i].loan_end = last
+            if rhs.exclusive_root != "" && p.result_slice_value(lhs.ty) {
+                p.locals[i].exclusive_root = rhs.exclusive_root.clone()
+                for root in rhs.roots { p.reserve_slice(root.split(".")[0], last) }
+            }
             break
         }
     }
@@ -1197,6 +1202,9 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                     value.ty.starts_with("&mut ") && copy_scalar(pointee(value.ty)) && value.temporary_storage == "" {
                     exclusive_root = value.exclusive_root.clone()
                 }
+                if p.result_slice_value(value.ty) || shared_slice(value.ty) {
+                    exclusive_root = value.exclusive_root.clone()
+                }
                 source = value.slice_origin.clone()
                 if !p.copy_capture(value.ty) && !is_ref(value.ty) {
                     for i in 0..base {
@@ -1465,6 +1473,7 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let code = "if ${cond.code} ${yes.code}"
     let ty = "()"
     let roots: Vec<str> = []
+    let exclusive_root = ""
     if p.eat("else") {
         let expected = if hint == "" && yes.ty != "!" { yes.ty.clone() } else { hint.clone() }
         let other = if p.at("if") { p.expression(0, expected)? } else { p.block(expected)? }
@@ -1493,9 +1502,12 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             ty = if yes.ty == "!" { other.ty.clone() } else { yes.ty.clone() }
         }
         if tracked_reference(ty) { add_roots(mut roots, yes); add_roots(mut roots, other) }
-        else if option_slice(ty) {
+        else if p.result_slice_value(ty) || option_slice(ty) {
             if !yes.roots.is_empty() { add_roots(mut roots, yes) }
             if !other.roots.is_empty() { add_roots(mut roots, other) }
+        }
+        if p.result_slice_value(ty) || shared_slice(ty) {
+            exclusive_root = if yes.exclusive_root != "" { yes.exclusive_root.clone() } else { other.exclusive_root.clone() }
         }
         if yes.exclusive_root != "" && other.exclusive_root != "" && ty.starts_with("&mut ") {
             return Expr { code: "$code else ${other.code}", ty, block_like: true,
@@ -1505,7 +1517,7 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     } else {
         require_type(at, "()", yes.ty)?
     }
-    Expr { code, ty, block_like: true, roots }
+    Expr { code, ty, block_like: true, roots, exclusive_root }
 }
 
 priv fn Parser.after_loop(p: Parser) -> str {

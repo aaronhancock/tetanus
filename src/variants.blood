@@ -307,6 +307,7 @@ priv fn Parser.construct_variant(mut p: Parser, e: Enumeration, move member: Bin
     let params = e.arguments(actual)
     let payload = ""
     let roots: Vec<str> = []
+    let exclusive_root = ""
     if p.named_variant(member.ty) {
         let token = at.clone()
         token.text = type_name(member.ty)
@@ -340,7 +341,12 @@ priv fn Parser.construct_variant(mut p: Parser, e: Enumeration, move member: Bin
             require_type(at, p.concrete_type(field, params, at)?, value.ty)?
             p.variant_loan(member, values.len(), value, at)?
             if field.contains("#Projection") { p.check_move(value, at)? }
-            if scalar_reference(value.ty) { add_roots(mut roots, value) }
+            if scalar_reference(value.ty) || (p.result_slice_value(value.ty) && !value.roots.is_empty()) {
+                add_roots(mut roots, value)
+            }
+            if p.result_slice_value(value.ty) && value.exclusive_root != "" {
+                exclusive_root = value.exclusive_root.clone()
+            }
             values.push(stored_value(value))
         }
         let _ = p.eat(",")
@@ -356,7 +362,26 @@ priv fn Parser.construct_variant(mut p: Parser, e: Enumeration, move member: Bin
         p.validate_type(ty)?
         p.application_bounds(e.name, type_args(ty), e.generic, p.substitutions)?
     }
-    Expr { code: "({ let variant: ${p.storage_type(ty)?} = .${member.code}$payload; variant })", ty, roots }
+    Expr { code: "({ let variant: ${p.storage_type(ty)?} = .${member.code}$payload; variant })", ty, roots, exclusive_root }
+}
+
+priv fn Parser.bind_slice_result_pattern(mut p: Parser, subject: Expr, i: u64) {
+    if ((p.result_slice_value(subject.ty) || option_slice(subject.ty)) && shared_slice(p.locals[i].ty)) ||
+        (p.result_slice_value(subject.ty) && p.result_slice_value(p.locals[i].ty)) {
+        p.locals[i].roots = borrow_roots(subject)
+        p.locals[i].loan_end = p.last_local_use(p.locals[i].name)
+        if p.result_slice_value(subject.ty) { p.locals[i].exclusive_root = subject.exclusive_root.clone() }
+    }
+}
+
+priv fn Parser.reserve_slice_result_pattern(mut p: Parser, subject: Expr, base: u64) {
+    if subject.exclusive_root == "" || !p.result_slice_value(subject.ty) { return }
+    let last = 0u64
+    for i in base..p.locals.len() {
+        let binding = p.locals[i]
+        if binding.exclusive_root != "" && binding.loan_end > last { last = binding.loan_end }
+    }
+    for root in subject.roots { p.reserve_slice(root.split(".")[0], last) }
 }
 
 priv fn Parser.variant_loan(p: Parser, member: Binding, i: u64, value: Expr, at: lex.Token) fails { Diagnostic } {
@@ -518,10 +543,7 @@ priv fn Parser.let_guard(mut p: Parser) -> (str, str, str) fails { Diagnostic } 
     }
     for i in base..p.locals.len() {
         for j in base..i { if p.locals[j].name == p.locals[i].name { fail p.error("duplicate pattern binding") } }
-        if option_slice(ty) && shared_slice(p.locals[i].ty) {
-            p.locals[i].roots = borrow_roots(subject)
-            p.locals[i].loan_end = p.last_local_use(p.locals[i].name)
-        }
+        p.bind_slice_result_pattern(subject, i)
         if p.locals[i].subpattern == "" { continue }
         let b = p.locals[i].clone()
         if !p.copy_capture(b.ty) {
@@ -531,6 +553,7 @@ priv fn Parser.let_guard(mut p: Parser) -> (str, str, str) fails { Diagnostic } 
         }
         prelude.push(p.unpack_binding(i))
     }
+    p.reserve_slice_result_pattern(subject, base)
     if transfer && arc_owner(ty) {
         p.check_move(subject, p.tokens[begin])?
         if subject.named_place { p.transfer_local(subject.code) }
@@ -560,22 +583,26 @@ fn Parser.if_let(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let code = "if $cond {$prelude${yes.code[1..]}"
     let ty = "()"
     let roots: Vec<str> = []
+    let exclusive_root = ""
     if p.eat("else") {
         let expected = if hint == "" && yes.ty != "!" { yes.ty.clone() } else { hint.clone() }
         let other = if p.at("if") { p.expression(0, expected)? } else { p.block(expected)? }
         if yes.ty != "!" { require_type(at, yes.ty, other.ty)? }
         ty = if yes.ty == "!" { other.ty.clone() } else { yes.ty.clone() }
         if tracked_reference(ty) { add_roots(mut roots, yes); add_roots(mut roots, other) }
-        else if option_slice(ty) {
+        else if p.result_slice_value(ty) || option_slice(ty) {
             if !yes.roots.is_empty() { add_roots(mut roots, yes) }
             if !other.roots.is_empty() { add_roots(mut roots, other) }
+        }
+        if p.result_slice_value(ty) || shared_slice(ty) {
+            exclusive_root = if yes.exclusive_root != "" { yes.exclusive_root.clone() } else { other.exclusive_root.clone() }
         }
         code.push(" else ${other.code}")
     } else {
         require_type(at, "()", yes.ty)?
     }
     if setup != "" { code = "({ $setup$code })" }
-    Expr { code, ty, block_like: true, roots }
+    Expr { code, ty, block_like: true, roots, exclusive_root }
 }
 
 fn Parser.while_let(mut p: Parser, at: lex.Token) -> str fails { Diagnostic } {
@@ -963,6 +990,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
     let restore = subject.ty.starts_with("Option<") && subject.named_place && subject.writable && !p.copy_capture(subject.ty)
     let roots: Vec<str> = []
     let tuple_roots: Vec<Vec<str>> = []
+    let exclusive_root = ""
     let exhaustive = false
     let prefix = ""
     let suffix = ""
@@ -1149,10 +1177,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
                     (scalar_reference(subject.ty) || !subject.roots.is_empty())) {
                 p.locals[i].roots = borrow_roots(subject)
             }
-            if option_slice(subject.ty) && shared_slice(p.locals[i].ty) {
-                p.locals[i].roots = borrow_roots(subject)
-                p.locals[i].loan_end = p.last_local_use(p.locals[i].name)
-            }
+            p.bind_slice_result_pattern(subject, i)
             if (p.record_option_view(pointee(subject.ty)) || subject.native_record_option) && tracked_reference(p.locals[i].ty) {
                 p.locals[i].roots = borrow_roots(subject)
                 p.locals[i].loan_end = p.last_local_use(p.locals[i].name)
@@ -1185,6 +1210,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
                 if p.locals[j].name == b.name { fail p.error("duplicate pattern binding '${b.name}'") }
             }
         }
+        p.reserve_slice_result_pattern(subject, base)
         let mark = p.reservations.len()
         if !loans.is_empty() { p.reservations.push("#exclusive:${subject.code}") }
         let block_guard = ""
@@ -1308,7 +1334,10 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
                 arm.code = copy_borrow(arm)
             }
         }
-        if option_slice(arm.ty) && !arm.roots.is_empty() { add_roots(mut roots, arm) }
+        if (p.result_slice_value(arm.ty) || option_slice(arm.ty)) && !arm.roots.is_empty() { add_roots(mut roots, arm) }
+        if (p.result_slice_value(arm.ty) || shared_slice(arm.ty)) && arm.exclusive_root != "" {
+            exclusive_root = arm.exclusive_root.clone()
+        }
         // Distinct constructor items coerce to a common pointer only
         // when the match joins compatible signatures.
         if ty == "!" { ty = arm.ty.clone() }
@@ -1377,7 +1406,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
     } else if restore && consume { subject.code.push(".take()") }
     code = "match $mode(${subject.code}) {\n$code$guard_ends${p.indent()}}"
     if prefix != "" { code = "({ $prefix$code$suffix })" }
-    Expr { code, ty, block_like: true, roots, tuple_roots }
+    Expr { code, ty, block_like: true, roots, tuple_roots, exclusive_root }
 }
 
 
