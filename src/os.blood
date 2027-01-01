@@ -1,5 +1,62 @@
 namespace tetanus
 
+fn Parser.c_string_path(p: Parser, at: lex.Token, start: u64) -> (str,u64) {
+    if (at.text == "std" || at.text == "core") && start+3 < p.tokens.len() &&
+        sequence_at(p.tokens,start,["::","ffi","::"]) {
+        let name = p.tokens[start+3].text
+        if (at.text == "std" && (name == "CString" || name == "NulError")) || name == "CStr" { return ("#$name",4) }
+    }
+    for b in p.imported {
+        if b.ty == "#FfiString" && b.name == at.text && b.private_scope == at.scope { return (b.code.clone(),0) }
+    }
+    ("",0)
+}
+
+// A successful owner includes the final NUL. On failure Rust gives the
+// unmodified bytes back to the caller together with the first NUL offset.
+fn Parser.c_string_new(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
+    let hint = if p.at("vec") { "Vec<u8>" } else { "" }
+    let v = p.expression(0,hint)?
+    p.finish_args()?
+    let source = if v.ty == "&str" { "tt_vec(std.bytes.of_str(${v.code}))" }
+        else if v.ty == "&[u8]" || v.ty.starts_with("&[u8;") { "tt_vec(${v.code})" }
+        else if v.ty == "String" || v.ty == "Vec<u8>" {
+            p.check_move(v,at)?
+            if v.named_place { p.transfer_local(v.code) }
+            if v.ty == "String" { "({ let text = move ${v.code}; tt_vec(std.bytes.of_str(text)) })" }
+            else { "move ${v.code}" }
+        } else { fail error_at(at,"CString::new requires a string or byte sequence") }
+    let code = "({ let bytes: Vec<u8> = $source; let pos = 0u64; while pos < bytes.len() && bytes[pos] != 0u8 { pos += 1 }; "
+    code.push("let result: Result<Vec<u8>, (u64, Vec<u8>)> = if pos < bytes.len() { .Err((pos,move bytes)) } else { bytes.push(0u8); .Ok(move bytes) }; result })")
+    expr(code,"Result<#CString, #NulError>")
+}
+
+fn Parser.c_string_method(mut p: Parser, recv: Expr, ty: str, name: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    p.expect("(")?
+    p.expect(")")?
+    let code = recv.code
+    if ty == "#NulError" && name == "nul_position" { return expr("($code).0","usize") }
+    if ty != "#NulError" && (name == "to_bytes" || name == "to_bytes_with_nul" ||
+        (ty == "#CString" && (name == "as_bytes" || name == "as_bytes_with_nul" || name == "as_c_str"))) {
+        if !recv.named_place { fail error_at(at,"C string borrow requires a stable backing place") }
+        let base = if ty == "Box<#CStr>" { "($code).view()" } else { code.clone() }
+        let roots = borrow_roots(recv)
+        if name == "as_c_str" { return Expr {code:base,ty:"&#CStr",roots} }
+        let bytes = if name.ends_with("_with_nul") { "($base).view_of()" } else { "($base)[0..($base).len()-1]" }
+        return Expr {code:bytes,ty:"&[u8]",roots}
+    }
+    if is_ref(recv.ty) { fail error_at(at,"cannot consume borrowed C string storage") }
+    p.check_move(recv,at)?
+    if recv.named_place { p.transfer_local(code) }
+    if ty == "#NulError" && name == "into_vec" { return expr("({ let (_,v) = move ($code); v })","Vec<u8>") }
+    if ty == "#CString" {
+        if name == "into_bytes_with_nul" { return expr("({ let v = move ($code); v })","Vec<u8>") }
+        if name == "into_bytes" { return expr("({ let v = move ($code); let n = v.len()-1; v.truncate(n); v })","Vec<u8>") }
+        if name == "into_boxed_c_str" { return expr("Box.new(move ($code))","Box<#CStr>") }
+    }
+    fail error_at(at,"unsupported C string method '$name'")
+}
+
 // Service capabilities are explicit in the generated program. Keep the
 // standard library calls out of the translator's own host environment.
 fn runtime_requirements(tokens: Vec<lex.Token>) -> (str, bool, bool, bool, bool) {

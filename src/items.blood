@@ -1068,7 +1068,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
     if standard && sequence_at(p.tokens, p.pos, ["sync", "::", "atomic"]) { return p.atomic_import()? }
     if standard && sequence_at(p.tokens, p.pos, ["sync", "::", "{"]) { return p.standard_group()? }
     if origin == "std" && (sequence_at(p.tokens, p.pos, ["string", "::", "{"]) || sequence_at(p.tokens,p.pos,["vec","::","{"])) { return p.standard_group()? }
-    if standard && (p.at("{") || ((p.at("io") || p.at("hash") || p.at("ptr") || p.at("cmp") || p.at("mem") || p.at("ops") || p.at("borrow") || p.at("hint") || p.at("panic")) && p.pos+2 < p.tokens.len() &&
+    if standard && (p.at("{") || ((p.at("io") || p.at("ffi") || p.at("num") || p.at("hash") || p.at("ptr") || p.at("cmp") || p.at("mem") || p.at("ops") || p.at("borrow") || p.at("hint") || p.at("panic")) && p.pos+2 < p.tokens.len() &&
         p.tokens[p.pos+2].text == "{")) { return p.standard_group()? }
     if origin == "core" && p.at("cell") { return p.os_import()? }
     if origin == "std" && os_module(p.peek()) { return p.os_import()? }
@@ -1249,9 +1249,44 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             p.imported.push(Binding { name, code: "", ty: "#OperatorTrait" })
             return
         }
+        if part == "hash" && name == "RandomState" {
+            let local = if p.eat("as") { p.ident()? } else { name.clone() }
+            p.expect(";")?
+            if local != "_" { p.aliases.push(Binding {name:local,code:"",ty:"#RandomState"}) }
+            return
+        }
+        if part == "hash" && name == "BuildHasher" {
+            let local = if p.eat("as") { p.ident()? } else { name.clone() }
+            p.expect(";")?
+            let scope = p.tokens[p.pos-1].scope.clone()
+            if local != "_" { p.imported.push(Binding {name:local, code:"", ty:"#BuildHasher",private_scope:scope}) }
+            return
+        }
         if part == "hash" && (name == "Hash" || name == "Hasher") {
             p.expect(";")?
             p.imported.push(Binding { name, code: "", ty: "#HashTrait" })
+            return
+        }
+        if part == "ffi" && ((origin == "std" && (name == "CString" || name == "NulError")) || name == "CStr") {
+            let local = if p.eat("as") { p.ident()? } else { name.clone() }
+            p.expect(";")?
+            let scope = p.tokens[p.pos-1].scope.clone()
+            if local != "_" { p.imported.push(Binding {name:local,code:"#$name",ty:"#FfiString",private_scope:scope}) }
+            return
+        }
+        if (part == "cmp" && name == "Reverse") || (part == "num" && (name == "Wrapping" || name == "Saturating")) {
+            let local = if p.eat("as") { p.ident()? } else { name.clone() }
+            p.expect(";")?
+            let scope = p.tokens[p.pos-1].scope.clone()
+            let target = if name == "Reverse" { "#CmpReverse" } else { "#$name" }
+            if local != "_" { p.imported.push(Binding {name:local, code:target, ty:"#NumericWrapper", private_scope:scope}) }
+            return
+        }
+        if part == "num" && nonzero_int(name) != "" {
+            let local = if p.eat("as") { p.ident()? } else { name.clone() }
+            p.expect(";")?
+            let scope = p.tokens[p.pos-1].scope.clone()
+            if local != "_" { p.imported.push(Binding {name:local, code:nonzero_int(name), ty:"#NonZeroAlias", private_scope:scope}) }
             return
         }
         if part == "num" && name == "FpCategory" {

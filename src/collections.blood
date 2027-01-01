@@ -389,6 +389,11 @@ fn Parser.hash_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Ex
         }
         return expr("($code).contains($key)", "bool")
     }
+    // Leave inherent collection operations above local trait candidates.
+    if p.has_trait_method(ty,name) {
+        p.pos -= 1
+        return p.trait_method(recv,at,hint)?
+    }
     fail error_at(at, "unsupported method '$name' on '$ty'")
 }
 

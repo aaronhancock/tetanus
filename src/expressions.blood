@@ -61,6 +61,22 @@ fn binary(lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
             (ty == "IoKind" || network_address(ty)))) {
         return expr("(${lhs.code} ${op.text} ${rhs.code})", "bool")
     }
+    if prec == 3 && ty == other && ty.starts_with("#CmpReverse<") {
+        let item = type_args(ty)[0]
+        return binary(expr(lhs.code,item),op,expr(rhs.code,item))?
+    }
+    if wrapping_type(ty) && ty == other {
+        let item = type_args(ty)[0]
+        if prec == 3 { return binary(expr(lhs.code,item),op,expr(rhs.code,item))? }
+        let op_name = match op.text { "+" => "add", "-" => "sub", "*" => "mul", _ => "" }
+        if op_name != "" && !integer.wide(item) {
+            if type_name(ty) == "#Saturating" {
+                let result = saturating_value(item,lhs.code,rhs.code,"saturating_$op_name")
+                return expr(result.code,ty)
+            }
+            return expr("std.${integer.target(item)}.wrapping_$op_name(${lhs.code}, ${rhs.code})",ty)
+        }
+    }
     if scalar_type(ty) { return scalar_binary(expr(lhs.code, ty), op, expr(rhs.code, other))? }
     let code = "(${lhs.code} ${op.text} ${rhs.code})"
     if op.text == "+" && lhs.ty == "String" && (rhs.ty == "&str" || rhs.ty == "&String") {
@@ -482,6 +498,22 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     if t.kind == "api" { return p.library_call(t, hint)? }
     let name = t.text
     if t.kind == "id" {
+        let (ct,words) = p.c_string_path(t,p.pos)
+        if ct == "#CString" && sequence_at(p.tokens,p.pos+words,["::","new","("]) {
+            p.pos += words+3
+            return p.c_string_new(t)?
+        }
+        let (kind,extra_words) = p.numeric_wrapper(t,p.pos)
+        if kind != "" && (extra_words != 0 || (p.function(name).is_none() &&
+            !(for b in p.locals { if b.name == name { break true } } else { false }))) {
+            p.pos += extra_words
+            return p.wrapper_new(kind,t,hint)?
+        }
+        let (item,skip) = p.nonzero_path(t,p.pos)
+        if item != "" && sequence_at(p.tokens,p.pos+skip,["::"]) {
+            p.pos += skip
+            return p.nonzero_new(item,t)?
+        }
         let (neon,extra) = p.neon_path(t,p.pos)
         if neon_type(neon) && sequence_at(p.tokens,p.pos+extra,["::"]) {
             p.pos += extra

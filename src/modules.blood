@@ -189,7 +189,7 @@ priv fn standard_export(module: str, name: str) -> bool {
         return hash_name(name) || name == "BTreeMap" || name == "BTreeSet" ||
             name == "BinaryHeap" || name == "LinkedList" || name == "VecDeque"
     }
-    if module == "hash" { return name == "Hash" || name == "Hasher" || name == "BuildHasher" }
+    if module == "hash" { return name == "Hash" || name == "Hasher" || name == "BuildHasher" || name == "RandomState" }
     if module == "mem" { return name == "MaybeUninit" }
     if module == "cell" { return name == "UnsafeCell" }
     if module == "panic" { return unwind_marker(name) }
@@ -200,7 +200,7 @@ priv fn standard_export(module: str, name: str) -> bool {
         return name == "Debug" || name == "Display" || name == "Formatter" ||
             name == "Write" || name == "Result" || name == "Error" || name == "Arguments"
     }
-    if module == "num" { return name == "Wrapping" || name == "Saturating" }
+    if module == "num" { return nonzero_int(name) != "" || name == "Wrapping" || name == "Saturating" }
     if module == "net" { return network_name(name) != name }
     if module == "ops" {
         return name == "Drop" || name == "Bound" || name == "Range" || name == "RangeFrom" ||
@@ -1080,7 +1080,7 @@ fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.
             }
         }
         if item.kind == "use" && standard_root && root == "std" && item.visible != item.scope &&
-            (standard_module == "collections" || standard_module == "ffi" || standard_module == "hash" || standard_module == "time") &&
+            (standard_module == "collections" || standard_module == "num" || standard_module == "ffi" || standard_module == "hash" || standard_module == "time") &&
             sequence_at(tokens,item.keyword+2,["::",standard_module.clone(),"::"]) && tokens[item.keyword+6].text != "::" &&
             (tokens[item.keyword+5].text == "{" || standard_export(standard_module,tokens[item.keyword+5].text)) {
             m.read_standard_use(tokens,item,standard_module)?

@@ -1190,6 +1190,16 @@ fn Parser.bound_name(mut p: Parser) -> str fails { Diagnostic } {
         p.pos += 5
         return "#StdIoRead"
     }
+    if (p.at("std") || p.at("core")) && sequence_at(p.tokens,p.pos+1,["::","hash","::","BuildHasher"]) {
+        if !names.is_empty() { fail p.error("BuildHasher has no lifetime parameters") }
+        p.pos += 5
+        return "#BuildHasher"
+    }
+    if (for b in p.imported { if b.ty == "#BuildHasher" && b.name == p.peek() && b.private_scope == p.tokens[p.pos].scope { break true } } else { false }) {
+        if !names.is_empty() { fail p.error("BuildHasher has no lifetime parameters") }
+        p.pos += 1
+        return "#BuildHasher"
+    }
     let qualified = p.at("std") || p.at("core")
     let unwind = p.unwind_path()
     let ty = if unwind is .Some((name, after)) {

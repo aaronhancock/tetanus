@@ -1,5 +1,92 @@
 namespace tetanus
 
+fn wrapping_type(ty: str) -> bool {
+    ty.starts_with("#Wrapping<") || ty.starts_with("#Saturating<")
+}
+
+fn Parser.numeric_wrapper(p: Parser, at: lex.Token, start: u64) -> (str,u64) {
+    if (at.text == "std" || at.text == "core") && sequence_at(p.tokens,start,["::","cmp","::","Reverse"]) {
+        return ("#CmpReverse",4)
+    }
+    if (at.text == "std" || at.text == "core") && start+3 < p.tokens.len() &&
+        sequence_at(p.tokens,start,["::","num","::"]) {
+        let name = p.tokens[start+3].text
+        if name == "Wrapping" || name == "Saturating" { return ("#$name",4) }
+    }
+    for b in p.imported {
+        if b.ty == "#NumericWrapper" && b.name == at.text && b.private_scope == at.scope { return (b.code.clone(),0) }
+    }
+    ("",0)
+}
+
+fn Parser.wrapper_new(mut p: Parser, kind: str, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let target = if p.eat("::") {
+        let args = p.type_list()?
+        if args.len() != 1 { fail error_at(at,"expected one integer type") }
+        args[0].clone()
+    } else if type_name(hint) == kind { type_args(hint)[0].clone() } else { "" }
+    p.expect("(")?
+    let value = p.expression(0,target)?
+    p.finish_args()?
+    if target != "" { require_type(at,target,value.ty)? }
+    if !integer.valid(value.ty) { fail error_at(at,"expected integer in '$kind'") }
+    if kind == "#CmpReverse" {
+        if integer.wide(value.ty) { fail error_at(at,"wide Reverse ordering is unsupported") }
+        // Bitwise complement reverses the full integer order, including signed
+        // MIN, without overflow. Blood sorting and Ord then use the encoded key.
+        return expr("(~(${value.code}))","$kind<${value.ty}>")
+    }
+    expr(value.code,"$kind<${value.ty}>")
+}
+
+fn saturating_value(ty: str, lhs: str, rhs: str, name: str) -> Expr {
+    let target = integer.target(ty)
+    let narrow_unsigned = target == "u8" || target == "u16"
+    let narrow_signed = target == "i8" || target == "i16"
+    if name == "saturating_sub" && narrow_unsigned {
+        return expr("std.u32.saturating_sub(($lhs).to_u32(), ($rhs).to_u32()).to_$target()", ty)
+    }
+    if name == "saturating_sub" && narrow_signed {
+        return expr("({ let value = ($lhs).to_i32() - ($rhs).to_i32(); if value < std.$target.MIN.to_i32() { std.$target.MIN } else if value > std.$target.MAX.to_i32() { std.$target.MAX } else { value.to_$target() } })", ty)
+    }
+    expr("std.$target.$name($lhs, $rhs)", ty)
+}
+
+fn nonzero_int(name: str) -> str {
+    if !name.starts_with("NonZero") { return "" }
+    let ty = if name.starts_with("NonZeroI") { "i${name[8..]}" }
+        else if name.starts_with("NonZeroU") { "u${name[8..]}" }
+        else { return "" }
+    if integer.valid(ty) { ty } else { "" }
+}
+
+fn Parser.nonzero_path(p: Parser, at: lex.Token, start: u64) -> (str,u64) {
+    if (at.text == "std" || at.text == "core") && start+3 < p.tokens.len() &&
+        sequence_at(p.tokens,start,["::","num","::"]) {
+        return (nonzero_int(p.tokens[start+3].text),4)
+    }
+    for b in p.imported {
+        if b.ty == "#NonZeroAlias" && b.name == at.text && b.private_scope == at.scope { return (b.code.clone(),0) }
+    }
+    ("",0)
+}
+
+fn Parser.nonzero_new(mut p: Parser, item: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    p.expect("::")?
+    let name = p.ident()?
+    if name != "new" && name != "new_unchecked" { fail error_at(at,"unsupported NonZero constructor '$name'") }
+    if name == "new_unchecked" && p.unsafe_depth == 0 { fail error_at(at,"new_unchecked requires unsafe") }
+    p.expect("(")?
+    let value = p.expression(0,item)?
+    require_type(at,item,value.ty)?
+    p.finish_args()?
+    let nonzero = if integer.wide(item) { "n.hi != 0 || n.lo != 0" } else { "n != 0" }
+    let ty = "#NonZero<$item>"
+    let code = "let n: ${blood_type(item)} = ${value.code};"
+    if name == "new_unchecked" { return expr("({ $code assert ($nonzero); n })",ty) }
+    expr("({ $code let x: Option<${blood_type(item)}> = if $nonzero { .Some(n) } else { .None }; x })","Option<$ty>")
+}
+
 fn is_float(ty: str) -> bool { ty == "f32" || ty == "f64" }
 fn scalar_type(ty: str) -> bool { ty == "char" || is_float(ty) }
 fn scalar_target(ty: str) -> str { if ty == "char" { "u32" } else { ty.clone() } }

@@ -653,6 +653,13 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         let i = std.num.parse_u64(at.text) ?? std.u64.MAX
         let args = type_args(ty)
         let writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
+        if ty.starts_with("#CmpReverse<") && at.text == "0" {
+            return expr("(~(${recv.code}))",args[0])
+        }
+        if wrapping_type(ty) && at.text == "0" {
+            return Expr { code:recv.code.clone(), ty:args[0].clone(), writable, roots:borrow_roots(recv),
+                borrowed_place:is_ref(recv.ty) || recv.borrowed_place, named_place:recv.named_place }
+        }
         if ty.starts_with("(") && i < args.len() {
             let borrowed = is_ref(recv.ty) || recv.borrowed_place
             let roots: Vec<str> = []
@@ -850,6 +857,14 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     if ty.starts_with("#LocalKey<") { return p.thread_local_member(recv, at, hint)? }
     if os_method(ty, name) { return p.os_member(recv, at, hint)? }
     if ty.starts_with("#Heap<") { return p.heap_member(recv, at)? }
+    if ty == "#CString" || ty == "#CStr" || ty == "#NulError" || ty == "Box<#CStr>" {
+        return p.c_string_method(recv,ty,name,at)?
+    }
+    if ty.starts_with("#NonZero<") && name == "get" {
+        p.expect("(")?
+        p.expect(")")?
+        return expr(recv.code,type_args(ty)[0])
+    }
     if hash_name(type_name(ty)) { return p.hash_member(recv, at, hint)? }
     if tree_slot(ty) { return p.tree_entry_member(recv, at)? }
     if ty.starts_with("#BTreeMap<") || ty.starts_with("#BTreeSet<") { return p.ordered_map_member(recv, at)? }
@@ -881,7 +896,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
             return binary(expr(recv.code, ty), op, arg)?
         }
     }
-    if (name == "cmp" || name == "partial_cmp") && (integer.valid(ty) || is_float(ty)) {
+    if (name == "cmp" || name == "partial_cmp") && (integer.valid(ty) || is_float(ty) || ty.starts_with("#CmpReverse<")) {
         if name == "cmp" && is_float(ty) { fail error_at(at, "floating point types do not implement Ord") }
         p.expect("(")?
         let rhs = p.arg_code("&$ty")?
