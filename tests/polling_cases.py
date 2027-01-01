@@ -272,7 +272,50 @@ fn main() {
 }
 """
 
+WAKER_SLOT = """
+use std::cell::UnsafeCell;
+use std::future::poll_fn;
+use std::mem::MaybeUninit;
+use std::task::{Context, Poll, Waker};
+
+struct Slot<T>(UnsafeCell<T>);
+
+impl<T> Slot<T> {
+    fn with<R>(&self, callback: impl FnOnce(*const T) -> R) -> R {
+        callback(self.0.get())
+    }
+}
+
+struct Task(Slot<MaybeUninit<Waker>>);
+
+impl Task {
+    unsafe fn with_task<F, R>(&self, callback: F) -> R where F: FnOnce(&Waker) -> R {
+        self.0.with(|slot| {
+            let waker: *const Waker = unsafe { (*slot).as_ptr() };
+            callback(unsafe { &*waker })
+        })
+    }
+}
+
+fn poll(cx: &mut Context<'_>) -> Poll<(bool, bool, bool)> {
+    let task = Task(Slot(UnsafeCell::new(MaybeUninit::new(Waker::noop().clone()))));
+    unsafe {
+        let same = task.with_task(|w| w.will_wake(cx.waker()));
+        let nested = task.with_task(|first| task.with_task(|second| first.will_wake(second)));
+        let again = task.with_task(|w| w.will_wake(Waker::noop()));
+        task.0.0.into_inner().assume_init().wake();
+        Poll::Ready((same, nested, again))
+    }
+}
+
+fn main() {
+    let result = pollster::block_on(poll_fn(poll));
+    println!("{} {} {}", result.0, result.1, result.2);
+}
+"""
+
 PASS = {
+    "borrowed_waker_slot_callbacks": (WAKER_SLOT, "false true true\n"),
     "borrow_pinned_option": (OPTION_PROJECTION, "true\n"),
     "owned_waker_in_generic_cell": ("""
 use std::cell::UnsafeCell;
@@ -585,6 +628,15 @@ fn main() {
 # Some of these are valid Rust that requires an external wake or ownership
 # rules outside the supported subset. They must never become a busy loop.
 REJECT = {
+    "waker_slot_borrow_cannot_escape": (
+        WAKER_SLOT.replace("let again = task.with_task(|w| w.will_wake(Waker::noop()));",
+                           "let escaped: &'static Waker = task.with_task(|w| w);\n"
+                           "        let again = escaped.will_wake(Waker::noop());"),
+        "inferred callback result may borrow a temporary argument"),
+    "waker_callback_dereference_requires_lexical_unsafe": (
+        WAKER_SLOT.replace("unsafe fn with_task", "fn with_task").replace(
+            "unsafe { (*slot).as_ptr() }", "(*slot).as_ptr()"),
+        "dereferencing a raw pointer requires unsafe"),
     "poll_waker_cannot_escape": ("""
 use std::future::poll_fn;
 use std::task::{Context, Poll, Waker};
@@ -690,7 +742,15 @@ def main():
             src = root / (name + ".rs")
             src.write_text(source)
             run(tetanus, "check", src, reject=message)
-    print(f"Polling futures: {len(PASS)} Rust runtime matches, {len(REJECT)} rejected cases")
+        # Rust would read an uninitialized waker. Run only the checked translation.
+        uninitialized = root / "uninitialized_waker_slot.rs"
+        uninitialized.write_text(WAKER_SLOT.replace(
+            "MaybeUninit::new(Waker::noop().clone())", "MaybeUninit::<Waker>::uninit()",
+        ))
+        result = subprocess.run([tetanus, "run", uninitialized], cwd=root, capture_output=True, timeout=45)
+        if not result.returncode or b"assertion_failed" not in result.stderr or b"tt_waker_snapshot" not in result.stderr:
+            raise AssertionError(result)
+    print(f"Polling futures: {len(PASS)} Rust runtime matches, {len(REJECT)} rejected cases, 1 guard check")
 
 
 if __name__ == "__main__":

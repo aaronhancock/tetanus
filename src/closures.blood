@@ -736,6 +736,23 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
             }
         }
         let v = p.expression(0, param.ty)?
+        if param.ty == "#AddrConst<#MaybeUninit<#Waker>>" &&
+            (v.ty == "#CellMut<#MaybeUninit<#Waker>>" || v.ty == "#CellConst<#MaybeUninit<#Waker>>") {
+            param.ty = "#CellConst<#MaybeUninit<#Waker>>"
+            param.roots = borrow_roots(v)
+            code.push("let ${param.code}: view std.sync.Mutex<Option<TtWaker>> = ${v.code}; ")
+            locals.push(move param)
+            continue
+        }
+        if param.ty == "&#Waker" && v.ty == "#WakerSnapshot" {
+            let temp = "saved_${param.code}"
+            code.push("let $temp = move ${v.code}; defer tt_waker_release(move $temp); let ${param.code}: view TtWaker = $temp; ")
+            param.roots = [temp.clone()]
+            p.closures[index].params[i].roots = [temp.clone()]
+            temporaries.push(temp.clone())
+            locals.push(move param)
+            continue
+        }
         require_type(at, param.ty, v.ty)?
         let exclusive = v.ty.starts_with("&mut ")
         if is_ref(v.ty) {
@@ -959,7 +976,9 @@ fn Parser.check_unused_closure(mut p: Parser, index: u64, mutable: bool) fails {
     for b in c.params {
         if b.ty == "" { fail error_at(at, "cannot infer closure parameter type") }
         p.validate_type(b.ty)?
-        locals.push(b.clone())
+        let abstract = b.clone()
+        if b.ty == "#AddrConst<#MaybeUninit<#Waker>>" { abstract.ty = "#CellConst<#MaybeUninit<#Waker>>" }
+        locals.push(move abstract)
     }
     for b in c.params {
         if !is_ref(b.ty) || p.copy_capture(pointee(b.ty)) { continue }
@@ -969,7 +988,9 @@ fn Parser.check_unused_closure(mut p: Parser, index: u64, mutable: bool) fails {
             }
         }
     }
+    let before = [c.taken for c in p.closures]
     let _ = p.inline_closure(index, move locals, "", at, "")?
+    for i in 0..before.len() { p.closures[i].taken = before[i] }
 }
 
 // Moving a non-Copy capture into an argument, binding or result consumes
@@ -1851,7 +1872,8 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
         }
         let target = "callback_self_${p.pos}"
         let value = if is_ref(ty) { v.code.clone() } else { stored_value(v) }
-        code.push("let $target = $value; ")
+        let annotation = if tracked_reference(ty) && p.record(pointee(ty)).is_some() { ": view ${p.storage_type(pointee(ty))?}" } else { "" }
+        code.push("let $target$annotation = $value; ")
         params[0].code = target.clone()
         params[0].ty = ty.clone()
         first = 1
@@ -2081,6 +2103,8 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
     p.locals = move params
     p.pos = f.start
     let mark = p.split_tokens.len()
+    let caller_depth = p.unsafe_depth
+    p.unsafe_depth = if f.unsafe_fn { 1 } else { 0 }
     let body = if p.tokens[f.start+1].text == "return" {
         // A single return is a tail expression. Never emit a Blood return
         // into the enclosing function at a wrapper's call site.
@@ -2090,6 +2114,7 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
         p.expect("}")?
         tail
     } else { p.block(result)? }
+    p.unsafe_depth = caller_depth
     p.restore_tokens(mark)
     require_type(at, result, body.ty)?
     if infer_fields && body.ty != "!" {

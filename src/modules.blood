@@ -763,10 +763,12 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
         // equality belongs to the trait, even if the module imports a type
         // with the same spelling.
         let associated_binding = after == "=" && (before == "<" || before == ",")
+        let associated_declaration = (item.kind == "trait" || item.kind == "impl") &&
+            (before == "type" || (before == "const" && (i < 2 || ts[i-2].text != "*")))
         if t.kind != "id" || before == "." || before == "::" || item.kind == "use" || associated_binding ||
             m.variant_declarations.contains(i) ||
             (before == "fn" && item.kind != "fn") ||
-            ((item.kind == "trait" || item.kind == "impl") && (before == "type" || before == "const")) {
+            associated_declaration {
             output.push(t.clone()); i += 1; continue
         }
         let explicit = after == "::" && (word == "self" || word == "super" || word == "crate")

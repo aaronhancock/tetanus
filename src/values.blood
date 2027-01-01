@@ -392,6 +392,12 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     if ty == "#Waker" || ty == "#NoopWakerRef" { return p.waker_member(recv, at)? }
     if unsafe_cell(ty) { return p.unsafe_cell_member(recv, at)? }
     if unsafe_cell_pointer(ty) { return p.unsafe_cell_ptr_method(recv, at)? }
+    if ty == "#WakerCellPlace" {
+        p.expect("as_ptr")?
+        p.expect("(")?
+        p.expect(")")?
+        return Expr { code: recv.code.clone(), ty: "#WakerSlotPtr", roots: borrow_roots(recv) }
+    }
     if ty == "#IoSlice" { return p.io_slice_member(recv, at)? }
     if at.text == "waker" && (p.record(ty) is .Some(i) && p.records[i].poll_context) {
         let wake = p.records[i].fields[0].code.clone()

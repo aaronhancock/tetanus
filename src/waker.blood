@@ -66,6 +66,14 @@ struct TtWakeState {
 }
 linear struct TtWaker { state: Option<std.sync.Shared<TtWakeState>> }
 
+// Keep a private reference to the wake state while invoking the callback.
+// Callbacks may enter the same cell again, so release the lock first.
+fn tt_waker_snapshot(cell: std.sync.Mutex<Option<TtWaker>>) -> TtWaker {
+    cell.with({ mut slot =>
+        if slot is .Some(waker) { tt_waker_clone(waker) } else { assert false }
+    })
+}
+
 fn tt_waker_noop() -> TtWaker { TtWaker { state: .None } }
 
 fn tt_waker_clone(waker: TtWaker) -> TtWaker {

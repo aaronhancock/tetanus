@@ -402,6 +402,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         value.ty = pointer_hint(hint, value, at)?
         hint = value.ty.clone()
     }
+    if value.ty == "#WakerSlotPtr" && hint == "#AddrConst<#Waker>" { hint = value.ty.clone() }
     if byte_slot_pointer(value.ty) && hint.starts_with("#AddrMut<") {
         let item = if value.ty == "#ByteSlotWritePtr" { "u8" } else { "#MaybeUninit<u8>" }
         require_type(at, type_args(hint)[0], item)?
@@ -640,6 +641,10 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
                 return "// shared field $name"
             }
         }
+    }
+    if value.ty == "#WakerSlotPtr" {
+        if writable { fail error_at(at, "cannot reassign a borrowed pointer") }
+        return "let $code: view std.sync.Mutex<Option<TtWaker>> = ${value.code}"
     }
     if value.ty == "#IoSlice" {
         if writable { fail error_at(at, "mutable IoSlice storage is unsupported") }

@@ -619,6 +619,9 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             (p.tokens[p.pos-1].text == ")" || p.tokens[p.pos-1].text == "None") && p.copy_capture(v.ty)
         let temporary = variant_temp || record_temp || (array_temp && v.ty.starts_with("[") && v.ty.contains(";")) || v.literal_num != ""
         if exclusive && !v.writable && !temporary { fail error_at(t, "cannot mutably borrow an immutable binding") }
+        if !exclusive && v.ty == "#WakerSlotPlace" {
+            return Expr { code: "tt_waker_snapshot(${v.code})", ty: "#WakerSnapshot", roots: borrow_roots(v) }
+        }
         if v.ty == "[#MaybeUninit<u8>]" && v.byte_backing.is_some() {
             let prefix = if exclusive { "&mut " } else { "&" }
             v.ty = "$prefix${v.ty}"
@@ -711,6 +714,10 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         if unsafe_cell_pointer(v.ty) { return p.unsafe_cell_deref(v, t)? }
         if v.ty.starts_with("#Hidden") && !assignment(p.peek()) && p.opaque_deref(v, t)? is .Some(target) {
             return target
+        }
+        if v.ty == "#WakerSlotPtr" {
+            if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
+            return Expr { code: v.code.clone(), ty: "#WakerSlotPlace", borrowed_place: true, roots: borrow_roots(v) }
         }
         if integer_pointer(v.ty) { fail error_at(t, "cannot dereference an integer address without a backing allocation") }
         if wide_ptr(v.ty) {
