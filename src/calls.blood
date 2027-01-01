@@ -468,6 +468,9 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             v = Expr { code: "(${v.code}).clone()", ty: owner, roots }
         }
         if !is_ref(ty) { p.check_move(v, at)? }
+        // Shared receivers already borrow the place. A mutable method
+        // receiver still allows shared reads while its arguments are evaluated.
+        if !ty.starts_with("&mut ") { p.reserve_enum_argument(ty, v, at)? }
         if v.exclusive_root != "" && p.entry_map(v.ty) != "" {
             p.reservations.push("#exclusive:${v.exclusive_root.split(".")[0]}")
             if v.named_place { p.reservations.push("#exclusive:${v.code}") }
@@ -693,6 +696,12 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if expected.starts_with("&dyn ") && is_ref(value.ty) && value.ty != expected {
             value = p.borrow_object(value, expected, at)?
         }
+        if is_ref(expected) && !expected.starts_with("&mut ") && value.ty == "&mut ${pointee(expected)}" &&
+            p.enum_index(pointee(expected)).is_some() && value.named_place && value.entry_slot == "" {
+            value.roots = borrow_roots(value)
+            value.ty = expected.clone()
+            value.writable = false
+        }
         if staged && is_ref(expected) && !expected.starts_with("&mut dyn ") {
             for root in borrow_roots(value) { p.reservations.push(root.clone()) }
         }
@@ -750,6 +759,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if !slice_borrow || element(pointee(ty)) != element(pointee(value.ty)) {
             require_type(at, ty, value.ty)?
         }
+        p.reserve_enum_argument(ty, value, first)?
         if value.slice_binding != "" && value.ty.starts_with("&mut ") {
             fail error_at(at, "passing a mutable slice binding requires Pin")
         }
@@ -916,6 +926,9 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         else if pinned_slice_binding(ty) { args.push(pinned_slice_argument(value, at)?) }
         else { args.push("${mode_for(ty)}${p.by_value(value)}") }
         if !p.eat(",") { p.expect(")")?; break }
+    }
+    if receiver is .Some(owner) && f.params[0].ty.starts_with("&mut ") {
+        p.reserve_enum_argument(f.params[0].ty, owner, at)?
     }
     p.reservations.truncate(object_mark)
     if p.tokens[f.start].kind == "manual_poll" && args.len() == 1 && f.params.len() == 2 { args.push("true") }
@@ -1331,4 +1344,36 @@ fn Parser.integer_container(p: Parser, start: u64, bound: str, local: str = "") 
         candidate = owner
     }
     candidate
+}
+
+// Blood's shared call mode can read a place passed through a mutable Rust
+// reference. Retain that loan until the call ends, including across aliases.
+priv fn Parser.reserve_enum_argument(mut p: Parser, ty: str, value: Expr, at: lex.Token) fails { Diagnostic } {
+    if !is_ref(ty) || p.enum_index(type_name(pointee(ty))).is_none() { return }
+    let mutable = ty.starts_with("&mut ")
+    let roots = borrow_roots(value)
+    // A borrow's lifetime can be tied to the containing local even
+    // when this call only borrows one field of that local.
+    if !value.code.contains("(") && !value.code.contains("[") && !value.code.contains(" ") {
+        for i in 0..roots.len() {
+            if value.code.starts_with("${roots[i]}.f_") { roots[i] = value.code.clone() }
+        }
+    }
+    for root in roots {
+        if root.starts_with("#") { continue }
+        for loan in p.reservations {
+            if loan.starts_with("#exclusive:") && overlapping_fields(loan[11..], root) {
+                fail error_at(at, "enum argument is already mutably borrowed")
+            }
+            if mutable {
+                let shared = if loan.starts_with("#compare:") { loan[9..].clone() } else { loan.clone() }
+                if overlapping_fields(shared, root) { fail error_at(at, "cannot mutably borrow an enum with an active shared argument") }
+            }
+        }
+    }
+    for root in roots {
+        if !root.starts_with("#") {
+            p.reservations.push(if mutable { "#exclusive:$root" } else { "#compare:$root" })
+        }
+    }
 }

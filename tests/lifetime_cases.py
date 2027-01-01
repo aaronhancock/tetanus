@@ -86,6 +86,65 @@ fn main() {
 }
 """
 CASES = {
+    "shared_and_mutable_arguments_borrow_different_enum_fields": """
+        enum Data { Empty, Numbers(Vec<i32>) }
+        struct Pair { left: Data, right: Data }
+        fn copy_number(first: &Data, second: &mut Data) {
+            if let Data::Numbers(values) = first {
+                *second = Data::Numbers(vec![values[0]]);
+            }
+        }
+        fn main() {
+            let mut pair = Pair { left: Data::Numbers(vec![42]), right: Data::Empty };
+            copy_number(&pair.left, &mut pair.right);
+            if let Data::Numbers(values) = &pair.right { println!("{}", values[0]); }
+        }
+    """,
+    "mutable_enum_field_argument_allows_writing_other_field": """
+        enum Data { Empty, Numbers(Vec<i32>) }
+        struct Pair { left: Data, right: Data }
+        fn inspect(_first: &mut Data, n: i32) { println!("{}", n); }
+        fn main() {
+            let mut pair = Pair { left: Data::Empty, right: Data::Empty };
+            inspect(&mut pair.left, { pair.right = Data::Numbers(vec![42]); 7 });
+            if let Data::Numbers(values) = &pair.right { println!("{}", values[0]); }
+        }
+    """,
+    "shared_enum_reborrow_with_disjoint_mutable_argument": """
+        enum Data { Empty, Numbers(Vec<i32>) }
+        fn inspect(first: &Data, second: &Data, third: &mut Data) {
+            if let Data::Numbers(items) = first {
+                if let Data::Numbers(another) = second {
+                    *third = Data::Numbers(vec![items[0] + another[0]]);
+                }
+            }
+        }
+        fn update(data: &mut Data, output: &mut Data) { inspect(data, data, output); }
+        fn main() {
+            let mut data = Data::Numbers(vec![21]);
+            let mut output = Data::Empty;
+            update(&mut data, &mut output);
+            if let Data::Numbers(numbers) = output { println!("{}", numbers[0]); }
+        }
+    """,
+    "mutable_enum_receiver_reads_other_argument_first": """
+        enum Data { Empty, Numbers(Vec<i32>) }
+        impl Data {
+            fn count(&self) -> usize {
+                match self { Self::Numbers(values) => values.len(), _ => 0 }
+            }
+            fn append(&mut self, length: usize) {
+                match self {
+                    Self::Numbers(values) => println!("{} {}", values[0], length),
+                    _ => (),
+                }
+            }
+        }
+        fn main() {
+            let mut data = Data::Numbers(vec![5]);
+            data.append(data.count());
+        }
+    """,
     "vector_element_borrow_through_enum": ENUM_VECTOR_LOAN,
     "local_pinned_receiver": LOCAL_PINNED,
     "borrowed_enum_deref_with_distinct_lifetimes": """
@@ -428,6 +487,46 @@ BAD_DECL = {
 }
 INVALID = {name: code+" fn main(){}" for name, code in BAD_DECL.items()}
 INVALID.update({
+    "mutable_enum_field_argument_blocks_writing_same_field": """
+        enum Data { Empty, Numbers(Vec<i32>) }
+        struct Pair { left: Data, right: Data }
+        fn inspect(_first: &mut Data, n: i32) { println!("{}", n); }
+        fn main() {
+            let mut pair = Pair { left: Data::Empty, right: Data::Empty };
+            inspect(&mut pair.left, { pair.left = Data::Numbers(vec![42]); 7 });
+            if let Data::Numbers(values) = &pair.right { println!("{}", values[0]); }
+        }
+    """,
+    "shared_enum_argument_blocks_mutable_argument": """
+        enum Data { Empty, Numbers(Vec<i32>) }
+        fn inspect(_first: &Data, _second: &mut Data) {}
+        fn invalid(data: &mut Data) { inspect(data, data); }
+        fn main() {}
+    """,
+    "mutable_enum_argument_blocks_shared_argument": """
+        enum Data { Empty, Numbers(Vec<i32>) }
+        fn inspect(_first: &mut Data, _second: &Data) {}
+        fn invalid(data: &mut Data) { inspect(data, data); }
+        fn main() {}
+    """,
+    "shared_enum_argument_conflicts_with_mutable_receiver": """
+        enum Data { Empty, Numbers(Vec<i32>) }
+        impl Data {
+            fn inspect(&mut self, _other: &Self) {}
+        }
+        fn invalid(data: &mut Data) { data.inspect(data); }
+        fn main() {}
+    """,
+    "returned_enum_shared_reborrow_blocks_mutation": """
+        enum Data { Empty, Numbers(Vec<i32>) }
+        fn share<'a>(data: &'a Data) -> &'a Data { data }
+        fn invalid(data: &mut Data) {
+            let saved = share(data);
+            *data = Data::Empty;
+            if let Data::Numbers(values) = saved { println!("{}", values[0]); }
+        }
+        fn main() {}
+    """,
     "cannot_replace_enum_owner_during_projected_assignment": ENUM_VECTOR_LOAN.replace(
         '*second = { println!("write"); 42 };', '*second = { data = Data::Empty; 42 };'
     ).replace("    *second = 43;\n", ""),

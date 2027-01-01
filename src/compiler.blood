@@ -436,10 +436,12 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
                 let setup = "let .$tag($slot) = std.mem.replace(mut $owner, .$tag(Vec.new<$ty>())) else { assert false }; defer { $owner = .$tag(move $slot) }"
                 return Expr { code:place.clone(),ty:b.ty.clone(),entry_setup: setup, entry_slot: place, roots: b.roots.clone(), enum_vector_variant: tag.clone() }
             }
-            if !p.reservations.is_empty() && p.reservations.contains("#exclusive:${b.code}") {
-                fail error_at(at, "argument is already exclusively borrowed")
-            }
             let field = if projection != "" { projection.clone() } else { p.capture_field(p.pos) }
+            for reservation in p.reservations {
+                if reservation.starts_with("#exclusive:") && overlapping_fields(reservation[11..], "${b.code}$field") {
+                    fail error_at(at, "argument is already exclusively borrowed")
+                }
+            }
             let compared = for reservation in p.reservations {
                 if reservation.starts_with("#compare:") && overlapping_fields(reservation[9..], "${b.code}$field") { break true }
             } else { false }
