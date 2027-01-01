@@ -32,16 +32,35 @@ fn Parser.labelled_loop(mut p: Parser) -> str fails { Diagnostic } {
     out
 }
 
-fn Parser.forward_jumps(p: Parser) -> str {
+fn Parser.forward_jumps(p: Parser, cleanup: str = "") -> str {
     let out = ""
     for label in p.labels {
         let code = label.code
         if label.ty == "${p.loops}" {
-            out.push("; if $code == 2u8 { $code = 0u8; continue }")
+            out.push("; if $code == 2u8 { $code = 0u8; ${cleanup}continue }")
         }
-        out.push("; if $code != 0u8 { break }")
+        out.push("; if $code != 0u8 { ${cleanup}break }")
     }
     out
+}
+
+fn waker_loop_result(ty: str) -> bool {
+    ty == "#Waker" || ty == "__tt_async_Poll<#Waker>"
+}
+
+fn waker_loop_cleanup(slot: str, ty: str) -> str {
+    let release = if ty == "#Waker" { "tt_waker_release(move stale)" }
+        else { "if move stale is .V_Ready(waker) { tt_waker_release(move waker) }" }
+    "if move $slot is .Some(stale) { $release; assert false }"
+}
+
+fn loop_result_write(index: u64, payload: str, ty: str) -> str {
+    if waker_loop_result(ty) {
+        // The routed slot is empty before this write. Move that empty option
+        // out explicitly so an assignment cannot abandon a linear value.
+        return "let pending_result = Option.Some<${blood_type(ty)}>($payload); std.mem.swap(mut loop_result_$index, mut pending_result); ${waker_loop_cleanup("pending_result", ty)}"
+    }
+    "loop_result_$index = .Some($payload)"
 }
 
 fn Parser.label_jump(mut p: Parser, kind: lex.Token) -> (str, u64) fails { Diagnostic } {
@@ -98,7 +117,8 @@ fn Parser.loop_jump(mut p: Parser) -> str fails { Diagnostic } {
         if p.breaks[index] != "#statement" { p.breaks[index] = v.ty.clone() }
         if p.value_loops.contains(index) && v.ty != "()" {
             let payload = if v.named_place && p.copy_capture(v.ty) { "(${v.code}).clone()" } else { stored_value(v) }
-            out.push("loop_result_$index = .Some($payload); $jump")
+            if v.named_place && v.ty == "#Waker" { p.transfer_local(v.code) }
+            out.push("${loop_result_write(index, payload, v.ty)}; $jump")
         } else {
             if v.code != "" && v.ty == "()" { out.push("${v.code}; ") }
             out.push(jump)

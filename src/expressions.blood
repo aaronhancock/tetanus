@@ -457,6 +457,12 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     }
     if t.kind == "api" { return p.library_call(t, hint)? }
     let name = t.text
+    if t.kind == "poll_driver" {
+        p.expect("(")?
+        let automatic = p.arg_code("bool")?
+        p.finish_args()?
+        return expr("tt_waker_driver($automatic)", "#Waker")
+    }
     if t.poll_fn_item {
         let .Some(index) = p.function(name) else { fail error_at(t, "poll_fn needs a function item or an inline closure") }
         if (for b in p.locals { if b.name == name { break true } } else { false }) {

@@ -646,6 +646,11 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
             }
         }
     }
+    if !is_ref(value.ty) && p.record(value.ty) is .Some(r) && p.records[r].poll_context &&
+        p.records[r].fields[0].ty == "#Waker" {
+        let field = p.records[r].fields[0].code.clone()
+        return "let $code = ${value.code}; defer { let ${p.storage_type(value.ty)?} { $field } = move $code; tt_waker_release(move $field) }"
+    }
     if value.ty == "#WakerSlotPtr" || value.ty == "#WakerMutSlotPtr" {
         if writable { fail error_at(at, "cannot reassign a borrowed pointer") }
         p.locals[p.locals.len()-1].roots = borrow_roots(value)
@@ -1632,7 +1637,7 @@ fn Parser.loop_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             require_type(at, p.break_hint_at(index), tail.ty)?
             p.breaks[index] = tail.ty.clone()
             tail.code = if tail.ty == "()" { "{ ${tail.code}; break }" }
-                else { "{ loop_result_$index = .Some((${tail.code})); break }" }
+                else { "{ ${loop_result_write(index, "(${tail.code})", tail.ty)}; break }" }
         }
         tail
     } else { p.loop_body()? }
@@ -1644,7 +1649,8 @@ fn Parser.loop_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let result = p.breaks.pop() ?? ""
     p.labels.truncate(labels)
     if routed { p.value_loops.truncate(p.value_loops.len()-1) }
-    let forward = p.forward_jumps()
+    let cleanup = if routed && waker_loop_result(result) { "${waker_loop_cleanup("loop_result_$index", result)}; " } else { "" }
+    let forward = p.forward_jumps(cleanup)
     if result.starts_with("?") {
         // Blood needs an explicit result even when the end is unreachable.
         let ty = if hint == "" || hint == "_" { "!" } else { hint.clone() }

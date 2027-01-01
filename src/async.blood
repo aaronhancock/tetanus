@@ -107,6 +107,7 @@ priv struct AsyncPass {
     namespaces: Vec<(str, u64, u64)> = [],
     typed_poll: bool = false,
     identify_wakers: bool = false,
+    shared_wakers: bool = false,
     delegated_polls: bool = false,
     named_ready: bool = false,
     pinned_receiver: str = "",
@@ -1575,10 +1576,17 @@ fn Parser.check_async_drop(p: Parser, at: lex.Token) fails { Diagnostic } {
     }
 }
 
-fn Parser.wake_poll_context(mut p: Parser, value: Expr, slot: str, id: str, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+fn Parser.wake_poll_context(mut p: Parser, value: Expr, slot: str, id: str, shared: bool, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
     p.expect("waker")?
     p.expect("(")?
     p.expect(")")?
+    if shared {
+        let borrowed = Expr { code: "${value.code}.$slot", ty: "&#Waker", roots: borrow_roots(value) }
+        if hint == "#WakerComparison" && (p.at(")") || p.at(",")) { return borrowed }
+        if !p.eat(".") { fail error_at(at, "a poll context cannot escape its callback") }
+        let op = p.tokens[p.pos].clone()
+        return p.waker_member(borrowed, op)?
+    }
     if hint == "#WakerComparison" && (p.at(")") || p.at(",")) {
         return Expr { code: "${value.code}.$id", ty: "#LocalPollWaker", roots: borrow_roots(value) }
     }
@@ -2703,7 +2711,7 @@ priv fn AsyncPass.poll_driver(mut a: AsyncPass, start: u64, end: u64, contexts: 
     else if close == ready+2 && a.ts[ready+1].kind == "id" { a.forward(ready+1, close) }
     else { fail error_at(a.ts[ready], "expected a Ready binding or unit") }
     a.emit(ready, "=")
-    if a.identify_wakers && a.locals[index].manual is .Some(id) {
+    if (a.identify_wakers || a.shared_wakers) && a.locals[index].manual is .Some(id) {
         a.locals[index].poll = "${a.pollers[id].poll}(${a.locals[index].state}, false)"
     } else if a.locals[index].waker_mode is .Some(mode) {
         // This frame is consumed once. Use the explicit noop context rather
@@ -2867,10 +2875,17 @@ fn lower_async(ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
         }
     }
     if a.typed_poll {
-        a.identify_wakers = for t in a.ts { if t.text == "will_wake" { break true } } else { false }
+        // A clone that is immediately woken can use the local notification
+        // bit. Other clones retain the driver's state independently.
+        a.shared_wakers = for i in 0..a.ts.len() {
+            if sequence_at(a.ts, i, [".", "waker", "(", ")", ".", "clone", "(", ")"]) &&
+                !sequence_at(a.ts, i+8, [".", "wake", "("]) { break true }
+        } else { false }
+        a.identify_wakers = !a.shared_wakers && (for t in a.ts { if t.text == "will_wake" { break true } } else { false })
         let identity = if a.identify_wakers { ", pub ${a.prefix}waker_id: usize" } else { "" }
+        let wake_type = if a.shared_wakers { "std::task::Waker" } else { "bool" }
         let mark = a.output.len()+1
-        a.emit(0, "struct ${a.prefix}Context { pub ${a.prefix}woken: bool$identity }
+        a.emit(0, "struct ${a.prefix}Context { pub ${a.prefix}woken: $wake_type$identity }
             enum ${a.prefix}Poll<T> { Ready(T), Pending }")
         a.output[mark].poll_context = true
         if a.identify_wakers {
@@ -3026,8 +3041,19 @@ priv fn AsyncPass.project_child(mut a: AsyncPass, start: u64, end: u64) -> u64 f
     call+5
 }
 
+priv fn AsyncPass.emit_poll_wait(mut a: AsyncPass, at: u64, context: str) {
+    a.emit(at, "assert!($context.")
+    if a.shared_wakers {
+        let mark = a.output.len()
+        a.emit(at, "${a.prefix}wait_waker()")
+        a.output[mark].kind = "poll_wait"
+    } else { a.emit(at, "${a.prefix}woken") }
+    a.emit(at, ");")
+}
+
 priv fn AsyncPass.retry_poll(mut a: AsyncPass, at: u64) {
-    a.emit(at, "assert!(${a.poll_wake});")
+    let context = a.poll_wake.clone()
+    a.emit_poll_wait(at, context)
     a.poll_jump(at, "continue")
     a.emit(at, a.poll_retry)
 }
@@ -3175,19 +3201,27 @@ priv fn AsyncPass.emit_typed_poller(mut a: AsyncPass, start: u64, end: u64, cont
     let wake = a.poll_wake.clone()
     a.poll_label = "'${a.prefix}poll_$start"
     a.poll_retry = "'${a.prefix}retry_$start"
-    a.poll_wake = "$param.$woken"
+    a.poll_wake = param.clone()
     let id = "${a.prefix}id_$start"
     let identity = if a.identify_wakers { ", ${a.prefix}waker_id: $id" } else { "" }
-    let mode: Option<u64> = if a.identify_wakers {
+    let mode: Option<u64> = if a.shared_wakers {
+        a.emit(start, "{ let mut $cx = ${a.prefix}Context { $woken:")
+        let call = a.output.len()
+        a.emit(start, "${a.prefix}new_waker(")
+        a.output[call].kind = "poll_driver"
+        let index = a.output.len()
+        a.emit(start, "true) };")
+        .Some(index)
+    } else if a.identify_wakers {
         a.emit(start, "{ let $id = if")
         let index = a.output.len()
         a.emit(start, "true")
         a.emit(start, "{ ${a.prefix}allocate_waker() } else { 0usize };")
         .Some(index)
     } else { .None }
-    a.emit(start, "${a.poll_retry}: loop {
-        let mut $cx = ${a.prefix}Context { $woken: false$identity };
-        let $result = { let $param = &mut $cx; ${a.poll_label}: {")
+    a.emit(start, "${a.poll_retry}: loop {")
+    if !a.shared_wakers { a.emit(start, "let mut $cx = ${a.prefix}Context { $woken: false$identity };") }
+    a.emit(start, "let $result = { let $param = &mut $cx; ${a.poll_label}: {")
     if callback == "" { a.span(start, end)? }
     else {
         let mark = a.output.len()
@@ -3200,8 +3234,10 @@ priv fn AsyncPass.emit_typed_poller(mut a: AsyncPass, start: u64, end: u64, cont
     a.emit(end, "} };
         match $result { $poll::Ready($value) => {")
     a.poll_jump(end, "break")
-    a.emit(end, "$value; }, $poll::Pending => { assert!($cx.$woken); } }")
-    if a.identify_wakers { a.emit(end, "}") }
+    a.emit(end, "$value; }, $poll::Pending => {")
+    a.emit_poll_wait(end, cx)
+    a.emit(end, "} }")
+    if a.identify_wakers || a.shared_wakers { a.emit(end, "}") }
     mode
 }
 
@@ -3317,7 +3353,7 @@ priv fn AsyncPass.emit_poll_impl(mut a: AsyncPass, f: PollImpl) fails { Diagnost
     a.forward_poll_bounds(f.begin+1, f.parameters_end)
     a.emit(f.begin, "(${mutable}$state:")
     a.forward(f.owner_start, f.owner_end)
-    if a.identify_wakers { a.emit(f.begin, ", ${a.prefix}auto: bool") }
+    if a.identify_wakers || a.shared_wakers { a.emit(f.begin, ", ${a.prefix}auto: bool") }
     a.emit(f.begin, ") ->")
     a.forward(f.output_start, f.output_end)
     a.forward_poll_bounds(f.owner_end, f.clauses_end)
@@ -3406,13 +3442,18 @@ priv fn AsyncPass.emit_typed_poll(mut a: AsyncPass, f: PollImpl, state: str, pro
     let id = "${a.prefix}driver_id"
     let identity = if a.identify_wakers { ", ${a.prefix}waker_id: $id" } else { "" }
     if a.identify_wakers { a.emit(f.begin, "let $id = if ${a.prefix}auto { ${a.prefix}allocate_waker() } else { 0usize };") }
-    a.emit(f.begin, "loop {
-        let mut $cx = $context { $woken: false$identity };
-        match $once($borrow$state, &mut $cx) {
-            $poll::Ready($value) => { break $value; },
-            $poll::Pending => { assert!($cx.$woken); }
-        }
-    } }")
+    if a.shared_wakers {
+        a.emit(f.begin, "let mut $cx = $context { $woken:")
+        let call = a.output.len()
+        a.emit(f.begin, "${a.prefix}new_waker(${a.prefix}auto) };")
+        a.output[call].kind = "poll_driver"
+    }
+    a.emit(f.begin, "loop {")
+    if !a.shared_wakers { a.emit(f.begin, "let mut $cx = $context { $woken: false$identity };") }
+    a.emit(f.begin, "match $once($borrow$state, &mut $cx) {
+        $poll::Ready($value) => { break $value; }, $poll::Pending => {")
+    a.emit_poll_wait(f.begin, cx)
+    a.emit(f.begin, "} } } }")
     let start = f.body+1
     let receiver = if project { a.ts[start+1].text.clone() } else { "${a.prefix}receiver" }
     let param = if f.context == "_" { cx.clone() } else { f.context.clone() }

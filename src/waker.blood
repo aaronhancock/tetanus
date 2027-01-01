@@ -101,6 +101,26 @@ struct TtWakeState {
 }
 linear struct TtWaker { state: Option<std.sync.Shared<TtWakeState>> }
 
+fn tt_waker_driver(automatic: bool) -> TtWaker {
+    if !automatic { return tt_waker_noop() }
+    TtWaker { state: .Some(std.sync.Shared.new(TtWakeState {
+        id: std.sync.next_unique_id(),
+        pending: std.sync.Atomic.new(false),
+        permits: std.sync.Semaphore.new(0),
+    })) }
+}
+
+fn tt_waker_wait(driver: TtWaker) -> bool {
+    if driver.state is .Some(shared) {
+        return shared.with({ task =>
+            task.permits.acquire(1)
+            task.pending.swap(false, .AcqRel)
+        })
+    }
+    // An explicit polling loop with a noop context retries on its own.
+    true
+}
+
 // Discard compiler-managed wake state without notifying its driver.
 fn tt_waker_discard_slot(move slot: Option<TtWaker>) {
     if move slot is .Some(waker) { tt_waker_release(move waker) }

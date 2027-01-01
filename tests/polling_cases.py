@@ -354,7 +354,54 @@ MUTABLE_WAKER_SLOT = WAKER_SLOT.replace(
         let _ = task.0.0.into_inner();""",
 )
 
+OWNED_CONTEXT_WAKER = MUTABLE_WAKER_SLOT.split("fn poll(cx:", 1)[0].replace(
+    "incoming: Waker", "cx: &mut Context<'_>",
+).replace(
+    "std::ptr::write(waker, incoming);", "std::ptr::write(waker, cx.waker().clone());",
+).replace(
+    "    unsafe fn with_task", """    unsafe fn same_task(&self, cx: &mut Context<'_>) -> bool {
+        unsafe { self.with_task(|waker| waker.will_wake(cx.waker())) }
+    }
+
+    unsafe fn with_task""",
+) + """
+fn main() {
+    let task = Task(Slot(UnsafeCell::new(MaybeUninit::<Waker>::uninit())));
+    let same = pollster::block_on(poll_fn(|cx| {
+        unsafe {
+            task.set_task(cx);
+            Poll::Ready(task.same_task(cx))
+        }
+    }));
+    let second = pollster::block_on(poll_fn(|cx| {
+        Poll::Ready(unsafe { task.same_task(cx) })
+    }));
+    unsafe {
+        task.take_task().wake();
+        let _ = task.0.0.into_inner();
+    }
+    println!("{} {}", same, second);
+}
+"""
+
 PASS = {
+    "owned_context_waker_outlives_driver": (OWNED_CONTEXT_WAKER, "true false\n"),
+    "owned_waker_returned_from_poll": ("""
+use std::future::poll_fn;
+use std::task::{Context, Poll, Waker};
+fn clone_waker(cx: &mut Context<'_>) -> Poll<Waker> { Poll::Ready(cx.waker().clone()) }
+fn main() {
+    let first = pollster::block_on(poll_fn(clone_waker));
+    let second = pollster::block_on(poll_fn(clone_waker));
+    let same = first.will_wake(&second);
+    first.wake();
+    drop(second);
+    println!("{}", same);
+}
+""", "false\n"),
+    "owned_context_waker_notifies_driver": (
+        RECORD.replace("cx.waker().wake_by_ref();", "let waker = cx.waker().clone(); waker.wake();"),
+        "init before [2][1][0] 42\n"),
     "mutable_waker_slot_callbacks": (MUTABLE_WAKER_SLOT, "true\nfalse true true\n"),
     "borrowed_waker_slot_callbacks": (WAKER_SLOT, "false true true\n"),
     "borrow_pinned_option": (OPTION_PROJECTION, "true\n"),
@@ -695,6 +742,8 @@ REJECT = {
 use std::future::poll_fn;
 use std::task::{Context, Poll, Waker};
 fn escape(cx: &mut Context<'_>) -> Poll<&'static Waker> {
+    let owned = cx.waker().clone();
+    drop(owned);
     Poll::Ready(cx.waker())
 }
 fn main() { let _ = pollster::block_on(poll_fn(escape)); }
@@ -741,7 +790,6 @@ fn main() { let _ = pollster::block_on(poll_fn(escape)); }
     "bad_receiver": (RECORD.replace("Pin<&mut Self>", "Pin<&Self>"), "mut"),
     "wrong_output": (RECORD.replace("Poll<Self::Output>", "Poll<bool>"), "expected i32"),
     "bad_result": (RECORD.replace("Ready(42)", 'Ready(true)'), "i32"),
-    "escape": (RECORD.replace("cx.waker().wake_by_ref();", "let w = cx.waker().clone(); w.wake();"), "escape"),
     "fallthrough": (IMPORTS + """
 fn main() { let f = poll_fn(|_| { if false { return Poll::Ready(1); } }); }
 """, "every poll path"),
