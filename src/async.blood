@@ -15,6 +15,8 @@ priv struct AsyncFunction {
     trait_scope: u64 = 0,
     refinement: u64 = std.u64.MAX,
     result: str = "",
+    opaque_output: bool = false,
+    opaque_captures: bool = false,
     // A synchronous factory can have a single async block as its tail.
     // Keep the output type's original tokens, including lifetime arguments.
     factory_end: u64 = 0,
@@ -693,7 +695,20 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
             a.sync_tasks.insert(name.clone(), index)
         } else if !method { a.lookup.insert(name.clone(), index) }
         else if !required || !a.methods.contains(name) { a.methods.insert(name.clone(), index) }
-        a.functions.push(AsyncFunction { name, poll: "", start: i, body: parser.pos, params, bindings, generic, method, result, refinement,
+        let opaque_output = !factory && sequence_at(a.ts, arrow, ["->", "impl"])
+        let precise = false
+        let opaque_captures = false
+        if opaque_output {
+            for j in arrow+3..parser.pos {
+                if a.ts[j].text == "where" { break }
+                if sequence_at(a.ts, j, ["use", "<", ">"]) { precise = true }
+                if a.ts[j].kind == "lifetime" && a.ts[j].text != "'static" { opaque_captures = true }
+            }
+            if t.edition2024 && !precise {
+                for param in params { if is_ref(param.ty) && param.lifetime != "'static" { opaque_captures = true } }
+            }
+        }
+        a.functions.push(AsyncFunction { name, poll: "", start: i, body: parser.pos, params, bindings, generic, method, result, refinement, opaque_output, opaque_captures,
                                          trait_scope: if container == "trait" { trait_scope } else { 0 },
                                          factory_end, send, send_only, boxed, diverges, output_at, output_end, split_end, callback_bound, callback, sync_task, task_slot, task_bound, task_end, task_split })
     }
@@ -827,7 +842,7 @@ priv fn AsyncPass.send_id(a: AsyncPass, item: AsyncValue) -> u64 {
 }
 
 // A named async function used as a value denotes a constructor. Give its
-// owned arguments a nominal frame that can pass through ordinary generics.
+// arguments a nominal frame that can pass through ordinary generics.
 // Keep the existing direct-await path for calls whose future stays local.
 priv fn AsyncPass.find_constructors(mut a: AsyncPass) {
     for i in 1..a.ts.len()-1 {
@@ -838,11 +853,13 @@ priv fn AsyncPass.find_constructors(mut a: AsyncPass) {
         if before != "(" && before != "," && before != "=" && before != "return" && before != "{" && before != "=>" { continue }
         if after != ")" && after != "," && after != ";" && after != "}" { continue }
         let f = a.functions[index]
-        if f.factory_end != 0 || !f.generic.is_empty() || f.callback != std.u64.MAX ||
+        if f.factory_end != 0 || !f.generic.is_empty() || f.callback != std.u64.MAX || f.opaque_captures ||
             f.task_slot != std.u64.MAX || f.result.contains("#") || f.result.contains("&") { continue }
         if f.start > 0 && (a.ts[f.start-1].text == "unsafe" || a.ts[f.start-1].text == "extern") { continue }
-        if (for j in f.start..f.body { if a.ts[j].text == "impl" { break true } } else { false }) { continue }
+        if !f.opaque_output && (for j in f.start..f.body { if a.ts[j].text == "impl" { break true } } else { false }) { continue }
         if (for param in f.params {
+            if param.ty.starts_with("&mut ") && scalar_loan_item(pointee(param.ty)) &&
+                (param.lifetime == "" || param.lifetime == "'_") { continue }
             if param.ty.contains("#") || param.ty.contains("&") || !param.type_lifetimes.is_empty() ||
                 param.anonymous != "" { break true }
         } else { false }) { continue }
@@ -853,18 +870,25 @@ priv fn AsyncPass.find_constructors(mut a: AsyncPass) {
 priv fn AsyncPass.emit_constructor(mut a: AsyncPass, index: u64) {
     let f = a.functions[index].clone()
     let frame = "${a.prefix}frame_$index"
+    let lifetimes: Vec<str> = []
     let declarations: Vec<str> = []
     let fields: Vec<str> = []
     let arguments: Vec<str> = []
     for i in 0..f.params.len() {
         let field = "${a.prefix}arg$i"
-        declarations.push("$field: ${f.params[i].ty}")
+        let ty = f.params[i].ty.clone()
+        if ty.starts_with("&mut ") {
+            let lifetime = "'${a.prefix}loan$i"
+            declarations.push("$field: &$lifetime mut ${pointee(ty)}")
+            lifetimes.push(move lifetime)
+        } else { declarations.push("$field: $ty") }
         arguments.push("self.$field")
         fields.push(move field)
     }
     let params = std.text.join(declarations, ", ")
+    let regions = if lifetimes.is_empty() { "" } else { "<${std.text.join(lifetimes, ", ")}>" }
     let make = if fields.is_empty() { frame.clone() } else { "$frame { ${std.text.join(fields, ", ")} }" }
-    let record = if fields.is_empty() { "struct $frame;" } else { "struct $frame { $params }" }
+    let record = if fields.is_empty() { "struct $frame;" } else { "struct $frame$regions { $params }" }
     let trait_name = "${a.prefix}future"
     let poll_frame = "${a.prefix}poll_frame"
     let public = if f.start > 0 && a.ts[f.start-1].text == "pub" { "pub " } else { "" }
@@ -874,11 +898,42 @@ priv fn AsyncPass.emit_constructor(mut a: AsyncPass, index: u64) {
     a.output[token].async_suspends = for i in f.body+1..a.mates[f.body] {
         if a.ts[i].text == "await" { break true }
     } else { false }
-    a.emit(f.start, "${public}fn ${f.name}($params) -> $frame { $make }
-        impl $trait_name for $frame {
-            type Output = ${f.result};
+    a.emit(f.start, "${public}fn ${f.name}$regions($params) -> $frame$regions { $make }
+        impl $regions $trait_name for $frame$regions { type Output =")
+    if f.opaque_output {
+        let token = a.ts[f.start].clone()
+        token.kind = "async_output"
+        token.text = "${a.prefix}output_$index"
+        token.async_output = index
+        a.output.push(move token)
+    } else { a.emit(f.start, f.result) }
+    a.emit(f.start, ";
             fn $poll_frame(self) -> Self::Output { ${f.poll}(${std.text.join(arguments, ", ")}) }
         }")
+}
+
+// The Future associated output refers to the poll function's opaque
+// declaration, not merely to whatever concrete type its body returns.
+fn Parser.resolve_async_outputs(mut p: Parser) fails { Diagnostic } {
+    for i in 0..p.functions.len() {
+        let id = p.functions[i].async_output
+        if id == std.u64.MAX { continue }
+        let poll = p.functions[i]
+        if poll.hidden == "" { fail error_at(p.tokens[poll.start], "cannot resolve the async output type") }
+        if !poll.opaque_static && poll.regions.output != "'static" && !p.region_free_result(poll.result) {
+            fail error_at(p.tokens[poll.start], "opaque async output needs a region-free type")
+        }
+        let marker = "#AsyncOutput$id"
+        let ty = "#Hidden$i<${poll.result}, ${poll.hidden}>"
+        for j in 0..p.trait_impls.len() {
+            for k in 0..p.trait_impls[j].associated.len() {
+                if p.trait_impls[j].associated[k].ty == marker { p.trait_impls[j].associated[k].ty = ty.clone() }
+            }
+        }
+        for j in 0..p.functions.len() {
+            if p.functions[j].result == marker { p.functions[j].result = ty.clone() }
+        }
+    }
 }
 
 priv fn AsyncPass.send_check(mut a: AsyncPass, at: u64, mode: str) {
@@ -1359,7 +1414,9 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
         if a.imports.lookup(i) is .Some(after) { i = after; continue }
         if a.sites.lookup(i) is .Some(j) {
             let f = a.functions[j].clone()
+            let poll_token = a.output.len()+1
             a.emit(i, "fn ${f.poll}")
+            if f.opaque_output && a.constructors.contains(j) { a.output[poll_token].async_output = j }
             if f.output_at != 0 {
                 let arrow = i+2
                 while arrow < f.output_at && a.ts[arrow].text != "->" { arrow += 1 }

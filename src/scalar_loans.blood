@@ -1,10 +1,14 @@
 namespace tetanus
 
+fn scalar_loan_item(ty: str) -> bool {
+    ty == "()" || scalar_width(ty).is_some()
+}
+
 // Blood can carry a view of a Cell in a record. The owning scalar slot
 // stays in the lender's scope. Rust's exclusive loan is checked separately.
 fn Parser.scalar_loan_field(p: Parser, record: Record, field: Binding) -> bool {
     !record.tuple && record.generic.is_empty() && !p.destructors.contains(record.name) &&
-        field.ty.starts_with("&mut ") && scalar_width(pointee(field.ty)).is_some()
+        field.ty.starts_with("&mut ") && scalar_loan_item(pointee(field.ty))
 }
 
 fn Parser.scalar_loan_record(p: Parser, ty: str) -> bool {
@@ -15,7 +19,7 @@ fn Parser.scalar_loan_record(p: Parser, ty: str) -> bool {
 }
 
 fn Parser.scalar_loan_local(p: Parser, name: str, ty: str) -> bool {
-    if !p.scalar_loan_cells || !scalar_width(ty).is_some() { return false }
+    if !p.scalar_loan_cells || !scalar_loan_item(ty) { return false }
     let last = p.last_local_use(name)
     for i in p.pos..last {
         if sequence_at(p.tokens, i, ["&", "mut", name.clone()]) { return true }
@@ -25,7 +29,7 @@ fn Parser.scalar_loan_local(p: Parser, name: str, ty: str) -> bool {
 
 fn Parser.scalar_loan_param(p: Parser, f: Function, index: u64) -> bool {
     let param = f.params[index]
-    if index >= f.regions.inputs.len() || !param.ty.starts_with("&mut ") || !scalar_width(pointee(param.ty)).is_some() ||
+    if index >= f.regions.inputs.len() || !param.ty.starts_with("&mut ") || !scalar_loan_item(pointee(param.ty)) ||
         !p.scalar_loan_record(f.result) { return false }
     let label = f.regions.inputs[index].1
     for output in f.regions.output_args {
@@ -64,4 +68,36 @@ fn Parser.assign_scalar_loan(p: Parser, lhs: Expr, op: lex.Token, rhs: Expr) -> 
     let name = "loan_rhs_${p.pos}"
     let value = binary(lhs, operation, expr(name, rhs.ty))?
     "({ let $name = ${rhs.code}; ${lhs.scalar_loan}.set(${value.code}) })"
+}
+
+// A result that captures an input cannot be the same concrete type for
+// every invocation of an independently higher-ranked callback.
+fn Parser.check_scalar_callback(p: Parser, wrapper: Function, bound: Binding, target: Function,
+                                types: Vec<Binding>, at: lex.Token) fails { Diagnostic } {
+    if !p.scalar_loan_record(target.result) { return }
+    let inputs = type_args(bound.code)
+    let result = inputs[inputs.len()-1].clone()
+    inputs.truncate(inputs.len()-1)
+    let shape = std.text.join(inputs, ",")
+    let labels = for pair in bound.callback_bounds {
+        if pair.0 == shape { break pair.1.split(",") }
+    } else { [] }
+    let count = 0u64
+    for input in inputs { if is_ref(input) { count += 1 } }
+    let requires_static = for arg in types {
+        if arg.name == result && arg.static_bound { break true }
+    } else { false }
+    let j = 0u64
+    for i in 0..inputs.len() {
+        if !is_ref(inputs[i]) { continue }
+        if p.scalar_loan_param(target, i) {
+            if labels.len() != count || (labels[j] != "'static" && !wrapper.regions.declared.contains(labels[j])) {
+                fail error_at(at, "callback output borrows a higher-ranked input")
+            }
+            if requires_static && !wrapper.regions.outlives(labels[j], "'static") {
+                fail error_at(at, "callback output cannot satisfy a static bound")
+            }
+        }
+        j += 1
+    }
 }

@@ -23,7 +23,45 @@ pub mod executor { pub use super::block_on; }
 pub mod future { pub use super::block_on; }
 """
 
+BORROWED_ITEM = """
+use std::future::Future;
+async fn step(input: &mut i32) -> i32 {
+    print!("poll ");
+    *input += 1;
+    *input
+}
+fn build<'a, F, R>(make: F, input: &'a mut i32) -> R
+where F: FnOnce(&'a mut i32) -> R, R: Future<Output = i32> {
+    make(input)
+}
+"""
+
+OPAQUE_CAPTURE = """
+use std::future::Future;
+trait Callback<'a> { type Output; }
+impl<'a, F, Task, T> Callback<'a> for F
+where F: FnOnce(&'a mut ()) -> Task, Task: Future<Output=T> + 'a {
+    type Output = T;
+}
+fn accept<F, T: 'static>(_: F) where for<'a> F: Callback<'a, Output=T> {}
+async fn work(_: &mut ()) -> impl Send {}
+fn main() { accept(work); }
+"""
+
 PASS = {
+    "borrowed_function_item": (BORROWED_ITEM + """
+fn main() {
+    let mut input = 41;
+    let abandoned = build(step, &mut input);
+    print!("built ");
+    drop(abandoned);
+    println!("{input}");
+    let future = build(step, &mut input);
+    print!("built ");
+    let result = pollster::block_on(future);
+    println!("{result} {input}");
+}
+""", "built 41\nbuilt poll 42 42\n"),
     "function_items": ("""
 use std::future::Future;
 async fn work(n: i32) -> i32 { print!("poll "); n + 1 }
@@ -557,6 +595,35 @@ fn main() { println!("{}", futures::executor::block_on(count())); }
 }
 
 REJECT = {
+    "function_item_opaque_output": ("""
+async fn work() -> impl Send { 42i32 }
+fn main() {
+    let constructor = work;
+    let _: i32 = pollster::block_on(constructor());
+}
+""", "expected i32"),
+    "borrowed_function_item_owner_conflict": (BORROWED_ITEM + """
+fn main() {
+    let mut input = 41;
+    let future = build(step, &mut input);
+    input += 2;
+    drop(future);
+}
+""", "while exclusively borrowed"),
+    "borrowed_function_item_requires_static": (BORROWED_ITEM + """
+fn need_static<T: 'static>(_: T) {}
+fn main() {
+    let mut input = 41;
+    let future = build(step, &mut input);
+    need_static(future);
+}
+""", "does not live long enough"),
+    "borrowed_function_item_independent_output": (BORROWED_ITEM.replace("FnOnce(&'a mut", "FnOnce(&mut") + """
+fn main() {
+    let mut input = 41;
+    drop(build(step, &mut input));
+}
+""", "callback output borrows a higher-ranked input"),
     "function_item_frame_clone": ("""
 async fn work() {}
 fn main() {
@@ -732,6 +799,13 @@ def main():
             path = directory / f"{name}.rs"
             path.write_text(source)
             run(tetanus, "check", path, reject=reason)
+        for precise in (False, True):
+            path = directory / "capture_2024.rs"
+            path.write_text(OPAQUE_CAPTURE.replace("impl Send", "impl Send + use<>") if precise else OPAQUE_CAPTURE)
+            run(rustc[0], "--edition=2024", "--emit=metadata", path, "-o", directory / "capture.rmeta",
+                reject=None if precise else "more general")
+            run(tetanus, "--edition=2024", "check", path,
+                reject=None if precise else "future constructors require a direct call")
     print(f"async passed {len(PASS)} Rust comparisons and {len(REJECT)} diagnostics")
 
 

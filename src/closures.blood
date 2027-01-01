@@ -649,6 +649,18 @@ fn Parser.transfer_closure(mut p: Parser, index: u64, name: str, writable: bool,
 // Inline a mutable reference as its caller's place. Re-evaluating an
 // index or a temporary on every use would change Rust's evaluation order.
 priv fn Parser.callback_place(mut p: Parser, value: Expr, at: lex.Token) -> str fails { Diagnostic } {
+    if value.scalar_loan != "" {
+        if value.borrowed_place { fail error_at(at, "cannot pass a shared scalar loan as mutable") }
+        let roots = borrow_roots(value)
+        if !roots.contains(value.scalar_loan) { roots.push(value.scalar_loan.clone()) }
+        for root in roots {
+            if p.reservations.contains(root) || p.reservations.contains("#exclusive:$root") {
+                fail error_at(at, "overlapping callback arguments")
+            }
+        }
+        for root in roots { p.reservations.push("#exclusive:$root") }
+        return value.scalar_loan.clone()
+    }
     let stable = for b in p.locals {
         if b.code == value.code && (b.writable || b.ty.starts_with("&mut ")) { break true }
     } else { false }
@@ -759,7 +771,11 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
                 code.push("let ${param.code} = move (${v.code}); ")
                 temporaries.push(param.code.clone())
                 p.closures[index].params[i].roots = [param.code.clone()]
-            } else { param.code = p.callback_place(v, at)? }
+            } else {
+                param.code = p.callback_place(v, at)?
+                param.scalar_loan = v.scalar_loan.clone()
+                if v.scalar_loan != "" { param.roots = borrow_roots(v) }
+            }
             locals.push(move param)
             continue
         }
@@ -1665,6 +1681,8 @@ priv fn Parser.prepare_callback(mut p: Parser, cb: CallbackArgument, f: Function
         infer(mut types, signature[arity], p.closures[call].result, at)?
     }
     p.constrain_callback(call, p.concrete_type(bound.code, types, at)?, at)?
+    let target = p.closures[call].target
+    if target != std.u64.MAX && !pointer { p.check_scalar_callback(f, bound, p.functions[target], types, at)? }
 }
 
 priv fn Parser.restore_callback(mut p: Parser, cb: CallbackArgument) {
@@ -1797,7 +1815,9 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
             }
             if value.ty.starts_with("&mut ") {
                 params[i].code = p.callback_place(value, at)?
-                exclusive.push(value.code.clone())
+                params[i].scalar_loan = value.scalar_loan.clone()
+                exclusive.push(params[i].code.clone())
+                if value.scalar_loan != "" { for root in params[i].roots { exclusive.push(root.clone()) } }
                 continue
             }
             if is_ref(value.ty) { for root in borrow_roots(value) { p.reservations.push(root.clone()) } }
@@ -1998,7 +2018,9 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
         return expr("${code}let _ = ${body.code}; ", "#Forwarded$call")
     }
     code.push("${body.code} })")
-    if tracked_reference(result) { return Expr { code, ty: result, roots: body.roots.clone(), block_like: true } }
+    if tracked_reference(result) || p.scalar_loan_record(result) {
+        return Expr { code, ty: result, roots: body.roots.clone(), block_like: true }
+    }
     expr(code, result)
 }
 

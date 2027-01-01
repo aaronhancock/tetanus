@@ -13,13 +13,13 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 903/987 standalone programs that passed rustc metadata checks (+374 since 0.22), rejected 1,311/1,311 invalid ones and matched 550/572 valid run-pass programs (+207). The [reviewed list](../tests/upstream-runtime.csv) includes 489 nonempty and 61 empty entry points. All earlier compile agreements and runtime matches held. The remaining 84 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 904/987 standalone programs that passed rustc metadata checks (+375 since 0.22), rejected 1,311/1,311 invalid ones and matched 551/572 valid run-pass programs (+208). The [reviewed list](../tests/upstream-runtime.csv) includes 490 nonempty and 61 empty entry points. All earlier compile agreements and runtime matches held. The remaining 83 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
 Four of the 91 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
 
-Eligible free async functions can be passed as values to generic callbacks. Calling the constructor evaluates and stores the owned arguments in a distinct future type. The [async tests](../tests/async_cases.py) compare argument evaluation, dropping the future before execution, polling it through a generic `Future::Output` bound, using distinct constructors with the same output type and measuring nonsuspending frame layout. The tests reject access to hidden fields, cloning, an `Unpin` requirement and incompatible outputs. Borrowed arguments, opaque outputs, layout and auto-trait proofs across suspension remain incomplete in this path.
+The upstream `impl-trait/not_general_enough_regression_106630` case matches Rust 2018. A free async function used as a generic callback can retain its opaque output identity while its future carries a mutable scalar loan. The [async tests](../tests/async_cases.py) compare argument evaluation, dropping a future before execution, polling through a generic `Future::Output` bound and measuring nonsuspending frame layout. They reject conflicting access to a borrowed owner, a `'static` requirement on a local borrow, a callback output that varies across independently higher-ranked inputs and assigning an opaque output to its concrete representation. Opaque lifetime captures, other borrowed arguments, layout and auto-trait proofs across suspension remain incomplete in this path.
 
-Named, nongeneric records can carry a mutable borrow of an eligible scalar local through a return and by-value forwarding. Blood stores a view of a caller-owned cell, so writes through the field update the original local. The [memory tests](../tests/memory_cases.py) check direct and forwarded construction, reborrowing in a helper, moving the borrowed field out, and rejection of conflicting owner access and use after a move. Tuple records, records with custom destructors and scalar loans into stored async futures still need separate lowering.
+Named, nongeneric records can carry a mutable borrow of an eligible scalar local through a return and by-value forwarding. Blood stores a view of a caller-owned cell, so writes through the field update the original local. The [memory tests](../tests/memory_cases.py) check direct and forwarded construction, reborrowing in a helper, moving the borrowed field out, and rejection of conflicting owner access and use after a move. Tuple records and records with custom destructors still need separate lowering.
 
 Trait inference revisits unresolved bounds when another bound supplies a type. A blanket implementation can infer a callback's return type from `FnOnce` and use a trait on that return type to determine the callback's associated output. The [trait resolution tests](../tests/resolution_cases.py) verify the result at runtime and reject a mismatched output.
 
@@ -835,7 +835,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | closures | 83/91 | 80/80 | 55/57 | 8 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 35/36 | 35/35 | 33/33 | 1 |
-| impl-trait | 94/116 | 150/150 | 18/19 | 22 |
+| impl-trait | 95/116 | 150/150 | 19/19 | 21 |
 | lifetimes | 31/40 | 100/100 | 6/8 | 9 |
 | match | 26/28 | 40/40 | 21/22 | 2 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
@@ -844,7 +844,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 82/88 | 104/104 | 60/63 | 6 |
 | traits | 195/210 | 189/189 | 134/140 | 15 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 903/987 | 1311/1311 | 550/572 | 84 |
+| Total | 904/987 | 1311/1311 | 551/572 | 83 |
 
 ## Language changes in 0.22
 
