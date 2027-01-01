@@ -216,9 +216,21 @@ priv fn Parser.check_index_bound(p: Parser, f: Function, env: Vec<Binding>, owne
 // For uncalled templates, look only at independent binary expressions
 // with direct operands. Once a name is rebound, its original signature
 // no longer supplies a reliable type.
-fn Parser.check_generic_operators(p: Parser, f: Function) fails { Diagnostic } {
+fn Parser.check_generic_operators(mut p: Parser, f: Function) fails { Diagnostic } {
     let seen: Vec<str> = []
     if f.end <= f.start+4 { return }
+    let signature = f.clone()
+    let resume = p.pos
+    let edition = p.edition2024
+    let mark = p.split_tokens.len()
+    p.edition2024 = p.tokens[f.start].edition2024
+    for arg in f.params {
+        if !arg.name.starts_with("#pattern:") { continue }
+        for binding in p.parameter_bindings(arg)? { signature.params.push(binding.clone()) }
+    }
+    p.restore_tokens(mark)
+    p.edition2024 = edition
+    p.pos = resume
     for i in f.start+1..f.end-3 {
         let lhs = p.tokens[i]
         if lhs.kind != "id" { continue }
@@ -226,9 +238,9 @@ fn Parser.check_generic_operators(p: Parser, f: Function) fails { Diagnostic } {
         seen.push(lhs.text.clone())
         let op = p.tokens[i+1]
         if op.text == "[" {
-            let owner = pointee(p.argument_name(f, lhs))
+            let owner = pointee(p.argument_name(signature, lhs))
             for arg in f.generic {
-                if arg.name == owner && owner != "Self" { p.check_index_bound(f, f.generic, owner, i)? }
+                if arg.name == owner && owner != "Self" { p.check_index_bound(signature, f.generic, owner, i)? }
             }
             continue
         }
@@ -242,7 +254,7 @@ fn Parser.check_generic_operators(p: Parser, f: Function) fails { Diagnostic } {
         if !independent { continue }
         let rhs = p.tokens[i+2]
         if rhs.kind != "id" && rhs.kind != "num" && rhs.kind != "str" { continue }
-        let lhs_type = p.argument_name(f, lhs)
+        let lhs_type = p.argument_name(signature, lhs)
         if lhs_type == "" {
             if lhs.text == "true" || lhs.text == "false" || lhs.text == "None" || reserved(lhs.text) ||
                 p.function(lhs.text).is_some() || p.record(lhs.text).is_some() { continue }
@@ -253,7 +265,7 @@ fn Parser.check_generic_operators(p: Parser, f: Function) fails { Diagnostic } {
         if arithmetic == "" || seen.contains(rhs.text) && rhs.text != lhs.text { continue }
         let end = p.tokens[i+3].text
         if end != ";" && end != "}" && end != "{" { continue }
-        let rhs_type = p.argument_name(f, rhs)
+        let rhs_type = p.argument_name(signature, rhs)
         if rhs_type == "" { continue }
         for t in f.generic {
             if pointee(lhs_type) != t.name { continue }

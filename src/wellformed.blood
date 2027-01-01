@@ -794,7 +794,7 @@ priv fn Parser.shared_heap_receiver(p: Parser, f: Function) -> bool {
     false
 }
 
-fn Parser.check_declarations(p: Parser) fails { Diagnostic } {
+fn Parser.check_declarations(mut p: Parser) fails { Diagnostic } {
     for f in p.functions {
         if f.owner == "" || f.owner == "Self" { continue }
         for param in f.generic {
@@ -924,7 +924,8 @@ fn Parser.check_declarations(p: Parser) fails { Diagnostic } {
             if p.tokens[i].text == "dyn" { p.check_dyn_trait(p.tokens[i+1])? }
         }
     }
-    for f in p.functions {
+    for index in 0..p.functions.len() {
+        let f = p.functions[index].clone()
         if p.tokens[f.start].poll_unpin && !p.prove_bound(f.params[0].ty, "Unpin", f.generic, []) {
             fail error_at(p.tokens[f.start], "mutable access to a pinned future requires Unpin")
         }

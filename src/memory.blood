@@ -475,10 +475,12 @@ fn Parser.slice_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails {
             return Expr { code: "tt_cursor(${slice_bounds(recv)})", ty: "#ByteSlotsPtr",
                 slice_origin: storage, byte_backing: .Some(move backing), roots: borrow_roots(recv) }
         }
-        if mutable || !p.shared_backing(root, item, recv.roots) { p.check_backing(root, at)? }
+        let shared = !mutable && p.shared_backing(root, item, recv.roots)
+        if !shared { p.check_backing(root, at)? }
         p.expect(")")?
         let tag = if mutable { "#BoundMut" } else { "#BoundConst" }
-        return Expr { code: "tt_cursor(${slice_bounds(recv)})", ty: "$tag<$item>", slice_origin: root }
+        let field = if shared && root == "${recv.shared_field}.view_of()" { recv.shared_field.clone() } else { "" }
+        return Expr { code: "tt_cursor(${slice_bounds(recv)})", ty: "$tag<$item>", slice_origin: root, shared_field: field }
     }
     let writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
     if !writable { fail error_at(at, "'$name' requires a mutable collection") }

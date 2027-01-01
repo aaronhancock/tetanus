@@ -396,7 +396,16 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
                 fail error_at(t, "undeclared lifetime ${t.text}")
             }
         }
-        if asynchronous && !p.at(";") { fail p.error("async default bodies are unsupported") }
+        let required = p.at(";")
+        if required || p.tokens[start].edition2015 {
+            for param in params {
+                if param.pattern_index == std.u64.MAX { continue }
+                let reason = if required { "patterns require a trait method body" }
+                    else { "Rust 2015 trait methods do not allow parameter patterns" }
+                fail error_at(p.tokens[param.pattern_index], reason)
+            }
+        }
+        if asynchronous && !required { fail p.error("async default bodies are unsupported") }
         let fallback: Option<u64> = .None
         if !p.eat(";") {
             // Register a generic template so the normal effect analysis

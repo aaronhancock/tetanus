@@ -67,6 +67,11 @@ impl<T: Copy> Unpin for Origin<T> {}
 """
 
 PAIRS = {
+    "trait_pattern_requires_body": (
+        "trait Sum { fn sum((x, y): (u8, u8)) -> u8 { x + y } }",
+        "trait Sum { fn sum((x, y): (u8, u8)) -> u8; }",
+        "patterns require a trait method body",
+    ),
     "conditional_unpin": (
         CONDITIONAL_UNPIN + "fn check() { need(Wrap(42u32)); }",
         CONDITIONAL_UNPIN + "fn check() { need(Wrap(String::new())); }",
@@ -487,6 +492,14 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "default_method_uses_pattern_bindings": """
+struct Example;
+trait Sum {
+    fn sum((x, y): (u8, u8)) -> u8 { x + y }
+}
+impl Sum for Example {}
+fn main() { println!("{}", Example::sum((2, 3))); }
+""",
     "module_callback_and_local_shadow": """
 fn transform(value: i32) -> i32 { value - 10 }
 mod nested {

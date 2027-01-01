@@ -268,8 +268,9 @@ impl<'a> Reader<'a> {
         let alias = rest;
         self.position += 1;
         for chunk in alias.chunks_exact(2) {
-            self.position = unsafe { chunk.as_ptr().offset_from(self.bytes.as_ptr()) } as usize;
-            let back = unsafe { rest.as_ptr().offset_from(chunk.as_ptr()) };
+            let first = chunk.as_ptr();
+            self.position = unsafe { first.offset_from(self.bytes.as_ptr()) } as usize;
+            let back = unsafe { rest.as_ptr().offset_from(first) };
             let tail = &chunk[1..];
             let last = unsafe { tail.as_ptr().read() };
             println!("{} {} {}", self.position, back, last);
