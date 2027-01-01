@@ -1,4 +1,8 @@
 use std::mem;
+use std::ops::RangeInclusive;
+
+const WINDOW: RangeInclusive<i32> = -4..=7;
+
 fn total(a: &[i32]) -> i32 {
     a.iter().copied().sum()
 }
@@ -20,4 +24,5 @@ fn main() {
     let view: &mut [_] = &mut values;
     view[1] += 5;
     println!("{} {}", values[0], values[1]);
+    println!("{} {}", WINDOW.start(), WINDOW.end());
 }

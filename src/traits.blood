@@ -228,13 +228,30 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
     while !p.eat("}") {
         let _ = p.attributes()?
         if p.eat("const") {
+            let start = p.pos
             let member = p.ident()?
             for other in constants { if other.name == member { fail p.error("duplicate associated constant") } }
             for other in methods { if other.name == member { fail p.error("duplicate associated item") } }
             p.expect(":")?
             let ty = p.read_type()?
+            let default_start = 0u64
+            if p.eat("=") {
+                if !integer.valid(ty) || integer.wide(ty) || !generic.is_empty() { fail p.error("expected an integer constant on a non-generic trait") }
+                default_start = start
+                while !p.at(";") {
+                    let part = p.take()?
+                    if part.text == "Self" { p.expect("::")?; let _ = p.ident()?; continue }
+                    if part.text == "as" {
+                        let cast = p.ident()?
+                        if !integer.valid(cast) || integer.wide(cast) { fail p.error("expected integer cast") }
+                        continue
+                    }
+                    if part.kind == "num" || part.text == "(" || part.text == ")" || part.text == "!" || precedence(part.text) >= 4 { continue }
+                    fail error_at(part,"expected an integer trait constant expression")
+                }
+            }
             p.expect(";")?
-            constants.push(Binding { name: member, ty, code: "" })
+            constants.push(Binding { name: member, ty, code: "", const_start:default_start })
             continue
         }
         if p.eat("type") {
@@ -295,6 +312,7 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
         for t in local {
             for prev in generic { if prev.name == t.name { fail p.error("duplicate type parameter") } }
         }
+        let args = p.pos
         let params = p.params()?
         p.anonymous_bounds(mut params, mut local)
         let arrow = p.pos
@@ -303,6 +321,7 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
         let result = if p.eat("->") { p.read_type()? } else { "()" }
         p.associated_elision = false
         p.trait_output = false
+        if result.contains("&") { p.check_elision(args, arrow, params)? }
         let result_lifetime = if arrow+2 < p.pos && p.tokens[arrow+1].text == "&" && explicit_lifetime(p.tokens[arrow+2]) {
             p.tokens[arrow+2].text.clone()
         } else { "" }
@@ -387,6 +406,147 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
     for (start, arrow, end, receiver) in signatures { p.check_family_uses(families, start, arrow, end, receiver)? }
     p.check_default_receivers(methods)?
     p.traits[index] = Interface { name, families, generic, static_bound, outlives, sized_associated, associated, requirements, constants, lifetimes, parents, parent_lifetimes, methods, unsafe_trait }
+    let resume = p.pos
+    for i in 0..p.traits[index].constants.len() {
+        let c = p.traits[index].constants[i].clone()
+        if c.const_start == 0 { continue }
+        p.pos = c.const_start + 4
+        p.owner = "Self"
+        p.const_default_trait = p.traits[index].name.clone()
+        p.const_context = true
+        let value = p.expression(0,c.ty)?
+        require_type(p.tokens[c.const_start],c.ty,value.ty)?
+        p.expect(";")?
+        p.const_context = false
+        p.const_default_trait = ""
+        p.owner = ""
+    }
+    p.pos = resume
+}
+
+// Trait defaults see constants from their own bounds, even when the
+// concrete implementing type has an inherent item with the same name.
+fn Parser.default_constant_path(p: Parser, interface:str, member: lex.Token) -> (str,str) fails { Diagnostic } {
+    let work: Vec<str> = [interface.clone()]
+    let seen: Vec<str> = []
+    let found = ""
+    let ty = ""
+    let i = 0u64
+    while i < work.len() {
+        if i >= 256 { fail error_at(member,"trait constant lookup limit") }
+        let path = work[i].clone()
+        i += 1
+        if seen.contains(path) { continue }
+        seen.push(path.clone())
+        let .Some(n) = p.trait_index(path) else { continue }
+        for parent in p.traits[n].parents { work.push(parent.clone()) }
+        for c in p.traits[n].constants {
+            if c.name != member.text { continue }
+            if found != "" { fail error_at(member,"ambiguous trait constant") }
+            found = path.clone()
+            ty = c.ty.clone()
+        }
+    }
+    if !integer.valid(ty) || integer.wide(ty) { fail error_at(member,"expected integer trait constant") }
+    (found,ty)
+}
+
+fn Parser.default_constant_ref(mut p: Parser, member: lex.Token) -> Expr fails { Diagnostic } {
+    let (found,ty) = p.default_constant_path(p.const_default_trait, member)?
+    if p.owner == "Self" {
+        p.symbolic_constants += 1
+        return expr("default_${member.text}",ty)
+    }
+    let .Some(index) = p.constant_index(p.owner,found,member.text,member)? else { fail error_at(member,"unresolved trait constant") }
+    p.reference_constant(index)?
+    require_type(member,ty,p.constants[index].ty)?
+    expr(p.constants[index].code.clone(),ty)
+}
+
+struct LazyConstant {
+    index: u64,
+    interface: str = "",
+    init: str = "",
+    dependencies: Vec<u64> = [],
+    active: bool = false,
+    emitted: bool = false,
+}
+
+// Associated constants must type-check even when unused. A cycle or
+// overflow depending on Self is only evaluated if the value is requested.
+fn Parser.reference_constant(mut p: Parser,index:u64,depth:u64 = 0) fails { Diagnostic } {
+    if p.checking_constant is .Some(k) {
+        p.lazy_constants[k].dependencies.push(index)
+        return
+    }
+    if p.lazy_constants.is_empty() { return }
+    let n = for i in 0..p.lazy_constants.len() { if p.lazy_constants[i].index == index { break i } } else { return }
+    if p.lazy_constants[n].emitted { return }
+    if depth >= 128 || p.lazy_constants[n].active { fail p.error("cyclic or excessively deep associated constant") }
+    p.lazy_constants[n].active = true
+    let deps = p.lazy_constants[n].dependencies.clone()
+    for dep in deps { p.reference_constant(dep,depth+1)? }
+    let c = p.constants[index]
+    p.definitions.push("\nconst ${c.code}: ${blood_type(c.ty)} = ${p.lazy_constants[n].init}\n")
+    p.lazy_constants[n].emitted = true
+    p.lazy_constants[n].active = false
+}
+
+priv fn Parser.check_const_defaults(mut p:Parser,name:str,mapping:Vec<Binding>,pending:Vec<Binding>) fails { Diagnostic } {
+    if !p.impl_types.is_empty() { fail p.error("expected a concrete impl for default trait constants") }
+    let resume = p.pos
+    let base = p.constants.len()
+    let slot = p.lazy_constants.len()
+    for c in pending {
+        if c.const_start == 0 { fail p.error("missing associated constant") }
+        p.pos = c.const_start+2
+        let ty = p.read_type()?
+        require_type(p.tokens[c.const_start],substitute(c.ty,mapping),ty)?
+        if !integer.valid(ty) && !ty.starts_with("#RangeInclusive<") { fail p.error("unsupported associated constant type") }
+        p.expect("=")?
+        let index = p.constants.len()
+        p.constants.push(Binding { name:"${p.owner}::${c.name}",code:"AC_${index}_${c.name}",ty,const_start:p.pos,const_trait:name.clone() })
+        p.lazy_constants.push(LazyConstant {index,interface:if c.code == "" { name.clone() } else { "" }})
+    }
+    for i in 0..pending.len() {
+        let c = p.constants[base+i].clone()
+        p.pos = c.const_start
+        p.const_context = true
+        p.checking_constant = .Some(slot+i)
+        if pending[i].code == "" { p.const_default_trait = name.clone() }
+        let value = p.expression(0,c.ty)?
+        p.const_default_trait = ""
+        p.checking_constant = .None
+        p.const_context = false
+        require_type(p.tokens[c.const_start],c.ty,value.ty)?
+        p.expect(";")?
+        p.lazy_constants[slot+i].init = value.code.clone()
+    }
+    // A concrete impl body already has a known Self. Its supplied
+    // constants can therefore trigger overflow and dependency errors.
+    for i in 0..pending.len() {
+        if pending[i].code != "" { p.reference_constant(base+i)? }
+    }
+    p.pos = resume
+}
+
+// Read concrete impl constants together when one may refer to a
+// default overridden later in the same impl.
+priv fn Parser.impl_constant(mut p: Parser, name:str, mut pending:Vec<Binding>) fails { Diagnostic } {
+    if pending.is_empty() { return p.constant("",name)? }
+    let start = p.pos
+    let field = p.ident()?
+    let end = p.outer_token(start,p.tokens.len(),";")
+    if end == p.tokens.len() { fail p.error("unterminated associated constant") }
+    for k in 0..pending.len() {
+        if pending[k].name != field { continue }
+        if pending[k].code != "" { fail p.error("duplicate associated constant") }
+        pending[k].code = "override"
+        pending[k].const_start = start
+        p.pos = end+1
+        return
+    }
+    fail p.error("unexpected associated constant")
 }
 
 priv fn Parser.impl_associated(mut p: Parser, expected: Vec<str>, free: Vec<str>, families: Vec<AssociatedFamily> = [], outer: Vec<str> = []) fails { Diagnostic } {
@@ -533,9 +693,12 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
         if args.len() > item.generic.len() { fail p.error("wrong generic arity for '$base'") }
         // Constants may precede associated types. Delay checking their
         // declared types until all Self projections have a substitution.
+        let pending: Vec<Binding> = if for c in item.constants { if c.const_start != 0 { break true } } else { false } {
+            item.constants.clone()
+        } else { [] }
         let first_constant = p.constants.len()
         if !item.associated.is_empty() {
-            while p.eat("const") { p.constant("", name)? }
+            while p.eat("const") { p.impl_constant(name,mut pending)? }
         }
         let last_constant = p.constants.len()
         p.impl_associated(item.associated, free, item.families, regions.declared)?
@@ -578,9 +741,11 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
         while !p.eat("}") {
             let _ = p.attributes()?
             if p.eat("const") {
-                p.constant("", name)?
-                p.check_trait_const(item,mapping,p.constants.len()-1)?
-                supplied += 1
+                p.impl_constant(name,mut pending)?
+                if pending.is_empty() {
+                    p.check_trait_const(item,mapping,p.constants.len()-1)?
+                    supplied += 1
+                }
                 continue
             }
             let unsafe_fn = p.eat("unsafe")
@@ -599,7 +764,8 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
             methods.push(n)
         }
         p.associated_types.truncate(declared)
-        if supplied != item.constants.len() { fail p.error("missing associated constant") }
+        if !pending.is_empty() { p.check_const_defaults(name,mapping,pending)? }
+        else if supplied != item.constants.len() { fail p.error("missing associated constant") }
         for method in item.methods {
             if method.asynchronous { fail p.error("async trait implementations are unsupported") }
             let found: Option<u64> = .None
@@ -1197,6 +1363,7 @@ fn Parser.qualified_call(mut p: Parser, at: lex.Token, hint: str) -> Expr fails 
             return p.entry_default(ty, method)?
         }
         if p.constant_index(ty, "", method.text, method)? is .Some(i) {
+            p.reference_constant(i)?
             let c = p.constants[i]
             return Expr { code: c.code.clone(), ty: c.ty.clone(), roots: ["#static"] }
         }
@@ -1210,6 +1377,7 @@ fn Parser.qualified_call(mut p: Parser, at: lex.Token, hint: str) -> Expr fails 
         fail error_at(method, "unknown associated item on '$ty'")
     }
     if p.constant_index(owner, interface, name, at)? is .Some(idx) {
+        p.reference_constant(idx)?
         let c = p.constants[idx]
         return Expr { code: c.code.clone(), ty: c.ty.clone(), roots: ["#static"] }
     }

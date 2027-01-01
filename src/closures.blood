@@ -1100,6 +1100,22 @@ fn Parser.check_unused_closure(mut p: Parser, index: u64, mutable: bool) fails {
     }
 }
 
+// The formatting macros borrow an argument place. The innermost
+// delimiter distinguishes that place from an argument to a nested call.
+priv fn Parser.borrowed_format_argument(p: Parser, start:u64, argument:u64) -> bool {
+    let groups: Vec<u64> = []
+    for i in start..argument {
+        let word = p.tokens[i].text
+        if closer(word) != "" { groups.push(i) }
+        else if closing(word) { let _ = groups.try_pop() }
+    }
+    if groups.is_empty() { return false }
+    let open = groups[groups.len()-1]
+    if open < start+2 || p.tokens[open-1].text != "!" { return false }
+    let name = p.tokens[open-2].text
+    name == "print" || name == "println" || name == "eprint" || name == "eprintln" || name == "format"
+}
+
 // Moving a non-Copy capture into an argument, binding or result consumes
 // the environment. A reusable callback must preserve it for the next call.
 fn Parser.reusable_captures(p: Parser, c: Closure, shared: bool = false) fails { Diagnostic } {
@@ -1135,6 +1151,7 @@ fn Parser.reusable_captures(p: Parser, c: Closure, shared: bool = false) fails {
             let next = p.tokens[after].text
             let argument = (before == "(" || before == ",") && (next == ")" || next == ",") &&
                 !(j >= 2 && before == "(" && p.tokens[j-2].text == "!")
+            if argument && p.borrowed_format_argument(c.start,j) { continue }
             if argument && after == j+1 && p.call_reborrows(j, c.start, b.ty) {
                 if shared { fail error_at(p.tokens[j], "reborrow requires a mutable closure") }
                 continue

@@ -104,6 +104,7 @@ fn binary(lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
 }
 
 fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = false) -> Expr fails { Diagnostic } {
+    let initial_refs = p.symbolic_constants
     if p.nesting >= 96 { fail p.error("expression nesting limit reached") }
     let start = p.pos
     p.nesting += 1
@@ -382,10 +383,22 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
         if prec == 3 && compared { fail error_at(op, "comparison operators cannot be chained") }
         if prec == 3 { compared = true }
         let arg_hint = if prec == 7 { "" } else { pointee(left.ty) }
+        let lhs_refs = p.symbolic_constants
         let right = p.expression(prec + 1, arg_hint)?
+        let validate_default = p.owner == "Self" && p.const_default_trait != ""
+        // Rust diagnoses unconditional arithmetic errors before the
+        // default has a concrete Self. Keep dependent computation lazy.
+        if validate_default && lhs_refs != initial_refs && (op.text == "/" || op.text == "%") &&
+            lhs_refs == p.symbolic_constants && integer.valid(right.ty) {
+            let ty = blood_type(right.ty)
+            p.definitions.push("\nconst TT_divisor_${p.definitions.len()}: $ty = 0$ty / (${right.code})\n")
+        }
         if left.ty.starts_with("dyn ") && (op.text == "==" || op.text == "!=") {
             left = expr(p.dynamic_equality(left, right, op.text, op)?, "bool")
         } else { left = p.overload(left, op, right)? }
+        if validate_default && initial_refs == p.symbolic_constants && integer.valid(left.ty) {
+            p.definitions.push("\nconst TT_int_${p.definitions.len()}: ${blood_type(left.ty)} = ${left.code}\n")
+        }
     }
     p.nesting -= 1
     if p.tokens[start].async_body && p.needs_drop(left.ty, true)? && !p.needs_drop(left.ty)? {
@@ -1007,6 +1020,11 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             return p.invoke(index, t, .None, hint)?
         }
         return receiver
+    }
+    if name == "Self" && p.const_default_trait != "" {
+        p.expect("::")?
+        let member = p.take()?
+        return p.default_constant_ref(member)?
     }
     if name == "Self" && !p.owner.is_empty() {
         let owner = lex.Token { kind: "id", text: p.owner.clone(), line: t.line, col: t.col, scope: t.scope.clone() }

@@ -15,6 +15,7 @@ VALID = [
     "0o20 >> 2", "{ 3 + 2 }", "const { 4 + 1 }", "true as usize", r"'\n' as usize",
     "4u8 as usize", "usize::MAX - usize::MAX", "!usize::MAX", "usize::BITS as usize", "u16::BITS as usize",
     "(usize::MAX << 2) & 15", "0usize", "1_2usize",
+    "if false || true { 3 } else { 1 / 0 }",
 ]
 INVALID = {
     "{const N: usize=1; const N: usize=2; N}": "duplicate local constant",

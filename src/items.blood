@@ -150,6 +150,10 @@ fn Parser.constant_data(p: Parser, ty: str, allow_pointer: bool, depth: u64 = 0)
     if integer_pointer(ty) { return allow_pointer }
     if depth > 32 { return false }
     if copy_scalar(ty) || ty == "()" { return true }
+    if range_value(ty) {
+        let item = type_args(ty)[0]
+        return integer.valid(item) && !integer.wide(item)
+    }
     if ty.starts_with("#FnPtr<") { return (try p.storable_signature(ty)).unwrap_or(false) }
     if is_ref(ty) && !ty.starts_with("&mut ") { return p.constant_data(pointee(ty), allow_pointer, depth+1) }
     if p.record(ty) is .Some(i) {

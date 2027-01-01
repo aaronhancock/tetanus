@@ -299,6 +299,19 @@ fn endpoints<T>() -> (Writer<T>, Reader<T>) {
 """
 
 VALID = {
+    "lazy_trait_defaults_with_an_inherited_value": """
+        trait Base { const WIDTH: i32; }
+        trait Values: Base { const COUNT: i32 = Self::WIDTH + 1; }
+        trait Dormant { const LEFT: i32 = Self::RIGHT; const RIGHT: i32 = Self::LEFT; }
+        struct Defaulted;
+        struct Overridden;
+        impl Base for Defaulted { const WIDTH: i32 = 20; }
+        impl Values for Defaulted {}
+        impl Base for Overridden { const WIDTH: i32 = 40; }
+        impl Values for Overridden { const COUNT: i32 = 30; }
+        impl Dormant for Defaulted {}
+        fn main() { println!("{} {}", Defaulted::COUNT, Overridden::COUNT); }
+    """,
     "forward_projection_with_duplicate_supertrait_path": """
         trait Decode {
             fn decode<F: Child + Source<u8>>(&self, input: F) -> F::Error;
@@ -1632,6 +1645,17 @@ fn main() {
 }
 
 INVALID = {
+    "missing_and_ambiguous_trait_result_lifetimes": """
+        trait Names {
+            fn missing() -> &str;
+            fn ambiguous<'a>(left: &'a str, right: &'a str) -> &str;
+        }
+        fn main() {}
+    """,
+    "unused_trait_default_has_unconditional_division_by_zero": """
+        trait Invalid { const COUNT: i32 = 1 / 0; }
+        fn main() {}
+    """,
     "different_arguments_make_a_projection_ambiguous": """
         trait Source<T> { type Error; }
         trait Decode {

@@ -181,13 +181,20 @@ fn Parser.float_power(mut p: Parser, v: Expr, name: str) -> Expr fails { Diagnos
     expr("std.$ty.pow(${v.code}, $exponent)", ty)
 }
 
+fn float_integer(ty:str,name:str) -> Option<(i64,str)> {
+    match name {
+        "MANTISSA_DIGITS" => .Some((if ty == "f32" {24i64} else {53i64},"u32")),
+        "MIN_10_EXP" => .Some((if ty == "f32" {-37i64} else {-307i64},"i32")),
+        "MAX_10_EXP" => .Some((if ty == "f32" {38i64} else {308i64},"i32")),
+        _ => .None,
+    }
+}
+
 fn scalar_constant(at: lex.Token, name: str) -> Expr fails { Diagnostic } {
     let ty = at.text
     if !is_float(ty) { fail error_at(at, "expected a floating-point type") }
+    if float_integer(ty,name) is .Some((n,target)) { return expr("$n$target",target) }
     match name {
-        "MANTISSA_DIGITS" => expr(if ty == "f32" { "24u32" } else { "53u32" }, "u32"),
-        "MIN_10_EXP" => expr(if ty == "f32" { "-37i32" } else { "-307i32" }, "i32"),
-        "MAX_10_EXP" => expr(if ty == "f32" { "38i32" } else { "308i32" }, "i32"),
         "NAN" | "INFINITY" | "NEG_INFINITY" | "EPSILON" | "MAX" | "MIN" | "MIN_POSITIVE" =>
             expr("std.$ty.$name", ty),
         _ => fail error_at(at, "unknown floating-point constant '$ty::$name'"),

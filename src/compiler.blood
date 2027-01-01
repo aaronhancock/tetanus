@@ -193,6 +193,10 @@ struct Parser {
     constants: Vec<Binding> = [],
     substitutions: Vec<Binding> = [],
     default_interface: str = "",
+    const_default_trait: str = "",
+    symbolic_constants: u64 = 0,
+    lazy_constants: Vec<LazyConstant> = [],
+    checking_constant: Option<u64> = .None,
     defining_function: Option<u64> = .None,
     owner: str = "",
     instances: u64 = 0,
@@ -226,6 +230,9 @@ struct Parser {
     length_budget: u64 = 0,
     projected_storage: Vec<str> = [],
     const_arguments: Vec<(str, LengthOperand)> = [],
+    length_record: str = "",
+    length_inactive: bool = false,
+    length_interface: str = "",
     in_length: bool = false,
     signatures_ready: bool = false,
     length_closures: Vec<(Closure, bool)> = [],
@@ -753,7 +760,10 @@ fn Parser.signature(mut p: Parser, inherited: Vec<(str, str)> = [], index_mut: b
 fn Parser.structure(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
     let token = p.tokens[p.pos].clone()
     let name = p.type_ident(derives.contains("repr(C)"))?
+    let previous = move p.length_record
+    p.length_record = name.clone()
     p.record_body(name, derives)?
+    p.length_record = move previous
     p.records[p.records.len()-1].original_name = token.original_type_name.clone()
     if token.poll_context { p.records[p.records.len()-1].poll_context = true }
     if token.async_frame {
