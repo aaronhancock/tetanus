@@ -70,16 +70,23 @@ priv fn Parser.first_write(mut p: Parser, name: str, hint: str, depth: u64) -> E
     if p.eat("if") {
         let condition = p.expression(0, "bool")?
         require_type(at, "bool", condition.ty)?
+        let slot = for i in 0..p.locals.len() {
+            if p.locals[i].name == name && p.locals[i].ty == "#uninitialized" { break i }
+        } else { fail error_at(at, "expected an uninitialized binding") }
         p.expect("{")?
-        let yes = p.first_write(name, hint, depth+1)?
-        p.expect("}")?
+        let yes = p.block_tail(hint, false, slot)?
         if !p.eat("else") { fail error_at(at, "possibly uninitialized binding '$name'") }
-        let group = !p.at("if")
-        if group { p.expect("{")? }
-        let no = p.first_write(name, yes.ty, depth+1)?
-        if group { p.expect("}")? }
-        require_type(at, yes.ty, no.ty)?
-        return expr("(if ${condition.code} { ${stored_value(yes)} } else { ${stored_value(no)} })", yes.ty)
+        let expected = if yes.ty == "!" { hint.clone() } else { yes.ty.clone() }
+        let no = if p.at("if") {
+            let next = p.first_write(name, expected, depth+1)?
+            expr("{ ${next.code} }", next.ty)
+        } else {
+            p.expect("{")?
+            p.block_tail(expected, false, slot)?
+        }
+        require_type(at, expected, no.ty)?
+        let ty = if yes.ty == "!" { no.ty.clone() } else { yes.ty.clone() }
+        return expr("(if ${condition.code} ${yes.code} else ${no.code})", ty)
     }
     if depth == 0 && p.at("match") {
         let result = p.match_expr(hint, name)?
@@ -95,7 +102,7 @@ priv fn Parser.first_write(mut p: Parser, name: str, hint: str, depth: u64) -> E
     let scalar = initialization_scalar(value.ty)
     if copy_scalar(value.ty) || (scalar && value.roots == ["#static"]) { value.roots.clear() }
     if is_ref(value.ty) || !value.roots.is_empty() ||
-        !value.field_borrows.is_empty() || (value.ty.starts_with("#") && !(scalar && value.ty.starts_with("#Hidden"))) || value.ty == "!" {
+        !value.field_borrows.is_empty() || (value.ty.starts_with("#") && !(scalar && value.ty.starts_with("#Hidden")) && !value.ty.starts_with("#NonNull<")) || value.ty == "!" {
         fail error_at(at, "delayed initialization requires an owned value")
     }
     if !p.eat(";") && !p.at("}") { fail p.error("expected ';'") }
@@ -185,6 +192,9 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         return "let $slot = ${init.code}"
     }
     let delayed = !by_ref && name != "_" && p.eat(";")
+    if delayed && hint == "" && p.allocations {
+        hint = p.delayed_pointer_context(name)
+    }
     if delayed {
         for c in p.constants { if c.name == name { fail p.error("expected a new local binding") } }
         p.locals.push(Binding { name: name.clone(), ty: "#uninitialized", code: "", writable, pending_type: hint.clone() })
@@ -407,6 +417,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     if value.ty.contains("#closure") && !value.ty.starts_with("&mut #closure") {
         fail error_at(at, "unsupported closure escape from an expression")
     }
+    if value.slice_origin != "" && storage_tuple(value.ty) && name != "_" { fail error_at(at,"destructure the borrowed storage tuple immediately") }
     if value.tuple_target.is_some() && name != "_" { fail error_at(at, "destructure the borrowed tuple at its call site") }
     if p.at("..") { value = p.stored_range(value, at)? }
     if wide_ptr(hint) && (is_ref(value.ty) || wide_ptr(value.ty)) {
@@ -541,6 +552,16 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         p.locals[i].roots = [value.slice_origin.clone()]
         p.locals[i].loan_end = p.last_local_use(name)
         return "let $code = ${stored_value(value)}"
+    }
+    if shared_slice(value.ty) && value.slice_span != "" && p.slot_owner(value.slice_origin,element(pointee(value.ty))) != "" {
+        if writable || by_ref { fail error_at(at, "expected an immutable shared slice binding") }
+        let slot = p.bind(name,value.ty,false)
+        let n = p.locals.len()-1
+        p.locals[n].slice_origin = value.slice_origin.clone()
+        p.locals[n].slice_span = slot.clone()
+        p.locals[n].roots = borrow_roots(value)
+        p.locals[n].loan_end = p.last_local_use(name)
+        return "let $slot = ${value.slice_span}"
     }
     if value.ty.starts_with("&mut [") && value.slice_span != "" { return p.bind_slice(value, name, at)? }
     if value.ty.starts_with("[&mut ") && !value.roots.is_empty() {
@@ -829,6 +850,9 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         }
         return "let $code: view ${p.storage_type(value.ty)?} = ${value.code}"
     }
+    if p.allocations && value.ty.starts_with("#MaybeUninit<[") && value.named_place {
+        return "let $code: ${p.storage_type(value.ty)?} = ${p.slot_payload(value)}"
+    }
     if (p.record(value.ty).is_some() || value.ty.starts_with("#Hidden") || (value.named_place && option_type(value.ty))) && p.copy_capture(value.ty) {
         return "let $code: ${p.storage_type(value.ty)?} = (${value.code}).clone()"
     }
@@ -978,6 +1002,16 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     if lhs.indexed && lhs.slice_span != "" && p.slot_owner(lhs.slice_origin, lhs.ty) != "" {
         let tag = p.slot_owner(lhs.slice_origin, lhs.ty)
         let root = lhs.slice_origin
+        if p.allocations && p.slot_heap(root,lhs.ty,op)? is .Some(t) {
+            let width = scalar_width(lhs.ty) ?? fail error_at(op,"expected a sized scalar")
+            let load = "tt_load(heap,address,${width}u64,${width}u64)"
+            if blood_type(lhs.ty) != "u64" { load.push(".to_${blood_type(lhs.ty)}()") }
+            let bits = if blood_type(lhs.ty) == "u64" { "next" } else { "next.to_u64()" }
+            let inline = "let .$tag(slots) = move $root else { assert false }; defer $root = .$tag(move slots); assert slots.1[i]; slots.0[i] ${op.text} operand"
+            let update = if op.text == "=" { "let next = operand" } else { "let next = $load; next ${op.text} operand" }
+            let allocated = "let address = tt_step(heap,data.${t.field},i,${width}u64,false); $update; tt_store(heap,address,${width}u64,${width}u64,$bits)"
+            return "({ let operand = ${rhs.code}; let i = tt_index(${lhs.slice_span}, ${lhs.element_index}); if $root is .${t.variant}(data) { $allocated } else { $inline } })"
+        }
         let check = if op.text == "=" { "" } else { "assert slots.1[i]; " }
         return "({ let operand = ${rhs.code}; let i = tt_index(${lhs.slice_span}, ${lhs.element_index}); let .$tag(slots) = move $root else { assert false }; defer $root = .$tag(move slots); ${check}slots.0[i] ${op.text} operand; slots.1[i] = true })"
     }
@@ -1174,7 +1208,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
     let roots: Vec<str> = []
     let loans: Vec<VariantLoan> = []
     let declarations: Vec<(u64, u64)> = []
-    let wrote = false
+    let original_slot: Option<Binding> = if write_slot == std.u64.MAX { .None } else { .Some(p.locals[write_slot].clone()) }
     p.depth += 1
     let pad = p.indent()
     let out = "{\n"
@@ -1210,12 +1244,10 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
             if ty == "!" { fail error_at(at, "initializing assignment is unreachable") }
             let name = p.locals[write_slot].name.clone()
             let initial = p.first_write(name, hint, 0)?
-            if !initialization_scalar(initial.ty) || !p.at("}") {
-                fail error_at(at, "expected a scalar initialization at the end of the block")
-            }
-            wrote = true
-            ty = initial.ty.clone()
-            out.push(initial.code)
+            let code = "v${write_slot}_$name"
+            p.locals[write_slot].ty = initial.ty.clone()
+            p.locals[write_slot].code = code.clone()
+            out.push("let $code = ${stored_value(initial)}")
         } else if p.pending_block(base) is .Some(slot) {
             let b = p.locals[slot].clone()
             p.pos += 1
@@ -1464,7 +1496,16 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
         out.push("\n")
     }
     p.expect("}")?
-    if write_slot != std.u64.MAX && !wrote { fail p.error("block does not initialize the outer binding") }
+    if original_slot is .Some(before) {
+        let initialized = p.locals[write_slot]
+        if ty != "!" {
+            if initialized.ty == "#uninitialized" { fail p.error("block does not initialize the outer binding") }
+            if ty != "()" { fail p.error("expected a unit-valued initialization block") }
+            out.push("$pad${stored_value(expr(initialized.code, initialized.ty))}\n")
+            ty = initialized.ty.clone()
+        }
+        p.locals[write_slot] = before.clone()
+    }
     for i in 0..base {
         let slot = p.locals[i]
         if slot.loan_end == 0 && slot.dropped_ty != "" && !slot.roots.is_empty() && slot.drop_depth == p.depth &&

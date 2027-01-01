@@ -213,6 +213,111 @@ impl Storage {
 """
 
 POSITIVE = {
+    "slice_through_wrapped_pointer_and_tuple": """
+use std::{alloc::Layout, mem::MaybeUninit, ptr::NonNull, slice};
+trait Array { type Item; }
+impl<T> Array for [T; 4] { type Item = T; }
+enum Store<A: Array> { Inline(MaybeUninit<A>), Heap { ptr: NonNull<A::Item>, len: usize } }
+struct Buffer<A: Array> { data: Store<A>, count: usize }
+#[derive(Clone, Copy)]
+struct ReadPtr<T>(NonNull<T>);
+impl<T> ReadPtr<T> {
+    fn new(ptr: *const T) -> Option<Self> { NonNull::new(ptr as *mut T).map(Self) }
+    fn as_ptr(self) -> *const T { self.0.as_ptr() }
+}
+impl<A: Array> Store<A> {
+    fn inline(&self) -> ReadPtr<A::Item> {
+        match self {
+            Store::Inline(value) => ReadPtr::new(value.as_ptr() as *const A::Item).unwrap(),
+            _ => unreachable!(),
+        }
+    }
+    fn inline_mut(&mut self) -> NonNull<A::Item> {
+        match self {
+            Store::Inline(value) => NonNull::new(value.as_mut_ptr() as *mut A::Item).unwrap(),
+            _ => unreachable!(),
+        }
+    }
+    fn heap(&self) -> (ReadPtr<A::Item>, usize) {
+        match self { Store::Heap { ptr, len } => (ReadPtr(*ptr), *len), _ => unreachable!() }
+    }
+    fn heap_mut(&mut self) -> (NonNull<A::Item>, &mut usize) {
+        match self { Store::Heap { ptr, len } => (*ptr, len), _ => unreachable!() }
+    }
+}
+impl<A: Array> Buffer<A> {
+    fn triple(&self) -> (ReadPtr<A::Item>, usize, usize) {
+        if self.count > 4 {
+            let (ptr, len) = self.data.heap();
+            (ptr, len, self.count)
+        } else { (self.data.inline(), self.count, 4) }
+    }
+    fn triple_mut(&mut self) -> (NonNull<A::Item>, &mut usize, usize) {
+        if self.count > 4 {
+            let (ptr, len) = self.data.heap_mut();
+            (ptr, len, self.count)
+        } else { (self.data.inline_mut(), &mut self.count, 4) }
+    }
+}
+impl<A: Array> std::ops::Deref for Buffer<A> {
+    type Target = [A::Item];
+    fn deref(&self) -> &[A::Item] {
+        let (ptr, len, _) = self.triple();
+        unsafe { slice::from_raw_parts(ptr.as_ptr(), len) }
+    }
+}
+impl<A: Array> std::ops::DerefMut for Buffer<A> {
+    fn deref_mut(&mut self) -> &mut [A::Item] {
+        let (ptr, &mut len, _) = self.triple_mut();
+        unsafe { slice::from_raw_parts_mut(ptr.as_ptr(), len) }
+    }
+}
+fn main() {
+    let raw = MaybeUninit::new([2i32, 3, 4, 5]);
+    let mut a: Buffer<[i32; 4]> = Buffer { data: Store::Inline(raw), count: 2 };
+    let b: Store<[i32; 4]> = Store::Inline(raw);
+    println!("{}", a.data.inline().as_ptr() == b.inline().as_ptr());
+    a[0] += 10;
+    let local = &*a;
+    println!("{} {}", local.len(), local[0]);
+    let layout = Layout::from_size_align(32, 4).unwrap();
+    unsafe {
+        let ptr = NonNull::new(std::alloc::alloc(layout)).unwrap().cast::<i32>();
+        ptr.as_ptr().write(7);
+        ptr.as_ptr().add(1).write(8);
+        a.data = Store::Heap { ptr, len: 2 };
+        a.count = 8;
+        let exclusive = &mut *a;
+        exclusive[1] += 10;
+        println!("{} {}", a[0], a[1]);
+        std::alloc::dealloc(ptr.as_ptr() as *mut u8, layout);
+    }
+}
+""",
+    "delayed_pointer_type_from_copy": """
+use std::{alloc::Layout, ptr, ptr::NonNull};
+fn run(choose: bool) {
+    unsafe {
+        let layout = Layout::new::<i32>();
+        let raw = std::alloc::alloc_zeroed(layout);
+        let src = NonNull::new(raw).unwrap().cast::<i32>();
+        src.as_ptr().write(29);
+        let next;
+        if choose {
+            next = NonNull::new(std::alloc::alloc(layout)).unwrap().cast();
+            ptr::copy_nonoverlapping(src.as_ptr(), next.as_ptr(), 1);
+        } else {
+            let other = std::alloc::alloc(layout);
+            next = NonNull::new(other).unwrap().cast();
+            next.as_ptr().write(55);
+        }
+        println!("{}", next.as_ptr().read());
+        std::alloc::dealloc(raw, layout);
+        std::alloc::dealloc(next.as_ptr() as *mut u8, layout);
+    }
+}
+fn main() { run(true); run(false); }
+""",
     "allocator_resize_and_vector_recovery": """
 use std::{alloc::Layout, ptr::NonNull};
 fn main() {

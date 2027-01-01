@@ -385,7 +385,7 @@ fn Parser.cell_support(mut p: Parser, source: str) -> str fails { Diagnostic } {
         end.push("let _ = $name.into_inner(); ")
     }
     if p.raw_vectors {
-        body.push("\n@derive(Copy)\nstruct TtVecAddress { addr: u64, owned: bool = false, base: u64 = 0 }\n")
+        body.push("\n@derive(Copy)\nstruct TtVecAddress { addr: u64, owned: bool = false, base: u64 = 0, inline_slot: bool = false }\n")
     }
     if source.contains("TtStorageCursor") {
         body.push("\n@derive(Copy)\nenum TtStorageCursor { Inline(TtSpan), Allocation(TtVecAddress) }\n")
@@ -411,6 +411,9 @@ fn tt_new_base(mut arena: TtArena, size: u64, alignment: u64) -> u64 {
     let base = if offset == 0 { arena.next } else { arena.next + (alignment-offset) }
     arena.next = base + size + 1
     base
+}
+fn tt_identity(heap: TtHeap, n: u64, alignment: u64) -> u64 {
+    heap.arena.with({ mut arena => tt_new_base(mut arena,n + 1,alignment) })
 }
 fn tt_allocate(heap: TtHeap, layout: (u64,u64), zeroed: bool, from_vec:bool=false, origin:u64=0) -> TtVecAddress {
     heap.arena.with({ mut arena =>

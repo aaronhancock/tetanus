@@ -210,6 +210,14 @@ fn Parser.project_deref(mut p: Parser, v: Expr, at: lex.Token, mutable: bool = f
                 return .Some(Expr { code: "tt_view($root, $call)", ty: pointee(body.result), writable: true,
                                     slice_origin: root, slice_span: call, slice_parent: v.code.clone(), roots: borrow_roots(v) })
             }
+            let field = p.shared_storage(p.functions[n])
+            if field != "" {
+                let root = "${v.code}${field[p.functions[n].params[0].code.len()..]}"
+                p.check_backing(root, at)?
+                let call = "$method($input${v.code})$effect"
+                return .Some(Expr { code: call.clone(), ty:pointee(p.functions[n].result), slice_origin:root,
+                    slice_span:call, borrowed_place:true, roots:borrow_roots(v) })
+            }
             return .Some(Expr { code: "$method($input${v.code})$effect", ty: pointee(p.functions[n].result),
                                 borrowed_place: true, roots: borrow_roots(v) })
         }

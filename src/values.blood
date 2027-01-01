@@ -149,6 +149,7 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         if p.unsafe_depth == 0 { fail error_at(at, "from_raw_parts requires unsafe") }
         p.expect("(")?
         let base = p.expression(0, "")?
+        if p.allocations && integer_pointer(base.ty) && shared_slice(p.result) && p.split_origin != "" { return p.storage_raw(base, at, false)? }
         if !backed_ptr(base.ty) { fail error_at(at, "from_raw_parts requires a bounded collection pointer") }
         p.expect(",")?
         let len = p.arg_code("usize")?
@@ -724,7 +725,8 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     if ty.starts_with("#NonNull<") && name == "as_ptr" {
         p.expect("(")?
         p.expect(")")?
-        return expr(recv.code, "#AddrMut<${type_args(ty)[0]}>")
+        let item = type_args(ty)[0]
+        return Expr { code:recv.code.clone(), ty:if hint == "#AddrConst<$item>" { hint.clone() } else { "#AddrMut<$item>" }, slice_origin:recv.slice_origin.clone() }
     }
     if p.at("(") && (integer_pointer(ty) || backed_ptr(ty) || place_ptr(ty) ||
         (element(ty) != "" && (name == "as_mut_ptr" || name == "as_ptr" || name == "split_at_mut" ||
@@ -870,7 +872,8 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     if name == "deref" && p.at("(") && p.project_deref(Expr { code: recv.code.clone(), ty: ty.clone(), named_place: recv.named_place }, at)? is .Some(inner) {
         p.expect("(")?
         p.expect(")")?
-        return Expr { code: inner.code.clone(), ty: "&${inner.ty}", roots: borrow_roots(recv) }
+        return Expr { code: inner.code.clone(), ty: "&${inner.ty}", roots: borrow_roots(recv),
+                      slice_origin:inner.slice_origin.clone(), slice_span:inner.slice_span.clone() }
     }
     if name == "deref_mut" && p.at("(") {
         let source = recv.clone()

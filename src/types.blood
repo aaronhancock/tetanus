@@ -155,7 +155,7 @@ fn blood_type(ty: str) -> str {
     if payload != "" { return "Option<Vec<${blood_type(payload)}>>" }
     if ty.starts_with("#MaybeUninit<") {
         let inner = type_args(ty)[0]
-        if inline_array(inner) { return "(${blood_type(inner)}, [bool; ${array_extent(inner)}])" }
+        if inline_array(inner) { return "(${blood_type(inner)}, [bool; ${array_extent(inner)}], u64)" }
         return "Option<${blood_type(inner)}>"
     }
     if ty == "#TryFromIntError" || ty == "#Infallible" || ty == "#LocalAccessError" { return "()" }
@@ -761,8 +761,12 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     if p.eat(")") { return expr("()", "()") }
     let first = p.tokens[p.pos].clone()
     let expected = type_args(hint)
-    let inner = if hint.starts_with("(") && !expected.is_empty() { expected[0].clone() } else { hint.clone() }
     let start = p.pos
+    let inner = hint.clone()
+    if hint.starts_with("(") && !expected.is_empty() {
+        let end = p.outer_token(start,p.tokens.len(),")")
+        if p.outer_token(start,end,",") != end { inner = expected[0].clone() }
+    }
     let operator_hint = p.operator_match_hint(inner)
     let outer_place = p.mutable_place
     if start-1 == outer_place {
@@ -794,6 +798,12 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     if v.raw_slice && mutable_slice(v.ty) { return p.raw_pair(v, first)? }
     if mutable_slice(v.ty) && split_result(hint) {
         fail error_at(first, "use split_at_mut to establish disjoint mutable borrows")
+    }
+    if p.allocations && v.ty.starts_with("#BoundNonNull<") && inner == "#NonNull<${type_args(v.ty)[0]}>" {
+        let tag = p.slot_owner(v.slice_origin,type_args(v.ty)[0])
+        if tag == "" { fail error_at(first,"expected a stable storage owner") }
+        v.ty = inner.clone()
+        v.code = "({ let cursor = ${v.code}; assert cursor.start == 0u64; let .$tag(slots) = ${v.slice_origin} else { assert false }; TtVecAddress { addr: slots.2, inline_slot:true } })"
     }
     p.tuple_slice(mut v, inner, start)
     if inner == "&str" && (v.ty == "&String" || v.ty == "&str") {
@@ -948,6 +958,10 @@ fn Parser.tuple_let(mut p: Parser, borrowed: bool = false) -> str fails { Diagno
         }
         types[i] = pointee(types[i])
     }
+    let storage = value.slice_origin != "" && storage_tuple(value.ty)
+    if storage && refs[1] != "&mut " && names[1] != "_" {
+        fail error_at(at,"borrowed storage length requires an immediate Copy pattern")
+    }
     if split_result(value.ty) { return p.bind_pair(value, names, at)? }
     if !implicit && value.field_loans.len() == types.len() && !writes.contains(true) && !refs.contains("&") && !refs.contains("&mut ") {
         return p.bind_box_fields(value.field_loans, names, types)
@@ -962,6 +976,7 @@ fn Parser.tuple_let(mut p: Parser, borrowed: bool = false) -> str fails { Diagno
             p.locals[slot].loan_end = p.last_local_use(names[i])
         } else {
             output.push(p.bind(names[i], types[i], writes[i]))
+            if storage && i == 0 { p.locals[p.locals.len()-1].slice_origin = value.slice_origin.clone() }
             if tracked_reference(types[i]) && i < value.tuple_roots.len() && !value.tuple_roots[i].is_empty() {
                 let slot = p.locals.len()-1
                 p.locals[slot].roots = value.tuple_roots[i].clone()

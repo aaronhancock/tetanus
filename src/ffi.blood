@@ -128,6 +128,20 @@ fn Parser.foreign_call(mut p: Parser, index: u64, at: lex.Token) -> Expr fails {
     expr("TtLibm.${f.name}(${std.text.join(args, ", ")})", f.result)
 }
 
+const ALLOC_FAILURE_SERVICE: str = r#"
+extern service TtAllocFailure {
+    fn abort() = "abort"
+}
+
+fn tt_allocation_failure<T: ?Discard>(layout: (u64,u64)) -> T needs { std.sys.Stdio, TtAllocFailure } {
+    std.sys.Stdio.eprintln("memory allocation of ${layout.0} bytes failed")
+    TtAllocFailure.abort()
+    let none: Option<T> = .None
+    let .Some(value) = move none else { assert false }
+    value
+}
+"#
+
 const SPIN_SERVICE: str = r#"
 shareable extern service TtSpinHint {
     fn spin() = "tt_spin_loop_hint"
@@ -157,6 +171,7 @@ fn uses_spin_import(tokens: Vec<lex.Token>) -> bool {
 fn Parser.native_providers(p: Parser) -> Vec<str> {
     let providers: Vec<str> = []
     if !p.foreign.is_empty() { providers.push("TtLibm") }
+    if p.allocation_failure { providers.push("TtAllocFailure") }
     if p.spin_hint { providers.push("TtSpinHint") }
     providers
 }
@@ -192,6 +207,7 @@ fn converted_package(code: str) -> str {
         math = !symbols.is_empty()
         if code.contains("\n$ABS_DECL") { symbols.push(literal.quote("abs")) }
     }
+    if code.contains(ALLOC_FAILURE_SERVICE) { symbols.push(literal.quote("abort")) }
     if spin { symbols.push(literal.quote("tt_spin_loop_hint")) }
     if !symbols.is_empty() {
         manifest.push(", ffi: Ffi { symbols: [${std.text.join(symbols, ", ")}]")

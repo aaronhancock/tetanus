@@ -1124,7 +1124,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         }
         if name == "alloc" && sequence_at(p.tokens, p.pos, ["::", "alloc", "::"]) {
             p.pos += 3
-            return p.allocation_op(t)?
+            return p.allocation_op(t,hint)?
         }
         if name == "std" || name == "core" || name == "mem" { return p.memory_operation(t, hint, statement)? }
         for alias in p.aliases {
@@ -1316,7 +1316,9 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str, mut_place: bool = false)
         let source = v.clone()
         source.ty = ty.clone()
         source.writable = writable
-        if p.project_deref(source, at, mut_place)? is .Some(view) && slice_type(view.ty) {
+        let end = p.outer_token(p.pos,p.tokens.len(),close)
+        let modify = mut_place || (end+1 < p.tokens.len() && assignment(p.tokens[end+1].text))
+        if p.project_deref(source, at, modify)? is .Some(view) && slice_type(view.ty) {
             return p.subscript(view, close)?
         }
         fail error_at(at, "cannot index '${v.ty}'")
@@ -1360,6 +1362,12 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str, mut_place: bool = false)
         if v.slice_span != "" && p.slot_owner(v.slice_origin, item) != "" {
             let tag = p.slot_owner(v.slice_origin, item)
             let read = "({ let i = tt_index(${v.slice_span}, $first); let .$tag(slots) = ${v.slice_origin} else { assert false }; assert slots.1[i]; slots.0[i] })"
+            if p.allocations && p.slot_heap(v.slice_origin,item,at)? is .Some(t) {
+                let width = scalar_width(item) ?? fail error_at(at, "expected a sized scalar")
+                let load = "tt_load(heap, tt_step(heap, data.${t.field}, i, ${width}u64, false), ${width}u64, ${width}u64)"
+                if blood_type(item) != "u64" { load.push(".to_${blood_type(item)}()") }
+                read = "({ let i = tt_index(${v.slice_span}, $first); if ${v.slice_origin} is .$tag(slots) { assert slots.1[i]; slots.0[i] } else { let .${t.variant}(data) = ${v.slice_origin} else { assert false }; $load } })"
+            }
             return Expr { code: read, ty: item, writable, indexed: true, slice_origin: v.slice_origin.clone(),
                           slice_span: v.slice_span.clone(), element_index: first, roots: v.roots.clone() }
         }

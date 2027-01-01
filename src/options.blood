@@ -269,6 +269,27 @@ fn Parser.callback(mut p: Parser, parameter: str, hint: str, inline: bool) -> Ca
         let _ = p.take()?
         return Callback { arg, body: expr("Result.${at.text}<${blood_type(args[0])}, ${blood_type(args[1])}>(move $arg)", hint) }
     }
+    if !arg.is_empty() && !is_ref(parameter) && (p.copy_capture(parameter) || parameter == "String") &&
+        (p.tokens[p.pos+1].text == ")" || p.tokens[p.pos+1].text == ",") {
+        let target = if at.text == "Self" { p.owner.clone() } else { at.text.clone() }
+        let shadowed = for b in p.locals { if b.name == at.text { break true } } else { false }
+        if !shadowed && p.record(type_name(target)) is .Some(index) {
+            let record = p.records[index]
+            if record.tuple && record.fields.len() == 1 && record.lifetimes.is_empty() {
+                let field = record.fields[0]
+                field.visible(at)?
+                let params = record.types_for(target)
+                infer(mut params, field.ty, parameter, at)?
+                if !params.is_empty() { p.resolve_bounds(mut params, at)? }
+                require_type(at, p.concrete_type(field.ty, params, at)?, parameter)?
+                let ty = if params.is_empty() { record.name.clone() }
+                    else { compound(record.name, [b.ty.clone() for b in params]) }
+                require_type(at, hint, ty)?
+                let _ = p.take()?
+                return Callback { arg, body: expr("${p.storage_type(ty)?} { ${field.code}: $arg }", ty) }
+            }
+        }
+    }
     if !arg.is_empty() && native_checked_method(at.text, "checked_next_power_of_two") &&
         sequence_at(p.tokens, p.pos+1, ["::", "checked_next_power_of_two"]) {
         require_type(at, at.text, parameter)?

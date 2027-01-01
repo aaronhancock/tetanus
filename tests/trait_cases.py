@@ -299,6 +299,45 @@ fn endpoints<T>() -> (Writer<T>, Reader<T>) {
 """
 
 VALID = {
+    "associated_argument_from_expected_result": """
+trait Source { type Item; }
+struct Words;
+impl Source for Words { type Item = u16; }
+struct Slot<A: Source> { value: A::Item }
+impl<A: Source> Slot<A> {
+    fn place(value: A::Item) -> Self { Slot { value } }
+}
+fn main() {
+    let slot: Slot<Words> = Slot::place(13u16);
+    println!("{}", slot.value);
+}
+""",
+    "cross_module_named_enum_fields": """
+mod model {
+    pub enum Entry<T> { Empty, Item { value: T } }
+}
+mod producer {
+    pub fn make() -> crate::model::Entry<i32> { crate::model::Entry::Item { value: 42 } }
+}
+fn main() {
+    let n = match producer::make() {
+        model::Entry::Item { value } => value,
+        model::Entry::Empty => 0,
+    };
+    println!("{}", n);
+}
+""",
+    "tuple_constructor_callback": """
+struct Wrapper<T>(T);
+impl<T> Wrapper<T> {
+    fn wrap(x: Option<T>) -> Option<Self> { x.map(Self) }
+}
+fn main() {
+    let a = Wrapper::wrap(Some(17u16)).unwrap();
+    let b = Some(String::from("saved")).map(Wrapper).unwrap();
+    println!("{} {} {}", a.0, b.0, Wrapper::<i32>::wrap(None).is_none());
+}
+""",
     "generic_self_associated_call": """
 struct Holder<T> { value: T }
 impl<T> Holder<T> {
@@ -1380,6 +1419,14 @@ fn main() {
 }
 
 INVALID = {
+    "enum_variant_fields_forbid_visibility_modifier": """
+pub enum Entry { Item { pub value: i32 } }
+fn main() {}
+""",
+    "private_struct_field_across_modules": """
+mod model { pub struct Entry { value: i32 } }
+fn main() { let _ = model::Entry { value: 42 }; }
+""",
     "tuple_factory_conflicting_arguments": TUPLE_FACTORY + """
 fn main() {
     let (writer, reader) = endpoints();

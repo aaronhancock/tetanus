@@ -133,7 +133,87 @@ fn Parser.slot_owner(p: Parser, root: str, item: str) -> str {
     ""
 }
 
+fn Parser.shared_storage(p: Parser, f: Function) -> str {
+    if !p.allocations || !shared_slice(f.result) || f.params.len() != 1 || !is_ref(f.params[0].ty) ||
+        !f.regions.outlives(f.regions.inputs[0].1, f.regions.output) { return "" }
+    let raw = for i in f.start..f.end {
+        if p.tokens[i].text == "from_raw_parts" { break true }
+    } else { false }
+    if !raw { return "" }
+    let b = f.params[0]
+    let item = element(pointee(f.result))
+    p.storage_parameter(b,item)
+}
+
+fn storage_tuple(ty: str) -> bool {
+    if !ty.starts_with("(#NonNull<") { return false }
+    let fields = type_args(ty)
+    fields.len() >= 3 && fields[1].starts_with("&mut ") && scalar_loan_item(pointee(fields[1]))
+}
+
+fn Parser.storage_parameter(p: Parser, b: Binding, item: str) -> str {
+    let ty = pointee(b.ty)
+    if p.slot_variant(ty, item) != "" { return b.code.clone() }
+    let .Some(n) = p.record(ty) else { return "" }
+    let rec = p.records[n]
+    let root = ""
+    for field in rec.fields {
+        let ft = substitute(field.ty, rec.types_for(ty))
+        if p.slot_variant(ft, item) == "" { continue }
+        if root != "" { return "" }
+        root = "${b.code}.${field.code}"
+    }
+    root
+}
+
+fn Parser.slot_heap(p: Parser, root: str, item: str, at: lex.Token) -> Option<ScalarPlace> fails { Diagnostic } {
+    let ty = ""
+    for b in p.locals {
+        if root == b.code { ty = pointee(b.ty); break }
+        if root.starts_with("${b.code}.f_") && p.record(pointee(b.ty)) is .Some(n) {
+            let rec = p.records[n]
+            for field in rec.fields {
+                if root == "${b.code}.${field.code}" { ty = substitute(field.ty, rec.types_for(pointee(b.ty))) }
+            }
+        }
+    }
+    let .Some(i) = p.enum_index(type_name(ty)) else { return .None }
+    let e = p.enums[i]
+    let target: Option<ScalarPlace> = .None
+    for v in e.variants {
+        if !p.named_variant(v.ty) { continue }
+        let .Some(r) = p.record(v.ty) else { continue }
+        let rec = p.records[r]
+        let mapping = rec.types_for(substitute(v.ty, e.arguments(ty)))
+        for field in rec.fields {
+            let ft = p.concrete_type(field.ty, mapping, at)?
+            if ft != "#NonNull<$item>" { continue }
+            if target.is_some() { return .None }
+            target = .Some(ScalarPlace { owner:root.clone(), variant:v.code.clone(), field:field.code.clone() })
+        }
+    }
+    target
+}
+
+fn Parser.storage_raw(mut p: Parser, ptr: Expr, at: lex.Token, mutable: bool) -> Expr fails { Diagnostic } {
+    let item = type_args(ptr.ty)[0]
+    let width = scalar_width(item) ?? fail error_at(at, "expected a sized scalar")
+    let root = p.split_origin
+    let tag = p.slot_owner(root, item)
+    if tag == "" { fail error_at(at, "expected a unique storage owner") }
+    p.expect(",")?
+    let len = p.arg_code("usize")?
+    p.finish_args()?
+    let span = "({ let address = ${ptr.code}; let n = $len; if address.inline_slot { let .$tag(slots) = $root else { assert false }; assert address.addr == slots.2; assert n <= slots.1.len(); for i in 0..n { assert slots.1[i] } } else { "
+    if p.slot_heap(root,item,at)? is .Some(t) {
+        span.push("let .${t.variant}(data) = $root else { assert false }; let backing = data.${t.field}; assert address.addr == backing.addr && address.base == backing.base && address.owned == backing.owned; let _ = tt_step(heap,address,n,${width}u64,false); ")
+    } else { span.push("assert false; ") }
+    span.push("}; tt_full(n) })")
+    Expr { code:span.clone(), ty:if mutable { "&mut [$item]" } else { "&[$item]" }, writable:mutable, slice_span:span, slice_origin:root.clone(), roots:[root.split(".")[0].clone()] }
+}
+
 fn Parser.split_parameter(p: Parser, f: Function, at: lex.Token) -> str fails { Diagnostic } {
+    if shared_slice(f.result) { return p.shared_storage(f) }
     if p.slot_provider(f) { return f.params[0].code.clone() }
     if f.result.starts_with("&mut ") {
         let origin = ""
@@ -324,6 +404,9 @@ fn Parser.raw_slice(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
     if p.unsafe_depth == 0 { fail error_at(at, "from_raw_parts_mut requires unsafe") }
     p.expect("(")?
     let ptr = p.expression(0, "")?
+    if p.allocations && ptr.ty.starts_with("#AddrMut<") && mutable_slice(p.result) && p.slot_owner(p.split_origin, type_args(ptr.ty)[0]) != "" {
+        return p.storage_raw(ptr, at, true)?
+    }
     p.expect(",")?
     let len = p.arg_code("usize")?
     p.finish_args()?
@@ -674,6 +757,11 @@ fn inline_array(ty: str) -> bool {
     integer.valid(item) && !integer.wide(item)
 }
 
+fn Parser.slot_id(p: Parser, ty: str) -> str {
+    let width = scalar_width(element(ty)) ?? 0u64
+    if p.allocations && width > 0 { "tt_identity(heap, ${array_extent(ty)}u64*${width}u64, ${width}u64)" } else { "0u64" }
+}
+
 fn Parser.inline_mask(p: Parser, root: str) -> str {
     if !root.ends_with(".0") { return "" }
     for b in p.locals {
@@ -708,7 +796,7 @@ fn Parser.uninit_value(mut p: Parser, at: lex.Token, hint: str, wrapped: bool) -
             return expr("Option.Some<TtWaker>(move (${v.code}))", "#MaybeUninit<#Waker>")
         }
         if inline_array(v.ty) {
-            return expr("(${v.code}, [true; ${array_extent(v.ty)}])", "#MaybeUninit<${v.ty}>")
+            return expr("(${v.code}, [true; ${array_extent(v.ty)}], ${p.slot_id(v.ty)})", "#MaybeUninit<${v.ty}>")
         }
         if !copy_scalar(v.ty) { fail error_at(at, "expected a scalar storage type") }
         return expr("Option.Some<${blood_type(v.ty)}>(${v.code})", "#MaybeUninit<${v.ty}>")
@@ -719,7 +807,7 @@ fn Parser.uninit_value(mut p: Parser, at: lex.Token, hint: str, wrapped: bool) -
     if wrapped && !sequence_at(p.tokens, p.pos, [".", "assume_init"]) {
         if inline_array(ty) {
             let n = array_extent(ty)
-            return expr("([0${blood_type(element(ty))}; $n], [false; $n])", "#MaybeUninit<$ty>")
+            return expr("([0${blood_type(element(ty))}; $n], [false; $n], ${p.slot_id(ty)})", "#MaybeUninit<$ty>")
         }
         if !copy_scalar(ty) && ty != "#Waker" { fail error_at(at, "expected a scalar storage type or Waker") }
         return expr("Option.None<${blood_type(ty)}>", "#MaybeUninit<$ty>")
@@ -735,7 +823,7 @@ fn Parser.uninit_value(mut p: Parser, at: lex.Token, hint: str, wrapped: bool) -
     if ty.starts_with("#MaybeUninit<[") && inline_array(type_args(ty)[0]) {
         let a = type_args(ty)[0]
         let n = array_extent(a)
-        return expr("([0${blood_type(element(a))}; $n], [false; $n])", ty)
+        return expr("([0${blood_type(element(a))}; $n], [false; $n], ${p.slot_id(a)})", ty)
     }
     p.validate_type(ty)?
     expr(p.empty_storage(ty, at, 0)?, ty)

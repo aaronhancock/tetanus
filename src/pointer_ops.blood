@@ -515,7 +515,15 @@ fn tt_ptr_to_slots(xs: [u8], src: TtSpan, mut slots: [Option<u8>], dst: TtSpan, 
     out
 }
 
-fn Parser.allocation_op(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
+fn Parser.allocation_op(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    if p.eat("handle_alloc_error") {
+        p.expect("(")?
+        let layout = p.arg_code("#Layout")?
+        p.finish_args()?
+        let ty = if hint == "()" || (hint.is_empty() && p.at(";")) { "<()>" }
+            else if hint.is_empty() { "" } else { "<${p.storage_type(hint)?}>" }
+        return expr("tt_allocation_failure$ty($layout)", "!")
+    }
     if !p.allocations || p.unsafe_depth == 0 { fail error_at(at, "allocation requires unsafe") }
     let op = p.ident()?
     p.expect("(")?
@@ -625,7 +633,14 @@ fn Parser.copy_allocation(p: Parser, src: Expr, dst: Expr, at: lex.Token) -> str
     let n = scalar_width(item) ?? fail error_at(at, "unknown element width")
     let strict = at.text.ends_with("nonoverlapping")
     let direct = "tt_allocation_copy(heap, source, to, count, ${n}u64, $strict)"
-    if integer_pointer(src.ty) && integer_pointer(dst.ty) { return direct }
+    if integer_pointer(src.ty) && integer_pointer(dst.ty) {
+        let tag = p.slot_owner(src.slice_origin,item)
+        if tag == "" { return direct }
+        let root = src.slice_origin
+        let bits = if blood_type(item) == "u64" { "slots.0[j]" } else { "slots.0[j].to_u64()" }
+        let copy = "let .$tag(slots) = $root else { assert false }; assert source.addr == slots.2 && count <= slots.1.len(); for j in 0..count { let address = tt_step(heap,to,j,${n}u64,false); tt_store(heap,address,${n}u64,${n}u64,$bits,slots.1[j]) }"
+        return "if source.inline_slot { $copy } else { $direct }"
+    }
     let writing = integer_pointer(src.ty)
     let local = if writing { dst } else { src }
     let remote = if writing { "source" } else { "to" }

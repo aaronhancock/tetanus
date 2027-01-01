@@ -654,6 +654,42 @@ fn Parser.cell_context(p: Parser, name: str) -> str {
     ""
 }
 
+// The element type of a known source also constrains the destination
+// of a pointer copy. This can resolve a preceding NonNull::cast().
+fn Parser.delayed_pointer_context(p: Parser, name: str) -> str {
+    let depth = 0u64
+    let i = p.pos
+    while i+6 < p.tokens.len() {
+        let token = p.tokens[i]
+        if token.text == "}" && depth == 0 { break }
+        if token.text == "}" { depth -= 1 }
+        if token.text == "{" { depth += 1 }
+        if token.text == name && (p.tokens[i-1].text == "let" ||
+            (i >= 2 && p.tokens[i-1].text == "mut" && p.tokens[i-2].text == "let")) { break }
+        if token.text == name && sequence_at(p.tokens, i+1, [".", "as_ptr", "(", ")", ","]) {
+            let (open, slot) = p.argument_position(i)
+            if open >= 3 && slot == 1 && p.tokens[open].text == "(" &&
+                p.tokens[open-3].text == "ptr" && p.tokens[open-2].text == "::" &&
+                (p.tokens[open-1].text == "copy" || p.tokens[open-1].text == "copy_nonoverlapping") &&
+                sequence_at(p.tokens, open+2, [".", "as_ptr", "(", ")", ","]) && i == open+7 {
+                let source = p.tokens[open+1].text
+                let j = p.locals.len()
+                while j > 0 {
+                    j -= 1
+                    let local = p.locals[j]
+                    if local.name != source { continue }
+                    if local.ty.starts_with("#NonNull<") || local.ty.starts_with("#BoundNonNull<") || local.ty.starts_with("#SelectedNonNull<") {
+                        return "#NonNull<${type_args(local.ty)[0]}>"
+                    }
+                    break
+                }
+            }
+        }
+        i += 1
+    }
+    ""
+}
+
 fn Parser.argument_position(p: Parser, start: u64, floor: u64 = std.u64.MAX) -> (u64, u64) {
     let slot = 0u64
     let level = 0u64

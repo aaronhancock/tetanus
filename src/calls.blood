@@ -392,6 +392,16 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     let loan_input = pointer_source(pointer_contract)
     let exclusive_root = ""
     let region_receiver = receiver.clone()
+    // A concrete result can fix an inherent owner's type before resolving
+    // an associated type used by one of its arguments.
+    if receiver.is_none() && f.owner_params > 0 && hint != "" && type_name(f.result) == type_name(hint) &&
+        (for param in f.params { if param.ty.contains("#Projection") { break true } } else { false }) {
+        let end = p.outer_token(p.pos+1, p.tokens.len(), ")")
+        let next = if end+1 < p.tokens.len() { p.tokens[end+1].text.clone() } else { "" }
+        if next == ";" || next == "}" || next == "," || next == ")" {
+            infer(mut types, f.result, hint, at)?
+        }
+    }
     if receiver is .Some(original) {
         let v = original.clone()
         if f.params.is_empty() || (f.params[0].name != "self" && at.kind != "poll_value") {
@@ -528,6 +538,12 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             callback.clone()
         } else if expected == "&#Waker" { p.expression(0, "#WakerBorrowArgument")? }
         else { p.expression(0, suggestion)? }
+        if p.allocations && expected.starts_with("#AddrConst<") && value.ty.starts_with("#BoundConst<") && p.inline_mask(value.slice_origin) != "" {
+            let item = type_args(value.ty)[0]
+            value.ty = "#AddrConst<$item>"
+            let root = value.slice_origin
+            value.code = "({ let cursor = ${value.code}; assert cursor.start == 0u64; TtVecAddress { addr: ${root[..root.len()-2]}.2, inline_slot: true } })"
+        }
         if expected == "&#Waker" && (value.ty == "#WakerSnapshot" || value.ty == "#NoopWakerRef") {
             if f.io || !p.region_free_result(f.result) { fail error_at(first, "temporary Waker cannot escape a call") }
             if value.ty == "#WakerSnapshot" && !args.is_empty() {
@@ -932,6 +948,23 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         n -= 1
         let (handle, view) = shared_views[n]
         invoke = "($handle).with({ $view => $invoke })"
+    }
+    if p.allocations && storage_tuple(result) && p.functions[target].params.len() == 1 {
+        let owner = p.functions[target].params[0]
+        let field = p.storage_parameter(owner,type_args(type_args(result)[0])[0])
+        if field != "" && owner.ty.starts_with("&mut ") {
+            let index = if p.cell_mode { 1u64 } else { 0u64 }
+            if !args[index].starts_with("mut ") || !p.at(";") { fail error_at(at,"destructure the borrowed storage tuple immediately") }
+            slice_origin = "${args[index][4..]}${field[owner.code.len()..]}"
+            p.check_backing(slice_origin,at)?
+        }
+    }
+    let field = p.shared_storage(p.functions[target])
+    if field != "" {
+        let offset = if p.cell_mode { 1u64 } else { 0u64 }
+        let root = "${args[offset]}${field[p.functions[target].params[0].code.len()..]}"
+        p.check_backing(root, at)?
+        return Expr { code:invoke.clone(), ty:result.clone(), roots, slice_origin:root, slice_span:invoke }
     }
     Expr { code: invoke, ty: result.clone(), roots, slice_origin, exclusive_root, tuple_target: projected, slice_parent: byte_parent,
            opaque_iterator: result.starts_with("#Sequence<") && reference_collection(result),
