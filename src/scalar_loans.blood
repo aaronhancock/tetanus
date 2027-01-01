@@ -101,3 +101,152 @@ fn Parser.check_scalar_callback(p: Parser, wrapper: Function, bound: Binding, ta
         j += 1
     }
 }
+
+fn Parser.scalar_projection(p: Parser, input: str, output: str, owner: str) -> Option<ScalarPlace> {
+    if !output.starts_with("(") || !output.contains("&mut ") || !input.starts_with("&mut ") { return .None }
+    let fields = type_args(output)
+    if fields.len() != 2 || !p.copy_capture(fields[0]) || !fields[1].starts_with("&mut ") || !scalar_loan_item(pointee(fields[1])) { return .None }
+    let ty = pointee(input)
+    let .Some(i) = p.enum_index(type_name(ty)) else { return .None }
+    let e = p.enums[i]
+    let result: Option<ScalarPlace> = .None
+    for v in e.variants {
+        if !p.named_variant(v.ty) { continue }
+        let .Some(r) = p.record(v.ty) else { continue }
+        let record = p.records[r]
+        let mapping = record.types_for(substitute(v.ty, e.arguments(ty)))
+        for field in record.fields {
+            if substitute(field.ty, mapping) != pointee(fields[1]) { continue }
+            if result.is_some() { return .None }
+            result = .Some(ScalarPlace { owner: owner.clone(), variant: v.code.clone(), field: field.code.clone() })
+        }
+    }
+    result
+}
+
+fn Parser.scalar_source(p: Parser, f: Function) -> Option<ScalarPlace> {
+    if f.params.len() != 1 { return .None }
+    p.scalar_projection(f.params[0].ty, f.result, f.params[0].code)
+}
+
+fn Parser.retargets(p: Parser, name: str, end: u64) -> bool {
+    if end <= p.pos { return false }
+    for i in p.pos..end {
+        if p.tokens[i].text == name && p.tokens[i+1].text == "=" && p.tokens[i-1].text != "*" { return true }
+    }
+    false
+}
+
+fn Parser.check_selected(p: Parser, index: u64, field: str, at: lex.Token) fails { Diagnostic } {
+    let local = p.locals[index]
+    for reservation in p.reservations {
+        if reservation.starts_with("#selected:") && overlapping_fields(reservation[10..], "${local.code}$field") {
+            fail error_at(at, "argument conflicts with a selected scalar borrow")
+        }
+    }
+    for i in 0..p.locals.len() {
+        if i == index || p.locals[i].targets.is_empty() || p.locals[i].loan_end < p.pos { continue }
+        let lender = p.locals[i]
+        if lender.roots.contains(local.code) { fail error_at(at, "use of a reborrowed scalar reference") }
+        for target in lender.targets {
+            if overlapping_fields(target.owner, "${local.code}$field") && !p.replaced_before_use(lender) {
+                fail error_at(at, "cannot use '${local.name}' while its scalar field is exclusively borrowed")
+            }
+        }
+    }
+}
+
+fn Parser.reserve_selected(mut p: Parser, selector: str, exclusive: bool) {
+    if exclusive { p.reservations.push("#exclusive:$selector") }
+    for b in p.locals {
+        if b.code != selector { continue }
+        for place in b.targets { p.reservations.push("#selected:${place.owner}") }
+        break
+    }
+}
+
+// The current place dies on a straight-line path that overwrites the
+// reference before any subsequent dereference. Never cross a branch.
+fn Parser.replaced_before_use(p: Parser, b: Binding) -> bool {
+    if !b.writable { return false }
+    let literal = false
+    for i in p.pos..b.loan_end {
+        let t = p.tokens[i]
+        if !literal && i >= 2 && t.text == "{" && p.tokens[i-2].text == "::" && p.tokens[i-1].kind == "id" {
+            literal = true
+            continue
+        }
+        if literal && t.text == "}" { literal = false; continue }
+        if literal && t.text == b.name && p.tokens[i+1].text == ":" { continue }
+        if t.text == "{" || t.text == "}" || t.text == "?" || t.text == "break" || t.text == "continue" || t.kind == "str" { return false }
+        if t.text == b.name {
+            return !literal && i+3 < p.tokens.len() && p.tokens[i-1].text == ";" && p.tokens[i+1].text == "=" &&
+                p.tokens[i+2].kind == "id" && p.tokens[i+2].text != b.name && p.tokens[i+3].text == ";"
+        }
+    }
+    false
+}
+
+fn Binding.read_selected(b: Binding) -> str {
+    let i = b.targets.len()
+    let result = ""
+    while i > 0 {
+        i -= 1
+        let t = b.targets[i]
+        let code = if t.variant == "" { t.owner.clone() } else {
+            "({ let .${t.variant}(payload) = ${t.owner} else { assert false }; payload.${t.field} })"
+        }
+        if result == "" { result = code.clone() }
+        else { result = "(if ${b.code} == ${i}u64 { $code } else { $result })" }
+    }
+    result
+}
+
+fn Parser.redirect_scalar(mut p: Parser, lhs: Expr, op: lex.Token) -> str fails { Diagnostic } {
+    if op.text != "=" { fail error_at(op, "expected a reference assignment") }
+    let i = for n in 0..p.locals.len() { if p.locals[n].code == lhs.selector { break n } } else { fail error_at(op, "missing reference binding") }
+    if !p.loop_bases.is_empty() && i < p.loop_bases[p.loop_bases.len()-1] {
+        fail error_at(op, "cannot carry a changed scalar reference across loop iterations")
+    }
+    let rhs = p.expression(0, lhs.ty)?
+    require_type(op, lhs.ty, rhs.ty)?
+    let place = if rhs.selector != "" {
+        for b in p.locals {
+            if b.code == rhs.selector && b.targets.len() == 1 { break b.targets[0].clone() }
+        } else { fail error_at(op, "expected a single scalar target") }
+    } else {
+        if rhs.code == "" || rhs.scalar_loan != "" || rhs.projected_slot != "" { fail error_at(op, "expected a stable scalar place") }
+        ScalarPlace { owner: rhs.code.clone() }
+    }
+    let owner = for b in p.locals {
+        if b.code == place.owner || place.owner.starts_with("${b.code}.f_") { break b.scope_depth }
+    } else { fail error_at(op, "expected a named scalar backing") }
+    if owner != std.u64.MAX && owner > p.locals[i].scope_depth { fail error_at(op, "scalar reference outlives backing") }
+    if p.locals[i].scope_depth == p.depth {
+        p.locals[i].targets.clear()
+        p.locals[i].roots.clear()
+    }
+    if rhs.named_place || rhs.selector != "" {
+        let source = if rhs.selector != "" { rhs.selector.clone() } else { rhs.code.clone() }
+        p.locals[i].roots.push(source)
+    }
+    let target = p.locals[i].targets.len()
+    p.locals[i].targets.push(place.clone())
+    "${lhs.selector} = ${target}u64"
+}
+
+fn Parser.write_selected(p: Parser, lhs: Expr, op: lex.Token, rhs: Expr) -> str fails { Diagnostic } {
+    let b = for local in p.locals { if local.code == lhs.selector { break local.clone() } } else { fail error_at(op, "missing scalar selector") }
+    let i = b.targets.len()
+    let result = ""
+    while i > 0 {
+        i -= 1
+        let t = b.targets[i]
+        let code = if t.variant == "" { "${t.owner} ${op.text} assigned" } else {
+            "let .${t.variant}(payload) = move ${t.owner} else { assert false }; defer ${t.owner} = .${t.variant}(move payload); payload.${t.field} ${op.text} assigned"
+        }
+        if result == "" { result = code.clone() }
+        else { result = "if ${b.code} == ${i}u64 { $code } else { $result }" }
+    }
+    "({ let assigned = ${rhs.code}; $result })"
+}

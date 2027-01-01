@@ -407,6 +407,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     if value.ty.contains("#closure") && !value.ty.starts_with("&mut #closure") {
         fail error_at(at, "unsupported closure escape from an expression")
     }
+    if value.tuple_target.is_some() && name != "_" { fail error_at(at, "destructure the borrowed tuple at its call site") }
     if p.at("..") { value = p.stored_range(value, at)? }
     if wide_ptr(hint) && (is_ref(value.ty) || wide_ptr(value.ty)) {
         value = p.slice_pointer(value, hint, at)?
@@ -865,6 +866,7 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     if pinned_slice_binding(lhs.ty) { fail error_at(op, "replacing a pinned slice reference is unsupported") }
     if p.scalar_loan_cells && p.scalar_loan_record(lhs.ty) { fail error_at(op, "rebind the record carrying a mutable loan in a new local") }
     if optional_split_item(lhs.ty) != "" { fail error_at(op, "rebind the optional split result in a new local") }
+    if lhs.selector != "" && lhs.ty.starts_with("&mut ") { return p.redirect_scalar(lhs, op)? }
     if lhs.ty.starts_with("&mut ") && !mutable_slice(lhs.ty) {
         fail error_at(op, "reassigning an exclusive reference requires a new backing place")
     }
@@ -955,6 +957,7 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     if lhs.indexed && lhs.slice_span != "" && p.slice_enum(lhs.slice_origin, lhs.ty, op)? is .Some(i) {
         return enum_access(p.enums[i], lhs.slice_origin, lhs.slice_span, lhs.element_index, op.text, rhs.code)
     }
+    if lhs.selector != "" { return p.write_selected(lhs, op, rhs)? }
     if lhs.scalar_loan != "" { return p.assign_scalar_loan(lhs, op, rhs)? }
     if (lhs.ty.starts_with("Option<&") || reference_collection(lhs.ty) || p.result_slice_value(lhs.ty)) && !rhs.roots.is_empty() {
         for c in p.closures {
@@ -1134,6 +1137,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
     let source = ""
     let begin = p.pos
     let exclusive_root = ""
+    let returned_place: Option<ScalarPlace> = .None
     let returns_span = false
     let span_parent = ""
     let span_backing: Option<ByteBacking> = .None
@@ -1257,6 +1261,9 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                 value.code = stored_value(value)
             }
             out.push("return")
+            if p.defining_function is .Some(index) && p.scalar_source(p.functions[index]).is_some() {
+                fail error_at(at, "tuple loan requires a checked tail match")
+            }
             if p.result.starts_with("#NonNull<") && p.split_origin != "" && value.ty != "!" && value.slice_origin != p.split_origin {
                 fail error_at(at, "pointer must borrow the input array")
             }
@@ -1383,7 +1390,19 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                     p.transfer_local(value.code)
                     value.code = stored_value(value)
                 }
+                if value.tuple_target is .Some(t) {
+                    for i in base..p.locals.len() {
+                        let place = p.locals[i].code
+                        if t.owner == place || t.owner.starts_with("$place.") { fail error_at(at, "tuple borrows local storage") }
+                    }
+                    returned_place = value.tuple_target.clone()
+                }
                 returns_span = value.ty.starts_with("&mut [") && value.slice_span != ""
+                if p.depth == 1 && value.ty != "!" && p.defining_function is .Some(index) && p.scalar_source(p.functions[index]) is .Some(t) {
+                    if value.tuple_target is .Some(target) {
+                        if target.owner != t.owner || target.variant != t.variant || target.field != t.field { fail error_at(at, "wrong tuple lender") }
+                    } else { fail error_at(at, "missing tuple lender") }
+                }
                 if p.depth == 1 && p.result.starts_with("#NonNull<") && p.split_origin != "" && value.ty != "!" && value.slice_origin != p.split_origin {
                     fail error_at(at, "pointer must borrow the input array")
                 }
@@ -1459,7 +1478,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
         return Expr { code: "tt_view($source, ($out))", ty, slice_origin: source,
                       slice_span: "($out)", block_like: true, roots, slice_parent: span_parent }
     }
-    Expr { code: out, ty, block_like: true, slice_origin: source, roots, moved_place, exclusive_root, vec_capacity, vec_address,
+    Expr { code: out, ty, block_like: true, tuple_target: returned_place, slice_origin: source, roots, moved_place, exclusive_root, vec_capacity, vec_address,
            byte_backing: span_backing, slice_parent: span_parent }
 }
 
@@ -1633,6 +1652,9 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     if p.eat("else") {
         let expected = if hint == "" && yes.ty != "!" { yes.ty.clone() } else { hint.clone() }
         let other = if p.at("if") { p.expression(0, expected)? } else { p.block(expected)? }
+        if yes.tuple_target.is_some() || other.tuple_target.is_some() {
+            fail error_at(at, "destructure the borrowed tuple before branching")
+        }
         if yes.ty != "!" {
             for i in vacant {
                 if !initialized.contains(i) && p.locals[i].ty != "#dropped" {

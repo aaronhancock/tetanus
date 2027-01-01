@@ -763,12 +763,22 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             p.transfer_local(value.code)
             value.code = slice_cursor_value(value)
         }
+        if value.tuple_target.is_some() { fail error_at(at, "destructure the borrowed tuple before passing it") }
         if value.scalar_loan != "" && ty.starts_with("&mut ") {
             for root in borrow_roots(value) { p.reservations.push("#exclusive:$root") }
         }
         // Materializing an object reads its owner. Evaluate earlier value
         // arguments first, since they can update that same owner.
-        if p.scalar_loan_param(f, i) {
+        if value.selector != "" && ty.starts_with("&mut ") {
+            if !p.region_free_result(f.result) { fail error_at(at, "selected scalar reference must not escape") }
+            p.reserve_selected(value.selector, true)
+            let slot = "selected_arg_${p.pos}"
+            let op = at.clone()
+            op.text = "="
+            let write = p.write_selected(value, op, expr(slot, pointee(ty)))?
+            object_setup.push("let $slot = ${value.code}; defer { $write }; ")
+            args.push("mut $slot")
+        } else if p.scalar_loan_param(f, i) {
             if value.scalar_loan == "" { fail error_at(at, "returned scalar loan needs a stable local or carried input") }
             args.push(value.scalar_loan.clone())
             add_roots(mut roots, value)
@@ -813,6 +823,15 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
                 slice_origin = "${args[i][4..]}${base[local.len()..]}"
             }
         }
+    }
+    let projected = p.scalar_source(p.functions[target])
+    if projected is .Some(t) {
+        if !args[0].starts_with("mut ") { fail error_at(at, "expected a stable borrowed enum") }
+        let owner = args[0][4..].clone()
+        if !(for b in p.locals { if b.code == owner || owner.starts_with("${b.code}.f_") { break true } } else { false }) {
+            fail error_at(at, "expected a named enum owner")
+        }
+        projected = .Some(ScalarPlace { owner, variant: t.variant.clone(), field: t.field.clone() })
     }
     let lends_slots = p.slot_provider(p.functions[target])
     if lends_slots {
@@ -914,7 +933,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         let (handle, view) = shared_views[n]
         invoke = "($handle).with({ $view => $invoke })"
     }
-    Expr { code: invoke, ty: result.clone(), roots, slice_origin, exclusive_root, slice_parent: byte_parent,
+    Expr { code: invoke, ty: result.clone(), roots, slice_origin, exclusive_root, tuple_target: projected, slice_parent: byte_parent,
            opaque_iterator: result.starts_with("#Sequence<") && reference_collection(result),
            temporary_callable: result.starts_with("Box<#Callable") }
 }

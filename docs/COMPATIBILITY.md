@@ -1086,7 +1086,7 @@ The trusted path uses Cargo for resolution and validation. The executable in eac
 | rustversion 1.0.23 | Select a function using compiler version attributes | Requires expansion. The tested compiler takes the branch for 1.70 or newer. |
 | itoa 1.0.19 | Buffer formatting with signed and unsigned integers | Both callers pass from Rust source, including a separate build of the emitted Blood. The full upstream test suite remains unmeasured. |
 | memchr 2.8.4 | Forward, reverse and substring byte searches, missing and empty matches | Scalar search. Direct translation stops at the `core::arch` import for AArch64 NEON vector operations. |
-| smallvec 1.16.7 | Typed creation, append, indexing, reversal, pop and conversion | The tested Blood API uses a vector with reserved capacity. Source translation now gets past inline cleanup and reaches reassignment of the mutable length reference during spill. Heap allocation and pointer ownership across the spill still need support. |
+| smallvec 1.16.7 | Typed creation, append, indexing, reversal, pop and conversion | The tested Blood API uses a vector with reserved capacity. Source translation gets through retargeting the mutable length reference and stops at pointer arithmetic for the first spilled write. Heap allocation and pointer ownership across the spill still need support. |
 | serde_json 1.0.157 | Decode typed integers, booleans and integer vectors, encode a vector, reject malformed input | Uses Blood JSON and its error type. Custom Serde implementations and exact error details are unverified. Source translation gets through the exported `forward_to_deserialize_any` macro and I/O reexports. It resolves the cell imports and stops at `self::core::cmp::Reverse` in `serde_core`. |
 | tokio 1.55.0 with `sync` | Send, try to receive, close, handle a failed send and drop endpoints | The standard and extended one-shot callers pass directly from Rust source with `--source-only --extended tokio` and rebuild in isolated Blood packages. The normal registry run also exercises the Blood API path. Tokio's executor and broader crate coverage remain unverified. |
 
@@ -1097,6 +1097,8 @@ For scalar vectors with tracked capacity, `Vec::into_raw_parts` transfers the al
 Full-range indexing invokes `IndexMut` and `DerefMut` on the original storage. For an enum whose variants hold fixed arrays or vectors of the same Copy scalar type, mutable slices support element access and non-escaping single-slice calls through the active variant. Fixed-array slices also support `ptr::drop_in_place` for selected element types, with destructors visiting the selected elements in order.
 
 For `MaybeUninit` arrays of integers up to 64 bits, Tetanus tracks which elements are initialized. Copies preserve that information and slice creation checks the selected range. A cursor returned from an enum's inline array keeps that storage as its backing.
+
+A function can return a Copy value paired with a mutable scalar field reference from a checked enum match. Destructuring the result keeps the reference tied to the enum. A mutable reference binding can switch from a local scalar field to that enum-backed field at runtime. Stored or escaping tuples and references retargeted across loop iterations remain open.
 
 ```sh
 make compare

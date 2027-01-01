@@ -419,6 +419,7 @@ fn Parser.next_context(mut p: Parser, name: str) -> str {
 // A reference to a plain local can reuse the same Blood place. Keep the
 // original name inaccessible through the last lexical use of the reborrow.
 fn Parser.exclusive_binding(mut p: Parser, name: str, v: Expr, at: lex.Token, writable: bool) -> str fails { Diagnostic } {
+    if v.selector != "" { fail error_at(at, "bind the selected scalar reference directly from its owner") }
     if v.scalar_loan != "" {
         p.move_scalar_loan(v, at)?
         let last = p.last_local_use(name)
@@ -487,6 +488,13 @@ fn Parser.exclusive_binding(mut p: Parser, name: str, v: Expr, at: lex.Token, wr
     }
     if !found { fail error_at(at, "exclusive bindings require a mutable local") }
     let last = p.last_local_use(name)
+    if writable && scalar_loan_item(pointee(v.ty)) && p.retargets(name, last) {
+        let slot = p.bind(name, v.ty, true)
+        p.selectors = true
+        p.locals[p.locals.len()-1].targets = [ScalarPlace { owner: v.code.clone() }]
+        p.locals[p.locals.len()-1].loan_end = last
+        return "let $slot = 0u64"
+    }
     p.locals.push(Binding { name: name.clone(), ty: v.ty.clone(), code: v.code.clone(), writable, dynamic_case: v.dynamic_case, loan_end: last })
     "// &mut $name"
 }

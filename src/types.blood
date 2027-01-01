@@ -974,7 +974,16 @@ fn Parser.tuple_let(mut p: Parser, borrowed: bool = false) -> str fails { Diagno
     }
     let source = if types.len() == 2 && shared_slice(types[0]) && shared_slice(types[1]) && !value.named_place { value.code.clone() }
         else if p.copy_capture(value.ty) { "(${value.code}).clone()" } else { stored_value(value) }
-    let binding = "let ${compound("", output)} = $source"
+    let suffix = ""
+    if value.tuple_target is .Some(t) && names[1] != "_" && refs[1] == "" {
+        let slot = p.locals.len()-1
+        p.selectors = true
+        p.locals[slot].targets = [t.clone()]
+        p.locals[slot].loan_end = p.last_local_use(names[1])
+        suffix = "; let ${output[1]} = 0u64"
+        output[1] = "_"
+    }
+    let binding = "let ${compound("", output)} = $source$suffix"
     if value.ty.starts_with("(#OneTx<") && names.contains("_") {
         fail error_at(at, "bind both oneshot endpoints and explicitly drop unused handles")
     }

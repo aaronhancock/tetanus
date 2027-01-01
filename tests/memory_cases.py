@@ -200,7 +200,41 @@ impl<T, I: SliceIndex<[T]>> IndexMut<I> for Buffer<T> {
 }
 """
 
+SCALAR_VARIANT_LOAN = """
+enum Storage { Heap { key: u32, len: usize }, Inline }
+impl Storage {
+    fn parts(&mut self) -> (u32, &mut usize) {
+        match self {
+            Storage::Heap { key, len } => (*key, len),
+            Storage::Inline => unreachable!(),
+        }
+    }
+}
+"""
+
 POSITIVE = {
+    "retarget_variant_scalar": SCALAR_VARIANT_LOAN + """
+struct Buffer { data: Storage, inline_len: usize }
+fn add(len: &mut usize) { *len += 2; }
+fn run(spill: bool) {
+    let mut buffer = Buffer { data: Storage::Inline, inline_len: 4 };
+    let mut len = &mut buffer.inline_len;
+    if spill {
+        buffer.data = Storage::Heap { key: 7, len: *len };
+        let (key, heap_len) = buffer.data.parts();
+        println!("{}", key);
+        len = heap_len;
+    }
+    add(&mut *len);
+    let final_len = *len;
+    println!("{} {}", final_len, buffer.inline_len);
+    if spill {
+        let (_, heap_len) = buffer.data.parts();
+        println!("{}", *heap_len);
+    }
+}
+fn main() { run(false); run(true); }
+""",
     "maybe_uninit_enum_returns_initialized_prefix": """
 use std::mem::MaybeUninit;
 use std::ptr::NonNull;
@@ -822,6 +856,33 @@ fn main() {
 }
 
 INVALID = {
+    "variant_scalar_conflicts_with_owner": SCALAR_VARIANT_LOAN + """
+fn main() {
+    let mut data = Storage::Heap { key: 3, len: 4 };
+    let (_, len) = data.parts();
+    data = Storage::Inline;
+    println!("{}", *len);
+}
+""",
+    "variant_scalar_cannot_outlive_receiver": SCALAR_VARIANT_LOAN.replace(
+        "(u32, &mut usize)", "(u32, &'static mut usize)") + "fn main() {}",
+    "variant_scalar_cannot_alias_call_arguments": SCALAR_VARIANT_LOAN + """
+fn add(a: &mut usize, b: &mut usize) { *a += 1; *b += 1; }
+fn main() {
+    let mut data = Storage::Heap { key: 3, len: 4 };
+    let (_, len) = data.parts();
+    add(len, len);
+}
+""",
+    "selected_scalar_stays_borrowed_during_formatting": """
+fn main() {
+    let mut a = 1;
+    let mut b = 2;
+    let mut x = &mut a;
+    x = &mut b;
+    println!("{} {}", *x, b);
+}
+""",
     "cannot_write_through_const_pointer_to_inline_storage": """
 use std::mem::MaybeUninit;
 fn main() {

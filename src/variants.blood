@@ -940,6 +940,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
     let start = p.pos
     let subject = p.array_subject(expected, true)?
     p.expect("{")?
+    let projection = p.scalar_projection(subject.ty, hint, subject.code)
     let lending = hint.starts_with("#NonNull<") && subject.ty.starts_with("&mut ") &&
         subject.code == p.split_origin && p.slot_variant(pointee(subject.ty), type_args(hint)[0]) != ""
     let pointer_hint = if lending { "#BoundNonNull<${type_args(hint)[0]}>" } else { "" }
@@ -1198,6 +1199,15 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
                 if p.pos == start+2 && p.tokens[start+1].text == ".." && lower <= covered { checks.clear() }
             }
         }
+        if projection is .Some(target) && pattern.contains(".${target.variant}(") {
+            for j in base..p.locals.len() {
+                let ty = p.locals[j].ty.clone()
+                if p.locals[j].member == "" || !p.copy_capture(ty) { fail error_at(p.tokens[start], "expected simple borrowed scalar fields") }
+                p.locals[j].ty = "&mut $ty"
+                p.locals[j].pattern_owner = subject.code.clone()
+                p.locals[j].loan_end = std.u64.MAX
+            }
+        }
         if projecting || (lending && p.locals.len() > base && p.locals[base].ty.starts_with("#MaybeUninit<")) {
             if p.locals.len() != base+1 || !p.at("=>") || !checks.is_empty() {
                 fail error_at(p.tokens[start], "expected a single borrowed slice payload")
@@ -1348,6 +1358,12 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
             let expected_arm = if ty != "!" { ty } else if choice != "" { choice } else { hint }
             p.match_arm_value(expected_arm, initializing, base)?
         }
+        if arm.ty != "!" && projection is .Some(target) {
+            let valid = arm.tuple_places.len() == 2 && pattern.contains(".${target.variant}(") && (for j in base..p.locals.len() {
+                if p.locals[j].member == target.field && p.locals[j].code == arm.tuple_places[1] { break true }
+            } else { false })
+            if !valid { fail error_at(at, "mutable tuple result must borrow the matched scalar field") }
+        }
         if lending && arm.ty != "!" {
             if p.locals.len() != base+1 || arm.ty != "#BoundNonNull<${type_args(hint)[0]}>" ||
                 arm.slice_origin != "${p.locals[base].code}.0" {
@@ -1488,6 +1504,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
     } else if restore && consume { subject.code.push(".take()") }
     code = "match $mode(${subject.code}) {\n$code$guard_ends${p.indent()}}"
     if prefix != "" { code = "({ $prefix$code$suffix })" }
+    if projection.is_some() { return Expr { code, ty, block_like: true, tuple_target: projection } }
     if lending {
         return Expr { code, ty, block_like: true, slice_origin: subject.code.clone() }
     }

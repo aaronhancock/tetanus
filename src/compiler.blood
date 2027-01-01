@@ -6,7 +6,15 @@ pub struct Diagnostic {
     pub message: str,
 }
 
+struct ScalarPlace {
+    owner: str,
+    variant: str = "",
+    field: str = "",
+}
+
 struct Binding {
+    targets: Vec<ScalarPlace> = [],
+    member: str = "",
     range_reservation: bool = false,
     range_parent: str = "",
     byte_backing: Option<ByteBacking> = .None,
@@ -138,6 +146,7 @@ struct Parser {
     spin_hint: bool = false,
     ordered_maps: bool = false,
     scalar_loan_cells: bool = false,
+    selectors: bool = false,
     local_box: str = "",
     edition2024: bool = false,
     regions: Regions = Regions {},
@@ -240,6 +249,8 @@ struct Expr {
     match_slot: str = "",
     guard_frozen: bool = false,
     scalar_loan: str = "",
+    selector: str = "",
+    tuple_target: Option<ScalarPlace> = .None,
     callable_environment: Option<u64> = .None,
     branch_borrow: Option<(str, str, str)> = .None,
     reference_bounds: str = "",
@@ -391,6 +402,7 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
                     borrowed = true
                 }
             }
+            if p.selectors { p.check_selected(i, field, at)? }
             for j in i+1..p.locals.len() {
                 if p.locals[j].loan_end >= p.pos && p.locals[j].array_loan is .Some(loan) && loan.owner == b.code {
                     if projecting { continue }
@@ -440,6 +452,9 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
                 if p.locals[j].loan_end >= p.pos && p.locals[j].code == b.code && !p.locals[j].guard_frozen {
                     fail error_at(at, "cannot use '$name' while it is exclusively borrowed")
                 }
+            }
+            if !b.targets.is_empty() {
+                return Expr { code: b.read_selected(), selector: b.code.clone(), ty: access, writable, named_place: true }
             }
             let code = if b.scalar_loan == "" { b.code.clone() } else { "${b.scalar_loan}.get()" }
             let slice_binding = if b.slice_binding || pinned_slice_binding(b.ty) { b.code.clone() } else { "" }
@@ -914,6 +929,11 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     p.const_context = sig.const_fn
     p.result = sig.result.clone()
     p.regions = sig.regions.clone()
+    if p.scalar_source(sig).is_some() {
+        for label in p.regions.output_args {
+            if !p.regions.outlives(p.regions.inputs[0].1, label) { fail p.error("mutable tuple field outlives its input") }
+        }
+    }
     p.owner = sig.owner.clone()
     p.substitutions = sig.supplied.clone()
     p.default_interface = ""

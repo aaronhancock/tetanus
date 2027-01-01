@@ -147,6 +147,7 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
         }
         if p.at("?") { left = p.propagate(left)?; continue }
         if p.eat(".") {
+            if left.tuple_target.is_some() { fail p.error("destructure the borrowed tuple before accessing its fields") }
             if p.custom_iterator(left) { left = p.adapt_iterator(left)?; continue }
             // count consumes the iterator without revealing its hidden item.
             if hidden_iterator(left.ty) || (p.at("count") && left.ty.starts_with("#Hidden") &&
@@ -651,6 +652,11 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             let slot = v.slice_binding
             return Expr { code: slot.clone(), ty: "&mut ${v.ty}", roots: [slot.clone()], slice_binding: slot.clone() }
         }
+        if v.selector != "" {
+            if !exclusive { fail error_at(t, "a shared reborrow of a selected scalar is unsupported") }
+            return Expr { code: v.code.clone(), ty: "&mut ${v.ty}", selector: v.selector.clone(),
+                          roots: [v.selector.clone()] }
+        }
         if v.scalar_loan != "" {
             let roots = borrow_roots(v)
             if v.roots.is_empty() { roots[0] = v.scalar_loan.clone() }
@@ -844,7 +850,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         }
         return Expr { code: v.code.clone(), ty: pointee(v.ty),
                       writable: v.ty.starts_with("&mut ") && !v.guard_frozen && !(v.scalar_loan != "" && v.borrowed_place),
-                      scalar_loan: v.scalar_loan.clone(),
+                      scalar_loan: v.scalar_loan.clone(), selector: v.selector.clone(),
                       roots: v.roots.clone(), borrowed_place: true, entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone(),
                       box_setup: v.box_setup.clone(), projected_slot: v.projected_slot.clone(),
                       cell_guard: v.cell_guard.clone(), cell_owned: v.cell_owned, byte_backing: v.byte_backing.clone() }
