@@ -1011,7 +1011,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     }
     if recv.ty == "&mut Formatter" && (name == "write_str" || name == "write_fmt" || name == "write_char") {
         p.expect("(")?
-        let text = p.arg_code(if name == "write_str" { "&str" } else if name == "write_char" { "char" } else { "#FmtArguments" })?
+        let text = p.arg_code(if name == "write_str" { "&str" } else if name == "write_char" { "char" } else { "#FmtArguments" }, true)?
         p.finish_args()?
         if name == "write_char" {
             let local = p.defining_function is .Some(k) && p.functions[k].name.contains("::fmt#")
@@ -1360,9 +1360,12 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     }
     if string && (name == "contains" || name == "starts_with" || name == "ends_with") {
         let value = p.expression(0, "&str")?
-        require_type(at, "&str", value.ty)?
-        p.expect(")")?
-        return expr("($code).$name(${value.code})", "bool")
+        let pattern = if value.ty == "char" { scalar_show(value.code, "char", false) } else {
+            require_type(at, "&str", value.ty)?
+            value.code.clone()
+        }
+        p.finish_args()?
+        return expr("($code).$name($pattern)", "bool")
     }
     if bit_count_method(ty,name) { p.finish_args()?; return bit_count(recv,name) }
     if wrapping_method(ty, name) { return p.wrapping_call(recv, name)? }

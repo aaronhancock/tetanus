@@ -404,7 +404,10 @@ impl Debug for RecoverDebug {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match write!(formatter, "prefix {:?} {:?}", FailingDebug, SkipDebug) {
             Ok(()) => panic!("expected a formatting error"),
-            Err(_) => formatter.write_str(" recovered"),
+            Err(_) => {
+                let text = " recovered";
+                text.describe(formatter)
+            }
         }
     }
 }
@@ -422,6 +425,16 @@ impl<'a, 'b> FormatBridge<'a, 'b> {
 
 struct FormatFlag;
 
+trait ExpectedText {
+    fn describe(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result;
+}
+
+impl ExpectedText for &str {
+    fn describe(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self)
+    }
+}
+
 impl fmt::Display for FormatFlag {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut bridge = FormatBridge { inner: f };
@@ -429,7 +442,26 @@ impl fmt::Display for FormatFlag {
     }
 }
 
+struct Flag { found: bool }
+
+impl Flag {
+    fn observe(&mut self, text: &str) { self.found |= text.contains('é'); }
+}
+
+fn check_boolean_assignments() {
+    let mut flag = Flag { found: false };
+    flag.observe("café");
+    flag.observe("plain");
+    assert!(flag.found);
+    let mut ready = true;
+    ready |= { assert!("rust".starts_with('r')); false };
+    ready ^= &true;
+    ready &= true;
+    assert!(!ready);
+}
+
 fn formatting() {
+    check_boolean_assignments();
     assert_eq!(format!("{:?}", DebugPair(7, true)), "DebugPair(7, true)");
     assert_eq!(format!("{:#?}", DebugRecord { value: 7 }), "DebugRecord {\n    value: 7,\n}");
     assert_eq!(format!("{:?}", RecoverDebug), "prefix partial recovered");

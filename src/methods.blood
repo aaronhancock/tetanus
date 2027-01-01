@@ -46,9 +46,13 @@ fn standard_method_name(ty: str, name: str) -> bool {
     }
 }
 
-fn Parser.arg_code(mut p: Parser, expected: str) -> str fails { Diagnostic } {
+fn Parser.arg_code(mut p: Parser, expected: str, transient_text: bool = false) -> str fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
     let value = p.expression(0, expected)?
+    // Dereferencing &&str preserves the Blood expression. Permit it only
+    // when the callee consumes the text during this call, so no borrow
+    // roots need to be transferred into storage or a returned view.
+    if transient_text && expected == "&str" && value.ty == "&&str" { return value.code }
     if value.ty == "&Box<str>" && expected == "&str" { return "(${value.code}).view()" }
     if value.guard_frozen && expected.starts_with("&mut ") {
         fail error_at(at, "cannot mutably borrow a pattern binding in its guard")

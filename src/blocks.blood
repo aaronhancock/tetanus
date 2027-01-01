@@ -1122,6 +1122,24 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     if op.text != "=" && !p.trait_impls.is_empty() && p.custom_operator(lhs, op, rhs)? is .Some(v) {
         return v.code.clone()
     }
+    if lhs.ty == "bool" && (op.text == "&=" || op.text == "|=" || op.text == "^=") {
+        if !lhs.named_place || lhs.indexed || lhs.cell_guard != "" || lhs.field_owner != "" ||
+            lhs.projected_slot != "" || lhs.entry_slot != "" || lhs.static_slot != "" ||
+            lhs.scalar_loan != "" || lhs.selector != "" || lhs.box_place != "" {
+            fail error_at(op, "boolean compound assignment requires a directly addressable place")
+        }
+        let place = lex.tokenize(lhs.code)
+        for i in 0..place.len()-1 {
+            if (i % 2 == 0 && place[i].kind != "id") || (i % 2 == 1 && place[i].text != ".") {
+                fail error_at(op, "boolean compound assignment requires a local or named field")
+            }
+        }
+        if rhs.ty != "&bool" { require_type(op, "bool", rhs.ty)? }
+        let symbol = match op.text { "&=" => "&&", "|=" => "||", _ => "!=" }
+        // Primitive assignment evaluates the right operand before reading
+        // the destination, even when the final operation can short-circuit.
+        return "({ let operand = ${rhs.code}; ${lhs.code} = ${lhs.code} $symbol operand })"
+    }
     if op.text != "=" && !integer.valid(lhs.ty) && !is_float(lhs.ty) {
         fail error_at(op, "unsupported compound assignment on ${lhs.ty}")
     }
