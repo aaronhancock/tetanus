@@ -1336,6 +1336,13 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
                 }
             }
         }
+        if subject.enum_vector_variant != "" && pattern.contains(".${subject.enum_vector_variant}(") {
+            if p.locals.len()!=base+1 || !p.at("=>") || !p.locals[base].ty.starts_with("Vec<") {
+                fail p.error("expected a simple borrowed vector arm")
+            }
+            p.locals[base].enum_vector_variant = subject.enum_vector_variant.clone()
+            p.locals[base].roots = [subject.code.clone()]
+        }
         if projection is .Some(target) && pattern.contains(".${target.variant}(") {
             for j in base..p.locals.len() {
                 let ty = p.locals[j].ty.clone()
@@ -1537,7 +1544,13 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         }
         let arm = if lending { p.match_arm_value(pointer_hint, initializing, base)? } else {
             let expected_arm = if ty != "!" { ty } else if choice != "" { choice } else { hint }
-            p.match_arm_value(expected_arm, initializing, base)?
+            let physical = if subject.enum_vector_variant != "" && expected_arm.starts_with("&mut ") && p.at("panic") { "usize" } else { expected_arm.clone() }
+            p.match_arm_value(physical, initializing, base)?
+        }
+        if subject.enum_vector_variant != "" && arm.ty == p.result {
+            if arm.code.starts_with("Option.None<") { arm.code = "Option.None<u64>" }
+            else if arm.enum_vector_variant != subject.enum_vector_variant && arm.slice_origin != "#element:${subject.code}" { fail p.error("enum borrow must select an element of its vector") }
+            arm.roots = [subject.code.clone()]
         }
         if subject.exclusive_root == "tt_owner" && arm.ty.starts_with("&mut ") {
             if arm.slice_origin != "tt_owner" || arm.element_index == "" { fail error_at(at, "wrong entry owner") }
@@ -1713,6 +1726,9 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
     } else if restore && consume { subject.code.push(".take()") }
     code = "match $mode(${subject.code}) {\n$code$guard_ends${p.indent()}}"
     if prefix != "" { code = "({ $prefix$code$suffix })" }
+    if subject.enum_vector_variant != "" && ty.starts_with("&mut ") {
+        return Expr { code:code.clone(),ty,block_like:true,slice_origin:subject.code.clone(),element_index:code,roots:[subject.code.clone()] }
+    }
     if subject.exclusive_root == "tt_owner" && ty.starts_with("&mut ") {
         return Expr { code:code.clone(),ty,block_like:true,slice_origin:"tt_owner",element_index:code,
             roots:subject.roots.clone() }

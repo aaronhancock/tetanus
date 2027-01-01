@@ -606,10 +606,25 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token, expected: str 
         }
         return expr("($code).$name()", "bool")
     }
+    if recv.enum_vector_variant != "" && !recv.tree_index && name == "unwrap_or_else" {
+        let cb = p.callback("", "usize", true)?
+        if cb.body.ty!="!" { fail error_at(at,"expected a diverging vector fallback") }
+        p.finish_args()?
+        return Expr { code:"(match $code { .Some(pos) => pos, .None => ${cb.body.code} })", ty:types[0].clone(),slice_origin:"#element:${recv.roots[0]}",roots:recv.roots.clone() }
+    }
     if recv.tree_index {
         if recv.named_place { p.transfer_local(recv.code) }
         if name != "unwrap" { fail error_at(at,"unwrap a mutable tree slot") }
         p.finish_args()?
+        if recv.enum_vector_variant != "" {
+            let pos = "element_${p.pos}"
+            let failure = if p.panic_tests {
+                "tt_panic<()>(\"called `Option::unwrap()` on a `None` value\"); assert false"
+            } else { "assert false" }
+            return Expr { code: pos.clone(), ty: types[0].clone(), tree_index: true, enum_vector_variant: recv.enum_vector_variant.clone(),
+                          entry_setup: "let .Some($pos) = move ($code) else { $failure }", entry_slot: pos,
+                          exclusive_root: recv.exclusive_root.clone(), roots: recv.roots.clone() }
+        }
         let pos = "entry_${p.pos}"
         let setup = "let .Some($pos) = move ($code) else { assert false }"
         let slot = "${recv.exclusive_root}.entries[$pos]"

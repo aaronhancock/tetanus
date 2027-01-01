@@ -56,7 +56,37 @@ fn main() {
     println!("{}{}", bytes[0], bytes[1]);
 }
 """
+ENUM_VECTOR_LOAN = """
+enum Data { Empty, Numbers(Vec<i32>) }
+
+fn element<'a>(i: usize, data: &'a mut Data) -> Option<&'a mut i32> {
+    match data {
+        Data::Numbers(numbers) => numbers.get_mut(i),
+        _ => None,
+    }
+}
+
+fn index() -> usize {
+    println!("index");
+    1
+}
+
+fn main() {
+    let mut data = Data::Numbers(vec![10, 20]);
+    let second = element(index(), &mut data).unwrap();
+    *second = { println!("write"); 42 };
+    *second = 43;
+    assert!(element(2, &mut data).is_none());
+    match &data {
+        Data::Numbers(values) => println!("{} {}", values[0], values[1]),
+        _ => panic!("wrong variant"),
+    }
+    data = Data::Empty;
+    assert!(element(0, &mut data).is_none());
+}
+"""
 CASES = {
+    "vector_element_borrow_through_enum": ENUM_VECTOR_LOAN,
     "local_pinned_receiver": LOCAL_PINNED,
     "borrowed_enum_deref_with_distinct_lifetimes": """
         use std::ops::Deref;
@@ -398,6 +428,13 @@ BAD_DECL = {
 }
 INVALID = {name: code+" fn main(){}" for name, code in BAD_DECL.items()}
 INVALID.update({
+    "cannot_replace_enum_owner_during_projected_assignment": ENUM_VECTOR_LOAN.replace(
+        '*second = { println!("write"); 42 };', '*second = { data = Data::Empty; 42 };'
+    ).replace("    *second = 43;\n", ""),
+    "cannot_outlive_enum_owner_for_projected_element": ENUM_VECTOR_LOAN.replace(
+        "fn element<'a>(i: usize, data: &'a mut Data)",
+        "fn element<'a, 'b>(i: usize, data: &'b mut Data)",
+    ),
     "pinned_receiver_import_from_sibling_block": LOCAL_PINNED.replace(
         "    use core::pin::Pin as Held;", "    { use core::pin::Pin as Held; }"),
     "borrowed_enum_generic_identity_cannot_change_variant_lifetime": """

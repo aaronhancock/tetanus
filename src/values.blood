@@ -453,6 +453,13 @@ priv fn Parser.shared_member(mut p: Parser, recv: Expr, target: str, at: lex.Tok
 
 fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
+    if recv.enum_vector_variant != "" && at.text == "get_mut" && recv.ty.starts_with("Vec<") {
+        p.pos += 1
+        p.expect("(")?
+        let idx = p.arg_code("usize")?
+        p.finish_args()?
+        return Expr { code:"({ let i = $idx; if i < ${recv.code}.len() { Option.Some<u64>(i) } else { Option.None<u64> } })", ty:"Option<&mut ${element(recv.ty)}>", roots:recv.roots.clone(),enum_vector_variant:recv.enum_vector_variant.clone() }
+    }
     if at.text == "into_boxed_str" && recv.ty == "String" && p.tokens[p.pos+1].text == "(" {
         p.pos += 1
         p.expect("(")?

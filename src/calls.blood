@@ -997,6 +997,26 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     if !shared_views.is_empty() && (f.io || !p.region_free_result(result)) {
         fail error_at(at, "shared field arguments need a non-escaping return value")
     }
+    if p.enum_vec_projection(p.functions[target]) is .Some(variant) {
+        let i = if p.cell_mode { 2u64 } else { 1u64 }
+        if i >= args.len() || !args[i].starts_with("mut ") || object_setup != "" {
+            fail error_at(at, "expected a mutable enum owner")
+        }
+        let owner = args[i][4..].clone()
+        let loans = for local in p.locals {
+            if local.code == owner && !local.guard_frozen && !local.range_reservation { break local.roots.clone() }
+        } else { fail error_at(at, "expected a stable enum owner") }
+        if !loans.contains(owner) { loans.push(owner.clone()) }
+        let call = "$code(${std.text.join(args, ", ")})$suffix"
+        if result.starts_with("&mut ") {
+            let pos = "element_${p.pos}"
+            return Expr { code: pos.clone(), entry_setup: "let $pos = $call", entry_slot: pos,
+                          ty: result, exclusive_root: owner.clone(), roots: loans, tree_index: true,
+                          enum_vector_variant: variant.code.clone() }
+        }
+        return Expr { code: call, ty: result, exclusive_root: owner.clone(), roots: loans,
+                      tree_index: true, enum_vector_variant: variant.code.clone() }
+    }
     if p.tree_step_field(p.functions[target]) is .Some(field) {
         let .Some(recv) = receiver else { fail error_at(at, "iterator receiver required") }
         if !recv.named_place || recv.projected_slot != "" {

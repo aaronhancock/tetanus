@@ -516,10 +516,13 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         if by_ref || writable || delayed || reborrow { fail error_at(at,"bind a unique cursor option") }
         if value.named_place { p.transfer_local(value.code) }
         let last = p.last_local_use(name)
-        p.reserve_slice(value.exclusive_root.split(".")[0],last)
+        if value.enum_vector_variant != "" {
+            for root in value.roots { p.reserve_slice(root.split(".")[0], last) }
+        } else { p.reserve_slice(value.exclusive_root.split(".")[0], last) }
         let slot = p.bind(name,value.ty,false)
         let i = p.locals.len()-1
         p.locals[i].tree_index = true
+        p.locals[i].enum_vector_variant = value.enum_vector_variant.clone()
         p.locals[i].roots = value.roots.clone()
         p.locals[i].exclusive_root = value.exclusive_root.clone()
         p.locals[i].loan_end = last
@@ -533,9 +536,13 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
                 if last != 0 && value.roots.contains("#statement") {
                     fail error_at(at, "temporary receiver dropped while borrowed")
                 }
-                p.reserve_slice(value.exclusive_root.split(".")[0], last)
+                if value.enum_vector_variant != "" {
+                    for root in value.roots { p.reserve_slice(root.split(".")[0], last) }
+                } else { p.reserve_slice(value.exclusive_root.split(".")[0], last) }
             }
-            p.locals.push(Binding { name, code: value.entry_slot.clone(), ty: value.ty.clone() })
+            if value.enum_vector_variant != "" {
+                p.locals.push(Binding { name,code:value.entry_slot.clone(),ty:value.ty.clone(),enum_vector_variant:value.enum_vector_variant.clone(),exclusive_root:value.exclusive_root.clone(),roots:value.roots.clone() })
+            } else { p.locals.push(Binding { name, code: value.entry_slot.clone(), ty: value.ty.clone() }) }
         }
         return value.entry_setup.clone()
     }
@@ -1006,7 +1013,14 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
         return "${lhs.code}.push($append)"
     }
     let shift = op.text == "<<=" || op.text == ">>="
+    // The stored index refers to the enum's original payload. Keep that
+    // place exclusive while evaluating the right side of the assignment.
+    let mark = p.reservations.len()
+    if lhs.enum_vector_variant != "" {
+        for root in lhs.roots { p.reservations.push("#exclusive:$root") }
+    }
     let rhs = p.expression(0, if shift { "" } else { lhs.ty.clone() })?
+    p.reservations.truncate(mark)
     if !rhs.roots.is_empty() && (tracked_reference(rhs.ty) || rhs.ty.contains("&")) {
         for pattern in p.locals {
             if pattern.match_slot == "" || !rhs.roots.contains(pattern.match_slot) { continue }

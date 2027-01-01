@@ -1014,3 +1014,22 @@ fn enum_access(e: Enumeration, root: str, span: str, index: str, op: str = "", v
     }
     "({ ${head}let offset = tt_index($span, $index); match $mode$root { ${std.text.join(arms, ", ")} } })"
 }
+
+fn Parser.enum_vec_projection(p: Parser, f: Function) -> Option<Binding> {
+    if f.params.len() != 2 || pointee(f.params[0].ty) != "usize" || !f.params[1].ty.starts_with("&mut ") { return .None }
+    let reference = if f.result.starts_with("Option<") { type_args(f.result)[0].clone() } else { f.result.clone() }
+    if !reference.starts_with("&mut ") { return .None }
+    let item = pointee(reference)
+    let ty = pointee(f.params[1].ty)
+    let .Some(e) = p.enum_index(ty) else { return .None }
+    if !sequence_at(p.tokens,f.start,["{","match",f.params[1].name.clone(),"{"]) { return .None }
+    if !(for i in f.start..f.end { if sequence_at(p.tokens,i,[".","get_mut","("]) { break true } } else { false }) { return .None }
+    let selected: Option<Binding> = .None
+    for variant in p.enums[e].variants {
+        if variant.ty == "Vec<$item>" {
+            if selected.is_some() { return .None }
+            selected = .Some(variant.clone())
+        }
+    }
+    selected
+}

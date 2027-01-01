@@ -22,6 +22,7 @@ struct Binding {
     byte_backing: Option<ByteBacking> = .None,
     pinned_suffix: str = "",
     exclusive_root: str = "",
+    enum_vector_variant: str = "",
     tree_index: bool = false,
     native_record_option: bool = false,
     address_place: str = "",
@@ -279,6 +280,7 @@ struct Expr {
     byte_backing: Option<ByteBacking> = .None,
     initialized_byte: bool = false,
     pinned_suffix: str = "",
+    enum_vector_variant: str = "",
     tree_index: bool = false,
     native_record_option: bool = false,
     address_place: str = "",
@@ -422,6 +424,18 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
             if b.ty == "#uninitialized" || b.ty == "#guard_only" { fail error_at(at, "use of uninitialized binding '$name'") }
             if b.ty == "#dropped" || b.ty == "#consumed_receiver" { fail error_at(at, "use after drop") }
             if b.cell_lock { return cell_guard_read(b) }
+            if b.enum_vector_variant != "" && b.ty.starts_with("&mut ") && b.exclusive_root != "" {
+                if p.pos<2 || p.tokens[p.pos-2].text!="*" || !p.at("=") { fail error_at(at,"use direct assignment through the enum element") }
+                let owner = b.exclusive_root
+                let tag = b.enum_vector_variant
+                let item = pointee(b.ty)
+                if p.needs_drop(item)? { fail error_at(at, "borrowed vector assignment needs to run the element destructor") }
+                let ty = p.storage_type(item)?
+                let slot = "payload_${p.pos}"
+                let place = "$slot[${b.code}]"
+                let setup = "let .$tag($slot) = std.mem.replace(mut $owner, .$tag(Vec.new<$ty>())) else { assert false }; defer { $owner = .$tag(move $slot) }"
+                return Expr { code:place.clone(),ty:b.ty.clone(),entry_setup: setup, entry_slot: place, roots: b.roots.clone(), enum_vector_variant: tag.clone() }
+            }
             if !p.reservations.is_empty() && p.reservations.contains("#exclusive:${b.code}") {
                 fail error_at(at, "argument is already exclusively borrowed")
             }
@@ -507,7 +521,7 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
             let code = if b.scalar_loan == "" { b.code.clone() } else { "${b.scalar_loan}.get()" }
             let slice_binding = if b.slice_binding || pinned_slice_binding(b.ty) { b.code.clone() } else { "" }
             if b.slice_binding && !assignment(p.peek()) { code = "${b.code}[offset_${b.code}..]" }
-            return Expr { code, ty: access, native_record_option: b.native_record_option, tree_index:b.tree_index, address_place: b.address_place.clone(), match_slot: b.match_slot.clone(), guard_frozen: b.guard_frozen, scalar_loan: b.scalar_loan.clone(), box_setup: b.box_setup.clone(), projected_slot: b.projected_slot.clone(), dynamic_case: b.dynamic_case, writable, named_place: true, borrowed_place: borrowed || b.guard_frozen, shared_owner: b.shared_owner.clone(), roots: b.roots.clone(), slice_binding,
+            return Expr { code, ty: access, native_record_option: b.native_record_option, tree_index:b.tree_index, enum_vector_variant:b.enum_vector_variant.clone(), address_place: b.address_place.clone(), match_slot: b.match_slot.clone(), guard_frozen: b.guard_frozen, scalar_loan: b.scalar_loan.clone(), box_setup: b.box_setup.clone(), projected_slot: b.projected_slot.clone(), dynamic_case: b.dynamic_case, writable, named_place: true, borrowed_place: borrowed || b.guard_frozen, shared_owner: b.shared_owner.clone(), roots: b.roots.clone(), slice_binding,
                           array_loan: b.array_loan.clone(), field_borrows: b.field_borrows.clone(), static_slot: b.static_slot.clone(), slice_origin: b.slice_origin.clone(), slice_span: b.slice_span.clone(), vec_capacity: b.vec_capacity.clone(), vec_address: b.vec_address.clone(),
                           exclusive_root: b.exclusive_root.clone(), pinned_suffix: b.pinned_suffix.clone(), byte_backing: b.byte_backing.clone() }
         }
@@ -1337,7 +1351,16 @@ fn Parser.lower_fn(mut p: Parser, index: u64, output_start: u64 = 0) -> str fail
     let projection = !shared_slots && p.projection_return(sig)
     p.view_result = projection
     let tree_step = p.tree_step_field(sig)
-    if tree_step is .Some(field) {
+    if p.enum_vec_projection(sig) is .Some(v) {
+        out.push(if sig.result.starts_with("&mut ") { " -> u64" } else { " -> Option<u64>" })
+        p.locals[1].enum_vector_variant = v.code.clone()
+        let source = sig.regions.inputs[1].1
+        let output = if sig.regions.output != "" { sig.regions.output.clone() }
+                     else if sig.regions.output_args.len() == 1 { sig.regions.output_args[0].clone() }
+                     else { "" }
+        if !sig.regions.outlives(source, output) { fail p.error("mutable element must borrow its enum input") }
+    }
+    else if tree_step is .Some(field) {
         if mutable_tree_cursor(field.ty) { out.push(" -> Option<u64>"); p.locals[0].exclusive_root = "#counters" }
         else { out.push(" -> ${tree_step_result(field.ty)} from { ${sig.params[0].code} }") }
     }
