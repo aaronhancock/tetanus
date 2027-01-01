@@ -42,6 +42,14 @@ fn Parser.storage_type(p: Parser, ty: str) -> str fails { Diagnostic } {
     blood_type(p.storage_args(ty, 0)?)
 }
 
+fn Parser.parameter_storage(p: Parser, ty: str) -> str fails { Diagnostic } {
+    let target = pointee(ty)
+    if is_ref(ty) && target.starts_with("[") && !slice_type(target) {
+        return "[${p.storage_type(element(target))?}]"
+    }
+    p.storage_type(ty)?
+}
+
 priv fn Parser.storage_args(p: Parser, ty: str, depth: u64) -> str fails { Diagnostic } {
     if !ty.contains("<") { return ty.clone() }
     if depth >= 64 { fail p.error("recursive associated field layout") }

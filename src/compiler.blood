@@ -170,6 +170,7 @@ struct Parser {
     split_origin: str = "",
     unsafe_depth: u64 = 0,
     const_context: bool = false,
+    view_result: bool = false,
     callable_constant: bool = false,
     immutable_let: u64 = 0,
     layout_context: bool = false,
@@ -896,10 +897,12 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
         let ty = pointee(b.ty)
         if p.locals[i].scalar_loan != "" {
             args.push("${b.code}: ${scalar_loan_type(b.ty)}")
-        } else if b.ty.starts_with("&mut [") && !slice_type(ty) {
-            args.push("mut ${b.code}: [${blood_type(element(ty))}]")
-            prelude.push("assert ${b.code}.len() == ${array_extent(ty)}u64; ")
-        } else { args.push("$mode${b.code}: ${p.storage_type(b.ty)?}") }
+        } else {
+            args.push("$mode${b.code}: ${p.parameter_storage(b.ty)?}")
+            if is_ref(b.ty) && ty.starts_with("[") && !slice_type(ty) {
+                prelude.push("assert ${b.code}.len() == ${array_extent(ty)}u64; ")
+            }
+        }
     }
     let fallible = sig.name == "main" && sig.result != "()"
     let name = if fallible { "fn program_main" } else if sig.name == "main" { "pub fn main" } else { "fn ${target_fn(sig, index)}" }
@@ -907,12 +910,18 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     // A promoted slice has no caller-owned backing allocation. Return
     // owned storage to Blood while retaining the shared Rust type.
     let promoted = shared_slice(sig.result) && sig.regions.output == "'static"
+    let projection = p.projection_return(sig)
+    p.view_result = projection
     if promoted { out.push(" -> Vec<${blood_type(element(pointee(sig.result)))}>") }
     else if mutable_slice(sig.result) { out.push(" -> TtSpan") }
     else if sig.result.starts_with("&mut ") { if !sig.returns_input() { out.push(" -> u64") } }
     else if sig.opaque_view_return { out.push(" -> ${view_tuple_type(sig.result)}") }
+    else if projection && pointee(sig.result).starts_with("[") {
+        out.push(" -> [${p.storage_type(element(pointee(sig.result)))?}]")
+    }
+    else if projection { out.push(" -> view ${p.storage_type(pointee(sig.result))?}") }
     else if sig.result != "()" { out.push(" -> ${p.storage_type(sig.result)?}") }
-    if sig.opaque_view_return || (shared_slice(sig.result) && !promoted) {
+    if projection || sig.opaque_view_return || (shared_slice(sig.result) && !promoted) {
         let origins: Vec<str> = []
         for input in sig.regions.inputs {
             if sig.regions.outlives(input.1, sig.regions.output) { origins.push(input.0.clone()) }
@@ -1171,7 +1180,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         out.push("\nfn tt_uninhabited<T>() -> T {\n    let empty: Option<T> = .None\n")
         out.push("    let .Some(v) = move empty else { assert false }\n    v\n}\n")
     }
-    if !p.boxes.is_empty() { out.push(p.boxed_code()) }
+    if !p.boxes.is_empty() { out.push(p.boxed_code()?) }
     if out.contains("tt_panic") {
         let extra = if panic_tests { ", std.sys.Process, std.sys.Fs, std.sys.Env" } else { "" }
         out.push("\nfn tt_panic<T: ?Discard>(message: str) -> T needs { std.sys.Stdio$extra } {\n")

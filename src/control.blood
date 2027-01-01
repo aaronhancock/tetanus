@@ -601,8 +601,11 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
             } else {
                 let count = n-width
                 field_ty = "[$item; $count]"
-                // Copy fixed-size subarrays without generating a literal per element.
-                if projected && f.ref_pattern { value = "$tmp[${first}u64..${first+count}u64]" }
+                // A shared subarray keeps its fixed Rust extent. Blood
+                // transports the borrowed range as a slice.
+                if f.ref_pattern && !loan.exclusive && !p.const_context && (projected || p.regions.output != "'static") {
+                    value = "$tmp[${first}u64..${first+count}u64]"
+                }
                 else if count == 0 { value = "({ let empty: ${blood_type(field_ty)} = []; empty })" }
                 else if owned || item == "&str" {
                     let items = ["$tmp[${first+j}u64].clone()" for j in 0..count]

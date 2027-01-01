@@ -82,6 +82,39 @@ fn tracked_reference(ty: str) -> bool {
     ty.starts_with("&") && !ty.starts_with("&mut ")
 }
 
+fn Parser.projection_return(p: Parser, f: Function) -> bool {
+    if !tracked_reference(f.result) || f.regions.output == "" || f.regions.output == "'static" ||
+        f.impl_trait != "" || f.name.contains("::trait#") { return false }
+    let ty = pointee(f.result)
+    if copy_scalar(ty) { return false }
+    if p.record(ty) is .Some(i) && p.records[i].fields.is_empty() { return false }
+    if !(ty.starts_with("(") || (ty.starts_with("[") && !slice_type(ty)) || p.record(ty).is_some()) {
+        return false
+    }
+    for arg in f.params { if pointee(arg.ty).starts_with("dyn ") { return false } }
+    // Blood's from clause names parameters. A result that can come
+    // from global storage still uses the owned boundary representation.
+    for i in f.start+1..f.end {
+        let token = p.tokens[i]
+        if token.kind != "id" || p.tokens[i-1].text == "." { continue }
+        for constant in p.constants {
+            if constant.name == token.text && !constant.writable &&
+                (pointee(constant.ty) == ty || (ty.starts_with("[") &&
+                    element(pointee(constant.ty)) == element(ty))) { return false }
+        }
+        if p.function(token.text) is .Some(id) && p.functions[id].regions.output == "'static" &&
+            p.functions[id].result == f.result { return false }
+    }
+    for input in f.regions.inputs {
+        if f.regions.outlives(input.1, f.regions.output) { return true }
+    }
+    false
+}
+
+fn Parser.return_projection(p: Parser, value: Expr) -> bool {
+    p.view_result && value.ty == p.result
+}
+
 // Materialize an owned Blood value without consuming the Rust owner.
 // A shared slice return uses Blood's native view and a from clause.
 fn copy_borrow(value: Expr) -> str {

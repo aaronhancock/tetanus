@@ -174,6 +174,7 @@ fn Parser.box_callable(mut p: Parser, index: u64, at: lex.Token, shared: str = "
             fail error_at(at, "incompatible boxed function")
         }
         let actual: Vec<str> = []
+        if p.cell_mode { actual.push("heap") }
         for i in 0..count {
             require_type(at, f.params[i].ty, sig.args[i])?
             if i < f.regions.inputs.len() && f.regions.outlives(f.regions.inputs[i].1, "'static") &&
@@ -190,6 +191,15 @@ fn Parser.box_callable(mut p: Parser, index: u64, at: lex.Token, shared: str = "
         }
         let suffix = if f.io { "?" } else { "" }
         body = "${target_fn(f, target)}(${std.text.join(actual, ", ")})$suffix"
+        if p.projection_return(f) {
+            // The erased callable still returns owned Blood storage.
+            let ty = pointee(result)
+            if ty.starts_with("[") {
+                let count = std.num.parse_u64(array_extent(ty)) ?? 0u64
+                let parts = ["window[${i}u64].clone()" for i in 0..count]
+                body = "({ let window = $body; let copy: ${p.storage_type(ty)?} = [${std.text.join(parts, ", ")}]; copy })"
+            } else { body = "($body).to_owned()" }
+        }
     } else {
         let id = p.closures.len()
         if local is .Some(i) {
@@ -328,6 +338,7 @@ fn Parser.coerce_callable(mut p: Parser, value: Expr, hint: str, at: lex.Token) 
     p.check_move(value, at)?
     let mode = if from_sig.kind == "FnMut" { "mut " } else if from_sig.kind == "FnOnce" { "move " } else { "" }
     let args: Vec<str> = ["${mode}env0"]
+    if p.cell_mode { args.insert(0, "heap") catch { std.NotFound {} => assert false } }
     for i in 0..from_sig.args.len()-1 { args.push("${mode_for(from_sig.args[i])}arg$i") }
     let suffix = if p.box_io { "?" } else { "" }
     p.boxes[src].called = true
@@ -354,6 +365,7 @@ fn Parser.call_boxed(mut p: Parser, value: Expr, index: u64) -> Expr fails { Dia
         else if mutable && value.projected_slot != "" { value.projected_slot.clone() }
         else { value.code.clone() }
     let actual: Vec<str> = ["$mode$receiver"]
+    if p.cell_mode { actual.insert(0, "heap") catch { std.NotFound {} => assert false } }
     s.check_dispatch(at)?
     let roots: Vec<str> = []
     if s.contract.starts_with("#FnPtrStatic") { roots.push("#static") }
@@ -377,7 +389,7 @@ fn Parser.call_boxed(mut p: Parser, value: Expr, index: u64) -> Expr fails { Dia
     Expr { code: call, ty: s.args[n].clone(), roots }
 }
 
-fn Parser.boxed_code(p: Parser) -> str {
+fn Parser.boxed_code(p: Parser) -> str fails { Diagnostic } {
     let out = ""
     for i in 0..p.boxes.len() {
         let sig = p.boxes[i]
@@ -413,8 +425,9 @@ fn Parser.boxed_code(p: Parser) -> str {
         let once = sig.kind == "FnOnce"
         let mode = if once { "move " } else if sig.kind == "FnMut" { "mut " } else { "" }
         let args: Vec<str> = ["${mode}handler: Box<$name>"]
+        if p.cell_mode { args.insert(0, "heap: TtHeap") catch { std.NotFound {} => assert false } }
         let n = sig.args.len()-1
-        for j in 0..n { args.push("${mode_for(sig.args[j])}arg$j: ${blood_type(sig.args[j])}") }
+        for j in 0..n { args.push("${mode_for(sig.args[j])}arg$j: ${p.parameter_storage(sig.args[j])?}") }
         out.push("fn tt_call_$i(${std.text.join(args, ", ")}) -> ${blood_type(sig.args[n])}")
         if p.box_io { out.push(" needs { std.sys.Stdio${p.services} } fails { std.sys.IoError }") }
         else if p.services != "" { out.push(" needs { ${p.services[2..]} }") }

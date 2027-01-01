@@ -1034,6 +1034,8 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                 out.push(" ${p.return_span(value, at)?}")
             } else if shared_slice(p.result) && p.regions.output == "'static" && value.ty != "!" {
                 out.push(" tt_vec(${value.code})")
+            } else if p.return_projection(value) {
+                out.push(" ${value.code}")
             } else if value.code != "" { out.push(" ${copy_borrow(value)}") }
             ty = "!"
             if !p.at("}") { p.expect(";")? }
@@ -1142,6 +1144,8 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                     out.push(p.return_span(value, at)?)
                 } else if p.depth == 1 && shared_slice(p.result) && p.regions.output == "'static" && value.ty != "!" {
                     out.push("tt_vec(${value.code})")
+                } else if p.depth == 1 && p.return_projection(value) {
+                    out.push(value.code)
                 } else if returns_span { out.push(value.slice_span) }
                 else { out.push(if value.ty == hint && (p.depth == 1 || hint == "&str") { copy_borrow(value) } else { value.code.clone() }) }
             } else {

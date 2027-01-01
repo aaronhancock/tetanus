@@ -103,6 +103,15 @@ SLICE_FIELD = ("struct Window<'a>{data:&'a mut [i32]} "
                "fn bad(){let mut a=[1,2];let w=Window{data:&mut a};")
 
 INVALID = {
+    "projected_return_wrong_input": (
+        "struct V(i32); fn pick<'a,'b>(a:&'a (V,i32),b:&'b (V,i32))->&'a V{&b.0}",
+        "does not live long enough",
+    ),
+    "projected_array_wrong_extent": (
+        "struct V(i32); fn needs(_: &[V;3]){}"
+        "fn f(v:&[V;4]){let [_,rest @ ..,_]=v; needs(rest);}",
+        "expected &[V; 3]",
+    ),
     "shared_whole_alias_stays_live": (
         "struct V(i32); fn f(){let mut v=V(1);let ref a @ ref b=v;"
         "drop(a);v.0=7;println!(\"{}\",b.0);}",
@@ -838,6 +847,61 @@ fn main() {
 
 def run(driver, work):
     runtime = {"drop_order": DROP, "inference": INFERENCE, "boxed": BOXED}
+    runtime["borrowed_projection_abi"] = """
+use std::cell::Cell;
+struct Slot(Cell<i32>);
+struct Fallback(i32);
+static INITIAL: Fallback = Fallback(4);
+fn fallback(flag: bool, value: &Fallback) -> &Fallback {
+    if flag { value } else { &INITIAL }
+}
+fn keep(value: &Fallback) -> &Fallback { value }
+fn choose<'a>(first: bool, a: &'a (Slot,[i32;4]), b: &'a (Slot,[i32;4])) -> &'a Slot {
+    let all @ (head, [_,middle @ ..,_]) = a;
+    if first { return head; }
+    &b.0
+}
+fn middle(a: &[i32;4]) -> &[i32;2] {
+    let [_, middle @ .., _] = a;
+    middle
+}
+fn whole(a: &(Slot,[i32;4])) -> &[i32;4] { &a.1 }
+fn total<const N:usize>(a: &[i32;N]) -> i32 { a[0] + a[N-1] + N as i32 }
+trait Read { fn read(&self, data: &[i32;2]) -> i32; }
+struct Reader;
+impl Read for Reader {
+    fn read(&self, data: &[i32;2]) -> i32 { data[0] + data[1] }
+}
+fn read(reader: &dyn Read, data: &[i32;2]) -> i32 { reader.read(data) }
+fn sum(data: &[i32;2]) -> i32 { data[0] + data[1] }
+fn main() {
+    let a = (Slot(Cell::new(3)), [4,5,6,7]);
+    let b = (Slot(Cell::new(8)), [9,10,11,12]);
+    let first = choose(true,&a,&b);
+    let second = choose(false,&a,&b);
+    first.0.set(21);
+    second.0.set(34);
+    let borrowed = middle(whole(&a));
+    let callback: Box<dyn Fn(&[i32;2]) -> i32> = Box::new(sum);
+    println!("{} {} {} {} {} {}", a.0.0.get(),b.0.0.get(),total(borrowed),total(whole(&b)),read(&Reader,borrowed),callback(borrowed));
+    let value = Fallback(7);
+    let kept: Box<dyn Fn(&Fallback) -> &Fallback> = Box::new(keep);
+    println!("{} {} {}", fallback(true,&value).0,fallback(false,&value).0,kept(&value).0);
+}
+"""
+    runtime["shared_fixed_non_copy_range"] = """
+struct Value(i32);
+fn middle(a: &(Value,[Value;4])) -> &[Value;2] {
+    let all @ (first,[head,middle @ ..,last]) = a;
+    middle
+}
+fn read<const N:usize>(a: &[Value;N]) -> i32 { a[0].0 + a[N-1].0 }
+fn main() {
+    let data = (Value(6), [Value(7),Value(8),Value(9),Value(10)]);
+    let wrapped: Box<dyn Fn(&(Value,[Value;4])) -> &[Value;2]> = Box::new(middle);
+    println!("{} {}", read(middle(&data)),read(wrapped(&data)));
+}
+"""
     runtime["nested_shared_whole_patterns"] = """
 struct Value(i32);
 fn total(ref all @ (ref first,[ref head,ref middle @ ..,ref last]):(Value,[Value;4])) -> i32 {

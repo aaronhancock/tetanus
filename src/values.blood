@@ -445,7 +445,12 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         let args = type_args(ty)
         let writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
         if ty.starts_with("(") && i < args.len() {
-            return Expr { code: "${recv.code}.$i", ty: args[i].clone(), writable, named_place: recv.named_place, box_setup: recv.box_setup.clone(), projected_slot: recv.box_field("$i") }
+            let borrowed = is_ref(recv.ty) || recv.borrowed_place
+            let roots: Vec<str> = []
+            if is_ref(args[i]) && i < recv.tuple_roots.len() { roots = recv.tuple_roots[i].clone() }
+            else if borrowed { roots = borrow_roots(recv) }
+            return Expr { code: "${recv.code}.$i", ty: args[i].clone(), writable, roots, borrowed_place: borrowed,
+                          named_place: recv.named_place, box_setup: recv.box_setup.clone(), projected_slot: recv.box_field("$i") }
         }
         if p.record(ty) is .Some(r) && p.records[r].tuple && i < p.records[r].fields.len() {
             p.records[r].fields[i].visible(at)?
