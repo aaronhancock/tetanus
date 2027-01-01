@@ -299,6 +299,38 @@ fn endpoints<T>() -> (Writer<T>, Reader<T>) {
 """
 
 VALID = {
+    "sibling_local_structs": """
+fn first() {
+    #[derive(Debug)]
+    struct Visitor { Visitor: i32 }
+    impl Visitor { fn tag(&self) -> i32 { self.Visitor } }
+    let v = Visitor { Visitor: 42 };
+    println!("{:?} {}", v, v.tag());
+}
+fn second() {
+    #[derive(Debug)]
+    struct Visitor(i32);
+    impl Visitor { fn tag(&self) -> i32 { self.0 } }
+    let v = Visitor(7);
+    println!("{:?} {}", v, v.tag());
+}
+fn main() { first(); second(); }
+""",
+    "sibling_local_enums": """
+fn first() {
+    #[derive(Debug)]
+    enum Field { Name(i32) }
+    let f = Field::Name(42);
+    println!("{:?}", f);
+}
+fn second() {
+    #[derive(Debug)]
+    enum Field { Name(bool) }
+    let f = Field::Name(true);
+    println!("{:?}", f);
+}
+fn main() { first(); second(); }
+""",
     "unsafe_trait_method_and_early_associated_constant": """
 trait Read {
     type Item;
@@ -1480,6 +1512,11 @@ fn main() {
 }
 
 INVALID = {
+    "sibling_local_struct_escape": """
+fn first() { struct Visitor; let _ = Visitor; }
+fn second() { struct Visitor; let _ = Visitor; }
+fn main() { let _ = Visitor; }
+""",
     "unsafe_trait_method_requires_unsafe_impl_method": """
 trait Read { unsafe fn read(&self); }
 struct Item;

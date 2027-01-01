@@ -107,7 +107,7 @@ The [registry suite](tests/registry_cases.py) compares ten pinned callers with C
 | serde_json 1.0.157 | Decode typed data and encode an integer vector | Blood API |
 | tokio 1.55.0 | Send, close and try to receive on a one-shot channel | Rust source and Blood API |
 
-With `--trusted --reachable`, Tetanus recognizes selected APIs from four pinned crates and implements calls directly in Blood. Generated files identify these calls in comments. The original crates are still checked by Cargo. The tested Blood programs run without linking Rust implementations. These comparisons cover specific operations, with [implementation limits and source translation failures](docs/COMPATIBILITY.md#registry-results) recorded separately. With API lowering disabled, seven callers pass. Source translation remains incomplete for memchr, smallvec and serde_json.
+With `--trusted --reachable`, Tetanus recognizes selected APIs from four pinned crates and implements calls directly in Blood. Generated files identify these calls in comments. The original crates are still checked by Cargo. The tested Blood programs run without linking Rust implementations. With API lowering disabled, the base and extended SmallVec callers also pass. Source translation remains incomplete for memchr and serde_json. [Registry coverage and remaining gaps](docs/COMPATIBILITY.md#registry-results)
 
 ### Repeated builds
 

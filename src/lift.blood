@@ -233,15 +233,37 @@ priv fn local_names(ts: Vec<lex.Token>, items: Vec<LocalItem>, mut output: Vec<l
                 if ts[j].text == name && ts[j-1].text != "::" { output[j].text = target.clone() }
             }
         } else {
-            // Keep source type names for derived Debug. Reject a possible
-            // collision or scope escape instead of exposing the new item.
+            // Keep the original spelling unless lifting sibling nominal types
+            // would put two different declarations in the same scope.
             if copy_scalar(name) || name == "String" || name == "Vec" || name == "Box" ||
                 name == "Option" || name == "Result" || name == "str" {
                 fail error_at(at, "local type conflicts with a built-in type")
             }
+            let collision = false
             for j in 0..ts.len() {
                 if (j < item.scope || j >= item.limit) && ts[j].text == name {
-                    fail error_at(ts[j], "local type '$name' also occurs outside its block")
+                    let declared = for other in items {
+                        if (item.kind == "struct" || item.kind == "enum") &&
+                            (other.kind == "struct" || other.kind == "enum") && other.name == name &&
+                            (other.limit <= item.scope || other.scope >= item.limit) &&
+                            other.scope <= j && j < other.limit { break true }
+                    } else { false }
+                    if !declared { fail error_at(ts[j], "local type '$name' also occurs outside its block") }
+                    collision = true
+                }
+            }
+            if collision {
+                let target = "$prefix${item.keyword}_$name"
+                output[item.keyword+1].original_type_name = name.clone()
+                for j in item.scope..item.limit {
+                    if ts[j].text != name || ts[j-1].text == "::" || ts[j-1].text == "." || ts[j+1].text == "!" { continue }
+                    if ts[j-1].text == "{" || ts[j-1].text == "," {
+                        if ts[j+1].text == ":" { continue }
+                        if ts[j+1].text == "," || ts[j+1].text == "}" {
+                            fail error_at(ts[j], "ambiguous shorthand for local type '$name'")
+                        }
+                    }
+                    output[j].text = target.clone()
                 }
             }
         }
