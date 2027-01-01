@@ -550,7 +550,8 @@ fn Parser.record_regions(mut p: Parser) {
         let .Some(i) = p.record(pointee(b.ty)) else { continue }
         let record = p.records[i]
         for f in record.fields {
-            if f.lifetime == "" || (!tracked_reference(f.ty) && !f.ty.starts_with("#PhantomData<") && boxed_signature(f.ty).is_none()) { continue }
+            if f.lifetime == "" || (!tracked_reference(f.ty) && !p.scalar_loan_field(record, f) &&
+                !f.ty.starts_with("#PhantomData<") && boxed_signature(f.ty).is_none()) { continue }
             let source = "'static"
             let parameter = record.lifetimes.len()
             let output = ""
@@ -707,6 +708,14 @@ fn Regions.require(r: Regions, v: Expr, lifetime: str, at: lex.Token) fails { Di
 
 fn Parser.borrow_argument(p: Parser, f: Function, index: u64, v: Expr, at: lex.Token,
                           mut roots: Vec<str>) fails { Diagnostic } {
+    if p.scalar_loan_record(f.result) && p.scalar_loan_record(pointee(f.params[index].ty)) &&
+        !v.roots.is_empty() {
+        for label in f.params[index].type_lifetimes {
+            for output in f.regions.output_args {
+                if f.regions.outlives(label, output) { add_roots(mut roots, v) }
+            }
+        }
+    }
     // A by-value T -> T can carry a shared loan even though no lifetime
     // occurs in the written signature. Preserve every possible input root.
     if (tracked_reference(v.ty) || reference_collection(v.ty) || v.ty.starts_with("#HiddenView")) &&

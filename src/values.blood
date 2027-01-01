@@ -744,6 +744,13 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
                         }
                     }
                     let roots: Vec<str> = if f.lifetime == "'static" { ["#static"] } else { borrow_roots(recv) }
+                    if p.scalar_loan_field(p.records[i], f) {
+                        let cell = "$code.f_$field"
+                        if recv.named_place && !roots.contains(code) { roots.push(code.clone()) }
+                        let shared = recv.ty.starts_with("&") && !recv.ty.starts_with("&mut ")
+                        return Expr { code: "$cell.get()", ty: f.ty.clone(), roots, scalar_loan: cell,
+                                      named_place: recv.named_place, borrowed_place: shared || recv.borrowed_place }
+                    }
                     if recv.block_like && !is_ref(recv.ty) && assignment(p.peek()) {
                         // A block creates a fresh value. Assigning a field of
                         // that temporary must not modify its source place.

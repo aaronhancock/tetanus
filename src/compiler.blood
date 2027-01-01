@@ -7,6 +7,7 @@ pub struct Diagnostic {
 }
 
 struct Binding {
+    scalar_loan: str = "",
     callback_field: str = "",
     subpattern: str = "",
     captured_fields: Vec<(str, str)> = [],
@@ -113,6 +114,7 @@ struct Record {
 }
 
 struct Parser {
+    scalar_loan_cells: bool = false,
     local_box: str = "",
     edition2024: bool = false,
     regions: Regions = Regions {},
@@ -199,6 +201,7 @@ struct Parser {
 }
 
 struct Expr {
+    scalar_loan: str = "",
     callable_environment: Option<u64> = .None,
     branch_borrow: Option<(str, str, str)> = .None,
     reference_bounds: str = "",
@@ -394,7 +397,8 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
                     fail error_at(at, "cannot use '$name' while it is exclusively borrowed")
                 }
             }
-            return Expr { code: b.code.clone(), ty: access, box_setup: b.box_setup.clone(), projected_slot: b.projected_slot.clone(), dynamic_case: b.dynamic_case, writable, named_place: true, borrowed_place: borrowed, shared_owner: b.shared_owner.clone(), roots: b.roots.clone(),
+            let code = if b.scalar_loan == "" { b.code.clone() } else { "${b.scalar_loan}.get()" }
+            return Expr { code, ty: access, scalar_loan: b.scalar_loan.clone(), box_setup: b.box_setup.clone(), projected_slot: b.projected_slot.clone(), dynamic_case: b.dynamic_case, writable, named_place: true, borrowed_place: borrowed, shared_owner: b.shared_owner.clone(), roots: b.roots.clone(),
                           array_loan: b.array_loan.clone(), field_borrows: b.field_borrows.clone(), static_slot: b.static_slot.clone(), slice_origin: b.slice_origin.clone(), slice_span: b.slice_span.clone() }
         }
     }
@@ -422,7 +426,7 @@ fn Parser.exclusive_record(p: Parser, ty: str) -> bool {
     let .Some(i) = p.record(ty) else { return false }
     if p.records[i].tuple { return false }
     for field in p.records[i].fields {
-        if field.ty.starts_with("&mut ") && !copy_scalar(pointee(field.ty)) { return true }
+        if field.ty.starts_with("&mut ") && (!copy_scalar(pointee(field.ty)) || p.scalar_loan_field(p.records[i], field)) { return true }
     }
     false
 }
@@ -825,6 +829,12 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
         for i in sig.owner_params..sig.supplied.len() { p.substitutions.push(sig.supplied[i].clone()) }
     }
     p.locals = sig.params.clone()
+    for i in 0..sig.params.len() {
+        if p.scalar_loan_param(sig, i) {
+            p.locals[i].scalar_loan = sig.params[i].code.clone()
+            p.locals[i].roots = [sig.params[i].code.clone()]
+        }
+    }
     for arg in sig.supplied {
         if arg.const_usize { p.locals.push(Binding { name: arg.name.clone(), ty: "usize", code: "${arg.ty}u64" }) }
     }
@@ -862,14 +872,17 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     if pointer_wrapper(sig) { return p.validate_pointer_wrapper(sig)? }
     let args: Vec<str> = []
     if p.cell_mode && sig.name != "main" { args.push("heap: TtHeap") }
-    for b in sig.params {
+    for i in 0..sig.params.len() {
+        let b = sig.params[i]
         p.validate_type(b.ty)?
         if b.ty.starts_with("#FnPtr<") && !p.storable_signature(b.ty)? { fail p.error("unsupported stored function signature") }
         let mode = mode_for(b.ty)
         // A Rust array borrow may point into a larger allocation. Use a
         // Blood view for this parameter and enforce its Rust extent.
         let ty = pointee(b.ty)
-        if b.ty.starts_with("&mut [") && !slice_type(ty) {
+        if p.locals[i].scalar_loan != "" {
+            args.push("${b.code}: ${scalar_loan_type(b.ty)}")
+        } else if b.ty.starts_with("&mut [") && !slice_type(ty) {
             args.push("mut ${b.code}: [${blood_type(element(ty))}]")
             prelude.push("assert ${b.code}.len() == ${array_extent(ty)}u64; ")
         } else { args.push("$mode${b.code}: ${p.storage_type(b.ty)?}") }
@@ -891,6 +904,15 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
             if sig.regions.outlives(input.1, sig.regions.output) { origins.push(input.0.clone()) }
         }
         out.push(" from { ${std.text.join(origins, ", ")} }")
+    }
+    if p.scalar_loan_record(sig.result) {
+        let origins: Vec<str> = []
+        for i in 0..sig.params.len() {
+            if p.locals[i].scalar_loan != "" || p.scalar_loan_record(pointee(sig.params[i].ty)) {
+                origins.push(sig.params[i].code.clone())
+            }
+        }
+        if !origins.is_empty() { out.push(" from { ${std.text.join(origins, ", ")} }") }
     }
     let native = !p.foreign.is_empty()
     let entry = !fallible && sig.name == "main"
@@ -1028,6 +1050,9 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     if ordering { p.install_ordering() }
     if release { p.features.push("#release") }
     p.collect()?
+    p.scalar_loan_cells = for record in p.records {
+        if p.scalar_loan_record(record.name) { break true }
+    } else { false }
     p.signatures_ready = true
     // Lengths in signatures may refer to functions declared later.
     let pending = move p.length_closures
@@ -1101,6 +1126,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
                 }
             }
             let storage = if !record.generic.is_empty() && p.storage_field(field.ty) { "Storage_${field.code}" }
+                else if p.scalar_loan_field(record, field) { scalar_loan_type(field.ty) }
                 else if shared_slice(field.ty) || mutable_slice(field.ty) { "Vec<${blood_type(element(pointee(field.ty)))}>" }
                 else { p.storage_type(field.ty)? }
             out.push("    ${field.code}: $storage,\n")

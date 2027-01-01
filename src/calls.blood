@@ -602,9 +602,21 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if pointer_contract != "" { p.check_pointer_input(pointer_contract, i, value, at)? }
         if i == loan_input { add_roots(mut roots, value) }
         if cell_type(ty) { value.code = p.move_handle(value)? }
+        if value.scalar_loan != "" && ty.starts_with("&mut ") {
+            for root in borrow_roots(value) { p.reservations.push("#exclusive:$root") }
+        }
         // Materializing an object reads its owner. Evaluate earlier value
         // arguments first, since they can update that same owner.
-        if staged && !is_ref(ty) {
+        if p.scalar_loan_param(f, i) {
+            if value.scalar_loan == "" { fail error_at(at, "returned scalar loan needs a stable local or carried input") }
+            args.push(value.scalar_loan.clone())
+            add_roots(mut roots, value)
+        } else if value.scalar_loan != "" && ty.starts_with("&mut ") {
+            if is_ref(f.result) { fail error_at(at, "a returned borrow needs the original scalar loan") }
+            let slot = "loan_arg_${p.pos}"
+            object_setup.push("let $slot = ${value.code}; defer ${value.scalar_loan}.set($slot); ")
+            args.push("mut $slot")
+        } else if staged && !is_ref(ty) {
             let slot = "argument_${p.pos}"
             object_setup.push("let $slot = ${mode_for(ty)}${p.by_value(value)}; ")
             args.push("${mode_for(ty)}$slot")

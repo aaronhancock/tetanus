@@ -124,7 +124,35 @@ fn main() {
 }
 """
 
+STORED_SCALAR_LOAN = """
+struct Frame<'a> { input: &'a mut i32 }
+fn capture(input: &mut i32) -> Frame<'_> { Frame { input } }
+fn relay<'a>(frame: Frame<'a>) -> Frame<'a> { frame }
+fn mutate(value: &mut i32) { *value += 2; }
+fn complete(frame: Frame<'_>) {
+    *frame.input += 1;
+    mutate(&mut *frame.input);
+}
+"""
+
 POSITIVE = {
+    "stored_scalar_loan": STORED_SCALAR_LOAN + """
+fn main() {
+    let mut input = 40;
+    input -= 2;
+    let first = capture(&mut input);
+    let next = relay(first);
+    complete(next);
+    println!("{}", input);
+    let alias = &mut input;
+    let from_alias = capture(alias);
+    complete(from_alias);
+    let direct = Frame { input: &mut input };
+    let field = direct.input;
+    *field += 3;
+    println!("{input}");
+}
+""",
     "recursive_enum_cursor": RECURSIVE_CURSOR,
     "nested_box_option_fields": BOX_OPTION_PATTERN,
     "checked_deref": CHECKED_DEREF,
@@ -360,6 +388,33 @@ fn main() {
 }
 
 INVALID = {
+    "stored_scalar_loan_owner_conflict": STORED_SCALAR_LOAN + """
+fn main() {
+    let mut input = 0;
+    let first = capture(&mut input);
+    let next = relay(first);
+    input += 1;
+    println!("{}", *next.input);
+}
+""",
+    "stored_scalar_loan_move_from_shared": STORED_SCALAR_LOAN + """
+fn main() {
+    let mut input = 0;
+    let frame = capture(&mut input);
+    let shared = &frame;
+    let field = shared.input;
+    *field += 1;
+}
+""",
+    "stored_scalar_loan_field_used_after_move": STORED_SCALAR_LOAN + """
+fn main() {
+    let mut input = 0;
+    let frame = capture(&mut input);
+    let field = frame.input;
+    *field += 1;
+    println!("{}", *frame.input);
+}
+""",
     "recursive_cursor_conflicts_with_root": RECURSIVE_CURSOR.replace(
         "score += 1;", "*root = Chain::End;"
     ),

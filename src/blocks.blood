@@ -503,6 +503,10 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         return "// raw borrow of a scalar place"
     }
     let code = p.bind(name, value.ty, writable)
+    if writable && !by_ref && p.scalar_loan_local(name, value.ty) {
+        p.locals[p.locals.len()-1].scalar_loan = code.clone()
+        return "let $code = std.cell.Cell.new(${value.code})"
+    }
     p.consume_opaque_view(value)
     if writable && tracked_reference(value.ty) { p.locals[p.locals.len()-1].lifetime = lifetime.clone() }
     p.locals[p.locals.len()-1].field_borrows = value.field_borrows.clone()
@@ -690,6 +694,7 @@ fn assignment(op: str) -> bool {
 fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     let op = p.take()?
     if !lhs.writable { fail error_at(op, "assignment requires a mutable binding or field") }
+    if p.scalar_loan_cells && p.scalar_loan_record(lhs.ty) { fail error_at(op, "rebind the record carrying a mutable loan in a new local") }
     if optional_split_item(lhs.ty) != "" { fail error_at(op, "rebind the optional split result in a new local") }
     if lhs.ty.starts_with("&mut ") && !mutable_slice(lhs.ty) {
         fail error_at(op, "reassigning an exclusive reference requires a new backing place")
@@ -745,6 +750,7 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     }
     if op.text != "=" && integer.valid(lhs.ty) { require_type(op, lhs.ty, pointee(rhs.ty))? }
     else { require_type(op, lhs.ty, rhs.ty)? }
+    if lhs.scalar_loan != "" { return p.assign_scalar_loan(lhs, op, rhs)? }
     if (lhs.ty.starts_with("Option<&") || reference_collection(lhs.ty)) && !rhs.roots.is_empty() {
         for c in p.closures {
             for b in c.params {

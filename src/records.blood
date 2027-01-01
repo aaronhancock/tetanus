@@ -365,6 +365,11 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
         // A Blood field must own its storage. Keep the Rust borrow roots
         // above even when the physical representation is a private copy.
         let text = if shared_slice(pattern) || mutable_slice(pattern) { "tt_vec(${value.code})" } else { copy_borrow(value) }
+        if p.scalar_loan_field(record, field) {
+            if value.scalar_loan == "" { fail error_at(key, "stored mutable scalar borrows need a stable local or carried input") }
+            p.move_scalar_loan(value, key)?
+            text = value.scalar_loan.clone()
+        }
         if mutable_slice(pattern) && !record.tuple && record.fields.len() == 1 && value.slice_span != "" {
             // Keep the start alongside the owned view. Bounds may have effects,
             // so compute the span once when constructing the wrapper.

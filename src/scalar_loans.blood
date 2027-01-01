@@ -1,0 +1,67 @@
+namespace tetanus
+
+// Blood can carry a view of a Cell in a record. The owning scalar slot
+// stays in the lender's scope. Rust's exclusive loan is checked separately.
+fn Parser.scalar_loan_field(p: Parser, record: Record, field: Binding) -> bool {
+    !record.tuple && record.generic.is_empty() && !p.destructors.contains(record.name) &&
+        field.ty.starts_with("&mut ") && scalar_width(pointee(field.ty)).is_some()
+}
+
+fn Parser.scalar_loan_record(p: Parser, ty: str) -> bool {
+    let .Some(i) = p.record(ty) else { return false }
+    let record = p.records[i]
+    for field in record.fields { if p.scalar_loan_field(record, field) { return true } }
+    false
+}
+
+fn Parser.scalar_loan_local(p: Parser, name: str, ty: str) -> bool {
+    if !p.scalar_loan_cells || !scalar_width(ty).is_some() { return false }
+    let last = p.last_local_use(name)
+    for i in p.pos..last {
+        if sequence_at(p.tokens, i, ["&", "mut", name.clone()]) { return true }
+    }
+    false
+}
+
+fn Parser.scalar_loan_param(p: Parser, f: Function, index: u64) -> bool {
+    let param = f.params[index]
+    if index >= f.regions.inputs.len() || !param.ty.starts_with("&mut ") || !scalar_width(pointee(param.ty)).is_some() ||
+        !p.scalar_loan_record(f.result) { return false }
+    let label = f.regions.inputs[index].1
+    for output in f.regions.output_args {
+        if f.regions.outlives(label, output) { return true }
+        if output == "'_" && f.regions.inputs.len() == 1 { return true }
+    }
+    f.regions.output_args.is_empty() && f.regions.inputs.len() == 1
+}
+
+fn scalar_loan_type(ty: str) -> str {
+    "view std.cell.Cell<${blood_type(pointee(ty))}>"
+}
+
+fn Parser.move_scalar_loan(mut p: Parser, value: Expr, at: lex.Token) fails { Diagnostic } {
+    if value.borrowed_place { fail error_at(at, "cannot move a mutable scalar loan from a shared borrow") }
+    if !value.named_place { return }
+    for i in 0..p.locals.len() {
+        let owner = p.locals[i].code
+        if owner == value.scalar_loan && p.locals[i].ty == value.ty {
+            p.locals[i].ty = "#dropped"
+            p.locals[i].loan_end = 0
+            return
+        }
+        if value.scalar_loan.starts_with("$owner.f_") && p.scalar_loan_record(p.locals[i].ty) {
+            p.locals[i].moved_fields.push(value.scalar_loan[owner.len()..].clone())
+            return
+        }
+    }
+    fail error_at(at, "move the scalar loan from a local or explicitly reborrow it")
+}
+
+fn Parser.assign_scalar_loan(p: Parser, lhs: Expr, op: lex.Token, rhs: Expr) -> str fails { Diagnostic } {
+    if op.text == "=" { return "${lhs.scalar_loan}.set(${rhs.code})" }
+    let operation = op.clone()
+    operation.text = op.text[..op.text.len()-1].clone()
+    let name = "loan_rhs_${p.pos}"
+    let value = binary(lhs, operation, expr(name, rhs.ty))?
+    "({ let $name = ${rhs.code}; ${lhs.scalar_loan}.set(${value.code}) })"
+}

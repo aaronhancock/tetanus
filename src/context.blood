@@ -357,6 +357,19 @@ fn Parser.next_context(mut p: Parser, name: str) -> str {
 // A reference to a plain local can reuse the same Blood place. Keep the
 // original name inaccessible through the last lexical use of the reborrow.
 fn Parser.exclusive_binding(mut p: Parser, name: str, v: Expr, at: lex.Token, writable: bool) -> str fails { Diagnostic } {
+    if v.scalar_loan != "" {
+        p.move_scalar_loan(v, at)?
+        let last = p.last_local_use(name)
+        let slot = p.bind(name, v.ty, writable)
+        let local = p.locals.len()-1
+        p.locals[local].scalar_loan = slot.clone()
+        p.locals[local].roots = borrow_roots(v)
+        if !v.named_place && !p.locals[local].roots.contains(v.scalar_loan) {
+            p.locals[local].roots.push(v.scalar_loan.clone())
+        }
+        p.locals[local].loan_end = last
+        return "let $slot: ${scalar_loan_type(v.ty)} = ${v.scalar_loan}"
+    }
     if v.projected_slot != "" && v.field_loans.len() == 1 {
         let loan = v.field_loans[0]
         let last = p.last_local_use(name)

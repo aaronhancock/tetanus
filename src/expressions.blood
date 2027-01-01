@@ -533,6 +533,13 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             (p.tokens[p.pos-1].text == ")" || p.tokens[p.pos-1].text == "None") && p.copy_capture(v.ty)
         let temporary = variant_temp || record_temp || (array_temp && v.ty.starts_with("[") && v.ty.contains(";")) || v.literal_num != ""
         if exclusive && !v.writable && !temporary { fail error_at(t, "cannot mutably borrow an immutable binding") }
+        if v.scalar_loan != "" {
+            let roots = borrow_roots(v)
+            if v.roots.is_empty() { roots[0] = v.scalar_loan.clone() }
+            let kind = if exclusive { "&mut " } else { "&" }
+            return Expr { code: v.code.clone(), ty: "$kind${v.ty}", roots, scalar_loan: v.scalar_loan.clone(),
+                          exclusive_root: if exclusive { v.scalar_loan.clone() } else { "" } }
+        }
         if exclusive && v.element_index != "" && p.result.starts_with("&mut ") && !mutable_slice(p.result) {
             return Expr { code: v.code.clone(), ty: "&mut ${v.ty}", slice_origin: v.slice_origin.clone(),
                           element_index: v.element_index.clone() }
@@ -676,7 +683,9 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         if v.ty.starts_with("&&") && !v.roots.is_empty() && v.roots[v.roots.len()-1].starts_with("#binding:") {
             v.roots.truncate(v.roots.len()-1)
         }
-        return Expr { code: v.code.clone(), ty: pointee(v.ty), writable: v.ty.starts_with("&mut "),
+        return Expr { code: v.code.clone(), ty: pointee(v.ty),
+                      writable: v.ty.starts_with("&mut ") && !(v.scalar_loan != "" && v.borrowed_place),
+                      scalar_loan: v.scalar_loan.clone(),
                       roots: v.roots.clone(), borrowed_place: true, entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone(),
                       box_setup: v.box_setup.clone(), projected_slot: v.projected_slot.clone(),
                       cell_guard: v.cell_guard.clone(), cell_owned: v.cell_owned }
