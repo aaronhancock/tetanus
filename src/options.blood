@@ -581,6 +581,11 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token, expected: str 
     }
     if name == "as_ref" {
         p.expect(")")?
+        if ty.starts_with("Option<Arc<") && (recv.named_place || is_ref(recv.ty) || recv.borrowed_place) {
+            let item = p.storage_type(types[0])?
+            let borrowed = "({ let source: view Option<$item> = $code; match source { .Some(shared) => Option<view $item>.Some(shared), .None => Option<view $item>.None } })"
+            return Expr { code: borrowed, ty: "Option<&${types[0]}>", roots: borrow_roots(recv), native_record_option: true }
+        }
         for t in types {
             if !copy_scalar(t) && t != "String" && !tracked_reference(t) { fail error_at(at, "unsupported borrowed payload") }
         }

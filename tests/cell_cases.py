@@ -11,6 +11,69 @@ from textwrap import dedent
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAMS = {
+    "arc_record_field_and_method_order": """
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Stats { count: AtomicUsize, label: u32 }
+        impl Stats {
+            fn bump(&self) -> usize { self.count.fetch_add(1, Ordering::Relaxed) }
+        }
+        fn main() {
+            let first = Arc::new(Stats { count: AtomicUsize::new(40), label: 9 });
+            let second = first.clone();
+            println!("{} {} {} {}", first.label, first.bump(),
+                second.count.fetch_add(1, Ordering::SeqCst), first.count.load(Ordering::Acquire));
+            let worker = first.clone();
+            let previous = std::thread::spawn(move || worker.count.fetch_add(2, Ordering::AcqRel)).join().unwrap();
+            println!("{} {}", previous, first.count.load(Ordering::Acquire));
+        }
+    """,
+    "arc_record_option_cell_with_multiple_owners": """
+        use std::cell::UnsafeCell;
+        use std::sync::Arc;
+
+        struct Slot<T>(UnsafeCell<T>);
+        impl<T> Slot<T> {
+            fn new(value: T) -> Slot<T> { Slot(UnsafeCell::new(value)) }
+            fn with_mut<R>(&self, f: impl FnOnce(*mut T) -> R) -> R { f(self.0.get()) }
+        }
+        struct State<T> { slot: Slot<Option<T>> }
+        impl<T> State<T> {
+            fn take(&self) -> Option<T> { self.slot.with_mut(|p| unsafe { (*p).take() }) }
+        }
+        fn main() {
+            let first: Arc<State<i32>> = Arc::new(State { slot: Slot::new(None) });
+            let second = first.clone();
+            first.slot.with_mut(|p| unsafe { *p = Some(42); });
+            let n = second.take().unwrap();
+            println!("{} {}", n, first.take().is_some());
+        }
+    """,
+    "arc_option_field_borrow_keeps_original_atomic": """
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Stats { count: AtomicUsize }
+        fn bump(value: &AtomicUsize) -> usize { value.fetch_add(2, Ordering::Relaxed) }
+        fn try_bump(owner: &Option<Arc<Stats>>) -> Result<usize, u8> {
+            let result = if let Some(shared) = owner.as_ref() {
+                Ok(bump(&shared.count))
+            } else {
+                Err(7)
+            };
+            let _ = 0;
+            result
+        }
+        fn main() {
+            let first = Arc::new(Stats { count: AtomicUsize::new(40) });
+            let second = Some(first.clone());
+            let before = try_bump(&second).unwrap();
+            let empty_owner: Option<Arc<Stats>> = None;
+            let empty = try_bump(&empty_owner).unwrap_err();
+            println!("{} {} {} {}", before, first.count.load(Ordering::Relaxed), Arc::strong_count(&first), empty);
+        }
+    """,
     "unsafe_cell_option_through_generic_pointer_callbacks": """
         use std::cell::UnsafeCell;
 
@@ -334,6 +397,30 @@ CONFLICT = """
 
 
 REJECTED = {
+    "arc_cannot_send_a_payload_without_sync": """
+        struct Entry { slot: std::cell::UnsafeCell<Option<u32>> }
+        impl Entry {
+            fn take(&self) -> Option<u32> { unsafe { (*self.slot.get()).take() } }
+        }
+        let entry = std::sync::Arc::new(Entry { slot: std::cell::UnsafeCell::new(Some(5u32)) });
+        let handle = std::thread::spawn(move || entry.take().unwrap());
+        println!("{}", handle.join().unwrap());
+    """,
+    "arc_record_field_cannot_be_moved_out": """
+        struct Entry { name: String }
+        let entry = std::sync::Arc::new(Entry { name: String::from("entry") });
+        let name = entry.name;
+        println!("{}", name);
+    """,
+    "arc_option_cannot_drop_an_active_owner": """
+        struct Entry { id: u32 }
+        let first = std::sync::Arc::new(Entry { id: 7 });
+        let second = Some(first.clone());
+        if let Some(shared) = second.as_ref() {
+            drop(second);
+            println!("{}", shared.id);
+        }
+    """,
     "unsafe_cell_option_write_through_const_pointer": """
         let cell = std::cell::UnsafeCell::new(Some(3u32));
         let ptr = cell.get().cast_const();

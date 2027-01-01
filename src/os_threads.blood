@@ -255,6 +255,9 @@ fn Parser.concurrent_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str)
 // because its generated environment happens to contain portable fields.
 priv fn Parser.check_thread_type(p: Parser, ty: str, at: lex.Token) fails { Diagnostic } {
     if ty.contains("Rc<") || ty.contains("Weak<") { fail error_at(at, "thread value is not Send") }
+    if ty.contains("Arc<") && !p.prove_bound(ty, "Send", [], []) {
+        fail error_at(at, "a shared thread value requires Send and Sync")
+    }
     if p.cell_mode && p.thread_heap_value(ty, []) {
         fail error_at(at, "values backed by a thread's cell heap cannot cross to another thread")
     }

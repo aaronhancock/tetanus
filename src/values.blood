@@ -358,6 +358,33 @@ priv fn Expr.box_field(v: Expr, field: str) -> str {
     "${v.projected_slot}.$field"
 }
 
+// Keep a Shared view within the read callback. Project fields in place
+// and return only an owned method result or a copied field.
+priv fn Parser.shared_member(mut p: Parser, recv: Expr, target: str, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let view = "shared_view_${p.pos}"
+    let current = Expr { code: view.clone(), ty: "&$target", roots: borrow_roots(recv),
+        named_place: true, borrowed_place: true }
+    let method = false
+    while true {
+        if p.pos+1 >= p.tokens.len() { fail error_at(at, "expected shared field") }
+        method = p.tokens[p.pos+1].text == "(" || sequence_at(p.tokens, p.pos+1, ["::", "<"])
+        current = p.member(current, hint)?
+        if (method && (current.ty == "#Waker" || p.region_free_result(current.ty))) || !p.eat(".") { break }
+        current.writable = false
+        current.borrowed_place = true
+    }
+    if !method && !copy_scalar(current.ty) { fail error_at(at, "cannot move a field out of a shared owner") }
+    if !(current.ty == "#Waker" && !current.borrowed_place) && !p.region_free_result(current.ty) {
+        fail error_at(at, "a shared view cannot escape its owner")
+    }
+    let body = "{ $view => ${current.code} }"
+    if !recv.named_place && !is_ref(recv.ty) && !recv.borrowed_place {
+        let owner = Binding { name: "_", code: "handle", ty: recv.ty.clone() }
+        return expr("({ let handle = move ${recv.code}; defer ${p.release_handle(owner)}; handle.with($body) })", current.ty)
+    }
+    expr("(${recv.code}).with($body)", current.ty)
+}
+
 fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
     if recv.byte_backing.is_some() && borrowed_byte_slots(recv.ty) && (at.text == "len" || at.text == "is_empty") {
@@ -389,6 +416,15 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         p.pos -= 1
     }
     let ty = pointee(recv.ty)
+    if ty.starts_with("Arc<") && p.pos+1 < p.tokens.len() {
+        let target = type_args(ty)[0]
+        let method = p.tokens[p.pos+1].text == "(" || sequence_at(p.tokens, p.pos+1, ["::", "<"])
+        let on_handle = at.text == "clone" || at.text == "eq" || at.text == "as_ref" || at.text == "borrow" || at.text == "deref"
+        if p.record(target).is_some() && (!method || (!on_handle &&
+            !p.has_trait_method(ty, at.text) && !p.has_trait_method("&$ty", at.text))) {
+            return p.shared_member(recv, target, at, hint)?
+        }
+    }
     if ty == "#Waker" || ty == "#NoopWakerRef" { return p.waker_member(recv, at)? }
     if unsafe_cell(ty) { return p.unsafe_cell_member(recv, at)? }
     if unsafe_cell_pointer(ty) { return p.unsafe_cell_ptr_method(recv, at)? }

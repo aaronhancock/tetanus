@@ -80,6 +80,8 @@ fn Parser.release_handle(p: Parser, local: Binding) -> str {
     if local.ty == "TcpStream" { return "std.sys.Net.close_quiet(move ${local.code})" }
     if shared_receiver(local.ty) { return "${local.code}.release_mutex_with({ move q => q.release() })" }
     if local.ty.starts_with("Arc<") {
+        let cleanup = p.option_cell_cleanup(type_args(local.ty)[0], "shared_value", 0, true)
+        if cleanup != "" { return "${local.code}.release_with({ move shared_value => $cleanup })" }
         let custom = p.shared_cleanup(local.ty)
         if custom != "" { return "$custom(move ${local.code})" }
         if local.ty.starts_with("Arc<Mutex<") { return "${local.code}.release_mutex()" }

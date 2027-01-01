@@ -581,6 +581,10 @@ priv fn Parser.let_guard(mut p: Parser) -> (str, str, str) fails { Diagnostic } 
     }
     for i in base..p.locals.len() {
         for j in base..i { if p.locals[j].name == p.locals[i].name { fail p.error("duplicate pattern binding") } }
+        if subject.native_record_option && p.locals[i].ty.starts_with("&Arc<") {
+            p.locals[i].roots = borrow_roots(subject)
+            p.locals[i].loan_end = p.last_local_use(p.locals[i].name)
+        }
         p.bind_slice_result_pattern(subject, i)
         if p.locals[i].subpattern == "" { continue }
         let b = p.locals[i].clone()

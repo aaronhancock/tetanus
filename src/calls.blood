@@ -216,6 +216,46 @@ fn Parser.specialize(mut p: Parser, f: Function, args: Vec<Binding>, at: lex.Tok
     i
 }
 
+// A direct shared field argument lives for the enclosing call. Keep
+// the call inside Shared.with so no view is returned from the owner.
+priv fn Parser.shared_argument(mut p: Parser, mut views: Vec<(str, str)>) -> Option<Expr> fails { Diagnostic } {
+    let start = p.pos
+    if start+4 >= p.tokens.len() || !p.at("&") || p.tokens[start+1].kind != "id" ||
+        p.tokens[start+2].text != "." { return .None }
+    let stop = start+2
+    while stop+2 < p.tokens.len() && p.tokens[stop].text == "." &&
+        (p.tokens[stop+1].kind == "id" || p.tokens[stop+1].kind == "num") { stop += 2 }
+    if p.tokens[stop].text != "," && p.tokens[stop].text != ")" { return .None }
+    let name = p.tokens[start+1].clone()
+    let i = p.locals.len()
+    while i > 0 {
+        i -= 1
+        if p.locals[i].name != name.text { continue }
+        let owner = pointee(p.locals[i].ty)
+        if !owner.starts_with("Arc<") { return .None }
+        let inner = type_args(owner)[0]
+        if p.record(inner).is_none() { return .None }
+        p.pos = start+2
+        let local = p.local(name.text, name)?
+        let key = "shared_arg_$start"
+        let place = Expr { code: key.clone(), ty: "&$inner", named_place: true,
+            borrowed_place: true, roots: borrow_roots(local) }
+        while p.pos < stop {
+            if pointee(place.ty).starts_with("Arc<") {
+                fail error_at(name, "a field borrow cannot cross a nested shared owner")
+            }
+            p.expect(".")?
+            place = p.member(place, "")?
+            place.borrowed_place = true
+            place.writable = false
+        }
+        if p.pos != stop { fail error_at(name, "expected a direct field path") }
+        views.push((local.code.clone(), key))
+        return .Some(Expr { code: place.code.clone(), ty: "&${place.ty}", roots: borrow_roots(local) })
+    }
+    .None
+}
+
 fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr>, hint: str) -> Expr fails { Diagnostic } {
     p.invoke_owner(index, at, receiver, hint, "")?
 }
@@ -344,6 +384,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if param.ty.starts_with("&mut dyn ") || (param.ty.starts_with("&mut ") && (copy_scalar(pointee(param.ty)) || option_type(pointee(param.ty)))) { break true }
     } else { false })
     let object_setup = ""
+    let shared_views: Vec<(str, str)> = []
     let box_views: Vec<(str, str)> = []
     let borrowed_fields: Vec<str> = []
     let restore = ""
@@ -475,7 +516,8 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             if candidate.starts_with("Option<") || candidate.starts_with("#MaybeUninit<") { suggestion = candidate.clone() }
         }
         let first = p.tokens[p.pos].clone()
-        let value = if unresolved && (p.at("|") || p.at("||") || p.at("move") ||
+        let value = if p.at("&") && p.shared_argument(mut shared_views)? is .Some(shared) { shared.clone() }
+        else if unresolved && (p.at("|") || p.at("||") || p.at("move") ||
             (p.closure_id(first.text).is_some() && (p.tokens[p.pos+1].text == ")" || p.tokens[p.pos+1].text == ","))) {
             p.closure_item(first)?
         } else if expected.starts_with("#FnPtr<") {
@@ -787,6 +829,9 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             } else { "#Hidden" }
         result = "$tag$target<$result, $hidden>"
     }
+    if !shared_views.is_empty() && (f.io || !p.region_free_result(result)) {
+        fail error_at(at, "shared field arguments need a non-escaping return value")
+    }
     let live_thread = if f.io && p.box_io {
         for b in p.locals { if b.ty.starts_with("JoinHandle<") { break true } } else { false }
     } else { false }
@@ -828,6 +873,12 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     if pointer_contract.starts_with("#FnPtrStatic") || (f.regions.output == "'static" && loan_input == std.u64.MAX) { roots = ["#static"] }
     let invoke = "$code(${std.text.join(args, ", ")})$suffix"
     if object_setup != "" { invoke = "({ ${object_setup}let answer = $invoke; ${restore}answer })" }
+    let n = shared_views.len()
+    while n > 0 {
+        n -= 1
+        let (handle, view) = shared_views[n]
+        invoke = "($handle).with({ $view => $invoke })"
+    }
     Expr { code: invoke, ty: result.clone(), roots, slice_origin, exclusive_root, slice_parent: byte_parent,
            opaque_iterator: result.starts_with("#Sequence<") && reference_collection(result),
            temporary_callable: result.starts_with("Box<#Callable") }

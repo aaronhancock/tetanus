@@ -302,6 +302,18 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         let inferred = p.next_context(name)
         if integer.valid(inferred) { hint = inferred }
     }
+    // A local returned directly by the enclosing function can propagate
+    // its result type into nested branches and their enum constructors.
+    if hint == "" && p.depth == 1 && !by_ref && name != "_" && option_type(p.result) &&
+        (p.at("if") || p.at("match") || option_variant(p.peek())) && p.defining_function is .Some(index) {
+        let end = p.functions[index].end
+        if end > p.pos+3 && p.tokens[end-2].text == name && p.tokens[end-3].text == ";" {
+            let after = p.outer_token(p.pos, end-2, ";")
+            if after < end-2 && !(for i in after+1..end-2 {
+                if p.tokens[i].text == name { break true }
+            } else { false }) { hint = p.result.clone() }
+        }
+    }
     if hint == "" && p.result.starts_with("(") && !by_ref && name != "_" &&
         (sequence_at(p.tokens, p.pos, ["Arc", "::", "new", "("]) ||
          sequence_at(p.tokens, p.pos, ["std", "::", "sync", "::", "Arc", "::", "new", "("])) {

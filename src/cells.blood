@@ -627,7 +627,10 @@ fn Parser.move_handle(mut p: Parser, value: Expr) -> str fails { Diagnostic } {
     value.code.clone()
 }
 
-fn Parser.option_cell_cleanup(p: Parser, ty: str, code: str, depth: u64 = 0) -> str {
+fn Parser.option_cell_cleanup(p: Parser, ty: str, code: str, depth: u64 = 0, shared: bool = false) -> str {
+    if shared && ty == "#UnsafeCell<#MaybeUninit<#Waker>>" {
+        return "tt_waker_discard_slot(std.sync.Mutex.into_inner(move $code)); "
+    }
     if unsafe_cell(ty) && cell_option(type_args(ty)[0]) {
         return "let _ = std.sync.Mutex.into_inner(move $code); "
     }
@@ -639,7 +642,7 @@ fn Parser.option_cell_cleanup(p: Parser, ty: str, code: str, depth: u64 = 0) -> 
     for f in r.fields {
         let inner = substitute(f.ty,r.types_for(ty))
         let member = "owned_${depth}_${f.code}"
-        let cleanup = p.option_cell_cleanup(inner,member,depth+1)
+        let cleanup = p.option_cell_cleanup(inner, member, depth+1, shared)
         if cleanup == "" { fields.push("${f.code}: _") }
         else { fields.push("${f.code}: $member"); release.push(cleanup) }
     }

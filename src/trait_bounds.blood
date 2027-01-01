@@ -680,6 +680,10 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
         if ty.starts_with("#Cell<") && bound == "Clone" { return p.prove_bound(type_args(ty)[0], "Copy", assumptions, path) }
         if unwind || bound == "Send" || bound == "Sync" || bound == "Unpin" {
             if ty == "#TaskContext" { return unwind || bound == "Unpin" }
+            if (bound == "Send" || bound == "Sync") && boxed_signature(ty) is .Some(index) {
+                let signature = p.boxes[index]
+                return if bound == "Send" { signature.send } else { signature.sync }
+            }
             if unwind && is_ref(ty) {
                 if bound == "UnwindSafe" && ty.starts_with("&mut ") { return false }
                 return p.prove_bound(pointee(ty), "RefUnwindSafe", assumptions, path)
@@ -734,6 +738,19 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
             if copy_scalar(ty) || ty == "String" || ty == "&str" { return true }
             if ty.starts_with("[") { return p.prove_bound(element(ty), bound, assumptions, path) }
             let name = type_name(ty)
+            if bound == "Send" || bound == "Sync" {
+                if atomic_type(ty) || ty == "#Waker" { return true }
+                let items = type_args(ty)
+                if name == "Arc" && items.len() == 1 && p.enum_index(name).is_none() {
+                    let item = items[0]
+                    return p.prove_bound(item, "Send", assumptions, path) &&
+                        p.prove_bound(item, "Sync", assumptions, path)
+                }
+                if items.len() == 1 && p.enum_index(name).is_none() &&
+                    (name == "Mutex" || name == "Sender" || (name == "Receiver" && bound == "Send")) {
+                    return p.prove_bound(items[0], "Send", assumptions, path)
+                }
+            }
             if bound == "Unpin" && (name == "Arc" || name == "Rc" || name == "Box") &&
                 type_args(ty).len() == 1 && p.enum_index(name).is_none() { return true }
             if name == "" || name == "Option" || name == "Vec" || name == "Box" || name == "Result" {
