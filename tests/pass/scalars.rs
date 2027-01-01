@@ -14,6 +14,12 @@ fn main() {
     assert_eq!(std::f32::NEG_INFINITY as i32, i32::MIN);
     assert_eq!(std::f32::INFINITY as f64, std::f64::INFINITY);
     assert!((std::f64::NAN as f32).is_nan());
+    let base = 1u128 << 100;
+    let halfway = 1u128 << 76;
+    assert_eq!(((base + halfway) as f32).to_bits(), (base as f32).to_bits());
+    assert_eq!(((base + halfway + 1) as f32).to_bits(), (base as f32).to_bits() + 1);
+    assert_eq!(u128::MAX as f32, f32::INFINITY);
+    assert_eq!(i128::MIN as f64, -170141183460469231731687303715884105728.0f64);
     assert!(::std::cmp::PartialEq::eq(&1, &1));
     assert!(core::cmp::PartialEq::ne(&1.0f64, &f64::NAN));
     assert!(!std::cmp::PartialEq::eq(&true, &false));

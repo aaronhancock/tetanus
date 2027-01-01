@@ -175,6 +175,7 @@ struct Parser {
     range_bound: str = "",
     category: str = "",
     cow_str: str = "",
+    cow_bytes: bool = false,
     edition2024: bool = false,
     regions: Regions = Regions {},
     cell_mode: bool = false,
@@ -1671,6 +1672,13 @@ priv fn translate_native(move tokens: Vec<lex.Token>, panic_tests: bool, release
                      functions: [], records: [], enums: [], locals: [] }
     if ordering { p.install_ordering() }
     if range_bound { p.install_range_bound() }
+    for i in 0..p.tokens.len() {
+        if p.tokens[i].text == "String" && sequence_at(p.tokens,i+1,["::","from_utf8_lossy","("]) {
+            p.cow_bytes = true
+            p.install_cow_str()
+            break
+        }
+    }
     if fp_category { p.install_fp_category() }
     p.install_seek_from()
     if release { p.features.push("#release") }

@@ -1079,6 +1079,9 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     }
     if name == "Self" && !p.owner.is_empty() {
         let owner = lex.Token { kind: "id", text: p.owner.clone(), line: t.line, col: t.col, scope: t.scope.clone() }
+        if p.default_interface != "" && p.at("::") && sequence_at(p.tokens,p.pos+2,["::","from","("]) {
+            return p.default_from(t)?
+        }
         if p.at("::") {
             if p.enum_index(owner.text).is_some() { return p.variant(owner, hint)? }
             return p.associated(owner, hint)?

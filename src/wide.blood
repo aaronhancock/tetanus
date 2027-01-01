@@ -7,6 +7,15 @@ priv fn wide_word(code: str, ty: str) -> str {
 
 fn wide_cast(v: Expr, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
     if ty == v.ty { return v.clone() }
+    if integer.wide(v.ty) && is_float(ty) {
+        let fraction = if ty == "f32" { "23u64" } else { "52u64" }
+        let bias = if ty == "f32" { "127u64" } else { "1023u64" }
+        let number = if v.ty == "i128" { "tt_i128_abs(wide)" } else { "wide" }
+        let sign = if v.ty == "i128" { "if wide.hi < 0 { -value } else { value }" } else { "value" }
+        let bits = "tt_u128_float_bits($number, $fraction, $bias)"
+        if ty == "f32" { bits.push(".to_u32()") }
+        return expr("({ let wide = ${v.code}; let value = std.$ty.from_bits($bits); $sign })", ty)
+    }
     if integer.wide(v.ty) && integer.valid(ty) {
         if ty == "u128" { return expr("tt_i128_bits(${v.code})", ty) }
         if ty == "i128" { return expr("tt_i128_from_bits(${v.code})", ty) }
@@ -153,6 +162,25 @@ fn tt_u128_shr(a: TtU128, n: u64) -> TtU128 {
     if n == 0 { return a }
     if n >= 64 { return TtU128 { hi: 0, lo: a.hi >> (n-64) } }
     TtU128 { hi: a.hi >> n, lo: (a.lo >> n) | (a.hi << (64-n)) }
+}
+
+// Round once at the target precision, including halfway cases where
+// conversion through f64 would round an f32 result twice.
+fn tt_u128_float_bits(a: TtU128, fraction: u64, bias: u64) -> u64 {
+    if a.hi == 0 && a.lo == 0 { return 0 }
+    let highest = if a.hi == 0 { 63u64 - std.u64.leading_zeros(a.lo) }
+        else { 127u64 - std.u64.leading_zeros(a.hi) }
+    let significand = if highest <= fraction { a.lo << (fraction-highest) } else {
+        let shift = highest - fraction
+        let kept = tt_u128_shr(a, shift).lo
+        let remainder = tt_u128_sub(a, tt_u128_shl(TtU128 { hi: 0, lo: kept }, shift))
+        let halfway = tt_u128_shl(TtU128 { hi: 0, lo: 1 }, shift-1)
+        if remainder > halfway || (remainder == halfway && (kept & 1u64) != 0) { kept + 1 }
+        else { kept }
+    }
+    // Adding the implicit leading bit increments the biased exponent. A
+    // carry from rounding also promotes the largest f32 value to infinity.
+    ((highest + bias - 1) << fraction) + significand
 }
 
 fn tt_u128_short_div(a: TtU128, b: u64) -> (TtU128, u64) {

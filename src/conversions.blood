@@ -355,6 +355,41 @@ priv fn conversion_target(hint: str, fallible: bool) -> str {
     hint.clone()
 }
 
+// A default body resolves Self::Item against the defining interface.
+// Unadorned integers must use its From bounds, even when the concrete
+// implementation supplies additional conversions.
+fn Parser.default_from(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
+    p.expect("::")?
+    let field = p.ident()?
+    let path = p.default_interface.clone()
+    let .Some(id) = p.trait_index(type_name(path)) else { fail error_at(at, "expected a trait default") }
+    let bounds = for b in p.traits[id].requirements {
+        if b.name == "Self::$field" { break substitute(b.code, p.substitutions) }
+    } else { fail error_at(at, "missing conversion bound on Self::$field") }
+    let projection = compound("#Projection$field", [p.owner.clone(), path])
+    let target = p.concrete_type(projection, [], at)?
+    if !integer.valid(target) || p.trait_index("From").is_some() {
+        fail error_at(at, "expected an integer associated type with standard From bounds")
+    }
+    p.expect("::")?
+    p.expect("from")?
+    p.expect("(")?
+    let hint = ""
+    if p.tokens[p.pos].kind == "num" {
+        for ty in ["u8","u16","u32","u64","u128","usize","i8","i16","i32","i64","i128","isize"] {
+            if !p.bound_includes(target,bounds,"From<$ty>") { continue }
+            if hint != "" { hint = ""; break }
+            hint = ty.clone()
+        }
+    }
+    let value = p.expression(0,hint)?
+    p.finish_args()?
+    if !p.bound_includes(target,bounds,"From<${value.ty}>") {
+        fail error_at(at, "Self::$field lacks a matching From bound")
+    }
+    p.convert_value(value,target,"from",at)?
+}
+
 fn Parser.convert_associated(mut p: Parser, at: lex.Token, name: str, hint: str) -> Expr fails { Diagnostic } {
     let target = at.text.clone()
     if conversion_trait(target) { target = conversion_target(hint, name != "from") }

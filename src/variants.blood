@@ -232,6 +232,7 @@ fn Parser.enum_code(p: Parser) -> str fails { Diagnostic } {
                 p.validate_field(member.ty, item.generic, check)?
                 let storage = if !item.generic.is_empty() && p.storage_field(member.ty) { "Storage_${member.code}" }
                     else if item.view_parameter { "view ${blood_type(pointee(member.ty))}" }
+                    else if p.cow_bytes && item.name == p.cow_str && member.ty == "&str" { "[u8]" }
                     else if member.ty == "&str" && (item.name == p.cow_str || !item.lifetimes.is_empty()) { "view str" }
                     else if p.slice_enum_view(item.name) && boxed_slice_payload(member.ty) { "Vec<${blood_type(element(type_args(member.ty)[0]))}>" }
                     else { p.storage_type(member.ty)? }
@@ -250,7 +251,13 @@ fn Parser.enum_code(p: Parser) -> str fails { Diagnostic } {
         }
         out.push(p.shared_enum_code(item)?)
     }
-    if p.cow_str != "" {
+    if p.cow_bytes {
+        // A valid input retains the original lender. Only the invalid path
+        // or an explicit into_owned conversion needs an allocated string.
+        let ty = "Rs_${p.cow_str}"
+        out.push("\nfn tt_lossy(bytes: [u8]) -> $ty { try { std.bytes.validate_utf8(bytes)?; $ty.V_Borrowed(bytes) } catch { std.Malformed { at: _ } => $ty.V_Owned(std.text.from_utf8_lossy(bytes)) } }\n")
+        out.push("fn tt_cow_owned(move value: $ty) -> str { match move value { .V_Borrowed(s) => std.text.from_utf8_lossy(s), .V_Owned(s) => s } }\n")
+    } else if p.cow_str != "" {
         out.push("\nfn tt_cow_owned(move value: Rs_${p.cow_str}) -> str { match move value { .V_Borrowed(s) => s.to_owned(), .V_Owned(s) => s } }\n")
     }
     out

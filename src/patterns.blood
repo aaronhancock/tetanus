@@ -838,6 +838,9 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>,
             p.expect(")")?
             return ".Some(_)"
         }
+        if p.cow_bytes && ty == p.cow_str && payload == "&str" && !p.at("_") && !p.at("..") {
+            fail error_at(at, "borrowed UTF-8 bytes cannot be projected as a string view")
+        }
         let slices = p.slice_enum_view(ty)
         if slices && is_ref(expected) && p.edition2024 && p.at("ref") {
             fail error_at(at, "explicit ref in an implicitly borrowed pattern")

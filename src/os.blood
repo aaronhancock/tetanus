@@ -486,9 +486,11 @@ fn Parser.os_expression(mut p: Parser, at: lex.Token, hint: str) -> Expr fails {
     }
     if base == "String" && name == "from_utf8_lossy" {
         let value = p.expression(0, "")?
-        if value.ty != "&Vec<u8>" && !value.ty.starts_with("&[u8") { fail error_at(at, "expected bytes") }
+        if !p.cow_bytes || (value.ty != "&Vec<u8>" && value.ty != "&[u8]" && !value.ty.starts_with("&[u8; ")) {
+            fail error_at(at, "expected borrowed bytes")
+        }
         p.finish_args()?
-        return expr("std.text.from_utf8_lossy(${value.code})", "String")
+        return Expr { code: "tt_lossy(${value.code})", ty: p.cow_str.clone(), roots: borrow_roots(value) }
     }
     if base == "Path" && name == "new" || base == "PathBuf" && name == "from" {
         let path = p.path_value()?

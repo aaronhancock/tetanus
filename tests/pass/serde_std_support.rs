@@ -1,4 +1,5 @@
 use core::cmp::Reverse;
+use std::borrow::Cow;
 use std::collections::btree_map;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, LinkedList, VecDeque};
 use std::ffi::{CString, OsString};
@@ -496,9 +497,27 @@ fn check_borrowed_text() {
     assert_eq!(bytes, [195u8, 169, 33, 48, 46, 50, 53, 0]);
 }
 
+fn utf8_lossy(bytes: &[u8]) -> Cow<'_, str> { String::from_utf8_lossy(bytes) }
+
+fn check_lossy_utf8() {
+    let valid = [0xC2u8, 0xA3];
+    let invalid = [0xE2u8, 0x82];
+    match utf8_lossy(&valid) {
+        Cow::Borrowed(_) => (),
+        Cow::Owned(_) => panic!("expected borrowed UTF-8"),
+    }
+    match utf8_lossy(&invalid) {
+        Cow::Owned(_) => (),
+        Cow::Borrowed(_) => panic!("expected allocated replacement text"),
+    }
+    assert_eq!(utf8_lossy(&valid).into_owned(), "£");
+    assert_eq!(utf8_lossy(&invalid).into_owned(), "�");
+}
+
 fn formatting() {
     check_boolean_assignments();
     check_borrowed_text();
+    check_lossy_utf8();
     assert_eq!(format!("{:?}", DebugPair(7, true)), "DebugPair(7, true)");
     assert_eq!(format!("{:#?}", DebugRecord { value: 7 }), "DebugRecord {\n    value: 7,\n}");
     assert_eq!(format!("{:?}", RecoverDebug), "prefix partial recovered");
