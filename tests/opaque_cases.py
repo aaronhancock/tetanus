@@ -10,6 +10,67 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Test each distinction without specializing the unused generic bodies.
 PAIRS = {
+    "recursive_opaque_object_no_witness": (
+        "trait Trait<T> {} impl<T> Trait<T> for () {} fn infer() -> &'static dyn Trait<impl Sized> { let value: &'static dyn Trait<()> = &(); value }",
+        """
+trait Trait<T> {}
+impl<T> Trait<T> for () {}
+fn infer() -> &'static dyn Trait<impl Sized> {
+    if false {
+        let value = infer();
+        let _ = value;
+    }
+    todo!()
+}
+""",
+        "cannot infer borrowed opaque result",
+    ),
+    "recursive_opaque_object_outside": (
+        "trait Trait<T> {} impl<T> Trait<T> for () {} fn infer() -> &'static dyn Trait<impl Sized> { let value: &'static dyn Trait<()> = &(); value }",
+        """
+trait Trait<T> {}
+impl<T> Trait<T> for () {}
+fn infer() -> &'static dyn Trait<impl Sized> {
+    let value: &'static dyn Trait<()> = &();
+    value
+}
+fn reject() {
+    let _: &'static dyn Trait<()> = infer();
+}
+""",
+        "is not a supertrait",
+    ),
+    "recursive_opaque_object_add_marker": (
+        "trait Trait<T> {} impl<T> Trait<T> for () {} fn infer() -> &'static dyn Trait<impl Sized> { let value: &'static dyn Trait<()> = &(); value }",
+        """
+trait Trait<T> {}
+impl<T> Trait<T> for () {}
+fn infer() -> &'static dyn Trait<impl Sized> {
+    if false {
+        let value = infer();
+        let _: &'static (dyn Trait<()> + Send) = value;
+    }
+    todo!()
+}
+""",
+        "trait object requires Send",
+    ),
+    "recursive_opaque_object_conflict": (
+        "trait Trait<T> {} impl<T> Trait<T> for () {} fn infer() -> &'static dyn Trait<impl Sized> { let value: &'static dyn Trait<()> = &(); value }",
+        """
+trait Trait<T> {}
+impl<T> Trait<T> for () {}
+fn infer() -> &'static dyn Trait<impl Sized> {
+    if false {
+        let value = infer();
+        let _: &'static dyn Trait<()> = value;
+        let _: &'static dyn Trait<i32> = infer();
+    }
+    todo!()
+}
+""",
+        "expected Trait<()>",
+    ),
     "borrowed_opaque_result_lifetime": (
         "fn bar(x: &str) -> &impl Copy { &42i32 }",
         "fn bar(x: &str) -> &impl Copy { let local = 42; &local }",
@@ -461,6 +522,34 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "recursive_opaque_object_assignment": """
+trait Trait<T> { fn value(&self) -> i32; }
+impl Trait<()> for () { fn value(&self) -> i32 { 37 } }
+fn test(recurse: bool) -> &'static dyn Trait<impl Sized> {
+    if recurse {
+        let mut x = test(false);
+        let y: &'static (dyn Trait<()> + Send) = &();
+        x = y;
+        println!("{} {}", x.value(), y.value());
+    }
+    let out: &'static dyn Trait<()> = &();
+    out
+}
+fn main() { println!("{}", test(true).value()); }
+""",
+    "recursive_opaque_object_upcast": """
+trait Trait<T> { fn value(&self) -> i32; }
+impl Trait<()> for () { fn value(&self) -> i32 { 37 } }
+fn test(recurse: bool) -> &'static (dyn Trait<impl Sized> + Send) {
+    if recurse {
+        let x = test(false);
+        let _: &'static dyn Trait<()> = x;
+    }
+    let out: &'static (dyn Trait<()> + Send) = &();
+    out
+}
+fn main() { println!("{}", test(true).value()); }
+""",
     "operator_glob_local_shadow": """
 use std::ops::*;
 trait Add { fn add(self, x: i32) -> i32; }

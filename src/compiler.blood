@@ -490,9 +490,13 @@ fn Parser.signature(mut p: Parser, inherited: Vec<(str, str)> = []) fails { Diag
     let arrow = p.pos
     let result = "()"
     if p.eat("->") {
+        let referent = p.pos+1
+        if p.at("&") {
+            if p.tokens[referent].kind == "lifetime" { referent += 1 }
+            while p.tokens[referent].text == "(" { referent += 1 }
+        }
         p.trait_output = p.at("Result") || p.at("Option") ||
-            (p.at("&") && (p.tokens[p.pos+1].text == "impl" ||
-                (p.tokens[p.pos+1].kind == "lifetime" && p.tokens[p.pos+2].text == "impl"))) ||
+            (p.at("&") && (p.tokens[referent].text == "impl" || p.tokens[referent].text == "dyn")) ||
             sequence_at(p.tokens, p.pos, ["[", "impl"]) ||
             sequence_at(p.tokens, p.pos+1, ["<", "[", "impl"])
         p.nominal_opaque = !p.trait_output && p.tokens[p.pos].kind == "id" &&

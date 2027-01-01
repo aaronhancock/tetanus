@@ -27,6 +27,15 @@ fn stored_value(v: Expr) -> str {
     "move ${v.code}"
 }
 
+priv fn Parser.copy_return(mut p: Parser, v: Expr) -> str {
+    if v.ty.starts_with("&dyn ") && p.defining_function is .Some(i) &&
+        p.functions[i].nested_return.starts_with("&dyn ") {
+        let path = object_bounds(v.ty[5..].clone()).0
+        return p.object_upcast(path, path, v.code)
+    }
+    copy_borrow(v)
+}
+
 // An indexed place may be borrowed, assigned to or projected. Moving the
 // element out would leave an uninitialized hole, even for owned arrays.
 fn Parser.check_move(p: Parser, value: Expr, at: lex.Token) fails { Diagnostic } {
@@ -359,6 +368,9 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         value = p.mutable_object(value, hint, at)?
     }
     if hint.starts_with("&dyn ") && is_ref(value.ty) {
+        let (expected, actual) = p.opaque_object_witness(hint, value.ty, at)?
+        hint = move expected
+        value.ty = move actual
         p.check_upcast_regions(value, hint, p.type_lifetimes(type_start), at)?
         if value.ty != hint { value = p.borrow_object(value, hint, at)? }
     }
@@ -715,6 +727,17 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     }
     let shift = op.text == "<<=" || op.text == ">>="
     let rhs = p.expression(0, if shift { "" } else { lhs.ty.clone() })?
+    let expected = lhs.ty.clone()
+    if op.text == "=" && expected.starts_with("&dyn ") && is_ref(rhs.ty) {
+        let (destination, source) = p.opaque_object_witness(expected, rhs.ty, op)?
+        expected = move destination
+        rhs.ty = move source
+        if rhs.ty != expected {
+            let labels = for b in p.locals { if b.code == lhs.code { break b.type_lifetimes.clone() } } else { [] }
+            p.check_upcast_regions(rhs, expected, labels, op)?
+            rhs = p.borrow_object(rhs, expected, op)?
+        }
+    }
     p.check_move(rhs, op)?
     if lhs.ty.starts_with("#Const<") && op.text == "=" && copy_scalar(type_args(lhs.ty)[0]) {
         scalar_pointer(mut rhs, lhs.ty, op)?
@@ -756,7 +779,7 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
         return "({ let assigned = ${rhs.code}; ${lhs.code} = ${next.code} })"
     }
     if op.text != "=" && integer.valid(lhs.ty) { require_type(op, lhs.ty, pointee(rhs.ty))? }
-    else { require_type(op, lhs.ty, rhs.ty)? }
+    else { require_type(op, expected, rhs.ty)? }
     if lhs.scalar_loan != "" { return p.assign_scalar_loan(lhs, op, rhs)? }
     if (lhs.ty.starts_with("Option<&") || reference_collection(lhs.ty)) && !rhs.roots.is_empty() {
         for c in p.closures {
@@ -833,7 +856,8 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
         }
         return "${lhs.box_place}.set(${stored_value(rhs)})"
     }
-    "${lhs.code} ${op.text} ${stored_value(rhs)}"
+    let assigned = if expected.starts_with("&dyn ") { rhs.code.clone() } else { stored_value(rhs) }
+    "${lhs.code} ${op.text} $assigned"
 }
 
 fn Parser.block(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
@@ -1041,7 +1065,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                 out.push(" tt_vec(${value.code})")
             } else if p.return_projection(value) {
                 out.push(" ${value.code}")
-            } else if value.code != "" { out.push(" ${copy_borrow(value)}") }
+            } else if value.code != "" { out.push(" ${p.copy_return(value)}") }
             ty = "!"
             if !p.at("}") { p.expect(";")? }
         } else if p.at("break") || p.at("continue") {
@@ -1153,7 +1177,8 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                 } else if p.depth == 1 && p.return_projection(value) {
                     out.push(value.code)
                 } else if returns_span { out.push(value.slice_span) }
-                else { out.push(if value.ty == hint && (p.depth == 1 || hint == "&str") { copy_borrow(value) } else { value.code.clone() }) }
+                else if value.ty == hint && p.depth == 1 { out.push(p.copy_return(value)) }
+                else { out.push(if value.ty == hint && hint == "&str" { copy_borrow(value) } else { value.code.clone() }) }
             } else {
                 let semi = p.eat(";")
                 if !semi && !value.block_like { fail p.error("expected ';' or '}'") }

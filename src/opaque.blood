@@ -292,7 +292,7 @@ priv fn Parser.opaque_constraints(p: Parser, f: Function) -> str fails { Diagnos
                 fail error_at(value, "opaque argument projection needs a known recursive type")
             }
         }
-        if ty != "" && ty != "_" {
+        if ty != "" && ty != "_" && !(f.result.starts_with("&dyn ") && f.result.contains("#Return<")) {
             if prior != "" && prior != ty {
                 fail error_at(p.tokens[i], "inconsistent defining uses of an opaque return type")
             }
@@ -645,6 +645,48 @@ fn hide_payloads(contract: str, actual: str, id: str) -> str {
     compound(type_name(actual), args)
 }
 
+// Use the hidden type only when choosing physical dispatch cases. Method
+// argument and result checking still use the public opaque identity.
+fn reveal_opaque_storage(ty: str) -> str {
+    if !ty.contains("#Hidden") { return ty.clone() }
+    if ty.starts_with("#Hidden") { return reveal_opaque_storage(type_args(ty)[0]) }
+    if is_ref(ty) {
+        let mode = if ty.starts_with("&mut ") { "&mut " } else { "&" }
+        return "$mode${reveal_opaque_storage(pointee(ty))}"
+    }
+    if ty.starts_with("[") {
+        let item = element(ty)
+        return "[${reveal_opaque_storage(item)}${ty[item.len()+1..]}]"
+    }
+    compound(type_name(ty), [reveal_opaque_storage(arg) for arg in type_args(ty)])
+}
+
+// Only the defining body can use a concrete trait object as evidence for
+// the arguments of its own recursive opaque result. Object qualifiers
+// come from the declaration and are checked separately at the coercion.
+fn Parser.opaque_object_witness(mut p: Parser, expected: str, actual: str, at: lex.Token) -> (str, str) fails { Diagnostic } {
+    if !expected.starts_with("&dyn ") || !actual.starts_with("&dyn ") || expected == actual {
+        return (expected.clone(), actual.clone())
+    }
+    let .Some(index) = p.defining_function else { return (expected.clone(), actual.clone()) }
+    let template = p.functions[index].nested_return
+    if !template.starts_with("&dyn ") || !p.result.starts_with("&dyn ") ||
+        !p.functions[index].result.contains("#Return<") ||
+        (expected != template && actual != template) {
+        return (expected.clone(), actual.clone())
+    }
+    let evidence = if expected == template { actual.clone() } else { expected.clone() }
+    let current = object_bounds(p.result[5..].clone()).0
+    let principal = object_bounds(evidence[5..].clone()).0
+    let resolved = merge_payloads(current, principal, at)?
+    let slots = type_args(template[5..])
+    let args = type_args(resolved)
+    for i in 0..args.len() { slots[i] = args[i].clone() }
+    p.result = "&dyn ${compound(type_name(resolved), slots)}"
+    if expected == template { return (p.result.clone(), actual.clone()) }
+    (expected.clone(), p.result.clone())
+}
+
 priv fn covariant_input(ty: str) -> bool {
     !ty.contains("Cell<") && !ty.contains("#AddrMut<") && !ty.contains("#FnPtr") && !ty.contains("&mut &")
 }
@@ -737,7 +779,13 @@ priv fn Parser.infer_nested_return(p: Parser, f: Function, index: u64) -> str fa
         absent = path.name == "None" && probe.pos == f.end-1
     }
     if tracked_reference(f.result) && tracked_reference(ty) {
-        if !p.region_free_result(pointee(ty)) { fail error_at(at, "unsupported borrowed opaque payload") }
+        if ty.contains("#Return<") { fail error_at(at, "cannot infer borrowed opaque result") }
+        if ty.starts_with("&dyn ") {
+            let principal = object_bounds(ty[5..].clone()).0
+            for arg in type_args(principal) {
+                if !p.region_free_result(arg) { fail error_at(at, "unsupported borrowed opaque trait argument") }
+            }
+        } else if !p.region_free_result(pointee(ty)) { fail error_at(at, "unsupported borrowed opaque payload") }
         if f.regions.output == "" { fail error_at(at, "borrowed opaque result needs an output lifetime") }
         probe.regions.require(body, f.regions.output, at)?
     } else if !absent && !p.region_free_result(ty) { fail error_at(at, "expected an owned opaque payload") }

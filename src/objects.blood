@@ -457,16 +457,21 @@ fn Parser.object_value(mut p: Parser, value: Expr, name: str, at: lex.Token) -> 
         let (source, _) = object_bounds(value.ty[4..].clone())
         if source == path { return value.code.clone() }
         if !p.supports_bound(value.ty, path) { fail error_at(at, "'$path' is not a supertrait of '$source'") }
-        for i in 0..p.upcasts.len() {
-            if p.upcasts[i].0 == source && p.upcasts[i].1 == path { return "tt_upcast_$i(${value.code})" }
-        }
-        let i = p.upcasts.len()
-        p.upcasts.push((source, path))
-        return "tt_upcast_$i(${value.code})"
+        return p.object_upcast(source, path, value.code)
     }
     if !p.supports_bound(value.ty, path) { fail error_at(at, "'${value.ty}' does not implement '$name'") }
     let index = p.object_case(path, value.ty)
     "Dyn_${type_name(name)}.Case$index(${value.code})"
+}
+
+fn Parser.object_upcast(mut p: Parser, source: str, target: str, code: str) -> str {
+    let pair = (source.clone(), target.clone())
+    for i in 0..p.upcasts.len() {
+        if p.upcasts[i] == pair { return "tt_upcast_$i($code)" }
+    }
+    let i = p.upcasts.len()
+    p.upcasts.push(pair)
+    "tt_upcast_$i($code)"
 }
 
 fn Parser.box_roots(p: Parser, value: Expr) -> Vec<str> {
@@ -649,6 +654,8 @@ fn Parser.dynamic_invoke(mut p: Parser, recv: Expr, at: lex.Token, ufcs: bool) -
     let inner = if boxed { type_args(ty)[0].clone() } else { ty.clone() }
     let (name, _) = object_bounds(inner[4..].clone())
     let (interface, signature) = p.dynamic_signature(name, at)?
+    let dispatch_name = reveal_opaque_storage(name)
+    let dispatch_interface = reveal_opaque_storage(interface)
     let roots: Vec<str> = []
     let region_path = inner[4..]
     let result_region = p.object_method_region(region_path, interface, signature.result_lifetime)
@@ -725,13 +732,13 @@ fn Parser.dynamic_invoke(mut p: Parser, recv: Expr, at: lex.Token, ufcs: bool) -
     let index = 0u64
     while index < p.dispatches.len() {
         let prev = p.dispatches[index]
-        if prev.name == name && prev.interface == interface && prev.at.text == at.text { break }
+        if prev.name == dispatch_name && prev.interface == dispatch_interface && prev.at.text == at.text { break }
         index += 1
     }
     if index == p.dispatches.len() {
         let io = if at.text == "#call" { p.box_io }
             else { for f in p.functions { if f.source_name == at.text && f.io { break true } } else { false } }
-        p.dispatches.push(Dispatch { name, interface, signature: signature.clone(), at: at.clone(), io })
+        p.dispatches.push(Dispatch { name: dispatch_name, interface: dispatch_interface, signature: signature.clone(), at: at.clone(), io })
     }
     let suffix = if p.dispatches[index].io { "?" } else { "" }
     let call = "tt_dyn_$index(${std.text.join(args, ", ")})$suffix"
