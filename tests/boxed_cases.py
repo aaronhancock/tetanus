@@ -29,6 +29,20 @@ fn main() {
 """
 
 CASES = {
+    "module_local_function_field": """
+        mod module {
+            type Compute = unsafe fn(&Entry) -> u32;
+            struct Entry { call: Compute, value: u32 }
+            unsafe fn read(entry: &Entry) -> u32 { entry.value }
+            pub fn both() -> (u32, u32) {
+                let direct = Entry { call: read, value: 42 };
+                let read = |entry: &Entry| entry.value + 1;
+                let shadowed = Entry { call: read, value: 42 };
+                unsafe { ((direct.call)(&direct), (shadowed.call)(&shadowed)) }
+            }
+        }
+        fn main() { println!("{:?}", module::both()); }
+    """,
     "generic_optional_box_with_ranked_argument": """
         fn run<F>(value: Option<Box<F>>) -> i32
         where F: FnMut(Box<dyn for<'a> FnMut(&'a i32) -> i32>) -> i32 {

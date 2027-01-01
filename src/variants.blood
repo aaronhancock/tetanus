@@ -1228,9 +1228,12 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
             if pair_complete { choices.clear() }
         }
         let guarded_prefix = !choices.is_empty() && p.at("if") && code == ""
+        let union_copy: Option<str> = if initializing == "" && choices.is_empty() && loans.is_empty() {
+            p.native_union_pattern(subject.ty, key, mut checks)?
+        } else { .None }
         let prior_mutable = p.mutable_patterns
         p.mutable_patterns = initializing == "" && !singleton
-        let pattern = if whole_mut {
+        let pattern = if union_copy.is_some() { key.clone() } else if whole_mut {
             p.pos += 2
             let at = p.tokens[p.pos].clone()
             if !p.fresh_pattern_name(at) { fail error_at(at, "expected a named mutable pattern binding") }
@@ -1544,6 +1547,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         // A Blood match binding is read-only unless the whole input moves.
         let has_payload = payload_setup != ""
         let copies = payload_setup
+        if union_copy is .Some(setup) { copies.push(setup) }
         if !loans.is_empty() {
             for i in base..p.locals.len() {
                 let original = p.locals[i].code.clone()
@@ -1571,6 +1575,9 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
             let expected_arm = if ty != "!" { ty } else if choice != "" { choice } else { hint }
             let physical = if subject.enum_vector_variant != "" && expected_arm.starts_with("&mut ") && p.at("panic") { "usize" } else { expected_arm.clone() }
             p.match_arm_value(physical, initializing, base)?
+        }
+        if union_copy is .Some(setup) && setup != "" && arm.ty != "!" && !p.region_free_result(arm.ty) {
+            fail error_at(at, "a union field binding cannot lend storage out of its match arm")
         }
         if map_origin != "" {
             p.reservations.truncate(mark)
@@ -1719,7 +1726,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
             suffix.push(" }")
             subject.code = key.clone()
         } else if !exhaustive { code.push("$pad$pattern => ${arm.code},\n") }
-        if pattern == "_" { exhaustive = true }
+        if pattern == "_" || (union_copy.is_some() && checks.is_empty()) { exhaustive = true }
         p.locals.truncate(base)
         if !p.eat(",") && !p.at("}") && !arm.block_like {
             fail p.error("expected ',' between match arms")

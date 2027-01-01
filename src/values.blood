@@ -1191,6 +1191,10 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
             }
             for f in p.records[i].fields {
                 if f.name == field {
+                    if p.records[i].native_union() && f.ty == "()" {
+                        if p.at("=") { return Expr { code: code.clone(), ty: "()", union_unit: true, writable } }
+                        return Expr { code: "({ let _ = $code; () })", ty: "()", union_unit: true }
+                    }
                     if p.records[i].union_members.is_empty() { f.visible(at)? }
                     else if p.records[i].native_union() && !p.at("=") && !native_union_field(f.ty) {
                         p.reads_union = true

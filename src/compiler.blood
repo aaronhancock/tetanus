@@ -142,6 +142,7 @@ struct Record {
     // Retain the complete declaration for visibility and layout checks.
     union_members: Vec<Binding> = [],
     native_union_storage: bool = false,
+    native_union_payload: bool = false,
     lifetimes: Vec<str> = [],
     name: str,
     variant_name: str = "",
@@ -281,6 +282,7 @@ struct Parser {
 struct Expr {
     rebind_span: str = "",
     null_store: bool = false,
+    union_unit: bool = false,
     byte_backing: Option<ByteBacking> = .None,
     initialized_byte: bool = false,
     pinned_suffix: str = "",
@@ -1746,7 +1748,7 @@ priv fn translate_native(move tokens: Vec<lex.Token>, panic_tests: bool, release
             p.check_ord(record.name, [field.ty.clone() for field in record.fields])?
         }
         if record.native_union() { out.push("\n@repr(C, union)") }
-        else if record.derives.contains("repr(C)") { out.push("\n@repr(C)") }
+        else if record.native_union_payload || record.derives.contains("repr(C)") { out.push("\n@repr(C)") }
         let alignment = record.requested_alignment()
         if alignment > 1 { out.push("\n@align($alignment)") }
         // Blood owns the text behind a Rust string slice. Clone it at
@@ -1782,7 +1784,8 @@ priv fn translate_native(move tokens: Vec<lex.Token>, panic_tests: bool, release
                     }
                 }
             }
-            let storage = if !record.generic.is_empty() && p.storage_field(field.ty) { "Storage_${field.code}" }
+            let storage = if record.native_union() && field.ty == "()" { "u8" }
+                else if !record.generic.is_empty() && p.storage_field(field.ty) { "Storage_${field.code}" }
                 else if p.enum_view_field(record, field) { "view ${p.storage_type(pointee(field.ty))?}" }
                 else if pointee(field.ty) == "Formatter" && is_ref(field.ty) { "view TtFormatter" }
                 else if p.scalar_loan_field(record, field) { scalar_loan_type(field.ty) }

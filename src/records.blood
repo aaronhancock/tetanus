@@ -340,8 +340,8 @@ fn native_union_field(ty: str) -> bool {
 
 fn Record.native_union(record: Record) -> bool { record.native_union_storage }
 
-// Recursion is only through by-value C-layout fields. At this stage the
-// target backend understands scalar values and fixed arrays of C data.
+// A single-field Copy record has the field's layout on the pinned target.
+// Larger records need an explicit C layout to preserve their field offsets.
 priv fn Parser.native_union_member(p: Parser, ty: str, depth: u64) -> bool {
     if native_union_field(ty) || ty == "bool" { return true }
     if depth >= 32 { return false }
@@ -350,7 +350,7 @@ priv fn Parser.native_union_member(p: Parser, ty: str, depth: u64) -> bool {
     }
     let .Some(i) = p.record(ty) else { return false }
     let record = p.records[i]
-    if !record.derives.contains("repr(C)") || !record.derives.contains("Copy") ||
+    if (!record.derives.contains("repr(C)") && record.fields.len() != 1) || !record.derives.contains("Copy") ||
         record.fields.is_empty() || !record.generic.is_empty() || !record.lifetimes.is_empty() ||
         !record.union_members.is_empty() || record.requested_alignment() > 1 { return false }
     for field in record.fields {
@@ -361,26 +361,40 @@ priv fn Parser.native_union_member(p: Parser, ty: str, depth: u64) -> bool {
 
 fn Parser.native_union_layout(p: Parser, record: Record) -> bool {
     if record.union_members.is_empty() { return false }
-    // rustc 1.94.1 places supported primitive fields at offset zero on
-    // the pinned target. Keep aggregate layouts under an explicit C repr.
-    let c_layout = record.derives.contains("repr(C)")
+    // rustc 1.94.1 places these members at offset zero on the pinned target.
+    let has_storage = false
     for field in record.union_members {
-        if !native_union_field(field.ty) && !(c_layout && p.native_union_member(field.ty, 0)) { return false }
+        if field.ty == "()" { continue }
+        if field.ty == "bool" && !record.derives.contains("repr(C)") { return false }
+        if !p.native_union_member(field.ty, 0) { return false }
+        has_storage = true
     }
-    true
+    has_storage
+}
+
+priv fn Parser.mark_union_payload(mut p: Parser, ty: str) {
+    if ty.starts_with("[") { p.mark_union_payload(element(ty)); return }
+    let .Some(i) = p.record(ty) else { return }
+    if p.records[i].native_union_payload { return }
+    p.records[i].native_union_payload = true
+    let fields = p.records[i].fields.clone()
+    for field in fields { p.mark_union_payload(field.ty) }
 }
 
 fn Parser.prepare_union_storage(mut p: Parser) {
     for i in 0..p.records.len() {
-        let record = p.records[i]
-        if record.union_members.is_empty() { continue }
+        if p.records[i].union_members.is_empty() { continue }
+        let record = p.records[i].clone()
         let native = p.native_union_layout(record)
         let unsafe_read = native && (for field in record.union_members {
-            if !native_union_field(field.ty) { break true }
+            if field.ty != "()" && !native_union_field(field.ty) { break true }
         } else { false })
         p.records[i].native_union_storage = native
         if !native { p.records[i].fields.truncate(1) }
-        if unsafe_read { p.union_unsafe = true }
+        if unsafe_read {
+            p.union_unsafe = true
+            for field in record.union_members { p.mark_union_payload(field.ty) }
+        }
     }
 }
 
@@ -610,6 +624,9 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
             p.definitions.push("\nconst $constant: ${blood_type(value.ty)} = $text\n")
             text = constant
         }
+        // The byte carrier only provides a constructor for the zero-sized
+        // case. The storage always has another field at least one byte wide.
+        if record.native_union() && pattern == "()" { text = "({ let _ = $text; 0u8 })" }
         fields.push(text.clone())
         seen.push(name.clone())
         if !p.eat(",") { p.expect(close)?; break }

@@ -1268,6 +1268,45 @@ fn Parser.let_pattern(mut p: Parser, eq: u64, unreachable: bool) -> str fails { 
     code
 }
 
+// Blood unions cannot be destructured. Inspect exactly the Rust member
+// named by this arm, through a binding of the complete union.
+fn Parser.native_union_pattern(mut p: Parser, ty: str, key: str, mut checks: Vec<str>) -> Option<str> fails { Diagnostic } {
+    let .Some(r) = p.record(ty) else { return .None }
+    let record = p.records[r].clone()
+    if is_ref(ty) || !record.native_union() || !sequence_at(p.tokens, p.pos, [record.name.clone(), "{"]) {
+        return .None
+    }
+    let label = p.tokens[p.pos+2].clone()
+    if label.kind != "id" { return .None }
+    let field = for member in record.union_members {
+        if member.name == label.text { break member.clone() }
+    } else { return .None }
+    if !native_union_field(field.ty) || !copy_scalar(field.ty) { return .None }
+    let start = p.pos+3
+    let colon = p.tokens[start].text == ":"
+    let value_at = if colon { start+1 } else { start-1 }
+    let at = p.tokens[value_at].clone()
+    if at.text == "_" { return .None }
+    let end = start + (if !colon { 0 } else if at.text == "-" { 3 } else { 2 })
+    if !sequence_at(p.tokens, end, ["}"]) && !sequence_at(p.tokens, end, [",", "}"]) { return .None }
+    field.visible(label)?
+    if p.unsafe_depth == 0 { fail error_at(at, "matching a union field requires unsafe") }
+    let member = "$key.${field.code}"
+    let copy = ""
+    p.pos = value_at
+    if p.fresh_pattern_name(at) {
+        let name = p.ident()?
+        let binding = p.bind(name, field.ty.clone(), false)
+        copy = "let $binding = $member; "
+    } else { checks.push("($member == ${p.pattern_literal(field.ty)?})") }
+    let _ = p.eat(",")
+    p.expect("}")?
+    if p.at("|") || (copy != "" && p.at("if")) {
+        fail p.error("expected an unguarded scalar binding or a literal union pattern")
+    }
+    .Some(copy)
+}
+
 fn Parser.field_pattern(mut p: Parser, ty: str, r: u64, mut checks: Vec<str>) -> str fails { Diagnostic } {
     let record = p.records[r].clone()
     let mapping = record.types_for(ty)

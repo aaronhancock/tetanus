@@ -1002,6 +1002,12 @@ fn assignment(op: str) -> bool {
 fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     let op = p.take()?
     if !lhs.writable { fail error_at(op, "assignment requires a mutable binding or field") }
+    if lhs.union_unit {
+        if op.text != "=" { fail error_at(op, "expected a plain assignment to the unit member") }
+        let rhs = p.expression(0, "()")?
+        require_type(op, "()", rhs.ty)?
+        return "({ let _ = ${rhs.code}; let _ = ${lhs.code}; () })"
+    }
     if lhs.null_store {
         let rhs = p.expression(0, lhs.ty)?
         require_type(op, lhs.ty, rhs.ty)?
@@ -2141,14 +2147,24 @@ fn Parser.record_pattern(mut p: Parser, index: u64) -> str fails { Diagnostic } 
         if fields.len() != names.len() { fail error_at(at, "unknown struct field") }
         if !p.eat(",") { p.expect(close)?; break }
     }
-    if !record.union_members.is_empty() && rest { fail error_at(at, "union patterns require one field") }
-    if !rest && fields.len() != record.fields.len() { fail error_at(at, "incomplete struct pattern") }
+    if !record.union_members.is_empty() {
+        if rest || fields.len() != 1 { fail error_at(at, "union patterns require one field") }
+    } else if !rest && fields.len() != record.fields.len() { fail error_at(at, "incomplete struct pattern") }
     p.expect("=")?
     let hint = if arrays.is_empty() || args.is_empty() { record.name.clone() } else { compound(record.name, args) }
     let value = p.expression(0, hint)?
     require_type(at, record.name, type_name(value.ty))?
     let subst = record.types_for(value.ty)
     p.expect(";")?
+    if record.native_union() {
+        if !arrays.is_empty() { fail error_at(at, "bind a native union's array member directly") }
+        let field = fields[0]
+        if field.name == "_" { return "let _ = ${value.code}" }
+        let target = p.bind(field.name, field.ty, field.writable)
+        if field.ty == "()" { return "let $target = ({ let _ = ${value.code}; () })" }
+        if !native_union_field(field.ty) { p.reads_union = true }
+        return "let $target = (${value.code}).${field.code}"
+    }
     let bindings: Vec<str> = []
     let base = p.locals.len()
     for i in 0..fields.len() {

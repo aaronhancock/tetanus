@@ -104,6 +104,37 @@ fn local_unions() -> (f32, i32) {
     };
     (first, second)
 }
+fn wrapped_union() -> (u32, u32, usize, usize) {
+    #[derive(Copy, Clone)]
+    struct Inner(u32);
+    #[derive(Copy, Clone)]
+    struct Wrapped(Inner);
+    union Value { empty: (), bits: u32, wrapped: Wrapped }
+    fn read(value: &Value) -> u32 { unsafe { value.wrapped.0.0 } }
+    fn make() -> Value {
+        println!("construct");
+        Value { bits: 0 }
+    }
+    let mut value = Value { empty: () };
+    value.bits = 0x88776655;
+    value.empty = { println!("write unit"); };
+    let before = read(&value);
+    unsafe {
+        let Value { bits: bound } = value;
+        assert_eq!(bound, before);
+        let via_match = match value {
+            Value { bits: 42 } => 0u32,
+            Value { bits: copied } => copied,
+        };
+        assert_eq!(via_match, before);
+    }
+    value.wrapped = Wrapped(Inner(42));
+    unsafe {
+        assert!(match value { Value { bits: 42 } => true, _ => false });
+    }
+    let _ = unsafe { make().empty };
+    (before, unsafe { value.bits }, std::mem::size_of::<Value>(), std::mem::align_of::<Value>())
+}
 fn spin<T: exported::Unpin>(_: exported::PhantomData<T>) {
     let _state = State;
     use exported::hints::spin_loop as wait;
@@ -141,6 +172,7 @@ fn main() {
     println!("{:?}", scalar_bits());
     println!("{:?} {} {}", union_words(), std::mem::size_of::<Bits>(), std::mem::align_of::<Bits>());
     println!("{:?}", local_unions());
+    println!("{:?}", wrapped_union());
 }
 """
 
