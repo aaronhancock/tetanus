@@ -1082,24 +1082,42 @@ priv fn AsyncPass.send_id(a: AsyncPass, item: AsyncValue) -> u64 {
     std.u64.MAX
 }
 
-// A named async function used as a value denotes a constructor. Give its
-// arguments a nominal frame that can pass through ordinary generics.
+// An async function item or a future passed as an ordinary argument
+// needs a nominal frame that can pass through generics.
 // Keep the existing direct-await path for calls whose future stays local.
 priv fn AsyncPass.find_constructors(mut a: AsyncPass) {
-    for i in 1..a.ts.len()-1 {
-        let .Some(index) = a.lookup.lookup(a.ts[i].text) else { continue }
+    let groups: Vec<u64> = []
+    for i in 0..a.ts.len()-1 {
+        let name = a.ts[i].text
+        if a.mates[i] != 0 { groups.push(i) }
+        if closing(name) { groups.truncate(groups.len()-1) }
+        if i == 0 { continue }
+        let .Some(index) = a.lookup.lookup(name) else { continue }
         if a.constructors.contains(index) { continue }
         let before = a.ts[i-1].text
         let after = a.ts[i+1].text
         if before != "(" && before != "," && before != "=" && before != "return" && before != "{" && before != "=>" { continue }
-        if after != ")" && after != "," && after != ";" && after != "}" { continue }
+        if after == "(" {
+            if (before != "(" && before != ",") || groups.is_empty() { continue }
+            let outer = groups[groups.len()-1]
+            let stop = a.mates[i+1]+1
+            if a.ts[outer].text != "(" || (stop != a.mates[outer] && a.ts[stop].text != ",") { continue }
+            if outer < 2 || a.ts[outer-1].kind != "id" || a.ts[outer-2].text == "fn" { continue }
+            let callee = a.ts[outer-1].text
+            if callee == "drop" || a.lookup.contains(callee) || a.sync_tasks.contains(callee) ||
+                a.unused_args.contains(callee) { continue }
+            let path = outer-1
+            while path >= 2 && a.ts[path-1].text == "::" && a.ts[path-2].kind == "id" { path -= 2 }
+            let (kind, _) = a.builtin(path, outer)
+            if kind != "" || (!a.box_shadowed && sequence_at(a.ts, path, ["Box", "::", "pin"])) { continue }
+        } else if after != ")" && after != "," && after != ";" && after != "}" { continue }
         let f = a.functions[index]
         if f.factory_end != 0 || !f.generic.is_empty() || f.callback != std.u64.MAX || f.opaque_captures ||
             f.task_slot != std.u64.MAX || f.result.contains("#") || f.result.contains("&") { continue }
         if f.start > 0 && (a.ts[f.start-1].text == "unsafe" || a.ts[f.start-1].text == "extern") { continue }
         if !f.opaque_output && (for j in f.start..f.body { if a.ts[j].text == "impl" { break true } } else { false }) { continue }
         if (for param in f.params {
-            if param.ty.starts_with("&mut ") && scalar_loan_item(pointee(param.ty)) &&
+            if after != "(" && param.ty.starts_with("&mut ") && scalar_loan_item(pointee(param.ty)) &&
                 (param.lifetime == "" || param.lifetime == "'_") { continue }
             if param.ty.contains("#") || param.ty.contains("&") || !param.type_lifetimes.is_empty() ||
                 param.anonymous != "" { break true }
@@ -2234,7 +2252,18 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
                 i = v.end
                 continue
             }
-            if a.eager_call(v) {
+            let nominal = v.kind == "call" && a.constructors.contains(v.index)
+            if a.eager_call(v) || nominal {
+                // The recipient can retain this frame and return it for
+                // polling. Keep the dependency until that use is proved.
+                if nominal {
+                    for param in a.functions[v.index].params {
+                        if param.ty.contains("&") || !param.type_lifetimes.is_empty() {
+                            fail error_at(t, "forwarding a directly constructed borrowed future requires loan tracking")
+                        }
+                    }
+                    a.edge(v)
+                }
                 a.forward(i, v.open)
                 a.span(v.open, v.end)?
                 i = v.end
@@ -2860,12 +2889,12 @@ priv fn AsyncPass.emit_poll_impl(mut a: AsyncPass, f: PollImpl) fails { Diagnost
     let project = a.has_path(i, end, ["let"]) && a.has_path(i+2, end, ["=", "self", ".", "get_mut", "(", ")", ";"])
     let mutable = if f.writable || project { "mut " } else { "" }
     a.emit(f.begin, "fn ${f.poll}")
-    a.forward(f.begin+1, f.parameters_end)
+    a.forward_poll_bounds(f.begin+1, f.parameters_end)
     a.emit(f.begin, "(${mutable}$state:")
     a.forward(f.owner_start, f.owner_end)
     a.emit(f.begin, ") ->")
     a.forward(f.output_start, f.output_end)
-    a.forward(f.owner_end, f.clauses_end)
+    a.forward_poll_bounds(f.owner_end, f.clauses_end)
     let block = a.output.len()
     a.emit(f.begin, "{")
     a.output[block].kind = "manual_poll"
@@ -2903,6 +2932,23 @@ priv fn AsyncPass.emit_poll_impl(mut a: AsyncPass, f: PollImpl) fails { Diagnost
     a.emit(f.body, "}) }")
 }
 
+// Both the driver and single-poll helper use the same Future bound as the
+// source declaration after nominal frames have been introduced.
+priv fn AsyncPass.forward_poll_bounds(mut a: AsyncPass, start: u64, end: u64) {
+    let i = start
+    while i < end {
+        let (kind, after) = a.builtin(i, end)
+        if !a.constructors.is_empty() && kind == "future_trait" &&
+            (a.ts[i-1].text == ":" || a.ts[i-1].text == "+") {
+            a.emit(i, "${a.prefix}future")
+            i = after
+        } else {
+            a.forward(i, i+1)
+            i += 1
+        }
+    }
+}
+
 // Keep one pinned state slot in the driver, and let each poll borrow it.
 // Only the driver resets the wake flag and decides when to poll again.
 priv fn AsyncPass.emit_typed_poll(mut a: AsyncPass, f: PollImpl, state: str, project: bool) fails { Diagnostic } {
@@ -2924,13 +2970,13 @@ priv fn AsyncPass.emit_typed_poll(mut a: AsyncPass, f: PollImpl, state: str, pro
     let receiver = if project { a.ts[start+1].text.clone() } else { "${a.prefix}receiver" }
     let param = if f.context == "_" { cx.clone() } else { f.context.clone() }
     a.emit(f.begin, "fn $once")
-    a.forward(f.begin+1, f.parameters_end)
+    a.forward_poll_bounds(f.begin+1, f.parameters_end)
     a.emit(f.begin, "($receiver: $borrow")
     a.forward(f.owner_start, f.owner_end)
     a.emit(f.begin, ", $param: &mut $context) -> $poll<")
     a.forward(f.output_start, f.output_end)
     a.emit(f.begin, ">")
-    a.forward(f.owner_end, f.clauses_end)
+    a.forward_poll_bounds(f.owner_end, f.clauses_end)
     a.emit(f.body, "{")
     let body = if project { start+9 } else { start }
     let end = a.mates[f.body]

@@ -235,6 +235,31 @@ fn main() {
     "refined_concrete": (REFINED.replace("impl Future<Output=i32>+Clone", "Task"), "2 1 9\n"),
     "records": (RECORD, "init before [2][1][0] 42\n"),
     "generic_records": (GENERIC_RECORD, "12\n2 1 42\n1 true\n11 5\n"),
+    "generic_future_wrapper": ("""
+use std::cell::Cell;
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+struct Cancel<F: Future> { future: F, count: Cell<i32> }
+fn notify(cx: &mut Context<'_>) { cx.waker().wake_by_ref(); }
+impl<F> Future for Cancel<F> where F: Future {
+    type Output = i32;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<i32> {
+        let count = &self.count;
+        if count.get() == 0 { Poll::Ready(42) }
+        else {
+            print!("pending ");
+            count.set(0);
+            notify(cx);
+            Poll::Pending
+        }
+    }
+}
+fn wrap<F: Future>(future: F) -> Cancel<F> { Cancel { future, count: Cell::new(1) } }
+async fn child() -> i32 { print!("wrong "); 0 }
+async fn run() -> i32 { wrap(child()).await }
+fn main() { println!("{}", pollster::block_on(run())); }
+""", "pending 42\n"),
     "manual_future_as_value": (MANUAL_VALUE, "15 14 15\n16 9\n"),
     "uncalled_generic_poll": (GENERIC_RECORD.split("fn main()", 1)[0] + "fn main() {}\n", ""),
     "projection": (RECORD.replace("mut self:", "self:")

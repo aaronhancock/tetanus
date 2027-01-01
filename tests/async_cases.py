@@ -226,6 +226,26 @@ fn main() {
     println!("{}", call(other, 21, true));
 }
 """, "arg built 0\narg built poll 42\narg built other 42\n"),
+    "direct_generic_future_argument": ("""
+use std::future::Future;
+async fn child(n: i32) -> i32 { print!("poll "); n + 1 }
+fn input(n: i32) -> i32 { print!("arg "); n }
+fn forward<F: Future<Output = i32>>(_: i32, future: F) -> F {
+    print!("forward ");
+    future
+}
+async fn run() -> i32 {
+    let abandoned = forward(input(0), child(input(10)));
+    drop(abandoned);
+    forward(input(1), child(input(41))).await
+}
+fn main() { println!("{}", pollster::block_on(run())); }
+""", "arg arg forward arg arg forward poll 42\n"),
+    "shadowed_pin": ("""
+mod Box { pub fn pin<F>(future: F) -> F { print!("pin "); future } }
+async fn value() -> i32 { 1 }
+fn main() { println!("{}", pollster::block_on(Box::pin(value()))); }
+""", "pin 1\n"),
     "function_item_frame_layout": ("""
 async fn empty() {}
 async fn mixed(_: u8, _: u32) {}
@@ -789,6 +809,25 @@ fn main() { println!("{}", futures::executor::block_on(count())); }
 }
 
 REJECT = {
+    "forwarded_direct_future_loan": ("""
+use std::future::Future;
+fn forward<F: Future>(task: F) -> F { task }
+async fn increment(n: &mut i32) { *n += 1; }
+fn main() {
+    let make = increment;
+    let mut n = 40;
+    let pending = forward(increment(&mut n));
+    n += 1;
+    pollster::block_on(pending);
+    println!("{n}");
+}
+""", "borrowed future requires loan tracking"),
+    "recursive_generic_future": ("""
+use std::future::Future;
+fn forward<F: Future>(task: F) -> F { task }
+async fn recur() { forward(recur()).await; }
+fn main() {}
+""", "recursive"),
     "mixed_trait_ambiguity": ("""
 trait Now { fn read(&self) -> i32; }
 trait Later { async fn read(&self) -> i32; }
@@ -945,8 +984,6 @@ fn main() { apply(async || 3); }
     "unused_async_body": ("fn main(){let _ = async || { missing(); };}", "missing"),
     "overlapping_calls": ("fn main(){let mut x=0;let mut c=async || {x+=1;};"
                           "let a=c();let b=c();drop(a);drop(b);}", "outstanding future"),
-    "shadowed_pin": ('mod Box {pub fn pin<F>(f:F)->F{print!("pin ");f}} async fn n()->i32{1} '
-                     'fn main(){println!("{}",pollster::block_on(Box::pin(n())));}', "known future"),
     "invalid_pin": ("async fn f(){Box::pin(4).await;} fn main(){}", "known future"),
     "default_result": ("trait T { async fn f(&self)->String {42} } fn main(){}", "expected String"),
     "dropped_type": ('async fn f<T>(x:T){} fn main(){let _=f::<u32>("bad");}', "expected u32"),
@@ -995,7 +1032,7 @@ fn main() { apply(async || 3); }
     "bad_block": ("fn main() { let _unused = async { missing(); }; }", "missing"),
     "bad_args": ("async fn f(x: i32) {} fn main() { let _ = f(); }", "arguments"),
     "borrow": ("async fn f(x: &mut i32) {} fn main() { let mut x = 0; let _ = f(&mut x); }", "immediate await"),
-    "unrecognized": ("async fn f() {} fn main() { other::block_on(f()); }", "future must"),
+    "unrecognized": ("async fn f() {} fn main() { other::block_on(f()); }", "unsupported associated item"),
 }
 
 

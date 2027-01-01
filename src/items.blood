@@ -542,7 +542,8 @@ fn Parser.custom_debug(p: Parser, code: str, ty: str, at: lex.Token) -> str fail
 // once. Overloads with the same short name conservatively share effects.
 fn Parser.propagate_io(mut p: Parser) {
     let labels = Map.new<str, u64>()
-    let callers: Vec<Vec<u64>> = []
+    let callers: Vec<Vec<u64>> = [[]]
+    labels.insert("#manual_poll", 0)
     let pending: Vec<u64> = []
     for i in 0..p.functions.len() {
         let f = p.functions[i]
@@ -559,17 +560,20 @@ fn Parser.propagate_io(mut p: Parser) {
     }
     let cursor = 0u64
     while cursor < pending.len() {
-        let callee = pending[cursor]
+        let callee = p.functions[pending[cursor]]
         cursor += 1
-        let group = labels.get(p.functions[callee].source_name) ?? callers.len()
-        if group == callers.len() { continue }
-        for caller in callers[group] {
-            if !p.functions[caller].io {
-                p.functions[caller].io = true
-                pending.push(caller)
+        let groups = [labels.get(callee.source_name) ?? callers.len(),
+                      if p.tokens[callee.start].kind == "manual_poll" { 0u64 } else { callers.len() }]
+        for group in groups {
+            if group == callers.len() { continue }
+            for caller in callers[group] {
+                if !p.functions[caller].io {
+                    p.functions[caller].io = true
+                    pending.push(caller)
+                }
             }
+            callers[group].clear()
         }
-        callers[group].clear()
     }
 }
 
