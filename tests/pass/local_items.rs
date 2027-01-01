@@ -1,5 +1,7 @@
 fn value() -> i32 { 1 }
 
+struct Marker(i32);
+
 fn main() {
     let first = {
         let n = value();
@@ -34,4 +36,11 @@ fn main() {
     }
     let p = Point { x: 2, y: 3 };
     println!("{:?} {} {}", p, shifted(&p, Offset::Zero), shifted(&Point::origin(), Offset::Add(7)));
+
+    let outer = Marker(7);
+    let inner = {
+        struct Marker(bool);
+        Marker(true).0
+    };
+    println!("{} {}", outer.0, inner);
 }

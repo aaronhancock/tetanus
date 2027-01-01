@@ -158,10 +158,18 @@ priv fn scan_local_expression_groups(ts: Vec<lex.Token>, mates: Vec<u64>, start:
     }
 }
 
-priv fn local_names(ts: Vec<lex.Token>, items: Vec<LocalItem>, mut output: Vec<lex.Token>) fails { Diagnostic } {
+priv fn local_names(ts: Vec<lex.Token>, mates: Vec<u64>, items: Vec<LocalItem>, mut output: Vec<lex.Token>) fails { Diagnostic } {
     let prefix = "__tt_local_"
     for t in ts {
         if t.kind == "id" { while t.text.starts_with(prefix) { prefix.push("_") } }
+    }
+    let module_types = Set.new<str>()
+    let cursor = 0u64
+    while cursor+1 < ts.len() {
+        if (ts[cursor].text == "struct" || ts[cursor].text == "enum") && ts[cursor].scope == "" {
+            let _ = module_types.insert(ts[cursor+1].text.clone())
+        }
+        cursor = if mates[cursor] == 0 { cursor+1 } else { mates[cursor]+1 }
     }
     for item in items {
         let name = item.name
@@ -248,7 +256,7 @@ priv fn local_names(ts: Vec<lex.Token>, items: Vec<LocalItem>, mut output: Vec<l
                             (other.limit <= item.scope || other.scope >= item.limit) &&
                             other.scope <= j && j < other.limit { break true }
                     } else { false }
-                    if !declared { fail error_at(ts[j], "local type '$name' also occurs outside its block") }
+                    if !declared && !(at.scope == "" && module_types.contains(name)) { fail error_at(ts[j], "local type '$name' also occurs outside its block") }
                     collision = true
                 }
             }
@@ -277,7 +285,7 @@ fn lift_items(tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
     scan_locals(tokens, mates, 0, last, false, 0, mut items)?
     let resolved = tokens.clone()
     if items.is_empty() { return resolved }
-    local_names(tokens, items, mut resolved)?
+    local_names(tokens, mates, items, mut resolved)?
     // Each token belongs to its innermost enclosing item. Keep original
     // spans and put impls after the traits they may refer to.
     let owner = Vec.filled<u64>(last, 0)
