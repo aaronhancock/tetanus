@@ -349,7 +349,7 @@ fn Parser.local(p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic 
 }
 
 fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, replaced: Vec<str> = [],
-                       projection: str = "") -> Expr fails { Diagnostic } {
+                       projection: str = "", format_atomic: bool = false) -> Expr fails { Diagnostic } {
     let i = p.locals.len()
     while i > 0 {
         i -= 1
@@ -444,7 +444,7 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
     }
     for b in p.constants {
         if b.name == name && b.atomic_initializer != "" {
-            if !p.at(".") { fail error_at(at, "atomic statics require a direct method call") }
+            if !format_atomic && !p.at(".") { fail error_at(at, "atomic statics require a direct method call") }
             return Expr { code: "TtStatics.${b.code}", ty: b.ty.clone(), borrowed_place: true, roots: ["#static"], static_slot: b.code.clone() }
         }
         if b.name == name && b.writable {
@@ -989,6 +989,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
             }
         }
     }
+    if sig.name.contains("::debug#fmt") { args.push("tt_alternate: bool = false") }
     let fallible = sig.name == "main" && sig.result != "()"
     let name = if fallible { "fn program_main" } else if sig.name == "main" { "pub fn main" } else { "fn ${target_fn(sig, index)}" }
     let out = "$name(${std.text.join(args, ", ")})"

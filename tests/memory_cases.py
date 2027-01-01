@@ -196,6 +196,13 @@ mod caller {
     use std::sync::atomic::Ordering::{Relaxed, Release};
 
     struct Block { flag: Flag, count: Count }
+    struct Counter(Count);
+    impl std::fmt::Debug for Counter {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            self.0.fmt(f)
+        }
+    }
+    static DEBUG_COUNT: Count = Count::new(16);
     fn set(slot: &Block, order: Order) {
         println!("{} {}", slot.flag.swap(true, Release), slot.count.fetch_add(2u8, order));
     }
@@ -208,6 +215,7 @@ mod caller {
         println!("{}", data.count.compare_exchange(1, 42, Order::AcqRel, Acquire).unwrap());
         println!("{}", data.count.compare_exchange_weak(1, 0, Order::SeqCst, Relaxed).unwrap_err());
         data.count.store(17, Release);
+        println!("{:?} {:?} {:?}", data.count, DEBUG_COUNT, Counter(Count::new(19)));
         println!("{}", data.count.into_inner());
     }
 }
@@ -536,6 +544,13 @@ fn main() {
     data[0] = 7;
     println!("{}", borrow[0]);
 }
+""",
+    "atomic_fmt_requires_debug_in_scope": """
+use std::sync::atomic::AtomicUsize;
+fn render(value: &AtomicUsize, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    value.fmt(f)
+}
+fn main() {}
 """,
     "atomic_invalid_ordering": """
 use std::sync::atomic::{AtomicU16, Ordering};

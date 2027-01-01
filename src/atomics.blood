@@ -143,6 +143,17 @@ fn Parser.atomic_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails 
     let cell = recv.code
     let shared = recv.static_slot != ""
     let ty = type_args(pointee(recv.ty))[0]
+    if name == "fmt" {
+        let implicit = p.defining_function is .Some(i) && p.functions[i].name.contains("::debug#fmt")
+        let imported = for binding in p.imported {
+            if binding.ty == "#DebugTrait" && binding.private_scope == at.scope { break true }
+        } else { false }
+        if !implicit && !imported { fail error_at(at, "atomic fmt requires the Debug trait in scope") }
+        let dest = p.arg_code("&mut Formatter")?
+        p.finish_args()?
+        let load = atomic_debug_load(recv.code, shared)
+        return expr("({ let atomic_value = $load; $dest.push(std.text.show(atomic_value)) })", "FmtResult")
+    }
     if name == "into_inner" {
         if is_ref(recv.ty) { fail error_at(at, "cannot move out of a borrowed atomic") }
         p.check_move(recv, at)?
@@ -179,6 +190,11 @@ fn Parser.atomic_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails 
     p.finish_args()?
     let operation = if shared { "${cell}_$name" } else { "($cell).$name" }
     expr("$operation($value$order)", if name == "store" { "()" } else { ty })
+}
+
+fn atomic_debug_load(code: str, shared: bool) -> str {
+    let load = if shared { "${code}_load" } else { "($code).load" }
+    "$load(std.sync.Ordering.Relaxed)"
 }
 
 fn atomic_static_methods(b: Binding) -> (str, str) {

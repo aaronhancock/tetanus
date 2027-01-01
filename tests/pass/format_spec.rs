@@ -11,6 +11,30 @@ struct Point(i32, i32);
 #[derive(Debug)]
 enum Kind { Empty, Text(Box<String>) }
 
+struct PointDebug { x: i32 }
+
+impl std::fmt::Debug for PointDebug {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Point").field("x", &self.x).finish()
+    }
+}
+
+struct Region { point: PointDebug }
+
+impl std::fmt::Debug for Region {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Region").field("point", &self.point).finish_non_exhaustive()
+    }
+}
+
+struct Single(i32);
+
+impl std::fmt::Debug for Single {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("").field(&self.0).finish()
+    }
+}
+
 fn main() {
     let value = 42u8;
     println!("{value:08b} {value:#06x} {value:X} {value:#o} {:x}", -1i16);
@@ -27,4 +51,6 @@ fn main() {
     println!("{text} {text:?} {:?}", Kind::Empty);
     let message = Kind::Text(text);
     println!("{message:?} {message:#?}");
+    let region = Region { point: PointDebug { x: -2 } };
+    println!("{region:?}\n{region:#?}\n{:?}\n{:#?}", Single(7), Single(7));
 }

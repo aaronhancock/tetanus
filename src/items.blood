@@ -552,11 +552,11 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool, pass: ImplPass = .Initial) 
     } else if trait_name != "" { fail p.error("unknown trait '$trait_name'") }
 }
 
-fn Parser.custom_debug(p: Parser, code: str, ty: str, at: lex.Token) -> str fails { Diagnostic } {
+fn Parser.custom_debug(p: Parser, code: str, ty: str, at: lex.Token, alternate: bool) -> str fails { Diagnostic } {
     let .Some(i) = p.function("$ty::debug#fmt") else { fail error_at(at, "missing Debug::fmt") }
     let f = p.functions[i]
     if !f.generic.is_empty() || f.io { fail error_at(at, "unsupported Debug method") }
-    "({ let rendered: str = \"\"; ${target_fn(f, i)}($code, mut rendered); rendered })"
+    "({ let rendered: str = \"\"; ${target_fn(f, i)}($code, mut rendered, $alternate); rendered })"
 }
 
 // Reverse call edges let each I/O requirement travel up the call graph
@@ -1033,9 +1033,19 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             p.imported.push(Binding { name: "", code: "", ty: "#OperatorGlob", private_scope: scope })
             return
         }
+        if part == "fmt" && p.eat("*") {
+            let scope = p.tokens[p.pos-1].scope.clone()
+            p.expect(";")?
+            p.imported.push(Binding { name: "", code: "", ty: "#DebugTrait", private_scope: scope })
+            return
+        }
         if (part == "fmt" || part == "convert" || part == "task") && p.eat("{") {
             while !p.eat("}") {
                 let item = p.take()?
+                if part == "fmt" && item.text == "Debug" {
+                    if p.eat("as") { let _ = p.ident()? }
+                    p.imported.push(Binding { name: "", code: "", ty: "#DebugTrait", private_scope: item.scope.clone() })
+                }
                 if part == "task" && item.text == "Waker" {
                     let local = if p.eat("as") { p.ident()? } else { item.text.clone() }
                     if local != "_" { p.imported.push(Binding { name: local, ty: "#WakerImport", code: "" }) }
@@ -1053,6 +1063,13 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             return
         }
         let name = p.ident()?
+        if part == "fmt" && name == "Debug" {
+            let scope = p.tokens[p.pos-1].scope.clone()
+            if p.eat("as") { let _ = p.ident()? }
+            p.expect(";")?
+            p.imported.push(Binding { name: "", code: "", ty: "#DebugTrait", private_scope: scope })
+            return
+        }
         if part == "any" && name == "Any" {
             let local = if p.eat("as") { p.ident()? } else { name.clone() }
             p.imported.push(Binding { name: local, ty: "#AnyTrait", code: "#Any" })
@@ -1190,7 +1207,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             (part == "str" && name == "ParseBoolError") ||
             (part == "char" && name == "ParseCharError") ||
             (part == "cmp" && (name == "PartialEq" || name == "Eq" || name == "PartialOrd" || name == "Ord")) ||
-            (part == "fmt" && (name == "Display" || name == "Debug" || name == "Formatter")) {
+            (part == "fmt" && (name == "Display" || name == "Formatter")) {
             p.expect(";")?
             return
         }

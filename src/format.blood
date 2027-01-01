@@ -6,6 +6,24 @@ priv struct FormatArg {
     used: bool = false,
 }
 
+// Formatting can read a bare static atomic without creating a first-class
+// reference to the static cell in Blood.
+priv fn Parser.format_operand(mut p: Parser) -> Expr fails { Diagnostic } {
+    let start = p.pos
+    let borrowed = p.at("&")
+    let index = start + (if borrowed { 1u64 } else { 0u64 })
+    let tok = p.tokens[index]
+    let end = p.tokens[index+1].text
+    if tok.kind == "id" && (end == "," || end == ")") &&
+        (try p.local_access(tok.text, tok, false, [], "", true)) is .Ok(value) &&
+        value.static_slot != "" && atomic_type(value.ty) {
+        p.pos = index+1
+        if borrowed { value.ty = "&${value.ty}" }
+        return value
+    }
+    p.expression(0, "")?
+}
+
 priv fn Parser.format_args(mut p: Parser) -> Vec<FormatArg> fails { Diagnostic } {
     let args: Vec<FormatArg> = []
     let base = p.reservations.len()
@@ -24,7 +42,7 @@ priv fn Parser.format_args(mut p: Parser) -> Vec<FormatArg> fails { Diagnostic }
         } else if named {
             fail p.error("positional argument after named argument")
         }
-        let value = p.expression(0, "")?
+        let value = p.format_operand()?
         // References in earlier format arguments stay live until formatting.
         if tracked_reference(value.ty) {
             for owner in value.roots { p.reservations.push(owner.clone()) }
@@ -50,7 +68,7 @@ priv fn index_arg(p: Parser, mut args: Vec<FormatArg>, explicit: u64, mut next: 
     } else {
         while index < args.len() && args[index].name != text { index += 1 }
         if index == args.len() {
-            let value = p.local(text, at)?
+            let value = p.local_access(text, at, false, [], "", true)?
             args.push(FormatArg { name: text.clone(), value })
         }
         args[index].used = true
@@ -285,6 +303,10 @@ fn Parser.render(p: Parser, code: str, source: str, spec: literal.Spec,
         let unavailable = literal.quote(literal.quote("<locked>"))
         return "({ let text = $prefix; text.push(($code).$method({ mut locked => $data }) ?? $unavailable); text.push($suffix); text })"
     }
+    if atomic_type(ty) {
+        if !spec.mode.ends_with("?") { fail error_at(at, "atomic formatting requires Debug") }
+        return p.render(atomic_debug_load(code, false), type_args(ty)[0], spec, depth+1, at)?
+    }
     if network_address(ty) { return "($code).text()" }
     if cell_type(ty) { return p.cell_render(code, ty, spec, depth, at)? }
     if ty == "RecvError" { return literal.quote("RecvError") }
@@ -319,7 +341,11 @@ fn Parser.render(p: Parser, code: str, source: str, spec: literal.Spec,
         let value = if spec.precision == "" { code.clone() } else { "tt_cut($code, ${spec.precision})" }
         return padded(value, false, spec)
     }
-    if debug && p.implements.contains("$ty:Debug") { return padded(p.custom_debug(code, ty, at)?, false, spec) }
+    if debug && p.implements.contains("$ty:Debug") {
+        let text = p.custom_debug(code, ty, at, spec.alternate)?
+        if spec.alternate && depth > 0 { text = "($text).replace(\"\\n\", ${literal.quote(debug_indent(depth))})" }
+        return padded(text, false, spec)
+    }
     if !debug && p.implements.contains("$ty:Display") { return padded(p.display_value(code, ty, at)?, false, spec) }
     if !debug { fail error_at(at, "use '{:?}' to format $ty") }
     if ty == "()" { return "\"()\"" }
@@ -385,7 +411,7 @@ priv fn Parser.format_value(mut p: Parser, parts: Vec<literal.Part>, move args: 
         }
         if spec.mode.ends_with("?") { p.instantiate_builtin(ty, "Debug", "debug#fmt", at)? }
         else { p.instantiate_builtin(ty, "Display", "fmt", at)? }
-        let rendered = p.render("arg$index", args[index].value.ty, spec, 0, at)?
+        let rendered = p.render_argument("arg$index", args[index].value, spec, at)?
         body.push("${pad}formatted.push($rendered)\n")
     }
     if args.is_empty() {
@@ -397,6 +423,7 @@ priv fn Parser.format_value(mut p: Parser, parts: Vec<literal.Part>, move args: 
     for i in 0..args.len() {
         if !args[i].used { fail error_at(at, "unused format argument $i") }
         let ty = pointee(args[i].value.ty)
+        if atomic_format_place(args[i].value) { continue }
         let view_type = if boxed_error(ty) || mutex_item(ty) != "" { ": view ${blood_type(ty)}" } else { "" }
         out.push("${pad}let arg$i$view_type = ${args[i].value.code}\n")
     }
@@ -436,8 +463,32 @@ fn Parser.debug_macro(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { D
     expr(code, value.ty)
 }
 
-// A chained DebugTuple writes each field in order to the same formatter.
-fn Parser.debug_tuple(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+priv fn atomic_format_place(value: Expr) -> bool {
+    atomic_type(pointee(value.ty)) && (value.named_place || value.borrowed_place || value.static_slot != "")
+}
+
+priv fn Parser.render_argument(p: Parser, slot: str, value: Expr, spec: literal.Spec, at: lex.Token) -> str fails { Diagnostic } {
+    let ty = pointee(value.ty)
+    if atomic_format_place(value) {
+        if !spec.mode.ends_with("?") { fail error_at(at, "atomic formatting requires Debug") }
+        return p.render(atomic_debug_load(value.code, value.static_slot != ""), type_args(ty)[0], spec, 0, at)?
+    }
+    if spec.mode.ends_with("?") && p.implements.contains("$ty:Debug") && p.byte_record_field(ty) != "" {
+        let setup = ""
+        let arg = value.clone()
+        arg.byte_backing = .Some(p.byte_record_backing(value, at)?)
+        arg.code = slot.clone()
+        let input = p.byte_record_argument(arg, "&$ty", "FmtResult", at, mut setup)?
+        let rendered = p.custom_debug(input, ty, at, spec.alternate)?
+        return padded("({ ${setup}$rendered })", false, spec)
+    }
+    p.render(slot, value.ty, spec, 0, at)?
+}
+
+// Chained DebugTuple and DebugStruct builders evaluate fields in order.
+fn Parser.debug_builder(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let named = at.text == "debug_struct"
+    let pretty = if p.defining_function is .Some(idx) && p.functions[idx].name.contains("::debug#fmt") { "tt_alternate" } else { "false" }
     p.expect("(")?
     let label = p.arg_code("&str")?
     p.finish_args()?
@@ -445,29 +496,49 @@ fn Parser.debug_tuple(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { 
     let code = "({ let label = $label; $dest.push(label); "
     let count = 0u64
     while p.eat(".") {
-        if p.eat("finish") {
+        let partial = named && p.eat("finish_non_exhaustive")
+        if partial || p.eat("finish") {
             p.expect("(")?
             p.expect(")")?
-            if count == 1 { code.push("if label.is_empty() { $dest.push(\",\"); }; ") }
-            if count > 0 { code.push("$dest.push(\")\"); ") }
+            if named {
+                let close = if partial { if count == 0 { " { .. }" } else { ", .. }" } }
+                    else if count == 0 { "" } else { " }" }
+                let end = if count == 0 { close.clone() } else if partial { ",\n    ..\n}" } else { ",\n}" }
+                code.push("$dest.push(if $pretty { ${literal.quote(end)} } else { ${literal.quote(close)} }); ")
+            } else if count > 0 {
+                if count == 1 { code.push("if !$pretty && label.is_empty() { $dest.push(\",\"); }; ") }
+                code.push("$dest.push(if $pretty { \",\\n)\" } else { \")\" }); ")
+            }
             code.push("() })")
             return expr(code, "FmtResult")
         }
         p.expect("field")?
         p.expect("(")?
-        let field = p.expression(0, "")?
+        if named {
+            let key = p.arg_code("&str")?
+            p.expect(",")?
+            code.push("let debug_key_$count = $key; ")
+        }
+        let field = p.format_operand()?
         p.finish_args()?
-        if !is_ref(field.ty) { fail error_at(at, "debug tuple field requires a reference") }
+        if !is_ref(field.ty) { fail error_at(at, "debug field requires a reference") }
         p.instantiate_builtin(pointee(field.ty), "Debug", "debug#fmt", at)?
         // Evaluate each argument exactly once even for unit or compound values.
         let slot = "debug_field_$count"
-        code.push("let $slot = ${field.code}; ")
-        let text = p.render(slot, field.ty, literal.Spec { mode: "?" }, 0, at)?
-        let sep = literal.quote(if count == 0 { "(" } else { ", " })
-        code.push("$dest.push($sep); $dest.push($text); ")
+        if !atomic_format_place(field) {
+            code.push("let $slot = ${field.code}; ")
+        }
+        let text = p.render_argument(slot, field, literal.Spec { mode: "?" }, at)?
+        let sep = literal.quote(if count > 0 { ", " } else if named { " { " } else { "(" })
+        let line = literal.quote(if count > 0 { ",\n    " } else if named { " {\n    " } else { "(\n    " })
+        code.push("$dest.push(if $pretty { $line } else { $sep }); ")
+        let inner = p.render_argument(slot, field, literal.Spec { mode: "?", alternate: true }, at)?
+        if inner != text { text = "(if $pretty { ($inner).replace(\"\\n\", \"\\n    \") } else { $text })" }
+        if named { code.push("$dest.push(debug_key_$count); $dest.push(\": \"); ") }
+        code.push("$dest.push($text); ")
         count += 1
     }
-    fail error_at(at, "expected debug tuple finish")
+    fail error_at(at, "expected debug builder finish")
 }
 
 fn Parser.format_message(mut p: Parser, newline: bool) -> str fails { Diagnostic } {
