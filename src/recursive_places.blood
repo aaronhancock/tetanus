@@ -1,0 +1,192 @@
+namespace tetanus
+
+// At a cursor transition the old node has one hole: its selected box.
+// Keep that box on a stack and put the cursor's value back before releasing
+// the root. The stack holds the original boxes, so their addresses survive.
+fn Parser.recursive_cursor(mut p: Parser, hint: str) -> Option<Expr> fails { Diagnostic } {
+    let start = p.pos
+    if !sequence_at(p.tokens, start, ["loop", "{", "match"]) ||
+        p.tokens[start+3].kind != "id" || p.tokens[start+4].text != "{" { return .None }
+    let name = p.tokens[start+3].text.clone()
+    let close = p.outer_token(start+5, p.tokens.len(), "}")
+    if close+1 >= p.tokens.len() { return .None }
+    let end = if p.tokens[close+1].text == ";" { close+2 } else { close+1 }
+    if end >= p.tokens.len() || p.tokens[end].text != "}" { return .None }
+    if !(for i in start+5..close {
+        if sequence_at(p.tokens, i, [name.clone(), "=", "&", "mut", "*"]) { break true }
+    } else { false }) { return .None }
+
+    let slot = p.locals.len()
+    while slot > 0 {
+        slot -= 1
+        if p.locals[slot].name == name { break }
+    }
+    if p.locals.is_empty() || p.locals[slot].name != name { return .None }
+    let cursor = p.locals[slot].clone()
+    if !p.loop_bases.is_empty() && slot < p.loop_bases[p.loop_bases.len()-1] {
+        fail p.error("recursive cursor may be reused on an outer loop iteration")
+    }
+    if p.result != "()" && !p.region_free_result(p.result) { return .None }
+    let ty = pointee(cursor.ty)
+    let .Some(index) = p.enum_index(type_name(ty)) else { return .None }
+    let node = p.enums[index].clone()
+    if !cursor.ty.starts_with("&mut ") || !cursor.writable || cursor.projected_slot != "" ||
+        cursor.pattern_owner != "" || !node.generic.is_empty() || !node.lifetimes.is_empty() ||
+        p.needs_drop(ty)? { return .None }
+    let root = cursor.code
+    if !(for local in p.locals[..slot] {
+        if local.code == root && (local.writable || local.ty.starts_with("&mut ")) { break true }
+    } else { false }) { return .None }
+    let visible = p.local(name, p.tokens[start+3])?
+    if visible.ty != cursor.ty || !visible.writable { fail p.error("recursive cursor must have exclusive access") }
+    for i in 0..p.locals.len() {
+        if i == slot || p.locals[i].code != root { continue }
+        if p.locals[i].loan_end >= start { fail p.error("another reference borrows the recursive cursor root") }
+    }
+    if cursor.loan_end > end { fail p.error("recursive cursor remains borrowed after the traversal loop") }
+
+    let native = blood_type(ty)
+    let box = "Box<$ty>"
+    let boxed = "Box<$native>"
+    let empty = ""
+    let ancestors: Vec<Binding> = []
+    for variant in node.variants {
+        if variant.ty == "" {
+            if empty == "" { empty = "$native.${variant.code}" }
+        } else if variant.ty == box { ancestors.push(variant.clone()) }
+        else { return .None }
+    }
+    if empty == "" || ancestors.is_empty() { return .None }
+    let current = "cursor_$start"
+    let stack = "ancestors_$start"
+    let setup = "let $current = std.mem.replace(mut $root, $empty); let $stack = Vec.new<(u64, $boxed)>(); "
+    setup.push("defer { loop { let entry: Option<(u64, $boxed)> = try $stack.pop(); ")
+    setup.push("let .Some((tag, stored)) = move entry else { break }; let box = move stored; ")
+    setup.push("let children = box.view_of_mut(); children[0] = move $current; ")
+    setup.push("$current = match tag { ")
+    for i in 0..ancestors.len() {
+        let key = if i+1 == ancestors.len() { "_" } else { "${i}u64" }
+        setup.push("$key => $native.${ancestors[i].code}(move box), ")
+    }
+    setup.push("}; }; $root = move $current; }; ")
+
+    let reserved = p.reservations.len()
+    p.reservations.push("#exclusive:$root")
+    p.locals[slot].code = current.clone()
+    p.pos = start+5
+    p.loops += 1
+    p.breaks.push("?$hint")
+    let saved = p.enter_loop_loans()
+    let arms = ""
+    let seen: Vec<str> = []
+    while !p.eat("}") {
+        let explicit = p.eat("&")
+        if explicit { p.expect("mut")? }
+        p.expect(node.name)?
+        p.expect("::")?
+        let at = p.tokens[p.pos].clone()
+        let name = p.ident()?
+        if seen.contains(name) { fail error_at(at, "duplicate recursive cursor variant") }
+        let variant = for v in node.variants { if v.name == name { break v.clone() } }
+            else { fail error_at(at, "unknown recursive cursor variant") }
+        seen.push(name.clone())
+        let ctor = "$native.${variant.code}"
+        if variant.ty == "" {
+            p.expect("=>")?
+            let arm = p.match_arm("()")?
+            require_type(at, "()", arm.ty)?
+            arms.push("$ctor => { $current = $ctor; ${arm.code} }, ")
+            if !p.eat(",") && !p.at("}") && !arm.block_like { fail p.error("expected ',' between cursor match arms") }
+            continue
+        }
+        let frame = for i in 0..ancestors.len() { if ancestors[i].name == name { break i } } else { std.u64.MAX }
+        if frame == std.u64.MAX { fail error_at(at, "cursor variant must hold a boxed child") }
+        p.expect("(")?
+        if explicit || p.at("ref") {
+            if !explicit && p.edition2024 { fail p.error("explicit ref in an implicitly borrowed pattern") }
+            p.expect("ref")?
+            p.expect("mut")?
+        }
+        let child = p.ident()?
+        if child == "_" || child == cursor.name { fail p.error("expected a distinct cursor child binding") }
+        let _ = p.eat(",")
+        p.expect(")")?
+        p.expect("=>")?
+        let base = p.locals.len()
+        let place = p.bind(child, "&mut $box", false)
+        let prefix = p.cursor_transition(cursor.name, child, current, close)?
+        p.locals.truncate(base)
+        arms.push("$ctor(saved) => { let $place = move saved; $prefix; ")
+        arms.push("let children = $place.view_of_mut(); $current = std.mem.replace(mut children[0], $empty); ")
+        arms.push("$stack.push((${frame}u64, move $place)); }, ")
+        if !p.eat(",") && !p.at("}") && !prefix.starts_with("{") { fail p.error("expected ',' between cursor match arms") }
+    }
+    if seen.len() != node.variants.len() { fail p.error("recursive cursor match is not exhaustive") }
+    let _ = p.eat(";")
+    p.expect("}")?
+    if p.pos != end+1 { fail p.error("expected a single cursor match in the loop") }
+    p.leave_loop_loans(saved)
+    let result = p.breaks.pop() ?? ""
+    p.loops -= 1
+    p.locals[slot].code = root.clone()
+    p.locals[slot].ty = "#dropped"
+    p.locals[slot].loan_end = 0
+    p.reservations.truncate(reserved)
+    let body = "match move $current { $arms }"
+    if result.starts_with("?") {
+        let ty = if hint == "" || hint == "_" { "!" } else { hint.clone() }
+        return .Some(Expr { code: "({ $setup while true { $body }; tt_abort<${blood_type(ty)}>() })", ty, block_like: true })
+    }
+    if result != "()" && !p.region_free_result(result) { fail error_at(p.tokens[start], "recursive cursor breaks cannot return borrows") }
+    .Some(Expr { code: "({ $setup loop { $body } })", ty: result, block_like: true })
+}
+
+// Parse statements before the transition with the ordinary block checker.
+// Only the final assignment changes the current node and the restoration
+// stack. Earlier statements may mutate the selected box through its loan.
+priv fn Parser.cursor_transition(mut p: Parser, cursor: str, child: str, current: str, limit: u64) -> str fails { Diagnostic } {
+    let start = p.pos
+    let at = p.tokens[start].clone()
+    let assignment: Vec<str> = [cursor.clone(), "=", "&", "mut", "*", child.clone()]
+    if !p.at("{") {
+        if !sequence_at(p.tokens, start, assignment) ||
+            (!sequence_at(p.tokens, start+6, [","]) && !sequence_at(p.tokens, start+6, ["}"])) {
+            fail error_at(at, "expected a transition to the boxed child")
+        }
+        p.pos += 6
+        return "()"
+    }
+    let close = p.outer_token(start+1, limit, "}")
+    let tail = if p.tokens[close-1].text == ";" { close-1 } else { close }
+    if tail < start+7 || !sequence_at(p.tokens, tail-6, assignment) {
+        fail error_at(at, "cursor arm must finish by reborrowing the boxed child")
+    }
+    let transition = tail-6
+    let before = p.tokens[transition-1].text
+    if before != "{" && before != "}" && before != ";" { fail error_at(at, "cursor transition must be a statement") }
+    for i in start+1..transition {
+        let token = p.tokens[i]
+        if token.text == "return" || token.text == "break" || token.text == "continue" || token.text == "?" {
+            fail error_at(token, "control transfer before a cursor transition is unsupported")
+        }
+        if token.text != "let" { continue }
+        let end = p.outer_token(i+1, transition, ";")
+        let equals = p.outer_token(i+1, end, "=")
+        for j in i+1..equals {
+            if p.tokens[j].text == cursor || p.tokens[j].text == child {
+                fail error_at(p.tokens[j], "cursor transition binding is shadowed")
+            }
+        }
+    }
+    let reservations = p.reservations.len()
+    p.reservations.push("#exclusive:$current")
+    let mark = p.split_tokens.len()
+    p.split_tokens.push((transition, p.tokens[transition].clone()))
+    p.tokens[transition].text = "}"
+    let body = p.block("()")?
+    p.restore_tokens(mark)
+    p.reservations.truncate(reservations)
+    require_type(at, "()", body.ty)?
+    p.pos = close+1
+    body.code.clone()
+}

@@ -13,7 +13,7 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 901/987 standalone programs that passed rustc metadata checks (+372 since 0.22), rejected 1,311/1,311 invalid ones and matched 549/572 valid run-pass programs (+206). The [reviewed list](../tests/upstream-runtime.csv) includes 488 nonempty and 61 empty entry points. All earlier compile agreements and runtime matches held. The remaining 86 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 902/987 standalone programs that passed rustc metadata checks (+373 since 0.22), rejected 1,311/1,311 invalid ones and matched 549/572 valid run-pass programs (+206). The [reviewed list](../tests/upstream-runtime.csv) includes 488 nonempty and 61 empty entry points. All earlier compile agreements and runtime matches held. The remaining 85 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
 Four of the 91 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
 
@@ -23,7 +23,9 @@ The upstream `impl-trait/in-trait/nested-rpitit` program passes checking. Indepe
 
 The upstream `impl-trait/example-st` case matches Rust at runtime. Tetanus specializes generic move-closure factories, preserves opaque type identity across concrete arguments and infers the signature of a returned callback for immediate invocation. Inlined closures can use `?` with a concrete owned `Option` or `Result`. The [opaque type tests](../tests/opaque_cases.py) cover callback evaluation order, independent mutable copies and early failure that leaves the caller running. Escaping higher-order environments, propagation across nested loops and generic factory arguments requiring lifetime or destructor tracking remain incomplete.
 
-The upstream `borrowck/borrowck-multiple-borrows-interior-boxes` program now builds and runs its empty entry point. Mutable patterns can borrow separate `Some` payloads from writable record or tuple fields, including fields reached through mutable boxes. Blood moves each selected payload into a local and restores it at arm exit, including on early return. The [memory tests](../tests/memory_cases.py) verify writes at two levels of a recursive record and reject access through an overlapping owner. Guarded extraction, escaping payload loans and advancing a mutable cursor through recursive enum variants remain open.
+Upstream borrow-checking issue 10876 passes checking. A mutable local cursor can advance through directly boxed children of an enum with unit terminal variants. The lowering temporarily takes the current node and keeps the original ancestor boxes on a stack. It restores the path on loop exit, preserving writes to the selected nodes. The [memory tests](../tests/memory_cases.py) exercise two recursive variants, depth 256, early return, a value-bearing break and conflicting access to the root. Reuse of the descended cursor after the loop and control transfer before a child reborrow remain incomplete.
+
+The upstream `borrowck/borrowck-multiple-borrows-interior-boxes` program now builds and runs its empty entry point. Mutable patterns can borrow separate `Some` payloads from writable record or tuple fields, including fields reached through mutable boxes. Blood moves each selected payload into a local and restores it at arm exit, including on early return. The [memory tests](../tests/memory_cases.py) verify writes at two levels of a recursive record and reject access through an overlapping owner. Guarded extraction and escaping payload loans remain open.
 
 The upstream `borrowck/borrowck-slice-pattern-element-loan-rpass` case matches Rust at runtime. Tetanus can return an optional mutable element and slice from one backing slice. It checks that the array pattern lends disjoint ranges and that the input outlives both results. The caller can bind the option locally and recover the two mutable places through a match. The [array tests](../tests/array_cases.py) compare writes to both ranges and reject an invalid lifetime or mutation of the backing array during the loan. Optional splits carried through other aggregates and computed backing places remain unsupported.
 
@@ -821,7 +823,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 46/46 | 17/17 | 43/43 | 0 |
 | async-await | 84/94 | 132/132 | 9/12 | 10 |
-| borrowck | 66/73 | 261/261 | 43/45 | 7 |
+| borrowck | 67/73 | 261/261 | 43/45 | 6 |
 | closures | 83/91 | 80/80 | 55/57 | 8 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 35/36 | 35/35 | 33/33 | 1 |
@@ -834,7 +836,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 81/88 | 104/104 | 59/63 | 7 |
 | traits | 195/210 | 189/189 | 134/140 | 15 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 901/987 | 1311/1311 | 549/572 | 86 |
+| Total | 902/987 | 1311/1311 | 549/572 | 85 |
 
 ## Language changes in 0.22
 

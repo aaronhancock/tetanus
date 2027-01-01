@@ -77,7 +77,55 @@ fn main() {
 }
 """
 
+RECURSIVE_CURSOR = """
+enum Chain { Next(Box<Chain>), Skip(Box<Chain>), End, Marked }
+fn walk(root: &mut Chain) -> i32 {
+    let mut cursor = &mut *root;
+    let mut score = 0;
+    loop {
+        match cursor {
+            &mut Chain::Next(ref mut child) => {
+                score += 1;
+                cursor = &mut *child;
+            }
+            &mut Chain::Skip(ref mut child) => {
+                score += 2;
+                cursor = &mut *child;
+            }
+            &mut Chain::End => { *cursor = Chain::Marked; break score; }
+            &mut Chain::Marked => { *cursor = Chain::End; return score + 10; }
+        }
+    }
+}
+fn set_child(root: &mut Chain) {
+    let mut cursor = &mut *root;
+    loop {
+        match cursor {
+            &mut Chain::Next(ref mut child) => {
+                **child = Chain::Marked;
+                cursor = &mut *child;
+            }
+            &mut Chain::Skip(ref mut child) => cursor = &mut *child,
+            &mut Chain::End => break,
+            &mut Chain::Marked => break,
+        }
+    }
+}
+fn main() {
+    let mut chain = Chain::Skip(Box::new(Chain::Next(Box::new(Chain::End))));
+    println!("{} {} {}", walk(&mut chain), walk(&mut chain), walk(&mut chain));
+    set_child(&mut chain);
+    println!("{}", walk(&mut chain));
+    let mut deep = Chain::End;
+    for _ in 0..256 {
+        deep = Chain::Next(Box::new(deep));
+    }
+    println!("{} {}", walk(&mut deep), walk(&mut deep));
+}
+"""
+
 POSITIVE = {
+    "recursive_enum_cursor": RECURSIVE_CURSOR,
     "nested_box_option_fields": BOX_OPTION_PATTERN,
     "checked_deref": CHECKED_DEREF,
     "zeroed_values": """
@@ -312,6 +360,9 @@ fn main() {
 }
 
 INVALID = {
+    "recursive_cursor_conflicts_with_root": RECURSIVE_CURSOR.replace(
+        "score += 1;", "*root = Chain::End;"
+    ),
     "extracted_payload_conflicts_with_owner": BOX_OPTION_PATTERN.replace(
         "root.2 += 3;", "let borrowed = &root.0; println!(\"{}\", (**left).2); let _ = borrowed;"
     ),
