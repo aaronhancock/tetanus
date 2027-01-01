@@ -199,6 +199,15 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         p.expect("(")?
         if boxed_signature(ty_hint) is .Some(index) { return p.box_callable(index, at)? }
         let inner = if ty_hint.starts_with("Box<") { type_args(ty_hint)[0].clone() } else { "" }
+        if callable_type(inner) && (p.at("|") || p.at("||") || p.at("move") || p.grouped_closure(")")) {
+            let id = p.closures.len()
+            let _ = p.field_closure(")")?
+            p.constrain_callback(id, inner, at)?
+            let item = p.materialize_callback(id, at)?
+            p.functions[p.closures[id].target].io = p.box_io
+            p.finish_args()?
+            return expr("Box.new(${item.code})", "Box<${item.ty}>")
+        }
         if inner.starts_with("dyn ") && (p.at("|") || p.at("||") || p.at("move")) {
             let (path, _) = object_bounds(inner[4..].clone())
             let signature = p.shared_signature(path, at)?

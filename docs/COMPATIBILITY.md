@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 902/987 standalone programs that passed rustc metadata checks (+373 since 0.22), rejected 1,311/1,311 invalid ones and matched 549/572 valid run-pass programs (+206). The [reviewed list](../tests/upstream-runtime.csv) includes 488 nonempty and 61 empty entry points. All earlier compile agreements and runtime matches held. The remaining 85 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 903/987 standalone programs that passed rustc metadata checks (+374 since 0.22), rejected 1,311/1,311 invalid ones and matched 550/572 valid run-pass programs (+207). The [reviewed list](../tests/upstream-runtime.csv) includes 489 nonempty and 61 empty entry points. All earlier compile agreements and runtime matches held. The remaining 84 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
 Four of the 91 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The upstream `regions/regions-lifetime-nonfree-late-bound` program matches Rust at runtime. Generic calls infer noncapturing closures inside `Box<F>` or `Option<Box<F>>` from a concrete `Fn` or `FnMut` bound. The [boxed closure tests](../tests/boxed_cases.py) call through the option and pass references with distinct lifetimes to a higher-ranked trait object. They reject a callback limited to `'static` and calls through an immutable `FnMut` box. Captured environments still need separate lowering in this path.
 
 The upstream `impl-trait/in-trait/opaque-in-impl` case passes checking. Independently built Rust and Blood executables agree on its output. Trait methods accept explicit type arguments, including the tested generic `Default` and `Debug` bounds, and `type_name` supports selected standard types. A direct opaque `(self,)` return uses a native Blood view and keeps the Rust receiver borrowed through destruction of the opaque value. The [opaque result tests](../tests/opaque_cases.py) cover generic bounds at the definition, borrowed temporaries and mutation after an explicit drop. General aggregate captures and path-sensitive destruction across branches remain incomplete.
 
@@ -833,10 +835,10 @@ These results cover the current compiler. The runtime denominator includes valid
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 55/60 | 133/133 | 30/32 | 5 |
-| regions | 81/88 | 104/104 | 59/63 | 7 |
+| regions | 82/88 | 104/104 | 60/63 | 6 |
 | traits | 195/210 | 189/189 | 134/140 | 15 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 902/987 | 1311/1311 | 549/572 | 85 |
+| Total | 903/987 | 1311/1311 | 550/572 | 84 |
 
 ## Language changes in 0.22
 

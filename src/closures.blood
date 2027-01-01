@@ -1299,6 +1299,38 @@ fn callback_function(f: Function) -> bool {
     false
 }
 
+fn boxed_callback_hint(pattern: str, types: Vec<Binding>) -> str {
+    let optional = pattern.starts_with("Option<")
+    let boxed = if optional { type_args(pattern)[0].clone() } else { pattern.clone() }
+    if !boxed.starts_with("Box<") { return "" }
+    let item = type_args(boxed)[0]
+    for t in types {
+        if t.name != item || t.ty != "" || !(t.code.starts_with("Fn<") || t.code.starts_with("FnMut<")) { continue }
+        let signature = t.code.split("+")
+        if signature.len() != 1 { return "" }
+        let hint = substitute(signature[0], types)
+        for other in types {
+            if other.ty == "" && mentions_parameter(hint, other.name) { return "" }
+        }
+        return if optional { "Option<Box<$hint>>" } else { "Box<$hint>" }
+    }
+    ""
+}
+
+// A closure stored in a concrete container can use ordinary specialization.
+// Direct callbacks still use the inliner, which supports captured environments.
+fn container_callbacks(f: Function) -> bool {
+    if pointer_wrapper(f) { return false }
+    let found = false
+    for t in f.generic {
+        if !callable_type(t.code) { continue }
+        if (for param in f.params { if param.ty == t.name { break true } } else { false }) { return false }
+        if !(for param in f.params { if boxed_callback_hint(param.ty, [t.clone()]) != "" { break true } } else { false }) { return false }
+        found = true
+    }
+    found
+}
+
 // A noncapturing closure has a unique zero-sized environment. Preserve
 // its identity across generic specialization even after locals are cleared.
 fn Parser.closure_item(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {

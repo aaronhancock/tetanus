@@ -29,6 +29,21 @@ fn main() {
 """
 
 CASES = {
+    "generic_optional_box_with_ranked_argument": """
+        fn run<F>(value: Option<Box<F>>) -> i32
+        where F: FnMut(Box<dyn for<'a> FnMut(&'a i32) -> i32>) -> i32 {
+            if let Some(mut call) = value {
+                call(Box::new(|n: &i32| *n + 1))
+            } else { 0 }
+        }
+        fn main() {
+            println!("{}", run(Option::Some(Box::new(|mut f: Box<dyn FnMut(&i32) -> i32>| {
+                let a = 20;
+                let b = 21;
+                f(&a) + f(&b)
+            }))));
+        }
+    """,
     "owned_callback_factory": """
         fn wrap(f: impl Fn() -> usize) -> impl Fn() -> usize { move || f() + 1 }
         fn main() {
@@ -493,6 +508,18 @@ fn main() {
     println!("{} {}", worker(), job());
 }
 """,
+    "immutable_generic_optional_box": """
+        fn run<F: FnMut()>(value: Option<Box<F>>) {
+            if let Some(call) = value { call(); }
+        }
+        fn main() { run(Some(Box::new(|| ()))); }
+    """,
+    "generic_optional_box_requires_ranked_argument": """
+        fn run<F>(_: Option<Box<F>>) where F: FnMut(Box<dyn for<'a> FnMut(&'a i32)>) {}
+        fn main() {
+            run(Some(Box::new(|_: Box<dyn FnMut(&'static i32)>| {})));
+        }
+    """,
     "immutable_box": "fn main(){ let f: Box<dyn FnMut()> = Box::new(|| ()); f(); }",
     "immutable_capture": "fn main(){ let x=0; let f: Box<dyn FnMut()> = Box::new(move || {x+=1;}); }",
     "not_send": """use std::thread;

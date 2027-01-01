@@ -103,12 +103,22 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
             left = move result
             continue
         }
-        if p.at("(") && left.ty.starts_with("#FnItem") {
-            let index = std.num.parse_u64(left.ty[7..]) ?? std.u64.MAX
+        if p.at("(") && (left.ty.starts_with("#FnItem") || left.ty.starts_with("Box<#FnItem")) {
+            let boxed = left.ty.starts_with("Box<")
+            let item = if boxed { type_args(left.ty)[0].clone() } else { left.ty.clone() }
+            let index = std.num.parse_u64(item[7..]) ?? std.u64.MAX
             let at = p.tokens[p.pos].clone()
             if index >= p.functions.len() { fail error_at(at, "unknown function item") }
+            if !left.writable {
+                for binding in p.substitutions {
+                    if binding.ty == item && binding.code.starts_with("FnMut<") {
+                        fail error_at(at, "FnMut needs a mutable place for calls")
+                    }
+                }
+            }
             let called = p.invoke(index, at, .None, hint)?
-            called.code = "({ let _ = ${left.code}; ${called.code} })"
+            let receiver = if boxed { "(${left.code}).view()" } else { left.code.clone() }
+            called.code = "({ let _ = $receiver; ${called.code} })"
             left = move called
             continue
         }
@@ -762,10 +772,14 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
                 return p.invoke_interface(index, t, .None, hint, "", "", i)?
             }
             if p.locals[i].ty.starts_with("#FnItem") {
+                if (for binding in p.substitutions {
+                    if binding.ty == p.locals[i].ty && binding.code.starts_with("FnMut<") { break true }
+                } else { false }) { return p.local(name, t)? }
                 let index = std.num.parse_u64(p.locals[i].ty[7..]) ?? std.u64.MAX
                 if index >= p.functions.len() { fail error_at(t, "unknown function item") }
                 return p.invoke(index, t, .None, hint)?
             }
+            if p.locals[i].ty.starts_with("Box<#FnItem") { return p.local(name, t)? }
             if pointee(p.locals[i].ty).starts_with("Box<dyn ") { return p.local(name, t)? }
             if pointee(p.locals[i].ty).starts_with("#FieldFn") { return p.local(name, t)? }
             if indirect_callable(pointee(p.locals[i].ty)) { return p.local(name, t)? }
