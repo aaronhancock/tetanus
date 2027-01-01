@@ -838,6 +838,15 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>,
             fail error_at(at, "explicit ref in an implicitly borrowed pattern")
         }
         let inner = if p.eat("..") { "_" } else { p.match_pattern(payload, mut checks)? }
+        if slices && p.enum_index(type_name(ty)) is .Some(id) && p.enums[id].view_parameter && p.locals.len() > variant_base {
+            let e = p.enums[id]
+            for v in e.variants {
+                if pattern != ".${v.code}" { continue }
+                for j in 0..e.lifetimes.len() {
+                    if e.lifetimes[j] == v.type_lifetimes[0] { p.locals[variant_base].lifetime = "#variant:$j" }
+                }
+            }
+        }
         if slices && boxed_slice_payload(payload) && p.locals.len() > variant_base {
             if p.locals.len() != variant_base+1 || inner != p.locals[variant_base].code {
                 fail error_at(at, "boxed slice patterns require a direct binding")

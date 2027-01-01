@@ -299,6 +299,19 @@ fn endpoints<T>() -> (Writer<T>, Reader<T>) {
 """
 
 VALID = {
+    "associated_constant_forwarded_by_reference_impl": """
+        trait Flag { const ON: bool; }
+        struct Yes;
+        struct No;
+        impl Flag for Yes { const ON: bool = true; }
+        impl Flag for No { const ON: bool = false; }
+        impl<T: Flag> Flag for &mut T { const ON: bool = T::ON; }
+        fn check<T: Flag>() -> bool { T::ON }
+        fn main() {
+            println!("{} {} {}", check::<&mut Yes>(), check::<&mut No>(),
+                check::<&mut &mut Yes>());
+        }
+    """,
     "enum_and_string_partial_eq": """
         enum Word { Label(String), Empty }
         fn same(word: &Word, text: &str) -> bool {
@@ -1590,6 +1603,11 @@ fn main() {
 }
 
 INVALID = {
+    "associated_constant_forwarding_requires_bound": """
+        trait Flag { const ON: bool; }
+        impl<T> Flag for &mut T { const ON: bool = T::ON; }
+        fn main() {}
+    """,
     "reverse_comparison_with_uncovered_parameter": """
         enum Local { One }
         impl<T> PartialEq<Local> for T {

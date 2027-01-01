@@ -182,6 +182,7 @@ fn blood_type(ty: str) -> str {
         let item = blood_type(type_args(ty)[0])
         return "($item, $item, bool)"
     }
+    if ty.starts_with("#IoBytes<") { return "(${blood_type(type_args(ty)[0])}, u64)" }
     if shared_slice_cursor(ty) { return "([${blood_type(pointee(type_args(ty)[0]))}], u64)" }
     if ty.starts_with("#SliceIter<") { return "(Vec<${blood_type(pointee(type_args(ty)[0]))}>, u64)" }
     if ty.starts_with("#Iter<") {
@@ -191,7 +192,7 @@ fn blood_type(ty: str) -> str {
     }
     if ty.starts_with("#Sequence<") { return "(Vec<${blood_type(type_args(ty)[0])}>, u64, bool)" }
     if ty == "()" || ty == "bool" { return ty.clone() }
-    if ty == "String" || ty == "&str" || ty == "Formatter" { return "str" }
+    if ty == "String" || ty == "&str" || ty == "str" || ty == "Formatter" { return "str" }
     if shared_fn_id(ty) is .Some(id) { return "Box<TtCallable$id>" }
     if ty.starts_with("#Callable") { return "Tt${ty[1..]}" }
     if type_name(ty) == "dyn #Any" { return "TtAny" }
@@ -758,7 +759,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
         if arg == "str" || arg.starts_with("#FnPtr<") { return }
         return p.validate_type(arg)?
     }
-    if ty.starts_with("#SliceIter<") || ty.starts_with("#Iter<") || ty.starts_with("#Range<") { return p.validate_type(type_args(ty)[0])? }
+    if ty.starts_with("#IoBytes<") || ty.starts_with("#SliceIter<") || ty.starts_with("#Iter<") || ty.starts_with("#Range<") { return p.validate_type(type_args(ty)[0])? }
     if ty.starts_with("#Sequence<") { return p.validate_type(type_args(ty)[0])? }
     if owned_tree_cursor(ty) || ty.starts_with("#TreeCursor<") || ty.starts_with("#TreeEntry<") || tree_slot(ty) {
         let args = type_args(ty)
@@ -811,6 +812,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
                 else if p.enum_index(base) is .Some(i) { p.enums[i].generic.len() }
                 else { fail p.error("unknown generic type '$base'") }
             if count != type_args(ty).len() { fail p.error("wrong type argument count") }
+            if p.enum_index(base) is .Some(i) && p.enums[i].view_parameter && p.enums[i].generic[0].relaxed_size && type_args(ty)[0] == "str" { return }
         }
         for item in type_args(ty) { p.validate_type(item)? }
         return

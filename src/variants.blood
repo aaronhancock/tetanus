@@ -1,9 +1,11 @@
 namespace tetanus
 
 struct Enumeration {
+    non_exhaustive_crate: str = "",
     lifetimes: Vec<str> = [],
     name: str,
     recursive_borrow: bool = false,
+    view_parameter: bool = false,
     generic: Vec<Binding> = [],
     variants: Vec<Binding>,
     derives: Vec<str> = [],
@@ -21,11 +23,15 @@ fn Parser.enum_index(p: Parser, name: str) -> Option<u64> {
 // Collect variants before resolving their payload types. An empty type denotes
 // a unit variant, which is distinct from a variant with one () payload.
 fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
+    let non_exhaustive_crate = if derives.contains("non_exhaustive") {
+        crate_scope(p.tokens[p.pos].scope)
+    } else { "" }
     let name = p.type_ident(derives.contains("repr(C)"))?
     if name == "_" || p.enum_index(name).is_some() || p.record(name).is_some() ||
         integer.valid(name) || name == "String" || name == "bool" || name == "Vec" {
         fail p.error("invalid or duplicate enum '$name'")
     }
+    let view_parameter = false
     let generic = p.pos
     let params = p.type_parameters(.Defaulted)?
     if p.eat("where") { p.where_bounds(mut params)? }
@@ -61,7 +67,9 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
                     // Keep the Rust loan independently of this owned storage.
                     field = "#EnumLink<$name>"
                 }
-                if is_ref(field) && !copy_scalar(pointee(field)) && !(shared_slice(field) && copy_scalar(element(pointee(field))) && lifetimes.len() == 1 && params.is_empty()) { fail p.error("non-scalar borrowed variant payloads are unsupported") }
+                if params.len() == 1 && field == "&${params[0].name}" && lifetimes.contains(loans[loans.len()-1]) {
+                    view_parameter = true
+                } else if is_ref(field) && !copy_scalar(pointee(field)) && !(shared_slice(field) && copy_scalar(element(pointee(field))) && lifetimes.len() == 1 && params.is_empty()) { fail p.error("non-scalar borrowed variant payloads are unsupported") }
                 if type_name(field) == name { fail p.error("recursive enum '$name' needs indirection") }
                 fields.push(field)
                 if !p.eat(",") { p.expect(")")?; break }
@@ -124,6 +132,18 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
         variants.push(Binding { name: member.clone(), code: "V_$member", ty, type_lifetimes: loans })
         if !p.eat(",") { p.expect("}")?; break }
     }
+    if view_parameter {
+        for label in lifetimes {
+            if !(for v in variants { if v.type_lifetimes.contains(label) { break true } } else { false }) {
+                fail p.error("unused enum lifetime $label")
+            }
+        }
+        for v in variants {
+            if v.ty != "&${params[0].name}" || !lifetimes.contains(v.type_lifetimes[0]) {
+                fail p.error("generic view variants require a single shared parameter")
+            }
+        }
+    }
     let recursive_borrow = for v in variants { if v.ty.contains("#EnumLink<") { break true } } else { false }
     if recursive_borrow {
         // A copied representation must not duplicate mutable state or resources.
@@ -137,7 +157,8 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
             }
         }
     }
-    p.enums.push(Enumeration { name, lifetimes, recursive_borrow, generic: params, variants, multi, tags, derives: derives.clone() })
+    p.enums.push(Enumeration { name, view_parameter, lifetimes, recursive_borrow, generic: params, variants,
+        multi, tags, derives: derives.clone(), non_exhaustive_crate })
 }
 
 fn Parser.check_ord(p: Parser, name: str, fields: Vec<str>) fails { Diagnostic } {
@@ -175,6 +196,7 @@ fn Parser.enum_code(p: Parser) -> str fails { Diagnostic } {
             if member.ty != "" {
                 p.validate_field(member.ty, item.generic, check)?
                 let storage = if !item.generic.is_empty() && p.storage_field(member.ty) { "Storage_${member.code}" }
+                    else if item.view_parameter { "view ${blood_type(pointee(member.ty))}" }
                     else if item.name == p.cow_str && member.ty == "&str" { "view str" }
                     else if p.slice_enum_view(item.name) && boxed_slice_payload(member.ty) { "Vec<${blood_type(element(type_args(member.ty)[0]))}>" }
                     else { p.storage_type(member.ty)? }
@@ -314,6 +336,9 @@ fn Parser.slot_payload(p: Parser, value: Expr) -> str {
 priv fn Parser.construct_variant(mut p: Parser, e: Enumeration, move member: Binding, at: lex.Token,
                                  hint: str, move selected: (str, Vec<str>)) -> Expr fails { Diagnostic } {
     let (actual, args) = move selected
+    // Save the declaration slot before replacing explicit constructor lifetimes.
+    let view_label = if e.view_parameter { member.type_lifetimes[0].clone() } else { "" }
+    let field_borrows: Vec<(u64,str)> = []
     for i in 0..member.type_lifetimes.len() {
         let label = member.type_lifetimes[i].clone()
         if label == "'static" { continue }
@@ -362,6 +387,15 @@ priv fn Parser.construct_variant(mut p: Parser, e: Enumeration, move member: Bin
             require_type(at, p.concrete_type(field, params, at)?, value.ty)?
             p.variant_loan(member, values.len(), value, at)?
             if field.contains("#Projection") { p.check_move(value, at)? }
+            if e.view_parameter {
+                for j in 0..e.lifetimes.len() {
+                    if e.lifetimes[j] != view_label { continue }
+                    add_roots(mut roots, value)
+                    p.regions.view_sources(mut field_borrows, j, value)
+                }
+                values.push(value.code.clone())
+                continue
+            }
             if scalar_reference(value.ty) || (p.result_slice_value(value.ty) && !value.roots.is_empty()) {
                 add_roots(mut roots, value)
             }
@@ -386,14 +420,19 @@ priv fn Parser.construct_variant(mut p: Parser, e: Enumeration, move member: Bin
         p.validate_type(ty)?
         p.application_bounds(e.name, type_args(ty), e.generic, p.substitutions)?
     }
-    Expr { code: "({ let variant: ${p.storage_type(ty)?} = .${member.code}$payload; variant })", ty, roots, exclusive_root }
+    Expr { code: "({ let variant: ${p.storage_type(ty)?} = .${member.code}$payload; variant })", ty, roots, exclusive_root, field_borrows }
 }
 
 priv fn Parser.bind_slice_result_pattern(mut p: Parser, subject: Expr, i: u64) {
-    if (p.cow_str != "" && pointee(subject.ty) == p.cow_str && p.locals[i].ty == "&str") ||
+    if (p.slice_enum_view(pointee(subject.ty)) && p.locals[i].ty == "&str") ||
         ((p.result_slice_value(subject.ty) || p.slice_enum_view(pointee(subject.ty)) || option_slice(subject.ty)) && shared_slice(p.locals[i].ty)) ||
         (p.result_slice_value(subject.ty) && p.result_slice_value(p.locals[i].ty)) {
         p.locals[i].roots = borrow_roots(subject)
+        if p.locals[i].lifetime.starts_with("#variant:") {
+            let root = if subject.roots.len() == 1 { subject.roots[0].clone() } else { subject.code.clone() }
+            let place = "#variant:$root:${p.locals[i].lifetime[9..]}"
+            for field in p.regions.fields { if field.place == place { p.locals[i].roots = [place.clone()] } }
+        }
         p.locals[i].loan_end = p.last_local_use(p.locals[i].name)
         if p.result_slice_value(subject.ty) { p.locals[i].exclusive_root = subject.exclusive_root.clone() }
     }
@@ -1089,8 +1128,14 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
     let restore = subject.ty.starts_with("Option<") && subject.named_place && subject.writable && !p.copy_capture(subject.ty)
     let roots: Vec<str> = []
     let tuple_roots: Vec<Vec<str>> = []
+    let field_borrows: Vec<(u64,str)> = []
     let exclusive_root = ""
     let exhaustive = false
+    let external_enum = if p.enum_index(type_name(pointee(subject.ty))) is .Some(id) {
+        let owner = p.enums[id].non_exhaustive_crate
+        owner != "" && crate_scope(p.tokens[start].scope) != owner
+    } else { false }
+    let external_fallback = false
     let prefix = ""
     let suffix = ""
     let guard_ends = ""
@@ -1165,6 +1210,10 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         } else if !loans.is_empty() { "" } else if singleton && !bracket { p.expect("_")?; "_" }
             else if choices.is_empty() { p.match_pattern(subject.ty, mut checks, whole)? } else { key.clone() }
         p.mutable_patterns = prior_mutable
+        if external_enum && p.at("=>") && checks.is_empty() &&
+            (pattern == "_" || (p.locals.len() == base+1 && pattern == p.locals[base].code)) {
+            external_fallback = true
+        }
         if subject.exclusive_root != "" && !tree_slot(subject.ty) && p.entry_map(subject.ty) != "" {
             for i in base..p.locals.len() {
                 if p.entry_map(p.locals[i].ty) != p.entry_map(subject.ty) { fail p.error("bind an entry wrapper directly") }
@@ -1545,6 +1594,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
                 arm.code = copy_borrow(arm)
             }
         }
+        if p.parameter_view(arm.ty) { for field in arm.field_borrows { field_borrows.push(field.clone()) } }
         if (p.result_slice_value(arm.ty) || p.slice_enum_view(arm.ty) || option_slice(arm.ty)) && !arm.roots.is_empty() { add_roots(mut roots, arm) }
         if (p.result_slice_value(arm.ty) || shared_slice(arm.ty)) && arm.exclusive_root != "" {
             exclusive_root = arm.exclusive_root.clone()
@@ -1587,6 +1637,9 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         }
     }
     p.depth -= 1
+    if external_enum && !external_fallback {
+        fail error_at(p.tokens[start], "non-exhaustive external enum requires an unguarded catch-all pattern")
+    }
     if pair_only && !gaps.is_empty() { fail p.error("integer pair match is not exhaustive") }
     if consume && subject.indexed { p.check_move(subject, p.tokens[start])? }
     let mode = if consume && !is_ref(subject.ty) { "move " } else { "" }
@@ -1635,7 +1688,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         return Expr { code: code.clone(), ty, block_like: true, slice_origin: subject.code.clone(),
                       slice_span: "($code)", roots: [subject.code.clone()] }
     }
-    Expr { code, ty, block_like: true, roots, tuple_roots, exclusive_root }
+    Expr { code, ty, block_like: true, roots, tuple_roots, exclusive_root, field_borrows }
 }
 
 
@@ -1721,9 +1774,17 @@ fn Parser.import_variants(mut p: Parser, i: u64) fails { Diagnostic } {
 // Borrowed variants retain a native Blood slice. For owned slices the
 // Vec is already the heap handle. Keeping it directly in the payload lets
 // Blood tie view_of() to the matched enum instead of a temporary Box view.
+fn Parser.parameter_view(p: Parser, ty: str) -> bool {
+    if !ty.contains("<") { return false }
+    let .Some(id) = p.enum_index(type_name(ty)) else { return false }
+    p.enums[id].view_parameter
+}
+
 fn Parser.slice_enum_view(p: Parser, ty: str) -> bool {
     if p.cow_str != "" && p.cow_str == ty { return true }
-    let .Some(id) = p.enum_index(ty) else { return false }
+    let .Some(id) = p.enum_index(type_name(ty)) else { return false }
+    if p.enums[id].view_parameter { return true }
+    if p.enums[id].name != ty { return false }
     for v in p.enums[id].variants { if shared_slice(v.ty) { return true } }
     false
 }

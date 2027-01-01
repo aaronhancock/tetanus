@@ -62,6 +62,8 @@ fn Parser.attributes(mut p: Parser, pattern: bool = false) -> Vec<str> fails { D
             let _ = p.eat(",")
             p.expect(")")?
             result.push("align:$n")
+        } else if name == "non_exhaustive" && !inner {
+            result.push(name)
         } else if name == "derive" {
             p.expect("(")?
             while !p.eat(")") {
@@ -107,10 +109,11 @@ fn Parser.attributes(mut p: Parser, pattern: bool = false) -> Vec<str> fails { D
         } else { fail p.error("unsupported attribute '$name'") }
         p.expect("]")?
     }
-    if neon {
+    if neon || result.contains("non_exhaustive") {
         let start = p.pos
         if p.at("pub") { let _ = p.member_scope()? }
-        if !sequence_at(p.tokens,p.pos,["unsafe","fn"]) { fail p.error("NEON target feature requires an unsafe function here") }
+        if neon && !sequence_at(p.tokens,p.pos,["unsafe","fn"]) { fail p.error("NEON target feature requires an unsafe function here") }
+        if result.contains("non_exhaustive") && !p.at("enum") { fail p.error("non_exhaustive currently requires an enum") }
         p.pos = start
     }
     result
@@ -199,6 +202,21 @@ fn Parser.constant(mut p: Parser, scope: str, interface: str) fails { Diagnostic
     p.expect("=")?
     let at = p.tokens[p.pos].clone()
     let const_start = p.pos
+    // A generic trait constant may directly project a scalar through
+    // an impl bound. Keep the path symbolic until its owner is concrete.
+    if interface != "" && !p.impl_types.is_empty() && copy_scalar(ty) && const_start+3 < p.tokens.len() &&
+        p.tokens[const_start+1].text == "::" && p.tokens[const_start+3].text == ";" &&
+        (for b in p.impl_types { if b.name == at.text && !b.const_usize { break true } } else { false }) {
+        let field = p.tokens[const_start+2].text
+        let (_, source) = p.bound_constant_path(at.text,field,at,p.impl_types)?
+        let .Some(id) = p.trait_index(source) else { fail error_at(at,"unknown trait for associated constant") }
+        let expected = for c in p.traits[id].constants { if c.name == field { break c.ty.clone() } }
+            else { fail error_at(at,"missing associated constant") }
+        require_type(at,ty,expected)?
+        p.constants.push(Binding { name, code:"#forward:$source", ty, const_start, const_trait:interface.clone() })
+        p.pos += 4
+        return
+    }
     let data = if shared_slice(ty) { element(pointee(ty)) } else { ty.clone() }
     let factory = if p.record(data) is .Some(i) {
         let record = p.records[i]

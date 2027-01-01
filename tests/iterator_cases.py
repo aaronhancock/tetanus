@@ -17,6 +17,21 @@ FACTORY = """
 """
 
 PROGRAMS = {
+    "borrowed_read_bytes_in_generic_record": """
+        use std::io::{self, Read};
+
+        struct Reader<R: Read> { bytes: io::Bytes<R> }
+        impl<R: Read> Reader<R> {
+            fn new(reader: R) -> Self { Self { bytes: reader.bytes() } }
+            fn next(&mut self) -> Option<io::Result<u8>> { self.bytes.next() }
+        }
+        fn main() {
+            let input = [0u8, 255];
+            let mut reader = Reader::new(&input[..]);
+            println!("{} {}", reader.next().unwrap().unwrap(), reader.next().unwrap().unwrap());
+            println!("{}", reader.next().is_none());
+        }
+    """,
     "owned_vector_iterator_field": """
         use std::vec as collections;
 
@@ -952,6 +967,15 @@ fn main() {
 }
 
 REJECTED = {
+    "borrowed_read_bytes_cannot_escape": """
+        use std::io::{self, Read};
+        fn invalid<'a>(_input: &'a [u8]) -> io::Bytes<&'a [u8]> {
+            let local = [1u8];
+            let borrowed = &local[..];
+            borrowed.bytes()
+        }
+        fn main() {}
+    """,
     "borrowed_cursor_escapes": """
         struct Row { n: i32 }
         fn bad() -> impl Iterator<Item = &'static Row> {

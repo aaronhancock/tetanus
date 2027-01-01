@@ -50,7 +50,11 @@ fn Parser.check_constant_templates(mut p: Parser) fails { Diagnostic } {
 // Resolve T::FIELD only through T's bounds. A concrete witness can
 // implement other traits that declare the same associated constant.
 fn Parser.constant_path(p: Parser, owner: str, field: str, at: lex.Token) -> (str, str) fails { Diagnostic } {
-    for arg in p.substitutions {
+    p.bound_constant_path(owner,field,at,p.substitutions)?
+}
+
+fn Parser.bound_constant_path(p: Parser, owner: str, field: str, at: lex.Token, parameters: Vec<Binding>) -> (str,str) fails { Diagnostic } {
+    for arg in parameters {
         if arg.name != owner || arg.const_usize { continue }
         let selected = ""
         for iface in p.traits {

@@ -667,7 +667,11 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     p.locals[p.locals.len()-1].field_borrows = value.field_borrows.clone()
     if (reference_collection(hint) || p.result_slice_value(hint) || p.slice_enum_view(hint) || p.entry_map(hint) != "") && p.tokens[type_start-1].text == ":" {
         let labels = p.type_lifetimes(type_start)
-        if !labels.is_empty() {
+        if !labels.is_empty() && p.parameter_view(hint) {
+            p.check_fields(value,labels,at)?
+            p.locals[p.locals.len()-1].type_lifetimes = labels.clone()
+        }
+        else if !labels.is_empty() {
             p.regions.require(value, labels[0], at)?
             p.locals[p.locals.len()-1].lifetime = labels[0].clone()
         }
@@ -687,7 +691,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         p.locals[p.locals.len()-1].type_lifetimes = labels
     }
     if tracked_reference(value.ty) || value.ty == "BufReader<&TcpStream>" || (!value.roots.is_empty() &&
-        (p.record(value.ty).is_some() || p.enum_index(value.ty).is_some() || option_type(value.ty) || reference_collection(value.ty) || p.result_slice_value(value.ty) || borrowed_tuple(value.ty) || value.ty.starts_with("#Iter<Vec<&") || value.ty.starts_with("#Iter<&") || value.ty.starts_with("Box<") ||
+        (p.record(value.ty).is_some() || p.enum_index(value.ty).is_some() || p.slice_enum_view(value.ty) || option_type(value.ty) || reference_collection(value.ty) || p.result_slice_value(value.ty) || borrowed_tuple(value.ty) || value.ty.starts_with("#Iter<Vec<&") || value.ty.starts_with("#Iter<&") || value.ty.starts_with("Box<") ||
         value.ty.starts_with("#HiddenView") || hidden_borrow_payload(value.ty) || value.ty.starts_with("#TreeCursor<"))) {
         // Blood may store a copy of a slice. Keep the Rust owner read-only
         // while a named shared result is still used in this block.
@@ -867,6 +871,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     if value.ty == "Vec<_>" || value.ty == "#Heap<_>" || unknown_hash(value.ty) || unresolved_ordered_map(value.ty) {
         return "let $code = ${value.code}"
     }
+    if value.ty == "&str" && value.borrowed_place { return "let $code: view str = ${value.code}" }
     if value.ty == "&String" && value.code.contains("[") {
         return "let $code: str = (${value.code}).clone()"
     }
@@ -1084,7 +1089,10 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
         }
         for i in 0..p.locals.len() {
             if p.locals[i].code != lhs.code { continue }
-            p.regions.require(rhs, p.locals[i].lifetime, op)?
+            if p.parameter_view(lhs.ty) {
+                p.check_fields(rhs,p.locals[i].type_lifetimes,op)?
+                for field in rhs.field_borrows { p.locals[i].field_borrows.push(field.clone()) }
+            } else { p.regions.require(rhs, p.locals[i].lifetime, op)? }
             add_roots(mut p.locals[i].roots, rhs)
             let last = p.last_local_use(p.locals[i].name)
             p.locals[i].loan_end = last
@@ -1254,6 +1262,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
     let returned_place: Option<ScalarPlace> = .None
     let returns_span = false
     let span_parent = ""
+    let field_borrows: Vec<(u64,str)> = []
     let span_backing: Option<ByteBacking> = .None
     let moved_place = ""
     let vec_capacity = ""
@@ -1461,6 +1470,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                 if p.result_slice_value(value.ty) || shared_slice(value.ty) || value.ty.starts_with("#AtomicMut<") {
                     exclusive_root = value.exclusive_root.clone()
                 }
+                if p.slice_enum_view(value.ty) { field_borrows = value.field_borrows.clone() }
                 source = value.slice_origin.clone()
                 span_parent = value.slice_parent.clone()
                 span_backing = value.byte_backing.clone()
@@ -1491,7 +1501,8 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                     if p.edition2024 && roots.contains("#temporary") {
                         fail error_at(at, "temporary value dropped while borrowed")
                     }
-                } else if p.record(value.ty).is_some() || p.enum_index(value.ty).is_some() || value.ty.starts_with("Option<&") ||
+                } else if p.record(value.ty).is_some() || p.enum_index(value.ty).is_some() ||
+                    p.slice_enum_view(value.ty) || value.ty.starts_with("Option<&") ||
                     reference_collection(value.ty) || p.result_slice_value(value.ty) ||
                     value.ty.starts_with("Box<") || value.ty.starts_with("#HiddenView") {
                     roots = value.roots.clone()
@@ -1600,7 +1611,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
         return Expr { code: "tt_view($source, ($out))", ty, slice_origin: source,
                       slice_span: "($out)", block_like: true, roots, slice_parent: span_parent }
     }
-    Expr { code: out, ty, block_like: true, tuple_target: returned_place, slice_origin: source, roots, moved_place, exclusive_root, vec_capacity, vec_address,
+    Expr { code: out, ty, block_like: true, tuple_target: returned_place, slice_origin: source, roots, field_borrows, moved_place, exclusive_root, vec_capacity, vec_address,
            byte_backing: span_backing, slice_parent: span_parent }
 }
 
@@ -1782,6 +1793,7 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let code = "if ${cond.code} ${yes.code}"
     let ty = "()"
     let roots: Vec<str> = []
+    let field_borrows: Vec<(u64,str)> = []
     let exclusive_root = ""
     if p.eat("else") {
         let expected = if hint == "" && yes.ty != "!" { yes.ty.clone() } else { hint.clone() }
@@ -1821,6 +1833,10 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         }
         if tracked_reference(ty) { add_roots(mut roots, yes); add_roots(mut roots, other) }
         else if p.result_slice_value(ty) || p.slice_enum_view(ty) || option_slice(ty) {
+            if p.slice_enum_view(ty) {
+                field_borrows = yes.field_borrows.clone()
+                for field in other.field_borrows { field_borrows.push(field.clone()) }
+            }
             if !yes.roots.is_empty() { add_roots(mut roots, yes) }
             if !other.roots.is_empty() { add_roots(mut roots, other) }
         }
@@ -1842,7 +1858,7 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             p.locals[i].drop_depth = p.depth+1
         }
     }
-    Expr { code, ty, block_like: true, roots, exclusive_root }
+    Expr { code, ty, block_like: true, roots, exclusive_root, field_borrows }
 }
 
 priv fn Parser.after_loop(p: Parser) -> str {

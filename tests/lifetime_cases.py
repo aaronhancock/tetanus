@@ -37,6 +37,23 @@ fn main() {
 }
 """
 CASES = {
+    "borrowed_enum_deref_with_distinct_lifetimes": """
+        use std::ops::Deref;
+
+        enum View<'a, 'b, T: ?Sized + 'static> { Left(&'a T), Right(&'b T) }
+        impl<'a, 'b, T: ?Sized + 'static> Deref for View<'a, 'b, T> {
+            type Target = T;
+            fn deref(&self) -> &Self::Target {
+                match *self { View::Left(value) => value, View::Right(value) => value }
+            }
+        }
+        fn main() {
+            let data = [1u8, 2, 3];
+            let left = View::Left(&data[..1]);
+            let right = View::Right(&data[..]);
+            println!("{} {}", left.len(), right.len());
+        }
+    """,
     "cow_string_lifetimes": """
         use std::borrow::Cow;
 
@@ -360,6 +377,14 @@ BAD_DECL = {
 }
 INVALID = {name: code+" fn main(){}" for name, code in BAD_DECL.items()}
 INVALID.update({
+    "borrowed_enum_generic_identity_cannot_change_variant_lifetime": """
+        enum View<'a, 'b, T: ?Sized + 'static> { Left(&'a T), Right(&'b T) }
+        fn identity<T>(value: T) -> T { value }
+        fn invalid<'a, 'b>(left: &'a str, _right: &'b str) -> View<'a, 'b, str> {
+            identity(View::Right(left))
+        }
+        fn main() {}
+    """,
     "cow_string_cannot_outlive_record_input": """
         use std::borrow::Cow;
         struct Row<'a> { name: Cow<'a, str> }

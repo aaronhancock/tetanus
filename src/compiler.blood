@@ -1180,6 +1180,9 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     else if shared_slots || mutable_slice(sig.result) || p.slot_provider(sig) { out.push(" -> TtSpan") }
     else if sig.result.starts_with("&mut ") { if !sig.returns_input() { out.push(" -> u64") } }
     else if sig.opaque_view_return { out.push(" -> ${view_tuple_type(sig.result)}") }
+    else if shared_slice(sig.result) && (for b in sig.params { if p.parameter_view(b.ty) { break true } } else { false }) {
+        out.push(" -> view ${p.storage_type(sig.result)?}")
+    }
     else if projection && pointee(sig.result).starts_with("[") {
         out.push(" -> [${p.storage_type(element(pointee(sig.result)))?}]")
     }
@@ -1189,14 +1192,18 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
         for field in p.records[id].fields { if field.bounded_input { break true } } else { false }
     } else { false }
     if !shared_slots && (projection || cursor_result || p.slice_enum_view(sig.result) || p.result_slice_value(sig.result) || sig.opaque_view_return || native_option_view(sig.result) || p.record_option_view(sig.result) || sig.result == "#IoSlice" ||
-        sig.result.starts_with("#TreeCursor<") || shared_slice_cursor(sig.result) || (shared_slice(sig.result) && !promoted)) {
+        sig.result == "#IoBytes<&[u8]>" || sig.result.starts_with("#TreeCursor<") || shared_slice_cursor(sig.result) || (shared_slice(sig.result) && !promoted)) {
         let origins: Vec<str> = []
         for i in 0..sig.regions.inputs.len() {
             let input = sig.regions.inputs[i]
             if cursor_result || p.slice_enum_view(sig.result) {
                 if !((sig.regions.output_args.is_empty() && sig.regions.inputs.len() == 1) ||
                     (for label in sig.regions.output_args { if sig.regions.outlives(input.1,label) { break true } } else { false })) { continue }
-            } else if !sig.regions.outlives(input.1, sig.regions.output) { continue }
+            } else if !sig.regions.outlives(input.1, sig.regions.output) {
+                if !p.parameter_view(sig.params[i].ty) || !(for label in sig.params[i].type_lifetimes {
+                    if sig.regions.outlives(label,sig.regions.output) { break true }
+                } else { false }) { continue }
+            }
             if !byte_slots_view_input(sig.params[i].ty, sig.result) { origins.push(input.0.clone()) }
             if p.locals[i].byte_backing is .Some(backing) { origins.push(backing.bytes.clone()) }
         }

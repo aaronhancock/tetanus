@@ -123,7 +123,7 @@ fn Parser.collection(mut p: Parser, at: lex.Token, hint: str, dynamic: bool) -> 
 
 // Qualified paths choose a trait explicitly. For an unqualified path,
 // inherent constants take precedence over candidates from traits.
-fn Parser.constant_index(p: Parser, owner: str, interface: str, field: str, at: lex.Token) -> Option<u64> fails { Diagnostic } {
+fn Parser.constant_index(p: Parser, owner: str, interface: str, field: str, at: lex.Token, depth: u64 = 0) -> Option<u64> fails { Diagnostic } {
     let key = "$owner::$field"
     let candidate: Option<u64> = .None
     let ambiguous = false
@@ -139,6 +139,19 @@ fn Parser.constant_index(p: Parser, owner: str, interface: str, field: str, at: 
         candidate = .Some(i)
     }
     if ambiguous { fail error_at(at, "ambiguous associated constant '$key'") }
+    if candidate is .Some(i) && p.constants[i].code.starts_with("#forward:") {
+        if depth >= 48 { fail error_at(at,"associated constant recursion limit") }
+        let c = p.constants[i]
+        let .Some(index) = c.const_impl else { fail error_at(at,"incomplete associated constant") }
+        let .Some(types) = p.match_impl(index,owner,interface,[],[]) else { fail error_at(at,"unresolved constant owner") }
+        let target = substitute(p.tokens[c.const_start].text,types)
+        let name = p.tokens[c.const_start+2].text
+        let .Some(next) = p.constant_index(target,c.code[9..],name,at,depth+1)? else {
+            fail error_at(at,"unresolved associated constant '$target::$name'")
+        }
+        require_type(at,c.ty,p.constants[next].ty)?
+        return .Some(next)
+    }
     candidate
 }
 
@@ -414,6 +427,26 @@ priv fn Parser.shared_member(mut p: Parser, recv: Expr, target: str, at: lex.Tok
 
 fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
+    if at.text == "bytes" && recv.ty == "&[u8]" && p.tokens[p.pos+1].text == "(" {
+        let imported = for b in p.imported { if b.ty == "#StdIoRead" && b.private_scope == at.scope { break true } } else { false }
+        let param = for b in p.locals { if b.code == recv.code { break b.generic_receiver.clone() } } else { "" }
+        if imported || (for b in p.substitutions { if b.name == param && b.ty == recv.ty && b.code.split("+").contains("#StdIoRead") { break true } } else { false }) {
+            p.pos += 1
+            p.expect("(")?
+            p.finish_args()?
+            return Expr { code:"(${recv.code},0u64)",ty:"#IoBytes<&[u8]>",roots:borrow_roots(recv) }
+        }
+    }
+    if recv.ty == "#IoBytes<&[u8]>" && at.text == "next" {
+        if recv.named_place && !recv.writable { fail error_at(at,"expected a mutable byte iterator") }
+        p.pos += 1
+        p.expect("(")?
+        p.finish_args()?
+        let state = if recv.named_place { recv.code.clone() } else { "cursor_${p.pos}" }
+        let setup = if recv.named_place { "" } else { "let $state = ${recv.code}; " }
+        let ty = "Option<Result<u8, IoError>>"
+        return expr("({ ${setup}let i = $state.1; let item: ${p.storage_type(ty)?} = if i < $state.0.len() { $state.1 += 1u64; .Some(.Ok($state.0[i])) } else { .None }; move item })", ty)
+    }
     if p.cow_str != "" && recv.ty == p.cow_str && at.text == "into_owned" {
         p.pos += 1
         p.expect("(")?
@@ -913,7 +946,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     if name == "deref" && p.at("(") && p.project_deref(Expr { code: recv.code.clone(), ty: ty.clone(), named_place: recv.named_place }, at)? is .Some(inner) {
         p.expect("(")?
         p.expect(")")?
-        return Expr { code: inner.code.clone(), ty: "&${inner.ty}", roots: borrow_roots(recv),
+        return Expr { code: inner.code.clone(), ty: if inner.ty == "&str" { "&str" } else { "&${inner.ty}" }, borrowed_place: inner.ty == "&str", roots: borrow_roots(recv),
                       slice_origin:inner.slice_origin.clone(), slice_span:inner.slice_span.clone() }
     }
     if name == "deref_mut" && p.at("(") {
@@ -947,14 +980,14 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     }
     // Prefer methods on the wrapper. Only project a dynamic target after
     // exhausting the receiver's own inherent and trait candidates.
-    if p.at("(") && p.record(ty).is_some() {
+    if p.at("(") && (p.record(ty).is_some() || p.parameter_view(ty)) {
         let write = name == "push" || name == "push_str" || name == "pop" || name == "clear" || name == "reverse"
         if write || name == "len" || name == "is_empty" {
             let source = recv.clone()
             source.ty = ty.clone()
             source.writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
             if p.project_deref(source, at, write)? is .Some(target) &&
-                (target.ty.starts_with("Vec<") || target.ty == "String" ||
+                (target.ty.starts_with("Vec<") || target.ty == "String" || (target.ty == "&str" && !write) ||
                  (slice_type(target.ty) && (name == "reverse" || name == "len" || name == "is_empty"))) {
                 if slice_type(target.ty) && write {
                     let slice = target.clone()

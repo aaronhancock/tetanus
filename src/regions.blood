@@ -97,7 +97,7 @@ fn Parser.result_slice_value(p: Parser, ty: str) -> bool {
 
 fn reference_collection(ty: str) -> bool {
     if result_slice(ty) { return true }
-    if ty == "#IoSlice" { return true }
+    if ty == "#IoSlice" || ty == "#IoBytes<&[u8]>" { return true }
     if option_slice(ty) { return true }
     if tree_cursor_type(ty) || slice_cursor_type(ty) { return true }
     if ty.starts_with("#Sequence<(") || ty.starts_with("Vec<(") { return borrowed_tuple(type_args(ty)[0]) }
@@ -117,6 +117,9 @@ fn Parser.projection_return(p: Parser, f: Function) -> bool {
     if !tracked_reference(f.result) || f.regions.output == "" || f.regions.output == "'static" { return false }
     let ty = pointee(f.result)
     if copy_scalar(ty) { return false }
+    if f.result == "&str" {
+        for b in f.params { if p.parameter_view(pointee(b.ty)) { return true } }
+    }
     if f.source_name == "index" && f.params.len() == 2 && p.map_lender(f.params[0], ty) != "" &&
         f.regions.outlives(f.regions.inputs[0].1, f.regions.output) { return true }
     if f.impl_trait != "" || f.name.contains("::trait#") { return false }
@@ -320,6 +323,23 @@ fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, param
     if arrow+1 < p.pos && p.tokens[arrow].text == "->" {
         r.output_args = p.type_lifetimes(arrow+1)
         r.returns_self = p.tokens[arrow+1].text == "Self"
+        let elide_view = p.parameter_view(result) && (r.output_args.is_empty() || r.output_args.contains("'_"))
+        let elide_ref = result.starts_with("&") && arrow+2 < p.pos && !explicit_lifetime(p.tokens[arrow+2])
+        if (elide_ref || elide_view) && !borrowed_receiver(params) {
+            for b in params {
+                if !p.parameter_view(pointee(b.ty)) { continue }
+                if p.enum_index(type_name(pointee(b.ty))) is .Some(id) && p.enums[id].lifetimes.len() > 1 &&
+                    (b.type_lifetimes.is_empty() || b.type_lifetimes.contains("'_")) {
+                    fail p.error("ambiguous enum lifetimes for borrowed result")
+                }
+                let _ = elided_output_region(params,r,p.tokens[arrow+1])?
+            }
+        }
+        if elide_view && p.enum_index(type_name(result)) is .Some(id) {
+            let label = elided_output_region(params,r,p.tokens[arrow+1])?
+            if r.output_args.is_empty() { r.output_args = [label.clone() for _ in p.enums[id].lifetimes] }
+            else { for j in 0..r.output_args.len() { if r.output_args[j] == "'_" { r.output_args[j] = label.clone() } } }
+        }
         if p.cow_str != "" && result == p.cow_str && (r.output_args.is_empty() || r.output_args[0] == "'_") {
             r.output_args = [elided_output_region(params,r,p.tokens[arrow+1])?]
         }
@@ -486,6 +506,12 @@ fn Parser.type_lifetimes(p: Parser, start: u64) -> Vec<str> {
         return [p.tokens[i+1].text.clone()]
     }
     if sequence_at(p.tokens,i,["std","::","borrow","::","Cow"]) { i += 4 }
+    if sequence_at(p.tokens,i,["std","::","io","::","Bytes"]) { i += 4 }
+    else if sequence_at(p.tokens,i,["io","::","Bytes"]) { i += 2 }
+    if i+3 < p.tokens.len() && sequence_at(p.tokens,i+1,["<","&"]) && explicit_lifetime(p.tokens[i+3]) &&
+        (p.tokens[i].text == "Bytes" || (for alias in p.aliases {
+            if alias.name == p.tokens[i].text && alias.ty == "#IoBytes<R>" { break true }
+        } else { false })) { return [p.tokens[i+3].text.clone()] }
     let wrapped = i
     while wrapped+4 < p.tokens.len() && p.tokens[wrapped].kind == "id" && p.tokens[wrapped+1].text == "<" {
         if sequence_at(p.tokens, wrapped, ["Result", "<", "&"]) &&
@@ -630,6 +656,14 @@ fn Parser.callback_regions(p: Parser, begin: u64, declared: Vec<str>, mut slots:
 // records declared after the function. Elided input arguments are distinct.
 fn Parser.record_regions(mut p: Parser) {
     for index in 0..p.locals.len() {
+        if p.parameter_view(p.locals[index].ty) && index < p.regions.inputs.len() {
+            let b = p.locals[index].clone()
+            p.locals[index].roots = [b.code.clone()]
+            for j in 0..b.type_lifetimes.len() {
+                p.locals[index].field_borrows.push((j,input_region(b,j)))
+                p.regions.fields.push(FieldRegion { owner:b.code.clone(),place:"#variant:${b.code}:$j",source:input_region(b,j),output:"",parameter:j })
+            }
+        }
         let b = p.locals[index]
         if pinned_slice_binding(b.ty) && index < p.regions.inputs.len() {
             p.regions.fields.push(FieldRegion { owner: b.code.clone(), place: "#pin_data:${b.code}",
@@ -715,6 +749,16 @@ fn Parser.record_regions(mut p: Parser) {
 
 // A reference projected from &Record<'a> has the field lifetime 'a,
 // which may outlive the borrow of the record itself.
+// A missing source is a local loan, never a lifetime supplied by the caller.
+fn Regions.view_sources(r: Regions, mut sources: Vec<(u64,str)>, j: u64, value: Expr) {
+    for root in borrow_roots(value) {
+        let source = if root == "#static" { "'static" } else { "#local" }
+        for input in r.inputs { if input.0 == root { source = input.1.clone() } }
+        for field in r.fields { if field.place == root { source = field.source.clone() } }
+        sources.push((j,source))
+    }
+}
+
 fn Regions.field_sources(r: Regions, mut sources: Vec<(u64, str)>, j: u64, value: Expr) {
     for field in r.fields {
         if field.place == value.code {
@@ -857,6 +901,7 @@ fn Parser.borrow_argument(p: Parser, f: Function, index: u64, v: Expr, at: lex.T
             if param.name == f.result { add_roots(mut roots, v); break }
         }
     }
+    if f.result == "#IoBytes<${f.params[index].ty}>" && v.ty == "&[u8]" { add_roots(mut roots,v) }
     if index >= f.regions.inputs.len() { return }
     let label = f.regions.inputs[index].1
     if p.slice_enum_view(f.params[index].ty) && label == "'static" { p.regions.require(v, label, at)? }
@@ -938,7 +983,7 @@ fn Parser.borrow_argument(p: Parser, f: Function, index: u64, v: Expr, at: lex.T
             roots.push(v.code.clone())
         }
     }
-    if p.enum_index(f.result).is_some() {
+    if p.enum_index(f.result).is_some() || p.slice_enum_view(f.result) {
         for output in f.regions.output_args {
             if f.regions.outlives(label, output) { add_roots(mut roots, v) }
         }

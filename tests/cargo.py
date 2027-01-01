@@ -416,11 +416,47 @@ def exercise(root, driver, env):
         fn main() { println!("{}", generated_dep::loaded::read()); }
     """, '[dependencies]\ngenerated-dep = { path = "../generated-dep" }')
     compare("macro-generated reachable module", "run", file=generated_caller, expected=b"42\n")
+    dep_source = generated / "src/lib.rs"
     if driver:
+        write(dep_source, "#![deny(unused_variables)]\n" + dep_source.read_text())
         result = invoke([driver, "cargo", "run", "--trusted", "--reachable",
                          "--manifest-path", generated_caller], root, env)
         if result.returncode or result.stdout != b"42\n":
             raise AssertionError(f"reachable generated module failed: {result.stderr!r}")
+
+    dep_source = generated / "src/lib.rs"
+    write(dep_source, dep_source.read_text().removeprefix("#![deny(unused_variables)]\n") + """
+        #[non_exhaustive]
+        pub enum Status { Ready, Waiting }
+        impl Status {
+            pub fn value(self) -> u32 {
+                match self { Status::Ready => 5, Status::Waiting => 9 }
+            }
+        }
+    """)
+    write(generated_caller.parent / "src/main.rs", """
+        use generated_dep::Status;
+        fn main() {
+            let value = match Status::Waiting {
+                Status::Ready => 0u32,
+                other => other.value(),
+            };
+            println!("{}", value);
+        }
+    """)
+    compare("cross-crate non-exhaustive enum with named fallback", "run",
+            file=generated_caller, expected=b"9\n")
+    write(generated_caller.parent / "src/main.rs", """
+        use generated_dep::Status;
+        fn main() {
+            let _ = match Status::Ready {
+                Status::Ready => 5,
+                Status::Waiting => 9,
+                _ if true => 0,
+            };
+        }
+    """)
+    compare("guard cannot exhaust an external enum", "check", file=generated_caller, reject=True)
 
     receiver_dep = root / "receiver-dep"
     write(receiver_dep / "Cargo.toml", """

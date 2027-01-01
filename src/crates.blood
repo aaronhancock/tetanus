@@ -122,14 +122,18 @@ priv fn checked_dependency_tokens(move tokens: Vec<lex.Token>) -> Vec<lex.Token>
     let i = 0u64
     while sequence_at(tokens, i, ["#", "!", "["]) {
         let close = mates[i+2]
-        if close == i+4 && tokens[i+3].text == "no_std" { markers.push(i) }
+        // Cargo already enforced the dependency's crate-level lint policy,
+        // including any cap-lints. Reapplying it after reachability pruning
+        // can change the lint result or leak a dependency lint into the root.
+        if (close == i+4 && tokens[i+3].text == "no_std") ||
+            (sequence_at(tokens,i+3,["deny","("]) && mates[i+4]+1 == close) { markers.push(i) }
         i = close+1
     }
     if markers.is_empty() { return move tokens }
     let output: Vec<lex.Token> = []
     i = 0
     while i < tokens.len() {
-        if markers.contains(i) { i += 5; continue }
+        if markers.contains(i) { i = mates[i+2]+1; continue }
         output.push(tokens[i].clone())
         i += 1
     }

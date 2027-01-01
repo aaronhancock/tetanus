@@ -65,7 +65,7 @@ fn os_module(name: str) -> bool {
 
 fn io_import(name: str) -> bool {
     match name {
-        "Read" | "Write" | "Seek" | "SeekFrom" | "IoSlice" | "BufRead" | "BufReader" | "Error" | "ErrorKind" | "Result" => true,
+        "Read" | "Bytes" | "Write" | "Seek" | "SeekFrom" | "IoSlice" | "BufRead" | "BufReader" | "Error" | "ErrorKind" | "Result" => true,
         _ => false,
     }
 }
@@ -78,6 +78,7 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
         p.expect("::")?
         p.expect("*")?
         p.expect(";")?
+        p.imported.push(Binding { name: "Read", code: "", ty: "#StdIoRead", private_scope: p.tokens[p.pos-1].scope.clone() })
         p.imported.push(Binding { name: "Seek", code: "", ty: "#IoSeekTrait", private_scope: p.tokens[p.pos-1].scope.clone() })
         return
     }
@@ -111,6 +112,12 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
         } else if module == "thread" && t.text == "AccessError" {
             let local = if p.eat("as") { p.ident()? } else { t.text.clone() }
             p.aliases.push(Binding { name: local, code: "", ty: "#LocalAccessError" })
+        } else if module == "io" && t.text == "Read" {
+            let local = if p.eat("as") { p.ident()? } else { t.text.clone() }
+            p.imported.push(Binding { name: local, code:"", ty:"#StdIoRead", private_scope:t.scope.clone() })
+        } else if module == "io" && t.text == "Bytes" {
+            let local = if p.eat("as") { p.ident()? } else { t.text.clone() }
+            if local != "_" { p.aliases.push(Binding {name:local,code:"R",ty:"#IoBytes<R>"}) }
         } else if module == "io" && t.text == "Seek" {
             let local = if p.eat("as") { p.ident()? } else { t.text.clone() }
             p.imported.push(Binding { name: local, code: "", ty: "#IoSeekTrait", private_scope: t.scope.clone() })
@@ -163,6 +170,7 @@ fn Parser.os_read_type(mut p: Parser) -> str fails { Diagnostic } {
     let args = p.type_list()?
     if args.len() != 1 { fail p.error("expected one type argument") }
     if name == "Result" { return "Result<${args[0]}, IoError>" }
+    if name == "Bytes" { return compound("#IoBytes",args) }
     if name == "Lines" || name == "BufReader" { return compound(name, args) }
     fail p.error("unsupported std::io type")
 }
