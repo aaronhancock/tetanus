@@ -135,7 +135,58 @@ fn complete(frame: Frame<'_>) {
 }
 """
 
+FULL_RANGE_INDEX = """
+use std::ops::{Deref, DerefMut, Index, IndexMut};
+use std::slice::SliceIndex;
+
+trait Array { type Item; }
+impl Array for i32 { type Item = i32; }
+struct Buffer<A: Array> { items: [A::Item; 4], len: usize }
+impl<A: Array> Deref for Buffer<A> {
+    type Target = [A::Item];
+    fn deref(&self) -> &[A::Item] { &self.items[..self.len] }
+}
+impl<A: Array> DerefMut for Buffer<A> {
+    fn deref_mut(&mut self) -> &mut [A::Item] {
+        println!("deref {}", self.len);
+        &mut self.items[..self.len]
+    }
+}
+impl<A: Array, I: SliceIndex<[A::Item]>> Index<I> for Buffer<A> {
+    type Output = I::Output;
+    fn index(&self, index: I) -> &I::Output { &(**self)[index] }
+}
+impl<A: Array, I: SliceIndex<[A::Item]>> IndexMut<I> for Buffer<A> {
+    fn index_mut(&mut self, index: I) -> &mut I::Output {
+        println!("index");
+        &mut (&mut **self)[index]
+    }
+}
+"""
+
 POSITIVE = {
+    "drop_through_associated_array_full_range": FULL_RANGE_INDEX + """
+impl<A: Array> Drop for Buffer<A> {
+    fn drop(&mut self) {
+        unsafe { std::ptr::drop_in_place(&mut (self[..])); }
+    }
+}
+fn main() {
+    let buffer: Buffer<i32> = Buffer { items: [1, 2, 3, 4], len: 2 };
+    println!("{}", buffer.len);
+}
+""",
+    "full_range_borrow_mutates_original_backing": FULL_RANGE_INDEX + """
+fn project(buffer: &mut Buffer<i32>) -> &mut [i32] {
+    &mut buffer[..]
+}
+fn main() {
+    let mut buffer = Buffer::<i32> { items: [1, 2, 3, 4], len: 2 };
+    let slice = project(&mut buffer);
+    slice[1] = 99;
+    println!("{}", buffer.items[1]);
+}
+""",
     "raw_parts_keep_allocation_and_capacity": """
 fn main() {
     let first = vec![10u32, 22];
@@ -644,6 +695,23 @@ fn main() {
 }
 
 INVALID = {
+    "borrowed_full_range_prevents_overlapping_write": FULL_RANGE_INDEX + """
+fn project(buffer: &mut Buffer<i32>) -> &mut [i32] {
+    &mut buffer[..]
+}
+fn main() {
+    let mut buffer = Buffer::<i32> { items: [1, 2, 3, 4], len: 2 };
+    let slice = project(&mut buffer);
+    buffer.items[0] = 12;
+    println!("{}", slice[0]);
+}
+""",
+    "drop_full_range_requires_unsafe": """
+fn main() {
+    let mut values = [1u32, 2, 3];
+    std::ptr::drop_in_place(&mut values[..]);
+}
+""",
     "raw_parts_move_the_original_vector": """
 fn main() {
     let values = vec![1u32];

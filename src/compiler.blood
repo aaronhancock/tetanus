@@ -145,6 +145,7 @@ struct Parser {
     cell_types: Vec<str> = [],
     raw_vec_types: Vec<str> = [],
     raw_vectors: bool = false,
+    mutable_place: u64 = std.u64.MAX,
     thread_locals: Vec<Binding> = [],
     tokens: Vec<lex.Token>,
     features: Vec<str> = [],
@@ -605,6 +606,16 @@ fn Parser.signature(mut p: Parser, inherited: Vec<(str, str)> = []) fails { Diag
             calls.push(t.text.clone())
             calls.push("#manual_poll")
         }
+        // Full-range syntax and explicit dereference may dispatch through
+        // a trait implementation even without a named function call.
+        if t.text == "[" && p.at("..") {
+            calls.push("index")
+            calls.push("index_mut")
+            calls.push("deref")
+            calls.push("deref_mut")
+        }
+        if t.text == "mut" && p.at("*") { calls.push("deref_mut") }
+        if t.text == "drop_in_place" && (p.at("(") || p.at("::")) { calls.push("drop") }
         // A local function pointer can invoke its initializer indirectly.
         if t.kind == "id" && (p.at("(") || p.at("::") ||
             (p.at(";") && p.tokens[p.pos-2].text == "=") ||

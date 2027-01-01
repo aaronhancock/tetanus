@@ -210,8 +210,29 @@ fn Parser.ptr_free_call(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         p.expect(")")?
         return expr(if p.raw_vectors { "TtVecAddress { addr: 0u64 }" } else { "0u64" }, if op.text == "null_mut" { "#AddrMut<$item>" } else { "#AddrConst<$item>" })
     }
+    let target = ""
+    if op.text == "drop_in_place" && p.eat("::") {
+        let args = p.type_list()?
+        if args.len() != 1 { fail error_at(op, "drop_in_place takes one pointee type") }
+        target = args[0].clone()
+    }
     p.expect("(")?
     let source = p.expression(0, "")?
+    if op.text == "drop_in_place" && mutable_slice(source.ty) {
+        if p.unsafe_depth == 0 { fail error_at(op, "drop_in_place requires unsafe") }
+        if target != "_" { require_type(op, target, pointee(source.ty))? }
+        p.finish_args()?
+        let item = element(pointee(source.ty))
+        let span = slice_bounds(source)
+        let root = slice_root(source)
+        if p.copy_capture(item) { return expr("({ let _ = $span })", "()") }
+        if !p.needs_drop(item)? || !p.scalar_storage(item) || source.slice_span == "" && !source.named_place {
+            fail error_at(op, "unsupported slice drop storage")
+        }
+        p.check_backing(root, op)?
+        let call = p.drop_call(item, "$root[drop_index]", op)?
+        return expr("({ let part = $span; for drop_index in part.start..part.end { $call } })", "()")
+    }
     if source.ty == "#WakerMutSlotPtr" {
         if op.text == "write" || op.text == "write_unaligned" { p.expect(",")? }
         return p.waker_slot_access(source, op)?

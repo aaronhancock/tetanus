@@ -1136,7 +1136,7 @@ priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, ar
             }
         }
     }
-    if key == "Output" && ty == "usize" && p.trait_index("SliceIndex").is_none() {
+    if key == "Output" && (ty == "usize" || ty == "#RangeFull") && p.trait_index("SliceIndex").is_none() {
         let bound = wanted.clone()
         if bound == "" {
             for arg in args {
@@ -1149,7 +1149,7 @@ priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, ar
             }
         }
         if bound.starts_with("SliceIndex<") && p.builtin_bound(ty, bound) {
-            let item = element(type_args(bound)[0])
+            let item = if ty == "#RangeFull" { type_args(bound)[0].clone() } else { element(type_args(bound)[0]) }
             if item.contains("#ProjectionOutput<") { fail error_at(at, "recursive SliceIndex projection") }
             return p.concrete_type(item, args, at, require_static, next)?
         }

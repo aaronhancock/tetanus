@@ -195,7 +195,7 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
         }
         if p.eat("[") {
             if pointee(left.ty) == "#IoSlice" { left = io_slice_view(left) }
-            left = p.subscript(left, "]")?
+            left = p.subscript(left, "]", start == p.mutable_place)?
             continue
         }
         // At a statement boundary a complete block can be followed by
@@ -575,7 +575,10 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         let array_temp = p.at("[") || sequence_at(p.tokens, p.pos, ["Default", "::", "default"]) ||
             sequence_at(p.tokens, p.pos, ["<", "["])
         let start = p.pos
+        let outer_place = p.mutable_place
+        if exclusive { p.mutable_place = start }
         let v = p.expression(11, pointee(hint))?
+        p.mutable_place = outer_place
         if !exclusive && v.match_slot != "" && p.pos == start+1 && sequence_at(p.tokens, p.pos, ["as", "*", "const"]) {
             return Expr { code: v.code.clone(), ty: "&&mut ${pointee(v.ty)}", address_place: v.match_slot.clone() }
         }
@@ -716,6 +719,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         return expr(v.code, ty)
     }
     if name == "*" {
+        let borrowed_mut = p.pos-1 == p.mutable_place
         let v = p.expression(11, "")?
         if pinned_slice_binding(v.ty) {
             if !assignment(p.peek()) { return pinned_slice_read(v, t)? }
@@ -808,7 +812,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             return Expr { code: "(${v.code}).view()", ty: type_args(v.ty)[0].clone(), writable: v.writable,
                           box_place: v.code.clone(), named_place: v.named_place, roots }
         }
-        if !is_ref(v.ty) && p.project_deref(v, t, assignment(p.peek()))? is .Some(inner) { return inner }
+        if !is_ref(v.ty) && p.project_deref(v, t, borrowed_mut || assignment(p.peek()))? is .Some(inner) { return inner }
         if v.ty == "&&str" && p.owner == "&str" && p.regions.owner_args.contains("'static") &&
             !p.regions.inputs.is_empty() && v.code == p.regions.inputs[0].0 {
             return Expr { code: v.code.clone(), ty: "&str", roots: ["#static"] }
@@ -1247,7 +1251,7 @@ fn Parser.assertion(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
     expr("assert $condition", "()")
 }
 
-fn Parser.subscript(mut p: Parser, v: Expr, close: str) -> Expr fails { Diagnostic } {
+fn Parser.subscript(mut p: Parser, v: Expr, close: str, mut_place: bool = false) -> Expr fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
     if pinned_slice_binding(v.ty) { return p.subscript(pinned_slice_read(v, at)?, close)? }
     let ty = pointee(v.ty)
@@ -1279,10 +1283,13 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str) -> Expr fails { Diagnost
     if !text && item.is_empty() {
         if close == "]" {
             for entry in p.trait_impls {
-                if entry.name.starts_with("Index<") && entry.accepts(ty) { return p.index_call(v, at)? }
+                if entry.name.starts_with("Index<") && entry.accepts(ty) { return p.index_call(v, at, mut_place)? }
             }
         }
-        if p.project_deref(expr(v.code, ty), at)? is .Some(view) && slice_type(view.ty) {
+        let source = v.clone()
+        source.ty = ty.clone()
+        source.writable = writable
+        if p.project_deref(source, at, mut_place)? is .Some(view) && slice_type(view.ty) {
             return p.subscript(view, close)?
         }
         fail error_at(at, "cannot index '${v.ty}'")
@@ -1291,6 +1298,11 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str) -> Expr fails { Diagnost
     let first = ""
     if !p.at("..") && !p.at("..=") {
         let index = p.expression(0, "usize")?
+        if index.ty == "#RangeFull" && p.eat(close) {
+            if text || !index.named_place { fail error_at(at, "expected a slice and a bound full range") }
+            return Expr { code: v.code.clone(), ty: "[$item]", writable, roots: borrow_roots(v),
+                          slice_origin: slice_root(v), slice_span: slice_bounds(v), slice_parent: slice_lender(v) }
+        }
         require_type(at, "usize", index.ty)?
         if p.const_context && p.at(close) && ty.starts_with("[") && !slice_type(ty) &&
             p.pos == start+1 && index.literal_num != "" {

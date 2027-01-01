@@ -128,6 +128,7 @@ fn view_tuple_type(ty: str) -> str {
 
 fn blood_type(ty: str) -> str {
     if ty.starts_with("#VecAddress<") { return "TtVecAddress" }
+    if ty == "#RangeFull" { return "()" }
     if ty == "#Waker" { return "TtWaker" }
     if ty == "#NoopWakerRef" { return "()" }
     if unsafe_cell(ty) {
@@ -645,6 +646,7 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
 }
 
 fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
+    if ty == "#RangeFull" { return }
     if ty == "#Waker" { return }
     if unsafe_cell(ty) {
         let item = type_args(ty)[0]
@@ -757,7 +759,13 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let inner = if hint.starts_with("(") && !expected.is_empty() { expected[0].clone() } else { hint.clone() }
     let start = p.pos
     let operator_hint = p.operator_match_hint(inner)
+    let outer_place = p.mutable_place
+    if start-1 == outer_place {
+        let close = p.outer_token(start, p.tokens.len(), ")")
+        if close < p.tokens.len() && p.outer_token(start, close, ",") == close { p.mutable_place = start }
+    }
     let v = p.expression(0, if operator_hint == "" { inner } else { operator_hint })?
+    p.mutable_place = outer_place
     if p.at("..") || p.at("..=") { return p.iterator_range(v, first, hint)? }
     if p.eat(")") {
         // Grouping an erased receiver preserves the concrete place used
@@ -771,7 +779,8 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
                       tuple_places: v.tuple_places.clone(), tuple_roots: v.tuple_roots.clone(), field_loans: v.field_loans.clone(),
                       entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone(),
                       cell_guard: v.cell_guard.clone(), cell_owned: v.cell_owned, scalar_loan: v.scalar_loan.clone(),
-                      static_slot: v.static_slot.clone(), slice_origin: v.slice_origin.clone(), slice_span: v.slice_span.clone() }
+                      static_slot: v.static_slot.clone(), slice_origin: v.slice_origin.clone(), slice_span: v.slice_span.clone(),
+                      slice_parent: v.slice_parent.clone() }
     }
     if optional_split_item(v.ty) != "" { fail error_at(first, "store optional split results in a local") }
     p.check_move(v, first)?

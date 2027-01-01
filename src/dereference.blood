@@ -193,13 +193,23 @@ fn Parser.project_deref(mut p: Parser, v: Expr, at: lex.Token, mutable: bool = f
         p.resolve_bounds(mut args, at)?
         for arg in args { p.check_bounds(arg, at)? }
         if !entry.methods.is_empty() {
-            if mutable { return .None }
             let index = entry.methods[0]
             let f = p.functions[index].clone()
             let n = if args.is_empty() { index } else { p.specialize(f, args, at)? }
             let method = target_fn(p.functions[n], n)
             let input = if p.cell_mode { "heap, " } else { "" }
             let effect = if f.io { "?" } else { "" }
+            if mutable {
+                if !v.writable { fail error_at(at, "DerefMut requires a mutable binding") }
+                let body = p.functions[n]
+                if !mutable_slice(body.result) { return .None }
+                let field = p.split_parameter(body, at)?
+                let root = "${v.code}${field[body.params[0].code.len()..]}"
+                p.check_backing(root, at)?
+                let call = "$method(${input}mut ${v.code})$effect"
+                return .Some(Expr { code: "tt_view($root, $call)", ty: pointee(body.result), writable: true,
+                                    slice_origin: root, slice_span: call, slice_parent: v.code.clone(), roots: borrow_roots(v) })
+            }
             return .Some(Expr { code: "$method($input${v.code})$effect", ty: pointee(p.functions[n].result),
                                 borrowed_place: true, roots: borrow_roots(v) })
         }
@@ -316,7 +326,7 @@ fn Parser.index_impl(mut p: Parser, owner: str, interface: str) fails { Diagnost
     p.associated_types.clear()
 }
 
-fn Parser.index_call(mut p: Parser, v: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+fn Parser.index_call(mut p: Parser, v: Expr, at: lex.Token, mut_place: bool = false) -> Expr fails { Diagnostic } {
     let start = p.pos
     let owner = pointee(v.ty)
     // Rust coerces a function item only with a known target signature.
@@ -330,9 +340,10 @@ fn Parser.index_call(mut p: Parser, v: Expr, at: lex.Token) -> Expr fails { Diag
         hint = substitute(type_args(entry.name)[0], args)
     }
     if !integer.valid(hint) && !hint.starts_with("#FnPtr<") { hint = "usize" }
-    let index = p.call_argument(hint, "]")?
+    let full = sequence_at(p.tokens, p.pos, ["..", "]"])
+    let index = if full { p.pos += 1; expr("()", "#RangeFull") } else { p.call_argument(hint, "]")? }
     p.expect("]")?
-    let mutable = assignment(p.peek())
+    let mutable = assignment(p.peek()) || (full && mut_place)
     if mutable && !(if is_ref(v.ty) { v.ty.starts_with("&mut ") } else { v.writable }) {
         fail error_at(at, "cannot index an immutable place mutably")
     }
@@ -360,6 +371,10 @@ fn Parser.index_call(mut p: Parser, v: Expr, at: lex.Token) -> Expr fails { Diag
     let field = p.split_parameter(body, at)?
     let root = "${v.code}${field[body.params[0].code.len()..]}"
     p.check_backing(root, at)?
+    if full && slice_type(output) {
+        return Expr { code: "tt_view($root, $call)", ty: output, writable: true, slice_origin: root,
+                      slice_span: call, slice_parent: v.code.clone(), roots: borrow_roots(v) }
+    }
     let slot = "$root[slot_${p.pos}]"
     return Expr { code: slot.clone(), ty: output.clone(), writable: true, entry_setup: "let slot_${p.pos} = $call",
                   entry_slot: slot, indexed: true }

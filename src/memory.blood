@@ -106,7 +106,7 @@ fn Parser.split_parameter(p: Parser, f: Function, at: lex.Token) -> str fails { 
             } else if p.record(pointee(b.ty)) is .Some(index) {
                 let record = p.records[index]
                 for field in record.fields {
-                    let ty = substitute(field.ty, record.types_for(pointee(b.ty)))
+                    let ty = p.concrete_type(field.ty, record.types_for(pointee(b.ty)), at)?
                     if !ty.starts_with("[") || slice_type(ty) || element(ty) != item { continue }
                     if origin != "" { fail error_at(at, "ambiguous mutable slice origin") }
                     origin = "${b.code}.${field.code}"
@@ -194,8 +194,11 @@ fn Parser.check_backing(p: Parser, root: str, at: lex.Token) fails { Diagnostic 
         if b.code == root { return }
         if b.byte_backing is .Some(pair) && root != "" && byte_backing_root(pair) == root { return }
         if root.starts_with("${b.code}.f_") && p.record(pointee(b.ty)) is .Some(index) {
-            for f in p.records[index].fields {
-                if root == "${b.code}.f_${f.name}" && f.ty.starts_with("[") && !slice_type(f.ty) { return }
+            let record = p.records[index]
+            for f in record.fields {
+                if root != "${b.code}.${f.code}" { continue }
+                let ty = p.concrete_type(f.ty, record.types_for(pointee(b.ty)), at)?
+                if ty.starts_with("[") && !slice_type(ty) { return }
             }
         }
     }
