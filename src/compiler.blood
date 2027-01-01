@@ -154,6 +154,7 @@ struct Parser {
     cell_types: Vec<str> = [],
     raw_vec_types: Vec<str> = [],
     raw_vectors: bool = false,
+    allocations: bool = false,
     mutable_place: u64 = std.u64.MAX,
     thread_locals: Vec<Binding> = [],
     tokens: Vec<lex.Token>,
@@ -415,6 +416,8 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
                     }
                     writable = false
                 }
+                if p.locals[j].ty.starts_with("#SelectedNonNull<") && p.locals[j].shared_owner == b.code &&
+                    (!overlapping_fields(p.locals[j].slice_origin, "${b.code}$field") || p.replaced_before_use(p.locals[j])) { continue }
                 // Pattern conflicts are checked after evaluating the RHS,
                 // which may itself be the last use of the binding.
                 if !p.locals[j].ref_pattern && p.locals[j].loan_end >= p.pos &&
@@ -1247,7 +1250,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
             }
         }
     }
-    let (services, cell_mode, indirect, raw_vectors) = runtime_requirements(tokens)
+    let (services, cell_mode, indirect, raw_vectors, allocations) = runtime_requirements(tokens)
     if panic_tests {
         for capability in ["std.sys.Process", "std.sys.Fs", "std.sys.Env"] {
             if !services.contains(capability) { services.push(", $capability") }
@@ -1255,7 +1258,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     }
     let borrow_aliases = identity_borrow_aliases(tokens)
     let spin_hint = uses_spin_import(tokens)
-    let p = Parser { raw_vectors, local_box, cell_mode, services, panic_tests, indirect, tokens, borrow_aliases, ordered_maps, spin_hint,
+    let p = Parser { raw_vectors, allocations, local_box, cell_mode, services, panic_tests, indirect, tokens, borrow_aliases, ordered_maps, spin_hint,
                      functions: [], records: [], enums: [], locals: [] }
     if ordering { p.install_ordering() }
     p.install_seek_from()

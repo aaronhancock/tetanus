@@ -2,7 +2,8 @@ namespace tetanus
 
 // Service capabilities are explicit in the generated program. Keep the
 // standard library calls out of the translator's own host environment.
-fn runtime_requirements(tokens: Vec<lex.Token>) -> (str, bool, bool, bool) {
+fn runtime_requirements(tokens: Vec<lex.Token>) -> (str, bool, bool, bool, bool) {
+    let allocations = false
     let raw_vectors = false
     let cells = false
     let indirect = false
@@ -16,6 +17,11 @@ fn runtime_requirements(tokens: Vec<lex.Token>) -> (str, bool, bool, bool) {
     for i in 0..tokens.len() {
         let t = tokens[i]
         if t.kind != "id" { continue }
+        if t.text == "alloc" && i+3 < tokens.len() && tokens[i+1].text == "::" && tokens[i+3].text == "(" &&
+            (tokens[i+2].text == "alloc" || tokens[i+2].text == "alloc_zeroed" || tokens[i+2].text == "realloc" || tokens[i+2].text == "dealloc") {
+            allocations = true
+            raw_vectors = true
+        }
         if t.text == "into_raw_parts" || (t.text == "from_raw_parts" && i >= 2 && (tokens[i-2].text == "Vec" || tokens[i-2].text == ">")) { raw_vectors = true }
         if t.thread_local || t.text == "Cell" || t.text == "RefCell" || t.text == "Weak" || t.text == "downgrade" || t.text == "weak_count" { cells = true }
         let callback = i+1
@@ -47,7 +53,7 @@ fn runtime_requirements(tokens: Vec<lex.Token>) -> (str, bool, bool, bool) {
     if sockets { services.push(", std.sys.Net") }
     if threads { services.push(", std.sys.Threads, std.sys.Clock") }
     if unlink || (files && seek) { services.push(", std.os.Libc") }
-    (services, cells || raw_vectors, indirect, raw_vectors)
+    (services, cells || raw_vectors, indirect, raw_vectors, allocations)
 }
 
 fn os_module(name: str) -> bool {

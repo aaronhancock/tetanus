@@ -213,6 +213,56 @@ impl Storage {
 """
 
 POSITIVE = {
+    "allocator_resize_and_vector_recovery": """
+use std::{alloc::Layout, ptr::NonNull};
+fn main() {
+    let mut values = Vec::<i32>::with_capacity(4);
+    values.push(10);
+    values.push(-20);
+    let (ptr, len, cap) = values.into_raw_parts();
+    unsafe {
+        let layout = Layout::from_size_align(8, 4).unwrap();
+        let bytes = NonNull::new(std::alloc::alloc_zeroed(layout)).unwrap().as_ptr();
+        let first = bytes as *mut i32;
+        println!("{}", first.add(1).read());
+        first.write(-7);
+        let enlarged = Layout::from_size_align(16, 4).unwrap();
+        let raw = std::alloc::realloc(bytes, layout, enlarged.size());
+        let grown = NonNull::new(raw).unwrap().cast::<i32>().as_ptr();
+        grown.add(2).write(ptr.add(1).read());
+        ptr.add(2).write(grown.read());
+        let old = Vec::from_raw_parts(ptr, len + 1, cap);
+        let new = Vec::from_raw_parts(grown, 3, 4);
+        println!("{:?} {:?}", old, new);
+    }
+}
+""",
+    "copy_across_inline_and_allocated_storage": """
+use std::{alloc::Layout, mem::MaybeUninit, ptr, ptr::NonNull};
+fn run(spill: bool) {
+    let mut data: MaybeUninit<[i32; 4]> = MaybeUninit::uninit();
+    let mut cursor: NonNull<i32> = NonNull::new(data.as_mut_ptr() as *mut i32).unwrap();
+    unsafe {
+        cursor.as_ptr().write(31);
+        let layout = Layout::from_size_align(16, 4).unwrap();
+        let raw = std::alloc::alloc(layout);
+        let heap = NonNull::new(raw).unwrap().cast::<i32>();
+        heap.as_ptr().write(12);
+        if spill { cursor = heap; }
+        ptr::write(cursor.as_ptr().add(1), 99);
+        let destination = std::alloc::alloc(layout);
+        let q = NonNull::new(destination).unwrap().cast::<i32>().as_ptr();
+        ptr::copy_nonoverlapping(cursor.as_ptr(), q, 2);
+        println!("{} {}", q.read(), q.add(1).read());
+        q.add(1).write(-1);
+        ptr::copy_nonoverlapping(q, cursor.as_ptr(), 2);
+        std::alloc::dealloc(destination, layout);
+        println!("{} {}", cursor.as_ptr().read(), cursor.as_ptr().add(1).read());
+        std::alloc::dealloc(raw, layout);
+    }
+}
+fn main() { run(true); run(false); }
+""",
     "retarget_variant_scalar": SCALAR_VARIANT_LOAN + """
 struct Buffer { data: Storage, inline_len: usize }
 fn add(len: &mut usize) { *len += 2; }
@@ -856,6 +906,10 @@ fn main() {
 }
 
 INVALID = {
+    "allocator_call_requires_unsafe": """
+use std::alloc::Layout;
+fn main() { let _ = std::alloc::alloc(Layout::new::<i32>()); }
+""",
     "variant_scalar_conflicts_with_owner": SCALAR_VARIANT_LOAN + """
 fn main() {
     let mut data = Storage::Heap { key: 3, len: 4 };
@@ -1213,7 +1267,25 @@ fn main() {
     result = subprocess.run([driver, "run", path], cwd=work, capture_output=True, timeout=60)
     if result.returncode == 0 or b"assertion_failed" not in result.stderr:
         raise AssertionError(("uninitialized_inline_prefix", result))
-    print(f"memory: {len(POSITIVE)} matching runs, {len(INVALID)} rejections, 6 guard checks")
+    # Check that the old allocation is invalidated even when reallocating
+    # preserves its contents. The Rust fixture is compiled only.
+    path = work / "read_after_reallocation.rs"
+    path.write_text("""
+use std::{alloc::Layout, ptr::NonNull};
+fn main() {
+    unsafe {
+        let layout = Layout::new::<i32>();
+        let bytes = NonNull::new(std::alloc::alloc_zeroed(layout)).unwrap().as_ptr();
+        let _new = NonNull::new(std::alloc::realloc(bytes, layout, 8)).unwrap();
+        println!("{}", bytes.read());
+    }
+}
+""")
+    invoke(*rustc, path, "--emit=metadata")
+    result = subprocess.run([driver, "run", path], cwd=work, capture_output=True, timeout=60)
+    if result.returncode == 0 or b"assertion_failed" not in result.stderr:
+        raise AssertionError(("read_after_reallocation", result))
+    print(f"memory: {len(POSITIVE)} matching runs, {len(INVALID)} rejections, 7 guard checks")
 
 
 def main():

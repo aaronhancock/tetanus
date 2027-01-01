@@ -909,7 +909,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
                 }
             }
             let ty = if hint == "()" || (hint.is_empty() && p.at(";")) { "<()>" }
-                else if hint.is_empty() { "" } else { "<${blood_type(hint)}>" }
+                else if hint.is_empty() { "" } else { "<${p.storage_type(hint)?}>" }
             return expr("tt_panic$ty($text)", "!")
         }
         if name == "dbg" { return p.debug_macro(t, hint)? }
@@ -1109,6 +1109,11 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             let label = p.standard_type_name(args[0], t, 0)?
             return Expr { code: literal.quote(label), ty: "&str", roots: ["#static"] }
         }
+        if (name == "std" || name == "core") && p.pos+3 < p.tokens.len() && integer.valid(p.tokens[p.pos+1].text) &&
+            p.tokens[p.pos+2].text == "::" && (p.tokens[p.pos+3].text == "MAX" || p.tokens[p.pos+3].text == "MIN") {
+            p.pos += 1
+            return p.associated(p.take()?, hint)?
+        }
         if (name == "std" || name == "core") && p.tokens[p.pos+1].text == "str" {
             p.pos += 1
             return p.associated(p.take()?, hint)?
@@ -1116,6 +1121,10 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         if (name == "std" || name == "core") && p.tokens[p.pos+1].text == "ptr" {
             p.pos += 2
             return p.ptr_free_call(hint)?
+        }
+        if name == "alloc" && sequence_at(p.tokens, p.pos, ["::", "alloc", "::"]) {
+            p.pos += 3
+            return p.allocation_op(t)?
         }
         if name == "std" || name == "core" || name == "mem" { return p.memory_operation(t, hint, statement)? }
         for alias in p.aliases {
@@ -1179,7 +1188,7 @@ priv fn Parser.unreachable_hint(mut p: Parser, at: lex.Token, hint: str) -> Expr
     p.expect("(")?
     p.expect(")")?
     let ty = if hint == "()" || (hint == "" && p.at(";")) { "<()>" }
-        else if hint == "" { "" } else { "<${blood_type(hint)}>" }
+        else if hint == "" { "" } else { "<${p.storage_type(hint)?}>" }
     expr("tt_panic$ty(\"entered unreachable code\")", "!")
 }
 

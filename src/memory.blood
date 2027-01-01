@@ -280,6 +280,7 @@ fn Parser.slice_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails {
     let name = at.text
     p.expect("(")?
     if integer_pointer(recv.ty) {
+        if p.allocations && name != "is_null" && name != "addr" { return p.heap_access(recv, at)? }
         p.expect(")")?
         let address = if p.raw_vectors { "(${recv.code}).addr" } else { recv.code.clone() }
         if name == "is_null" { return expr("($address == 0u64)", "bool") }

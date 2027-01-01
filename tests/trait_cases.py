@@ -299,6 +299,18 @@ fn endpoints<T>() -> (Writer<T>, Reader<T>) {
 """
 
 VALID = {
+    "generic_self_associated_call": """
+struct Holder<T> { value: T }
+impl<T> Holder<T> {
+    fn width() -> usize { std::mem::size_of::<T>() }
+    fn verify(&self) -> usize { Self::width() }
+}
+fn main() {
+    let a = Holder { value: 1u16 };
+    let b = Holder { value: 2u32 };
+    println!("{} {} {}", a.verify(), b.verify(), Holder::<u64>::width());
+}
+""",
     "tuple_factory_method_argument": TUPLE_FACTORY + """
 fn main() {
     let (writer, reader) = endpoints();

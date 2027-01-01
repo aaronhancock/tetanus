@@ -269,6 +269,14 @@ fn Parser.callback(mut p: Parser, parameter: str, hint: str, inline: bool) -> Ca
         let _ = p.take()?
         return Callback { arg, body: expr("Result.${at.text}<${blood_type(args[0])}, ${blood_type(args[1])}>(move $arg)", hint) }
     }
+    if !arg.is_empty() && native_checked_method(at.text, "checked_next_power_of_two") &&
+        sequence_at(p.tokens, p.pos+1, ["::", "checked_next_power_of_two"]) {
+        require_type(at, at.text, parameter)?
+        p.pos += 3
+        let body = p.checked_next_power(expr(arg, parameter), at)?
+        require_type(at, hint, body.ty)?
+        return Callback { arg, body }
+    }
     if at.kind == "id" && at.text != "drop" && at.text != "move" {
         let i = std.u64.MAX
         if p.tokens[p.pos+1].text == "::" { i = p.callback_path(at)? }

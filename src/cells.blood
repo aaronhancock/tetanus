@@ -370,7 +370,13 @@ fn Parser.cell_support(mut p: Parser, source: str) -> str fails { Diagnostic } {
     let seed = ""
     let release_locals = ""
     let names: Vec<str> = []
+    let typed_vectors = false
     for item in p.raw_vec_types {
+        if p.allocations && integer.valid(item) && !integer.wide(item) {
+            body.push(allocated_vector_code(item))
+            continue
+        }
+        typed_vectors = true
         let name = "raw_${cell_tag(item)}"
         let slot = "TtRawVec<${blood_type(item)}>"
         fields.push("$name: std.sync.Mutex<Vec<$slot>>")
@@ -379,9 +385,140 @@ fn Parser.cell_support(mut p: Parser, source: str) -> str fails { Diagnostic } {
         end.push("let _ = $name.into_inner(); ")
     }
     if p.raw_vectors {
-        body.push("\n@derive(Copy)\nstruct TtVecAddress { addr: u64, owned: bool = false }\n")
+        body.push("\n@derive(Copy)\nstruct TtVecAddress { addr: u64, owned: bool = false, base: u64 = 0 }\n")
     }
-    if !p.raw_vec_types.is_empty() {
+    if source.contains("TtStorageCursor") {
+        body.push("\n@derive(Copy)\nenum TtStorageCursor { Inline(TtSpan), Allocation(TtVecAddress) }\n")
+    }
+    if p.allocations {
+        fields.push("arena: std.sync.Mutex<TtArena>")
+        names.push("arena")
+        init.push("arena: std.sync.Mutex.new(TtArena { blocks: Vec.new<TtBlock>() })")
+        end.push("let _ = arena.into_inner(); ")
+        body.push(r#"
+struct TtBlock { base: u64, alignment: u64, bytes: Vec<u8>, valid: Vec<bool>, from_vec: bool }
+struct TtArena { next: u64 = 4611686018427387904u64, blocks: Vec<TtBlock> }
+fn tt_lookup(arena: TtArena, ptr: TtVecAddress) -> u64 {
+    assert ptr.base != 0 && ptr.addr >= ptr.base
+    for i in 0..arena.blocks.len() {
+        if arena.blocks[i].base == ptr.base { assert arena.blocks[i].from_vec == ptr.owned; return i }
+    }
+    assert false
+}
+fn tt_new_base(mut arena: TtArena, size: u64, alignment: u64) -> u64 {
+    assert size > 0 && alignment > 0 && (alignment & (alignment-1)) == 0
+    let offset = arena.next % alignment
+    let base = if offset == 0 { arena.next } else { arena.next + (alignment-offset) }
+    arena.next = base + size + 1
+    base
+}
+fn tt_allocate(heap: TtHeap, layout: (u64,u64), zeroed: bool, from_vec:bool=false, origin:u64=0) -> TtVecAddress {
+    heap.arena.with({ mut arena =>
+        let (n, alignment) = layout
+        let base = if origin == 0 { tt_new_base(mut arena,n,alignment) } else { origin }
+        if origin != 0 { for block in arena.blocks { assert block.base != origin } }
+        arena.blocks.push(TtBlock { base, alignment, from_vec, bytes: Vec.filled<u8>(n,0), valid: Vec.filled<bool>(n,zeroed) })
+        TtVecAddress { addr: base, base, owned:from_vec }
+    })
+}
+fn tt_check_block(block: TtBlock, ptr:TtVecAddress, layout:(u64,u64)) {
+    assert ptr.addr == ptr.base && block.bytes.len() == layout.0 && block.alignment == layout.1
+}
+fn tt_deallocate(heap: TtHeap, ptr:TtVecAddress, layout:(u64,u64)) {
+    heap.arena.with({ mut arena =>
+        let i = tt_lookup(arena,ptr)
+        tt_check_block(arena.blocks[i],ptr,layout)
+        let _ = arena.blocks.swap_remove(i) catch { _ => { assert false } }
+    })
+}
+fn tt_reallocate(heap: TtHeap, ptr:TtVecAddress, layout:(u64,u64), n:u64) -> TtVecAddress {
+    heap.arena.with({ mut arena =>
+        let i = tt_lookup(arena,ptr)
+        tt_check_block(arena.blocks[i],ptr,layout)
+        let base = tt_new_base(mut arena,n,layout.1)
+        arena.blocks[i].base = base
+        arena.blocks[i].from_vec = false
+        if n < layout.0 {
+            arena.blocks[i].bytes.truncate(n)
+            arena.blocks[i].valid.truncate(n)
+        } else {
+            for _ in layout.0..n { arena.blocks[i].bytes.push(0); arena.blocks[i].valid.push(false) }
+        }
+        TtVecAddress { addr: base, base }
+    })
+}
+fn tt_step(heap:TtHeap, ptr:TtVecAddress, count:u64, width:u64, backwards:bool) -> TtVecAddress {
+    heap.arena.with({ mut arena =>
+        let i = tt_lookup(arena,ptr)
+        let offset = ptr.addr-ptr.base
+        let n = arena.blocks[i].bytes.len()
+        assert offset <= n && count <= (if backwards { offset } else { n-offset }) / width
+        let address = if backwards { ptr.addr-count*width } else { ptr.addr+count*width }
+        TtVecAddress { addr:address, base:ptr.base, owned:ptr.owned }
+    })
+}
+fn tt_load(heap:TtHeap, ptr:TtVecAddress, width:u64, align:u64) -> u64 {
+    heap.arena.with({ mut arena =>
+        let i = tt_lookup(arena,ptr)
+        let start = ptr.addr-ptr.base
+        assert ptr.addr % align == 0 && start+width <= arena.blocks[i].bytes.len()
+        let value = 0u64
+        for j in 0..width {
+            assert arena.blocks[i].valid[start+j]
+            value |= arena.blocks[i].bytes[start+j].to_u64() << (j*8)
+        }
+        value
+    })
+}
+fn tt_store(heap:TtHeap, ptr:TtVecAddress, width:u64, align:u64, value:u64, initialized:bool=true) {
+    heap.arena.with({ mut arena =>
+        let i = tt_lookup(arena,ptr)
+        let start = ptr.addr-ptr.base
+        assert ptr.addr % align == 0 && start+width <= arena.blocks[i].bytes.len()
+        for j in 0..width {
+            arena.blocks[i].bytes[start+j] = ((value >> (8*j)) & 255).to_u8()
+            arena.blocks[i].valid[start+j] = initialized
+        }
+    })
+}
+"#)
+    }
+    if source.contains("tt_allocation_copy(") || source.contains("tt_slot_valid(") {
+        body.push(r#"
+fn tt_slot_valid(heap:TtHeap, ptr:TtVecAddress, width:u64) -> bool {
+    heap.arena.with({ mut arena =>
+        let i = tt_lookup(arena,ptr)
+        let start = ptr.addr-ptr.base
+        assert ptr.addr % width == 0 && start+width <= arena.blocks[i].bytes.len()
+        let state = arena.blocks[i].valid[start]
+        // Inline element masks cannot carry a partially initialized word.
+        for j in 1..width { assert arena.blocks[i].valid[start+j] == state }
+        state
+    })
+}
+fn tt_allocation_copy(heap:TtHeap, src:TtVecAddress, dst:TtVecAddress, count:u64, width:u64, strict:bool) {
+    assert src.addr != 0 && dst.addr != 0 && src.addr % width == 0 && dst.addr % width == 0
+    if count == 0 { return }
+    heap.arena.with({ mut arena =>
+        let a = tt_lookup(arena,src)
+        let b = tt_lookup(arena,dst)
+        let x = src.addr-src.base
+        let y = dst.addr-dst.base
+        let n = count*width
+        assert x+n <= arena.blocks[a].bytes.len() && y+n <= arena.blocks[b].bytes.len()
+        if strict && a == b { assert x+n <= y || y+n <= x }
+        for j in 0..n {
+            let k = if a == b && y > x { n-1-j } else { j }
+            let byte = arena.blocks[a].bytes[x+k]
+            let valid = arena.blocks[a].valid[x+k]
+            arena.blocks[b].bytes[y+k] = byte
+            arena.blocks[b].valid[y+k] = valid
+        }
+    })
+}
+"#)
+    }
+    if typed_vectors {
         body.push(r#"
 struct TtRawVec<T> { id: u64, capacity: u64, data: Option<Vec<T>> }
 fn tt_vec_detach<T: std.Storable>(table: std.sync.Mutex<Vec<TtRawVec<T>>>, move value: Vec<T>, cap: u64, alignment: u64, origin: (u64, u64)) -> (TtVecAddress, u64, u64) {
@@ -700,6 +837,7 @@ fn Parser.option_cell_cleanup(p: Parser, ty: str, code: str, depth: u64 = 0, sha
 fn Parser.raw_vector_table(mut p: Parser, item: str, at: lex.Token) -> str fails { Diagnostic } {
     if !p.cell_mode || !copy_scalar(item) || item == "()" { fail error_at(at, "expected raw vector of ordinary scalar elements") }
     if !p.raw_vec_types.contains(item) { p.raw_vec_types.push(item.clone()) }
+    if p.allocations && integer.valid(item) && !integer.wide(item) { return "heap" }
     "heap.raw_${cell_tag(item)}"
 }
 
@@ -727,6 +865,36 @@ fn Parser.raw_vector(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
     let stable = vec_capacity_literal(cap) ||
         (for b in p.locals { if b.code == cap && b.ty == "usize" { break true } } else { false })
     let address = for b in p.locals { if b.code == ptr.code && b.ty == ptr.ty { break b.code.clone() } } else { "" }
-    Expr { code: "tt_vec_recover($table, ${ptr.code}, $len, $cap)", ty: "Vec<$item>", vec_address: address,
+    let recover = if table == "heap" { "tt_recover_${cell_tag(item)}" } else { "tt_vec_recover" }
+    Expr { code: "$recover($table, ${ptr.code}, $len, $cap)", ty: "Vec<$item>", vec_address: address,
            vec_capacity: if stable { cap.clone() } else { "#unknown" } }
+}
+
+// In programs using the allocator, detached integer vectors share the
+// byte arena. The handle and block must agree on the allocation source.
+fn allocated_vector_code(item: str) -> str {
+    let tag = cell_tag(item)
+    let target = blood_type(item)
+    let width = scalar_width(item) ?? 0
+    let as_bits = if target == "u64" { "value[i]" } else { "value[i].to_u64()" }
+    let from_bits = if target == "u64" { "bits" } else { "bits.to_$target()" }
+    let out = "\nfn tt_detach_$tag(heap:TtHeap, move value:Vec<$target>, cap:u64, alignment:u64, origin:(u64,u64)) -> (TtVecAddress,u64,u64) {\n"
+    out.push("    let len = value.len(); assert len <= cap && alignment == ${width}u64\n")
+    out.push(r#"    if cap == 0 { return (TtVecAddress { addr: alignment }, len, cap) }
+    let prior = if origin.1 == cap { origin.0 } else { 0u64 }
+    let ptr = tt_allocate(heap, (cap*alignment, alignment), false, true, prior)
+"#)
+    out.push("    for i in 0..len { tt_store(heap, tt_step(heap,ptr,i,alignment,false), alignment, alignment, $as_bits) }\n    (ptr,len,cap)\n}\n")
+    out.push("fn tt_recover_$tag(heap:TtHeap, ptr:TtVecAddress, len:u64, cap:u64) -> Vec<$target> {\n    let width = ${width}u64\n")
+    out.push("    assert len <= cap && ptr.addr != 0 && ptr.addr % width == 0\n    if cap == 0 { return Vec.new<$target>() }\n")
+    out.push(r#"    let layout = (cap*width,width)
+    heap.arena.with({ mut arena =>
+        let i = tt_lookup(arena,ptr)
+        tt_check_block(arena.blocks[i],ptr,layout)
+    })
+"#)
+    out.push("    let data:Vec<$target> = Vec.with_capacity(cap)\n")
+    out.push("    for i in 0..len { let bits = tt_load(heap, tt_step(heap,ptr,i,width,false), width, width); data.push($from_bits) }\n")
+    out.push("    tt_deallocate(heap,ptr,layout)\n    move data\n}\n")
+    out
 }

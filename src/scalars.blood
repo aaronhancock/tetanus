@@ -154,6 +154,33 @@ fn scalar_method(recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
     }
 }
 
+fn native_checked_method(ty: str, name: str) -> bool {
+    if !integer.valid(ty) || integer.wide(ty) { return false }
+    name == "checked_add" || name == "checked_sub" || name == "checked_mul" ||
+        (ty.starts_with("u") && name == "checked_next_power_of_two")
+}
+
+fn Parser.native_checked_call(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let ty = pointee(recv.ty)
+    if at.text == "checked_next_power_of_two" {
+        p.finish_args()?
+        return p.checked_next_power(recv, at)?
+    }
+    let rhs = p.arg_code(ty)?
+    p.finish_args()?
+    let target = integer.target(ty)
+    expr("try { Option.Some<$target>(std.$target.${at.text}(${recv.code}, $rhs)?) } catch { std.Overflow { .. } => Option.None<$target> }", "Option<$ty>")
+}
+
+fn Parser.checked_next_power(p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let ty = pointee(recv.ty)
+    let target = integer.target(ty)
+    let bits = p.rust_width(ty, at, 0)? * 8
+    let power = if target == "u64" { "1u64 << shift" } else { "(1u64 << shift).to_$target()" }
+    let previous = if target == "u64" { "input - 1u64" } else { "(input - 1${target}).to_u64()" }
+    expr("({ let input = ${recv.code}; if input <= 1${target} { Option.Some<$target>(1${target}) } else { let shift = 64u64 - std.u64.leading_zeros($previous); if shift >= ${bits}u64 { Option.None<$target> } else { Option.Some<$target>($power) } } })", "Option<$ty>")
+}
+
 fn scalar_show(code: str, ty: str, debug: bool) -> str {
     if ty == "char" {
         if debug { return "tt_debug_char($code)" }

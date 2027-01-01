@@ -242,6 +242,19 @@ fn Parser.ptr_free_call(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         if op.text == "write" || op.text == "write_unaligned" { p.expect(",")? }
         return p.waker_slot_access(source, op)?
     }
+    if p.allocations && (integer_pointer(source.ty) || source.ty.starts_with("#SelectedMut<")) &&
+        (op.text == "copy_nonoverlapping" || op.text == "copy") {
+        p.expect(",")?
+        return p.ptr_copy(source, op, false)?
+    }
+    if source.ty.starts_with("#SelectedMut<") {
+        if op.text == "write" { p.expect(",")? }
+        return p.selected_pointer(source, op)?
+    }
+    if p.allocations && integer_pointer(source.ty) {
+        if op.text == "write" || op.text == "write_unaligned" { p.expect(",")? }
+        return p.heap_access(source, op)?
+    }
     if !backed_ptr(source.ty) && !place_ptr(source.ty) {
         fail error_at(op, "expected a pointer backed by a known place")
     }
@@ -395,6 +408,13 @@ priv fn Parser.ptr_copy(mut p: Parser, first: Expr, at: lex.Token, from_other: b
     p.finish_args()?
     let src = if from_other { second.clone() } else { first.clone() }
     let dst = if from_other { first.clone() } else { second.clone() }
+    if p.allocations && (integer_pointer(src.ty) || integer_pointer(dst.ty)) {
+        let a = if from_other { "to" } else { "source" }
+        let b = if from_other { "source" } else { "to" }
+        let setup = "let $a = ${first.code}; let $b = ${second.code}; let count = $count; "
+        let operation = p.copy_allocation(src, dst, at)?
+        return expr("({ $setup$operation })", "()")
+    }
     let slot_copy = dst.ty == "#ByteSlotWritePtr"
     if !backed_ptr(src.ty) || !(slot_copy || dst.ty.starts_with("#BoundMut<")) {
         fail error_at(at, "pointer copy requires a bounded source and mutable destination")
@@ -493,4 +513,150 @@ fn tt_ptr_to_slots(xs: [u8], src: TtSpan, mut slots: [Option<u8>], dst: TtSpan, 
 "#)
     }
     out
+}
+
+fn Parser.allocation_op(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
+    if !p.allocations || p.unsafe_depth == 0 { fail error_at(at, "allocation requires unsafe") }
+    let op = p.ident()?
+    p.expect("(")?
+    if op == "alloc" || op == "alloc_zeroed" {
+        let layout = p.arg_code("#Layout")?
+        p.finish_args()?
+        return expr("tt_allocate(heap, $layout, ${op == "alloc_zeroed"})", "#AddrMut<u8>")
+    }
+    if op != "realloc" && op != "dealloc" { fail error_at(at, "unknown allocation operation") }
+    let address = p.arg_code("#AddrMut<u8>")?
+    p.expect(",")?
+    let layout = p.arg_code("#Layout")?
+    if op == "dealloc" {
+        p.finish_args()?
+        return expr("tt_deallocate(heap, $address, $layout)", "()")
+    }
+    p.expect(",")?
+    let n = p.arg_code("usize")?
+    p.finish_args()?
+    expr("tt_reallocate(heap, $address, $layout, $n)", "#AddrMut<u8>")
+}
+
+fn Parser.heap_access(mut p: Parser, ptr: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    if p.unsafe_depth == 0 { fail error_at(at, "allocation access requires unsafe") }
+    if at.text == "copy_to" || at.text == "copy_to_nonoverlapping" || at.text == "copy_from" || at.text == "copy_from_nonoverlapping" {
+        return p.ptr_copy(ptr, at, at.text.starts_with("copy_from"))?
+    }
+    let item = type_args(ptr.ty)[0]
+    if !integer.valid(item) || integer.wide(item) { fail error_at(at, "unsupported allocation element") }
+    let width = scalar_width(item) ?? fail error_at(at, "unsupported element width")
+    let op = at.text
+    let align = if op.ends_with("_unaligned") { 1u64 } else { width }
+    if op == "add" || op == "sub" {
+        let n = p.arg_code("usize")?
+        p.finish_args()?
+        return expr("tt_step(heap, ${ptr.code}, $n, ${width}u64, ${op == "sub"})", ptr.ty)
+    }
+    if op == "read" || op == "read_unaligned" {
+        p.finish_args()?
+        let load = "tt_load(heap, ${ptr.code}, ${width}u64, ${align}u64)"
+        if blood_type(item) != "u64" { load.push(".to_${blood_type(item)}()") }
+        return expr(load, item)
+    }
+    if !ptr.ty.starts_with("#AddrMut<") || (op != "write" && op != "write_unaligned") {
+        fail error_at(at, "expected a writable allocation pointer")
+    }
+    let value = p.arg_code(item)?
+    p.finish_args()?
+    let bits = if blood_type(item) == "u64" { value.clone() } else { "($value).to_u64()" }
+    expr("tt_store(heap, ${ptr.code}, ${width}u64, ${align}u64, $bits)", "()")
+}
+
+// Preserve the allocation choice made by the Rust assignment. A moved
+// allocation is accessed only through its checked address, never by
+// re-evaluating the original projection on the replaced enum.
+fn Parser.selected_pointer(mut p: Parser, ptr: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    if p.unsafe_depth == 0 { fail error_at(at, "pointer access requires unsafe") }
+    let item = type_args(ptr.ty)[0]
+    let width = scalar_width(item) ?? fail error_at(at, "expected a sized element")
+    let op = at.text
+    let setup = "let cursor = ${ptr.code}; "
+    if op == "add" || op == "sub" {
+        let n = p.arg_code("usize")?
+        p.finish_args()?
+        let helper = if op == "add" { "tt_advance" } else { "tt_retreat" }
+        let code = "({ ${setup}let count = $n; let next: TtStorageCursor = match cursor { .Inline(s) => .Inline($helper(s, count)), .Allocation(a) => .Allocation(tt_step(heap, a, count, ${width}u64, ${op == "sub"})) }; next })"
+        return Expr { code, ty: ptr.ty.clone(), slice_origin: ptr.slice_origin.clone() }
+    }
+    if op != "read" && op != "write" { fail error_at(at, "expected an element read or write") }
+    let writing = op == "write"
+    if writing { setup.push("let operand = ${p.arg_code(item)?}; ") }
+    p.finish_args()?
+    let root = ptr.slice_origin
+    let tag = p.slot_owner(root, item)
+    let data = root.clone()
+    let mask = p.inline_mask(root)
+    let inline = "let i = tt_index(s, 0u64); "
+    if tag != "" {
+        let mode = if writing { "move " } else { "" }
+        inline.push("let .$tag(slots) = $mode$root else { assert false }; ")
+        if writing { inline.push("defer $root = .$tag(move slots); ") }
+        data = "slots.0"
+        mask = "slots.1"
+    }
+    if mask == "" { fail error_at(at, "missing inline storage") }
+    let allocated = "tt_load(heap, a, ${width}u64, ${width}u64)"
+    if writing {
+        inline.push("$data[i] = operand; $mask[i] = true")
+        let bits = if blood_type(item) == "u64" { "operand" } else { "operand.to_u64()" }
+        allocated = "tt_store(heap, a, ${width}u64, ${width}u64, $bits)"
+    } else {
+        inline.push("assert $mask[i]; $data[i]")
+        if blood_type(item) != "u64" { allocated.push(".to_${blood_type(item)}()") }
+    }
+    expr("({ ${setup}match cursor { .Inline(s) => { $inline }, .Allocation(a) => $allocated } })",
+        if writing { "()" } else { item.clone() })
+}
+
+fn Parser.copy_allocation(p: Parser, src: Expr, dst: Expr, at: lex.Token) -> str fails { Diagnostic } {
+    if !(integer_pointer(src.ty) || backed_ptr(src.ty) || src.ty.starts_with("#SelectedMut<")) ||
+        !(dst.ty.starts_with("#AddrMut<") || dst.ty.starts_with("#BoundMut<") || dst.ty.starts_with("#SelectedMut<")) {
+        fail error_at(at, "expected a readable source and writable destination")
+    }
+    let item = type_args(src.ty)[0]
+    require_type(at, item, type_args(dst.ty)[0])?
+    if !integer.valid(item) || integer.wide(item) { fail error_at(at, "unsupported allocation element") }
+    let n = scalar_width(item) ?? fail error_at(at, "unknown element width")
+    let strict = at.text.ends_with("nonoverlapping")
+    let direct = "tt_allocation_copy(heap, source, to, count, ${n}u64, $strict)"
+    if integer_pointer(src.ty) && integer_pointer(dst.ty) { return direct }
+    let writing = integer_pointer(src.ty)
+    let local = if writing { dst } else { src }
+    let remote = if writing { "source" } else { "to" }
+    let cursor = if writing { "to" } else { "source" }
+    let root = local.slice_origin
+    let tag = p.slot_owner(root, item)
+    let data = root.clone()
+    let mask = p.inline_mask(root)
+    let code = "let range = tt_take($cursor, count); assert $remote.addr != 0 && $remote.addr % ${n}u64 == 0; "
+    if tag != "" {
+        let mode = if writing { "move " } else { "" }
+        code.push("let .$tag(slots) = $mode$root else { assert false }; ")
+        if writing { code.push("defer $root = .$tag(move slots); ") }
+        data = "slots.0"
+        mask = "slots.1"
+    }
+    code.push("for j in 0..count { let i = range.start+j; let address = tt_step(heap, $remote, j, ${n}u64, false); ")
+    if writing {
+        let load = "tt_load(heap, address, ${n}u64, ${n}u64)"
+        if blood_type(item) != "u64" { load.push(".to_${blood_type(item)}()") }
+        if mask != "" {
+            code.push("let initialized = tt_slot_valid(heap, address, ${n}u64); $mask[i] = initialized; if initialized { $data[i] = $load }")
+        } else { code.push("$data[i] = $load") }
+    } else {
+        let bits = if blood_type(item) == "u64" { "$data[i]" } else { "$data[i].to_u64()" }
+        let valid = if mask == "" { "true" } else { "$mask[i]" }
+        code.push("tt_store(heap, address, ${n}u64, ${n}u64, $bits, $valid)")
+    }
+    code.push(" }")
+    if local.ty.starts_with("#SelectedMut<") {
+        return "match $cursor { .Inline($cursor) => { $code }, .Allocation($cursor) => $direct }"
+    }
+    code
 }

@@ -243,9 +243,10 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
             }
         }
     }
-    let path = "${at.text}::$name"
+    let base = type_name(at.text)
+    let path = "$base::$name"
     if p.function(path) is .Some(i) {
-        let explicit = if owner == at.text { "" } else { owner.clone() }
+        let explicit = if owner == base { "" } else { owner.clone() }
         return p.invoke_owner(i, at, .None, hint, explicit)?
     }
     if name == "from_iter" && p.record(owner).is_some() && p.trait_index("FromIterator").is_none() {
@@ -280,6 +281,15 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         let origin = at.clone()
         origin.text = owner
         return p.convert_associated(origin, name, hint)?
+    }
+    if native_checked_method(at.text, name) {
+        p.expect("(")?
+        let recv = p.expression(0, at.text)?
+        require_type(at, at.text, recv.ty)?
+        if name != "checked_next_power_of_two" { p.expect(",")? }
+        let method = at.clone()
+        method.text = name
+        return p.native_checked_call(recv, method)?
     }
     if is_float(at.text) {
         if !p.eat("(") { return scalar_constant(at, name)? }
@@ -433,6 +443,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         p.check_move(recv, at)?
         let item = element(ty)
         let table = p.raw_vector_table(item, at)?
+        let detach = if table == "heap" { "tt_detach_${cell_tag(item)}" } else { "tt_vec_detach" }
         if recv.vec_capacity == "" || recv.vec_capacity == "#unknown" {
             fail error_at(at, "raw transfer requires a vector with tracked capacity")
         }
@@ -441,14 +452,14 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         if recv.named_place {
             p.transfer_local(recv.code)
             let origin = if recv.vec_address == "" { "(0u64, 0u64)" } else { recv.vec_address.clone() }
-            return expr("tt_vec_detach($table, move ${recv.code}, ${recv.vec_capacity}, ${align}u64, $origin)", result)
+            return expr("$detach($table, move ${recv.code}, ${recv.vec_capacity}, ${align}u64, $origin)", result)
         }
         if recv.vec_capacity.starts_with("#with:") {
             let requested = recv.vec_capacity[6..]
-            return expr("({ let cap = $requested; let data: Vec<${blood_type(item)}> = Vec.with_capacity(cap); tt_vec_detach($table, move data, cap, ${align}u64, (0u64, 0u64)) })", result)
+            return expr("({ let cap = $requested; let data: Vec<${blood_type(item)}> = Vec.with_capacity(cap); $detach($table, move data, cap, ${align}u64, (0u64, 0u64)) })", result)
         }
         if recv.vec_capacity == "#len" {
-            return expr("({ let data = move ${recv.code}; let cap = data.len(); tt_vec_detach($table, move data, cap, ${align}u64, (0u64, 0u64)) })", result)
+            return expr("({ let data = move ${recv.code}; let cap = data.len(); $detach($table, move data, cap, ${align}u64, (0u64, 0u64)) })", result)
         }
         fail error_at(at, "bind a recovered vector before transferring it again")
     }
@@ -685,6 +696,25 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         place.roots = borrow_roots(recv)
         return place
     }
+    if name == "cast" && (ty.starts_with("#NonNull<") || integer_pointer(ty)) {
+        let kind = type_name(ty)
+        let target = if p.eat("::") {
+            let args = p.type_list()?
+            if args.len() != 1 { fail error_at(at, "expected one pointee") }
+            args[0].clone()
+        } else if type_name(hint) == kind { type_args(hint)[0].clone() }
+        else { fail error_at(at, "cannot infer pointer target") }
+        if !sized_type(target) { fail error_at(at, "expected a sized pointee") }
+        p.expect("(")?
+        p.expect(")")?
+        return expr(recv.code, "$kind<$target>")
+    }
+    if ty.starts_with("#SelectedNonNull<") && name == "as_ptr" {
+        p.expect("(")?
+        p.expect(")")?
+        return Expr { code: recv.code.clone(), ty: "#SelectedMut<${type_args(ty)[0]}>", slice_origin: recv.slice_origin.clone() }
+    }
+    if ty.starts_with("#SelectedMut<") && p.eat("(") { return p.selected_pointer(recv, at)? }
     if ty.starts_with("#BoundNonNull<") && name == "as_ptr" {
         p.expect("(")?
         p.expect(")")?
@@ -1001,6 +1031,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         p.expect(")")?
         return expr("($code).$name(${value.code})", "bool")
     }
+    if native_checked_method(ty, name) { return p.native_checked_call(recv, at)? }
     p.expect(")")?
     if recv.slice_span != "" && (name == "len" || name == "is_empty") && (p.slot_owner(recv.slice_origin, element(ty)) != "" || p.slice_enum(recv.slice_origin, element(ty), at)?.is_some()) {
         let result = if name == "len" { "part.end - part.start" } else { "part.end == part.start" }

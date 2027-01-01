@@ -76,6 +76,18 @@ CASES = {
                      i128::try_from(u128::MAX).is_err());
         }
     """,
+    "checked_integer_methods": """
+        fn capacity(n: usize) -> Option<usize> {
+            n.checked_add(1).and_then(usize::checked_next_power_of_two)
+        }
+        fn main() {
+            println!("{:?} {:?} {:?} {:?}", capacity(0), capacity(4),
+                     capacity(core::usize::MAX), capacity(1usize << 63));
+            println!("{:?} {:?}", i8::checked_add(127, 1), std::i64::MIN.checked_sub(1));
+            println!("{:?} {:?} {:?} {:?}", 65u8.checked_next_power_of_two(),
+                     129u8.checked_next_power_of_two(), 200u8.checked_mul(2), (-3i16).checked_mul(5));
+        }
+    """,
     "wide_unsigned": """
         const SCALE: u128 = 10_000_000_000_000_000;
         const EDGE: u128 = (1u128 << 64) + 17;

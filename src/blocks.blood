@@ -420,6 +420,10 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         value.ty = pointer_hint(hint, value, at)?
         hint = value.ty.clone()
     }
+    if value.ty.starts_with("#BoundNonNull<") && hint.starts_with("#NonNull<") {
+        require_type(at, type_args(hint)[0], type_args(value.ty)[0])?
+        hint = value.ty.clone()
+    }
     if value.ty == "#WakerSlotPtr" && hint == "#AddrConst<#Waker>" { hint = value.ty.clone() }
     if value.ty == "#WakerMutSlotPtr" && hint == "#AddrMut<#Waker>" { hint = value.ty.clone() }
     if byte_slot_pointer(value.ty) && hint.starts_with("#AddrMut<") {
@@ -678,6 +682,19 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         if writable { fail error_at(at, "mutable IoSlice storage is unsupported") }
         return "let $code = ${value.code}"
     }
+    if writable && value.ty.starts_with("#BoundNonNull<") && p.allocations {
+        let i = p.locals.len()-1
+        let item = type_args(value.ty)[0]
+        if !integer.valid(item) || integer.wide(item) ||
+            (p.inline_mask(value.slice_origin) == "" && p.slot_owner(value.slice_origin, item) == "") {
+            fail error_at(at, "expected a stable inline integer array")
+        }
+        p.locals[i].ty = "#SelectedNonNull<$item>"
+        p.locals[i].slice_origin = value.slice_origin.clone()
+        p.locals[i].shared_owner = value.slice_origin.split(".")[0].clone()
+        p.locals[i].loan_end = p.last_local_use(name)
+        return "let $code: TtStorageCursor = .Inline(${value.code})"
+    }
     if value.ty.starts_with("#BoundNonNull<") || value.ty.starts_with("Option<#BoundNonNull<") || value.ty.starts_with("#SlotMut<") || value.ty.starts_with("#SlotConst<") || backed_ptr(value.ty) || wide_ptr(value.ty) || value.ty.starts_with("#ArrayPtr<") || byte_slot_pointer(value.ty) {
         if writable { fail error_at(at, "reassigning collection pointers is unsupported") }
         let i = p.locals.len()-1
@@ -866,6 +883,16 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     if pinned_slice_binding(lhs.ty) { fail error_at(op, "replacing a pinned slice reference is unsupported") }
     if p.scalar_loan_cells && p.scalar_loan_record(lhs.ty) { fail error_at(op, "rebind the record carrying a mutable loan in a new local") }
     if optional_split_item(lhs.ty) != "" { fail error_at(op, "rebind the optional split result in a new local") }
+    if lhs.ty.starts_with("#SelectedNonNull<") {
+        let item = type_args(lhs.ty)[0]
+        if op.text != "=" { fail error_at(op, "expected a pointer assignment") }
+        let value = p.expression(0, "#NonNull<$item>")?
+        if value.ty == "#NonNull<$item>" { return "${lhs.code} = .Allocation(${value.code})" }
+        if value.ty == "#BoundNonNull<$item>" && value.slice_origin == lhs.slice_origin {
+            return "${lhs.code} = .Inline(${value.code})"
+        }
+        fail error_at(op, "incompatible pointer backing")
+    }
     if lhs.selector != "" && lhs.ty.starts_with("&mut ") { return p.redirect_scalar(lhs, op)? }
     if lhs.ty.starts_with("&mut ") && !mutable_slice(lhs.ty) {
         fail error_at(op, "reassigning an exclusive reference requires a new backing place")
