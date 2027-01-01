@@ -36,7 +36,28 @@ fn main() {
     println!("{}{}", shared[0], shared[1]);
 }
 """
+LOCAL_PINNED = """
+fn main() {
+    struct PinnedValue {
+        bytes: [u8; 2],
+    }
+    trait Read {
+        fn read(self: Held<&mut Self>) -> &[u8];
+    }
+    impl Read for PinnedValue {
+        fn read(self: Held<&mut Self>) -> &[u8] {
+            &self.get_mut().bytes
+        }
+    }
+    use core::pin::Pin as Held;
+
+    let mut value = PinnedValue { bytes: [4, 2] };
+    let bytes = Read::read(Held::new(&mut value));
+    println!("{}{}", bytes[0], bytes[1]);
+}
+"""
 CASES = {
+    "local_pinned_receiver": LOCAL_PINNED,
     "borrowed_enum_deref_with_distinct_lifetimes": """
         use std::ops::Deref;
 
@@ -377,6 +398,8 @@ BAD_DECL = {
 }
 INVALID = {name: code+" fn main(){}" for name, code in BAD_DECL.items()}
 INVALID.update({
+    "pinned_receiver_import_from_sibling_block": LOCAL_PINNED.replace(
+        "    use core::pin::Pin as Held;", "    { use core::pin::Pin as Held; }"),
     "borrowed_enum_generic_identity_cannot_change_variant_lifetime": """
         enum View<'a, 'b, T: ?Sized + 'static> { Left(&'a T), Right(&'b T) }
         fn identity<T>(value: T) -> T { value }

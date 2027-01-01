@@ -278,6 +278,54 @@ priv fn local_names(ts: Vec<lex.Token>, mates: Vec<u64>, items: Vec<LocalItem>, 
     }
 }
 
+// A lifted receiver is parsed outside the block that imported its type.
+// Resolve only a visible direct Pin import and keep it local to that use.
+priv fn local_pin_path(ts: Vec<lex.Token>, mates: Vec<u64>, item: LocalItem, at: u64) -> str fails { Diagnostic } {
+    let name = ts[at].text
+    for j in item.keyword+1..at {
+        if ts[j].text == name && (ts[j-1].text == "<" || ts[j-1].text == ",") && ts[j+1].text != "<" { return "" }
+    }
+    let start = item.scope
+    while start > 0 {
+        let end = mates[start-1]
+        let i = start
+        let found = ""
+        while i < end {
+            let kind = ts[i].text
+            if (kind == "struct" || kind == "enum" || kind == "type" || kind == "trait" || kind == "mod") &&
+                ts[i+1].text == name { return "" }
+            if kind == "use" {
+                let paths: Vec<lex.Token> = []
+                i += 1
+                if ts[i].text == "::" { i += 1 }
+                use_tree(ts, mut i, [], [], mut paths, 0)?
+                let first = 0u64
+                for j in 0..paths.len() {
+                    if paths[j].text != ";" { continue }
+                    if j > first && paths[j-1].text == name {
+                        let root = paths[first].text
+                        if found != "" || (root != "std" && root != "core") ||
+                            !sequence_at(paths,first+1,["::","pin","::","Pin"]) ||
+                            !(j==first+5 || (j==first+7 && paths[first+5].text=="as")) { return "" }
+                        found = "$root::pin::Pin"
+                    }
+                    first = j+1
+                }
+            }
+            i = if mates[i] == 0 { i+1 } else { mates[i]+1 }
+        }
+        if found != "" { return found }
+        let parent = start-1
+        while parent > 0 {
+            parent -= 1
+            if ts[parent].text=="{" && mates[parent]>=end { break }
+        }
+        if parent == 0 { break }
+        start = parent+1
+    }
+    ""
+}
+
 fn lift_items(tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
     let mates = local_delimiters(tokens)?
     let items: Vec<LocalItem> = []
@@ -300,7 +348,14 @@ fn lift_items(tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
         for item in items {
             if (item.kind == "impl") != implementations { continue }
             for i in item.start..item.end {
-                if owner[i] == item.keyword { output.push(resolved[i].clone()) }
+                if owner[i] != item.keyword { continue }
+                if (item.kind == "trait" || item.kind == "impl") && i >= item.keyword+2 &&
+                    tokens[i-2].text == "self" && tokens[i-1].text == ":" && tokens[i+1].text == "<" &&
+                    resolved[i].text == tokens[i].text {
+                    let path = local_pin_path(tokens, mates, item, i)?
+                    if path != "" { async_fragment(mut output, tokens[i], path); continue }
+                }
+                output.push(resolved[i].clone())
             }
         }
     }
