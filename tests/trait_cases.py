@@ -285,6 +285,35 @@ fn main() { output(Closed); output(Empty::Channel); }
 """
 
 VALID = {
+    "items_in_nested_const_block": """
+struct Outer { value: u32 }
+const BASE: u32 = { pub(crate) struct Unused; 40 };
+const _: () = {
+    {
+        #[doc(hidden)]
+        pub(crate) struct Projection { pub(crate) value: u32 }
+        trait Adjust { fn adjust(&self) -> u32; }
+        impl<T> Adjust for T { fn adjust(&self) -> u32 { BASE } }
+        impl Outer {
+            fn project(&self) -> Projection {
+                Projection { value: self.value + self.adjust() }
+            }
+        }
+    }
+};
+fn main() { println!("{}", Outer { value: 2 }.project().value); }
+""",
+    "macro_item_keyword_in_const_block": """
+struct Outer;
+macro_rules! declare { ($vis:vis $keyword:ident $name:ident $field:ident) => {
+    #[doc(hidden)] $vis $keyword $name { $field: u32 }
+}; }
+const _: () = {
+    declare! { pub(crate) struct Projection value }
+    impl Outer { fn project(&self) -> Projection { Projection { value: 42 } } }
+};
+fn main() { println!("{}", Outer.project().value); }
+""",
     "qualified_error_impls": QUALIFIED_ERRORS,
     "local_error_trait": """
 struct Local;
@@ -1317,6 +1346,10 @@ fn main() {
 }
 
 INVALID = {
+    "const_local_type_does_not_escape": """
+const _: () = { struct Private; };
+fn main() { let _ = Private; }
+""",
     "qualified_error_duplicate": QUALIFIED_ERRORS.replace(
         "type ClosedAlias = Closed;", "type ClosedAlias = Closed; impl core::error::Error for Closed {}"),
     "qualified_error_missing_debug": QUALIFIED_ERRORS.replace("#[derive(Debug)]\nstruct Closed;", "struct Closed;"),

@@ -712,7 +712,7 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
     while !p.at("") {
         if p.eat(";") { continue }
         let derives = p.attributes()?
-        let _ = p.eat("pub")
+        if p.at("pub") { let _ = p.member_scope()? }
         if derives.contains("repr(transparent)") && !p.at("struct") { fail p.error("expected a transparent struct") }
         if derives.contains("repr(usize)") && !p.at("enum") { fail p.error("expected an enum") }
         if p.eat("fn") { p.signature()? }
@@ -1102,6 +1102,18 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     if macros {
         tokens = expand_macros(tokens)?
         if cfg { tokens = resolve_cfg(tokens)? }
+        if !nested {
+            let depth = 0u64
+            for t in tokens {
+                if t.text == "{" { depth += 1 }
+                if t.text == "}" && depth > 0 { depth -= 1 }
+                if depth != 0 && (t.text == "fn" || t.text == "struct" || t.text == "enum" || t.text == "impl" ||
+                    t.text == "trait" || t.text == "const" || t.text == "static" || t.text == "type") {
+                    nested = true
+                    break
+                }
+            }
+        }
     }
     let resolve_future_scope = false
     if !asynchronous && future_name && mentions_standard_future(tokens)? {

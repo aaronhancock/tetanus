@@ -23,6 +23,7 @@ priv struct MacroArm {
     matcher: Vec<MacroRepeat> = [],
     body: Vec<MacroToken>,
     item: bool = false,
+    item_keyword: u64 = std.u64.MAX,
     repeats: Vec<MacroRepeat> = [],
 }
 priv struct MacroRepeat {
@@ -276,6 +277,15 @@ priv fn Parser.macro_template(mut p: Parser, mut arm: MacroArm, macro_name: str,
     let end = p.macro_group()?
     p.pos = start
     arm.item = p.macro_item(arm, macro_name, end)?
+    // An ident fragment can supply the item keyword. Classify the
+    // expansion after matching so an expression cannot gain item scope.
+    if !arm.item && p.pos+3 < end && p.at("$$") && p.tokens[p.pos+2].text == "$$" {
+        if arm.parameter(p.tokens[p.pos+1].text) is .Some(keyword) &&
+            arm.parameter(p.tokens[p.pos+3].text) is .Some(name) &&
+            arm.params[keyword].kind == "ident" && arm.params[name].kind == "ident" {
+            arm.item_keyword = keyword
+        }
+    }
     let statement_start = p.pos
     // Generated items introduce declarations and their own name scopes.
     // This remains true when an earlier invocation introduces another
@@ -734,14 +744,14 @@ priv fn Parser.expand_span(p: Parser, at: lex.Token, arm: MacroArm, args: Vec<Ma
 }
 
 priv fn Parser.substitute(p: Parser, at: lex.Token, arm: MacroArm, args: Vec<MacroArg>,
-                           braced: bool, context: Vec<lex.Token>, mut fuel: Expansion) -> Vec<lex.Token> fails { Diagnostic } {
+                           braced: bool, item: bool, context: Vec<lex.Token>, mut fuel: Expansion) -> Vec<lex.Token> fails { Diagnostic } {
     let out: Vec<lex.Token> = []
     let block = braced || arm.statement || arm.body[arm.body.len()-1].token.text == ";"
     // A single ident or pattern can be the binding of a for loop or a
     // whole match arm. Adding parentheses here changes the Rust pattern.
     let single = arm.body.len() == 1 && arm.body[0].slot != std.u64.MAX
     let kind = if single { arm.params[arm.body[0].slot].kind.clone() } else { "" }
-    let wrap = !arm.item && !(arm.statement && arm.local == "") &&
+    let wrap = !item && !(arm.statement && arm.local == "") &&
         kind != "ident" && kind != "pat" && kind != "pat_param"
     if wrap { fuel.add(mut out, punctuation(at, if block { "{" } else { "(" }))? }
     let ids = [i for i in 0..arm.params.len()]
@@ -851,9 +861,16 @@ priv fn Parser.expand_call(mut p: Parser, at: lex.Token, definition: MacroDef, t
     if arm.statement && (!standalone || (!braced && !p.at(";"))) {
         fail error_at(at, "statement macro in expression position")
     }
-    if top && !arm.item { fail error_at(at, "macro expansion in the wrong context") }
-    if (arm.item || (arm.statement && arm.local == "")) && !braced { p.expect(";")? }
-    p.substitute(at, arm, args, braced, prefix, mut fuel)?
+    let item = arm.item
+    if arm.item_keyword != std.u64.MAX {
+        let capture = args[arm.item_keyword]
+        let keyword = p.tokens[capture.start]
+        item = capture.end == capture.start+1 && !keyword.raw &&
+            (keyword.text == "struct" || keyword.text == "enum" || keyword.text == "union")
+    }
+    if top && !item { fail error_at(at, "macro expansion in the wrong context") }
+    if (item || (arm.statement && arm.local == "")) && !braced { p.expect(";")? }
+    p.substitute(at, arm, args, braced, item, prefix, mut fuel)?
 }
 
 // Lower matches! to a boolean match so guards, binding scopes and moves

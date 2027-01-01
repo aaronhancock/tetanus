@@ -10,6 +10,7 @@ priv struct LocalItem {
     limit: u64,
     kind: str,
     name: str,
+    blanket_trait: str = "",
 }
 
 priv fn local_delimiters(ts: Vec<lex.Token>) -> Vec<u64> fails { Diagnostic } {
@@ -29,6 +30,55 @@ priv fn local_delimiters(ts: Vec<lex.Token>) -> Vec<u64> fails { Diagnostic } {
     mates
 }
 
+priv fn local_impl_head(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64) -> (u64, str) {
+    let head = start
+    let depth = 0i64
+    if ts[head].text == "<" {
+        depth = 1
+        head += 1
+        while head < end && depth > 0 {
+            if mates[head] != 0 { head = mates[head]+1; continue }
+            let word = ts[head].text
+            if word == "<" { depth += 1 }
+            if word == ">" { depth -= 1 }
+            if word == ">>" { depth -= 2 }
+            head += 1
+        }
+    }
+    let owner = head
+    let interface = ""
+    let i = head
+    while i < end {
+        let word = ts[i].text
+        if depth == 0 && word == "where" { break }
+        if depth == 0 && word == "for" && ts[i+1].text != "<" {
+            owner = i+1
+            if ts[head].kind == "id" && ts[head+1].text != "::" { interface = ts[head].text.clone() }
+            break
+        }
+        if mates[i] != 0 { i = mates[i]+1; continue }
+        if word == "<" { depth += 1 }
+        if word == ">" { depth -= 1 }
+        if word == ">>" { depth -= 2 }
+        i += 1
+    }
+    // An impl over a type parameter is independent of the nominal type
+    // declarations around it. Validate its trait in the block instead.
+    if interface != "" && ts[start].text == "<" && ts[owner].kind == "id" &&
+        (owner+1 == end || ts[owner+1].text == "where") {
+        depth = 1
+        for j in start+1..head {
+            if depth == 1 && ts[j].text == ts[owner].text &&
+                (ts[j-1].text == "<" || ts[j-1].text == ",") { return (owner, interface) }
+            let word = ts[j].text
+            if word == "<" { depth += 1 }
+            if word == ">" { depth -= 1 }
+            if word == ">>" { depth -= 2 }
+        }
+    }
+    (owner, "")
+}
+
 priv fn scan_locals(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64, block: bool,
                     depth: u64, mut items: Vec<LocalItem>) fails { Diagnostic } {
     if depth > 128 { fail error_at(ts[start], "local item nesting limit reached") }
@@ -36,17 +86,21 @@ priv fn scan_locals(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64, b
     while i < end {
         let k = i
         while k + 1 < end && ts[k].text == "#" && ts[k+1].text == "[" { k = mates[k+1] + 1 }
-        if k < end && ts[k].text == "pub" { k += 1 }
+        if k < end && ts[k].text == "pub" {
+            k += 1
+            if ts[k].text == "(" { k = mates[k]+1 }
+        }
         if k+1 < end && (ts[k].text == "async" || ts[k].text == "const") && ts[k+1].text == "fn" { k += 1 }
         if k+1 < end && ts[k].text == "unsafe" && (ts[k+1].text == "fn" ||
             ts[k+1].text == "trait" || ts[k+1].text == "impl") { k += 1 }
         let kind = ts[k].text
+        let initialized = k+2 < end && ts[k+1].kind == "id" &&
+            (kind == "const" || kind == "static") && ts[k+2].text == ":"
         if (kind == "fn" && ts[k+1].kind == "id") || kind == "struct" ||
-            kind == "enum" || kind == "trait" || kind == "impl" ||
-            (block && k+2 < end && ts[k+1].kind == "id" &&
-             (((kind == "const" || kind == "static") && ts[k+2].text == ":") || (kind == "type" && ts[k+2].text == "="))) {
+            kind == "enum" || kind == "trait" || kind == "impl" || initialized ||
+            (block && kind == "type" && k+2 < end && ts[k+1].kind == "id" && ts[k+2].text == "=") {
             let j = k + 1
-            while j < end && ts[j].text != "{" && ts[j].text != ";" {
+            while j < end && (initialized || ts[j].text != "{") && ts[j].text != ";" {
                 if mates[j] != 0 { j = mates[j] + 1 } else { j += 1 }
             }
             if j == end { fail error_at(ts[k], "incomplete item declaration") }
@@ -57,31 +111,22 @@ priv fn scan_locals(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64, b
                     fail error_at(ts[i], "expected a statement boundary before local item")
                 }
                 if items.len() >= 512 { fail error_at(ts[k], "too many local items") }
-                let trait_impl = kind == "impl" && k+4 == j && ts[k+2].text == "for"
-                let display = kind == "impl" && k+6 == j && ts[k+1].text == "fmt" &&
-                    ts[k+2].text == "::" && ts[k+3].text == "Display" && ts[k+4].text == "for"
-                let owner = k+1
-                if kind == "impl" && ts[owner].text == "<" {
-                    while owner < j && ts[owner].text != ">" { owner += 1 }
-                    owner += 1
-                }
-                // Both inherent impls and trait impls may introduce
-                // parameters before the name of the local type.
-                if kind == "impl" && owner+2 < j && ts[owner+1].text == "for" {
-                    owner += 2
-                }
-                let generic = kind == "impl" && owner < j && ts[owner+1].text == "<" && ts[j-1].text == ">"
-                if kind == "impl" && !trait_impl && !display && !generic && k+2 != j {
+                let (n, blanket_trait) = if kind == "impl" { local_impl_head(ts, mates, k+1, j) } else { (k+1, "") }
+                if kind == "impl" && (n >= j || ts[n].kind != "id" ||
+                    (n+1 != j && ts[n+1].text != "<" && ts[n+1].text != "where")) {
                     fail error_at(ts[k], "expected a simple local impl target")
                 }
-                let n = if generic { owner } else if display { k+5 } else if trait_impl { k+3 } else { k+1 }
                 module_ident(ts[n])?
                 items.push(LocalItem { start: i, keyword: k, end: after, scope: start, limit: end,
-                                       kind: kind.clone(), name: ts[n].text.clone() })
+                                       kind: kind.clone(), name: ts[n].text.clone(), blanket_trait })
             }
             // Functions in an impl or trait are methods, not free local items.
             if body && (kind == "fn" || kind == "impl" || kind == "trait") {
                 scan_locals(ts, mates, j+1, mates[j], kind == "fn", depth+1, mut items)?
+            } else if initialized {
+                // A const's braces belong to its initializer. Keep the
+                // expression and its semicolon, and lift only its items.
+                scan_local_expression_groups(ts, mates, k+3, j, depth+1, mut items)?
             }
             i = after
         } else if mates[i] != 0 {
@@ -141,7 +186,13 @@ priv fn local_names(ts: Vec<lex.Token>, items: Vec<LocalItem>, mut output: Vec<l
                     }
                 }
             }
-            if !owner { fail error_at(at, "local impl requires a declared type") }
+            if !owner && item.blanket_trait != "" {
+                for other in items {
+                    if other.kind == "trait" && other.name == item.blanket_trait &&
+                        item.scope >= other.scope && item.limit <= other.limit { owner = true; break }
+                }
+            }
+            if !owner { fail error_at(at, "local impl requires a declared type or local trait") }
         } else if item.kind == "fn" {
             // Outer blocks are visited first. A narrower scope with a function
             // of the same name replaces only references inside that scope.
