@@ -323,6 +323,13 @@ fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, param
     }
     if arrow+1 < p.pos && p.tokens[arrow].text == "->" {
         r.output_args = p.type_lifetimes(arrow+1)
+        // Leading lifetime arguments belong to the inner view enum,
+        // including when Result itself is a local alias.
+        if result.starts_with("Result<") && p.tokens[arrow+2].text == "<" &&
+            p.tokens[arrow+3].kind == "id" && p.tokens[arrow+4].text == "<" &&
+            p.tokens[arrow+5].kind == "lifetime" {
+            r.output_args = p.path_lifetimes(arrow+5)
+        }
         r.returns_self = p.tokens[arrow+1].text == "Self"
         let elide_view = p.parameter_view(result) && (r.output_args.is_empty() || r.output_args.contains("'_"))
         let elide_ref = result.starts_with("&") && arrow+2 < p.pos && !explicit_lifetime(p.tokens[arrow+2])
@@ -396,6 +403,11 @@ fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, param
                 if r.output == "" { fail p.error("missing lifetime for borrowed result") }
             }
             if r.output_args.is_empty() { r.output_args = [r.output.clone()] }
+        }
+        if result.starts_with("Result<&str,") && sequence_at(p.tokens,arrow+2,["<","&"]) &&
+            explicit_lifetime(p.tokens[arrow+4]) {
+            r.output = p.tokens[arrow+4].text.clone()
+            r.output_args = [r.output.clone()]
         }
         if result.starts_with("Result<") && type_args(result).len() == 2 && type_args(result)[1] == "&str" {
             // Find the explicit region of a direct borrowed error. Ignore
@@ -713,6 +725,30 @@ fn Parser.record_regions(mut p: Parser) {
         }
         let .Some(i) = p.record(pointee(b.ty)) else { continue }
         let record = p.records[i]
+        // A borrowed parent also holds the shared slice fields of its
+        // embedded records. Route each inner lifetime by declaration slot.
+        if is_ref(b.ty) && index < p.regions.inputs.len() {
+            let parent_region = p.regions.inputs[index].1.clone()
+            for member in record.fields {
+                if member.type_lifetimes.is_empty() || is_ref(member.ty) { continue }
+                let .Some(child) = p.record(member.ty) else { continue }
+                let nested = p.records[child]
+                for part in nested.fields {
+                    if !shared_slice(part.ty) { continue }
+                    for k in 0..nested.lifetimes.len() {
+                        if nested.lifetimes[k] != part.lifetime || k >= member.type_lifetimes.len() { continue }
+                        for j in 0..record.lifetimes.len() {
+                            if record.lifetimes[j] != member.type_lifetimes[k] { continue }
+                            let label = if b.name == "self" && j < p.regions.owner_args.len() {
+                                p.regions.owner_args[j].clone()
+                            } else { input_region(b,j) }
+                            p.regions.edges.push((label.clone(),parent_region.clone()))
+                            p.regions.fields.push(FieldRegion { owner:b.code.clone(), place:"${b.code}.${member.code}.${part.code}.view_of()",source:label,output:"",parameter:j })
+                        }
+                    }
+                }
+            }
+        }
         for f in record.fields {
             if f.lifetime == "" || (!tracked_reference(f.ty) && f.ty != p.cow_str && !p.scalar_loan_field(record, f) &&
                 !f.ty.starts_with("#PhantomData<") && boxed_signature(f.ty).is_none()) { continue }
@@ -868,7 +904,7 @@ fn Regions.require(r: Regions, v: Expr, lifetime: str, at: lex.Token) fails { Di
         fail error_at(at, "undeclared lifetime $lifetime")
     }
     for field in r.fields {
-        if field.place == v.code {
+        if field.place == v.code || (shared_slice(v.ty) && v.slice_origin != "" && field.place == v.slice_origin) {
             if !r.outlives(field.source, lifetime) {
                 fail error_at(at, "borrowed field does not live long enough for the required lifetime")
             }
@@ -886,6 +922,18 @@ fn Regions.require(r: Regions, v: Expr, lifetime: str, at: lex.Token) fails { Di
             fail error_at(at, "borrowed value does not live long enough for the required lifetime")
         }
     }
+}
+
+// A callback may borrow the data stored in a slice field for longer
+// than the enclosing receiver loan. Only a single proven field qualifies.
+fn Regions.slice_projection(r: Regions, v: Expr) -> str {
+    if !shared_slice(v.ty) || v.shared_field == "" || v.roots.len() != 1 { return "" }
+    for field in r.fields {
+        if field.owner == v.roots[0] && field.place == "${v.shared_field}.view_of()" {
+            return field.place.clone()
+        }
+    }
+    ""
 }
 
 fn Parser.borrow_argument(p: Parser, f: Function, index: u64, v: Expr, at: lex.Token,
@@ -984,6 +1032,10 @@ fn Parser.borrow_argument(p: Parser, f: Function, index: u64, v: Expr, at: lex.T
         p.regions.require(arg, "'static", at)?
     }
     if f.regions.outlives(label, output) {
+        if p.result_view_enum(p.result) && (f.result.starts_with("Result<&str,") || result_slice(f.result)) {
+            let place = p.regions.slice_projection(v)
+            if place != "" { roots.push(place); return }
+        }
         add_roots(mut roots, v)
         // A shared result reborrowed through an exclusive field freezes
         // both the underlying owner and the wrapper until its last use.

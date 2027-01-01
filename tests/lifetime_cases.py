@@ -6,6 +6,37 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
+BORROWED_SLICE_CALLBACK = """
+enum Borrow<'a, 'b, T: ?Sized> { Input(&'a T), Other(&'b T) }
+struct Reader<'a> { bytes: &'a [u8], end: usize }
+impl<'a> Reader<'a> {
+    fn narrow(&mut self) { self.bytes = &self.bytes[..self.end]; }
+    fn project<'b, F>(&'b mut self, alt: &'b [u8], f: F) -> Result<Borrow<'a, 'b, str>, u8>
+    where F: for<'c> FnOnce(&'c [u8]) -> Result<&'c str, u8> {
+        if alt.is_empty() { return Err(1); }
+        let slice = &self.bytes[1..];
+        self.end += 1;
+        return f(slice).map(Borrow::Input);
+    }
+}
+struct Outer<'a> { child: Reader<'a> }
+impl<'a> Outer<'a> {
+    fn read<'b>(&'b mut self, alt: &'b [u8]) -> Result<Borrow<'a, 'b, str>, u8> {
+        self.child.narrow();
+        self.child.project(alt, |bytes| { Ok(unsafe { str::from_utf8_unchecked(bytes) }) })
+    }
+}
+fn main() {
+    let data = [65u8, 66, 67, 68];
+    let alt = [88u8];
+    let mut reader = Outer { child: Reader { bytes: &data, end: 3 } };
+    match reader.read(&alt[..]).unwrap() {
+        Borrow::Input(x) => println!("{}", x),
+        Borrow::Other(x) => println!("{}", x),
+    }
+}
+"""
+
 FIRST = "fn first<'a,'b>(x:&'a str,y:&'b str)->&'a str{x}"
 LONG = "fn choose<'a>(x:&'a str,y:&'a str,b:bool)->&'a str{if b{x}else{y}}"
 DATA = 'let mut x=String::from("x"); let mut y=String::from("yy");'
@@ -143,6 +174,7 @@ fn main() {
 }
 """
 CASES = {
+    "borrowed_callback_through_a_nested_record": BORROWED_SLICE_CALLBACK,
     "promoted_borrows_can_leave_loops_and_blocks": """
         fn main() {
             let x = loop { break &4i32; };
@@ -628,6 +660,10 @@ BAD_DECL = {
 }
 INVALID = {name: code+" fn main(){}" for name, code in BAD_DECL.items()}
 INVALID.update({
+    "borrowed_callback_cannot_extend_the_field_lifetime": BORROWED_SLICE_CALLBACK.replace(
+        "fn read<'b>(&'b mut self, alt: &'b [u8]) -> Result<Borrow<'a, 'b, str>, u8>",
+        "fn read<'b>(&'b mut self, alt: &'b [u8]) -> Result<Borrow<'static, 'b, str>, u8>",
+    ),
     "break_does_not_extend_a_temporary": """
         fn temporary() -> i32 { 4 }
         fn main() {

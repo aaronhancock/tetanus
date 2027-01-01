@@ -293,6 +293,21 @@ priv fn Parser.shared_argument(mut p: Parser, mut views: Vec<(str, str)>) -> Opt
     .None
 }
 
+// A generic error helper has no success loan when its only possible
+// return is a direct Err constructor. Reject macros and early exits.
+priv fn Parser.only_error(p: Parser, f: Function) -> bool {
+    if f.start+4 >= f.end || f.end > p.tokens.len() { return false }
+    for i in f.start+1..f.end-1 {
+        if p.tokens[i].text == "return" || p.tokens[i].text == "!" { return false }
+    }
+    let i = f.start+1
+    while i < f.end-1 && p.tokens[i].text == "let" {
+        i = p.outer_token(i+1, f.end-1, ";")+1
+    }
+    i+2 < f.end-1 && sequence_at(p.tokens,i,["Err","("]) &&
+        p.outer_token(i+2,f.end-1,")") == f.end-2
+}
+
 fn Parser.invoke(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr>, hint: str) -> Expr fails { Diagnostic } {
     p.invoke_owner(index, at, receiver, hint, "")?
 }
@@ -336,7 +351,9 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         let projected = p.projected_callback(arg)
         if projected != "" { f.generic[i].code = "$projected+${arg.code}" }
     }
-    if callback_function(f) && !container_callbacks(f) && !f.borrowed_factory() && !f.owned_callback_factory() { return p.invoke_callback(f, at, receiver)? }
+    if callback_function(f) && !container_callbacks(f) && !f.borrowed_factory() && !f.owned_callback_factory() {
+        return p.invoke_callback(f, at, receiver, hint)?
+    }
     if callable_type(f.result) && receiver.is_none() && p.at("(") { return p.factory_value(index, at, hint)? }
     let types = f.generic.clone()
     if interface != "" && f.impl_trait != "" {
@@ -707,6 +724,14 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if expected.starts_with("&dyn ") && is_ref(value.ty) && value.ty != expected {
             value = p.borrow_object(value, expected, at)?
         }
+        let shared_record = tracked_reference(expected) && value.ty.starts_with("&mut ") && value.entry_slot == "" &&
+            value.projected_slot == "" && p.record(pointee(value.ty)).is_some() &&
+            (pointee(expected) == pointee(value.ty) || unresolved)
+        if shared_record {
+            value.roots = borrow_roots(value)
+            value.ty = "&${pointee(value.ty)}"
+            value.writable = false
+        }
         if is_ref(expected) && !expected.starts_with("&mut ") && value.ty == "&mut ${pointee(expected)}" &&
             p.enum_index(pointee(expected)).is_some() && value.entry_slot == "" &&
             (value.named_place || (value.borrowed_place && !value.writable && !value.roots.is_empty())) {
@@ -771,7 +796,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if !slice_borrow || element(pointee(ty)) != element(pointee(value.ty)) {
             require_type(at, ty, value.ty)?
         }
-        p.reserve_call_borrow(ty, value, first)?
+        p.reserve_call_borrow(ty, value, first, shared_record)?
         if value.slice_binding != "" && value.ty.starts_with("&mut ") {
             fail error_at(at, "passing a mutable slice binding requires Pin")
         }
@@ -1186,7 +1211,9 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         p.check_backing(root, at)?
         return Expr { code:invoke.clone(), ty:result.clone(), roots, slice_origin:root, slice_span:invoke }
     }
-    Expr { code: invoke, ty: result.clone(), roots, field_borrows, borrowed_place: result == "&str" && p.projection_return(p.functions[target]), slice_origin, exclusive_root, tuple_target: projected, slice_parent: byte_parent,
+    Expr { code: invoke, ty: result.clone(), roots, field_borrows,
+           error_variant: (p.result_view_enum(result) || result_slice(result)) && p.only_error(p.functions[target]),
+           borrowed_place: result == "&str" && p.projection_return(p.functions[target]), slice_origin, exclusive_root, tuple_target: projected, slice_parent: byte_parent,
            opaque_iterator: result.starts_with("#Sequence<") && reference_collection(result),
            temporary_callable: result.starts_with("Box<#Callable") }
 }
@@ -1369,8 +1396,9 @@ fn Parser.integer_container(p: Parser, start: u64, bound: str, local: str = "") 
 
 // Blood's shared call mode can read a place passed through a mutable Rust
 // reference. Retain that loan until the call ends, including across aliases.
-priv fn Parser.reserve_call_borrow(mut p: Parser, ty: str, value: Expr, at: lex.Token) fails { Diagnostic } {
-    if ty != "&str" && (!is_ref(ty) || p.enum_index(type_name(pointee(ty))).is_none()) { return }
+priv fn Parser.reserve_call_borrow(mut p: Parser, ty: str, value: Expr, at: lex.Token,
+                                   record_reborrow: bool = false) fails { Diagnostic } {
+    if !record_reborrow && ty != "&str" && (!is_ref(ty) || p.enum_index(type_name(pointee(ty))).is_none()) { return }
     let mutable = ty.starts_with("&mut ")
     let roots = borrow_roots(value)
     // A borrow's lifetime can be tied to the containing local even

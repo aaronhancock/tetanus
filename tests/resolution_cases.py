@@ -67,6 +67,14 @@ impl<T: Copy> Unpin for Origin<T> {}
 """
 
 PAIRS = {
+    "explicit_type_argument_must_outlive_named_lifetime": (
+        "fn require<'a, T: 'a>() {} "
+        "fn direct<'a, T: 'a>() { require::<'a, T>(); } "
+        "fn implied<'a, T>(_: &'a T) { require::<'a, T>(); } "
+        "fn returned<'a, T>() -> &'a T { require::<'a, T>(); loop {} }",
+        "fn require<'a, T: 'a>() {} fn missing<'a, T>() { require::<'a, T>(); }",
+        "type argument 'T' must outlive 'a",
+    ),
     "grouped_self_import_selects_type_namespace": (
         "mod parent { pub mod both { pub fn work() {} } pub fn both() {} } "
         "use parent::both::{self}; fn use_path() { both::work(); }",

@@ -68,10 +68,10 @@ fn Parser.prepare_projected_storage(mut p: Parser) fails { Diagnostic } {
 
 fn Parser.storage_type(p: Parser, ty: str) -> str fails { Diagnostic } {
     if !p.raw_vectors {
-        if (p.projected_storage.is_empty() && !ty.contains("Option<&")) || !ty.contains("<") { return blood_type(ty) }
+        if (p.projected_storage.is_empty() && !ty.contains("Option<&") && !ty.contains("<[") && !ty.contains("<str>")) || !ty.contains("<") { return blood_type(ty) }
         return blood_type(p.storage_args(ty, 0)?)
     }
-    let actual = if (p.projected_storage.is_empty() && !ty.contains("Option<&")) || !ty.contains("<") { ty.clone() }
+    let actual = if (p.projected_storage.is_empty() && !ty.contains("Option<&") && !ty.contains("<[") && !ty.contains("<str>")) || !ty.contains("<") { ty.clone() }
         else { p.storage_args(ty, 0)? }
     // Retain allocation provenance across typed pointer arguments,
     // aliases and NonNull without changing Rust type matching.
@@ -103,6 +103,9 @@ priv fn Parser.storage_args(p: Parser, ty: str, depth: u64) -> str fails { Diagn
     let args: Vec<str> = []
     for part in type_args(ty) { args.push(p.storage_args(part, depth+1)?) }
     if p.record_option_view(ty) { return "#RecordOptionView<${pointee(args[0])}>" }
+    if p.parameter_view(ty) && args.len() == 1 && (slice_type(args[0]) || args[0] == "str") {
+        return compound("#SliceView_${type_name(ty)}", args)
+    }
     if p.projected_storage.contains(type_name(ty)) {
         let (fields, mapping, variant) = if p.record(ty) is .Some(i) {
             (p.records[i].fields.clone(), p.records[i].types_for(ty), p.records[i].variant_name != "")
@@ -124,6 +127,49 @@ priv fn Parser.storage_args(p: Parser, ty: str, depth: u64) -> str fails { Diagn
         }
     }
     compound(type_name(ty), args)
+}
+
+// Lower named slice fields that can be narrowed through a record input
+// to a borrowed backing plus absolute bounds. Keep unrelated layouts intact.
+fn Parser.prepare_ranged_fields(mut p: Parser) {
+    let slots: Vec<(u64,u64)> = []
+    for f in p.functions {
+        for b in f.params {
+            let .Some(i) = p.record(pointee(b.ty)) else { continue }
+            let record = p.records[i]
+            if record.tuple || !record.generic.is_empty() || !record.union_members.is_empty() ||
+                record.derives.contains("repr(C)") || record.derives.contains("Copy") { continue }
+            for j in 0..record.fields.len() {
+                let field = record.fields[j]
+                if !shared_slice(field.ty) || field.lifetime == "'static" || !copy_scalar(element(pointee(field.ty))) { continue }
+                for k in f.start..f.end {
+                    if p.tokens[k].text == b.name && sequence_at(p.tokens,k,[b.name.clone(),".",field.name.clone(),"="]) {
+                        slots.push((i,j))
+                        break
+                    }
+                }
+            }
+        }
+    }
+    if slots.is_empty() { return }
+    for slot in slots {
+        p.records[slot.0].fields[slot.1].ranged_slice = true
+        p.records[slot.0].ranged_record = true
+    }
+    // An enclosing record also carries the view through constructors.
+    let changed = true
+    while changed {
+        changed = false
+        for i in 0..p.records.len() {
+            if p.records[i].ranged_record { continue }
+            if for f in p.records[i].fields {
+                if p.record(f.ty) is .Some(j) && p.records[j].ranged_record { break true }
+            } else { false } {
+                p.records[i].ranged_record = true
+                changed = true
+            }
+        }
+    }
 }
 
 // Match inference holes only when the surrounding type constructors agree.
@@ -523,6 +569,7 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
         let byte_field = p.byte_record_field(record.name)
         let text = if enum_view { value.code.clone() }
             else if field.code == byte_field { slice_bounds(value) }
+            else if field.ranged_slice { "tt_shared(${value.code})" }
             else if shared_slice(pattern) || mutable_slice(pattern) { "tt_vec(${value.code})" } else { copy_borrow(value) }
         if value.named_place && !is_ref(value.ty) && p.destructors.contains(type_name(value.ty)) {
             let taken = p.take_deferred(value)

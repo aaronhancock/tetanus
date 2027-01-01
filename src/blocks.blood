@@ -377,6 +377,10 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     if hint == "" && (p.at("None") || at.kind == "num" || at.kind == "float") && p.tokens[p.pos+1].text == ";" {
         hint = p.next_context(name)
     }
+    if hint == "" && name != "_" && !by_ref && !delayed && (p.at("match") || p.at("if")) {
+        let inferred = p.next_context(name)
+        if integer.valid(inferred) { hint = inferred }
+    }
     if hint == "" && p.trait_index(p.peek()).is_some() && p.tokens[p.pos+1].text == "::" {
         hint = p.next_context(name)
     }
@@ -1041,7 +1045,7 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
         (lhs.exclusive_root != "" && lhs.code.starts_with("${lhs.exclusive_root}.entries[")) {
         for root in lhs.roots { p.reservations.push("#exclusive:$root") }
     }
-    let rhs = p.expression(0, if shift { "" } else { lhs.ty.clone() })?
+    let rhs = p.expression(0, if shift || lhs.rebind_span != "" { "" } else { lhs.ty.clone() })?
     p.reservations.truncate(mark)
     if !rhs.roots.is_empty() && (tracked_reference(rhs.ty) || rhs.ty.contains("&")) {
         for pattern in p.locals {
@@ -1106,6 +1110,14 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     }
     if op.text != "=" && integer.valid(lhs.ty) { require_type(op, lhs.ty, pointee(rhs.ty))? }
     else { require_type(op, expected, rhs.ty)? }
+    if lhs.rebind_span != "" {
+        // Only the descriptor changes. The same field must supply the
+        // entire new range, so its original lender and lifetime persist.
+        if !rhs.shared_range || lhs.slice_origin != rhs.slice_origin || rhs.slice_span == "" {
+            fail error_at(op,"expected a subrange of the same shared slice field")
+        }
+        return "${lhs.rebind_span} = ${rhs.slice_span}"
+    }
     if lhs.vec_capacity != "" { p.forget_vec_capacity(lhs.code) }
     if lhs.indexed && lhs.slice_span == "" && lhs.element_index != "" && p.inline_mask(lhs.slice_origin) != "" {
         let mask = p.inline_mask(lhs.slice_origin)
@@ -1519,6 +1531,9 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                 if hint == "&str" && value.ty == "&String" { value.ty = "&str" }
                 p.check_move(value, at)?
                 if p.depth == 1 { p.require_record(value, at)? }
+                if labeled && !p.labels.is_empty() && p.labels[p.labels.len()-1].name == "#wrapper" {
+                    p.check_wrapper_loan(value, at)?
+                }
                 if ty != "!" || labeled { ty = value.ty.clone() }
                 if p.pos == begin+3 && sequence_at(p.tokens, begin, ["&", "mut"]) &&
                     value.ty.starts_with("&mut ") && copy_scalar(pointee(value.ty)) && value.temporary_storage == "" {
@@ -1560,7 +1575,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                     }
                 } else if p.record(value.ty).is_some() || p.enum_index(value.ty).is_some() ||
                     p.slice_enum_view(value.ty) || value.ty.starts_with("Option<&") ||
-                    reference_collection(value.ty) || p.result_slice_value(value.ty) ||
+                    reference_collection(value.ty) || p.result_slice_value(value.ty) || value.ty.starts_with("Result<&str,") ||
                     value.ty.starts_with("Box<") || value.ty.starts_with("#HiddenView") {
                     roots = value.roots.clone()
                 } else if p.defining_function is .Some(n) && p.functions[n].opaque_view_return && value.ty == p.result {
@@ -1834,7 +1849,21 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             if b.deferred_drop && b.ty != "#dropped" && b.roots.is_empty() && b.moved_fields.is_empty() { active.push(i) }
         }
     }
+    // A callback passed as FnOnce is consumed at most once per path.
+    // This join covers handles with no captured environment to drop.
+    let callable: Vec<u64> = []
+    for i in 0..p.closures.len() {
+        let callback = p.closures[i]
+        if callback.once && !callback.taken && callback.captures.is_empty() && callback.factory.is_none() {
+            callable.push(i)
+        }
+    }
     let yes = p.block(hint)?
+    let then_taken: Vec<u64> = []
+    for i in callable {
+        if p.closures[i].taken && yes.ty != "!" { then_taken.push(i) }
+        p.closures[i].taken = false
+    }
     let initialized: Vec<u64> = []
     for i in vacant {
         if p.locals[i].ty == "#dropped" { continue }
@@ -1860,6 +1889,9 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     if p.eat("else") {
         let expected = if hint == "" && yes.ty != "!" { yes.ty.clone() } else { hint.clone() }
         let other = if p.at("if") { p.expression(0, expected)? } else { p.block(expected)? }
+        for i in callable {
+            p.closures[i].taken = then_taken.contains(i) || (p.closures[i].taken && other.ty != "!")
+        }
         for i in active {
             if !moved.contains(i) && other.ty == "!" && p.locals[i].ty == "#dropped" && p.locals[i].dropped_ty != "" {
                 p.locals[i].ty = p.locals[i].dropped_ty.clone()
@@ -1912,6 +1944,7 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         code.push(" else ${other.code}")
     } else {
         require_type(at, "()", yes.ty)?
+        for i in then_taken { p.closures[i].taken = true }
     }
     for i in moved {
         if p.locals[i].ty != "#dropped" {
@@ -1997,7 +2030,7 @@ fn Parser.loop_value(mut p: Parser, hint: str, wrapper: bool = false) -> Expr fa
     if routed {
         let finish = "()"
         if result != "()" {
-            setup.push("let loop_result_$index: Option<${blood_type(result)}> = .None; ")
+            setup.push("let loop_result_$index: Option<${p.storage_type(result)?}> = .None; ")
             finish = "let .Some(answer) = move loop_result_$index else { assert false }; answer"
         }
         return Expr { code: "({ ${setup}while true ${body.code}$forward; $finish })", ty: result, block_like: true, roots: body.roots.clone() }

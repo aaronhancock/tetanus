@@ -438,11 +438,13 @@ fn Parser.shared_backing(p: Parser, root: str, item: str, roots: Vec<str>) -> bo
         // A borrowed field can outlive an owned record. Re-reading its
         // storage is only valid while the record itself cannot be replaced.
         if !roots.contains(b.code) { continue }
-        if !root.starts_with("${b.code}.f_") || !root.ends_with(".view_of()") { continue }
+        if !root.starts_with("${b.code}.f_") { continue }
         let .Some(i) = p.record(pointee(b.ty)) else { continue }
         if !p.records[i].union_members.is_empty() { continue }
         for f in p.records[i].fields {
-            if f.ty == "&[$item]" && root == "${b.code}.${f.code}.view_of()" { return true }
+            if f.ty != "&[$item]" { continue }
+            if f.ranged_slice && root == "${b.code}.${f.code}.source" { return true }
+            if !f.ranged_slice && root == "${b.code}.${f.code}.view_of()" { return true }
         }
     }
     false
@@ -754,7 +756,18 @@ fn tt_initialized(bytes: [Option<u8>]) -> Vec<u8> {
         // integer. The generated program traps before making a view.
         out.push("\nfn tt_no_storage<T>(_address: u64, _len: u64) -> [T] { assert false }\n")
     }
-    if code.contains("tt_index(") || code.contains("tt_full(") || code.contains("TtSpan") || code.contains("tt_cursor(") ||
+    if code.contains("TtShared<") {
+        out.push(r#"
+struct TtShared<T> { source: [T], span: TtSpan }
+fn tt_shared<T>(xs: [T]) -> TtShared<T> from { xs } {
+    TtShared { source: xs, span: tt_full(xs.len()) }
+}
+fn TtShared.view_of<T>(s: TtShared<T>) -> [T] from { s } {
+    s.source[s.span.start..s.span.end]
+}
+"#)
+    }
+    if code.contains("TtShared<") || code.contains("tt_index(") || code.contains("tt_full(") || code.contains("TtSpan") || code.contains("tt_cursor(") ||
         code.contains("tt_byte_prefix(") {
         out.push(r#"
 @derive(Copy)

@@ -1270,6 +1270,12 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
                     // Union members share storage, and indices never split a field.
                     let shared_field = if recv.named_place && p.records[i].union_members.is_empty() &&
                         roots.contains(code) { "$code.f_$field" } else { "" }
+                    if f.ranged_slice && recv.named_place {
+                        let slot = "$code.f_$field"
+                        return Expr { code: access, ty: f.ty.clone(), writable, roots, shared_field, named_place:true,
+                            slice_origin:"$slot.source", slice_span:"$slot.span", rebind_span:"$slot.span",
+                            borrowed_place: recv.borrowed_place }
+                    }
                     return Expr { code: access, ty: p.concrete_type(f.ty, p.records[i].types_for(ty), at)?, writable, roots, shared_field,
                                   reference_bounds: p.reference_bounds(recv, p.records[i], f.ty), named_place: recv.named_place,
                                   box_setup: recv.box_setup.clone(), projected_slot: recv.box_field("f_$field"),

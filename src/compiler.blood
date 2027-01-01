@@ -13,6 +13,7 @@ struct ScalarPlace {
 }
 
 struct Binding {
+    ranged_slice: bool = false,
     bounded_input: bool = false,
     range_input: str = "",
     targets: Vec<ScalarPlace> = [],
@@ -129,6 +130,7 @@ struct Function {
 }
 
 struct Record {
+    ranged_record: bool = false,
     async_frame: bool = false,
     ready_future: bool = false,
     poll_context: bool = false,
@@ -277,6 +279,7 @@ struct Parser {
 }
 
 struct Expr {
+    rebind_span: str = "",
     null_store: bool = false,
     byte_backing: Option<ByteBacking> = .None,
     initialized_byte: bool = false,
@@ -330,6 +333,7 @@ struct Expr {
     shared_field: str = "",
     slice_parent: str = "",
     raw_slice: bool = false,
+    error_variant: bool = false,
     shared_range: bool = false,
     entry_setup: str = "",
     entry_slot: str = "",
@@ -517,7 +521,7 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
                     // A loan through Deref borrows the receiver, including
                     // when that receiver was passed by mutable reference.
                     if access.starts_with("&mut ") && (tracked_reference(p.locals[j].ty) ||
-                        (p.locals[j].ty.starts_with("#BoundConst<") && p.locals[j].slice_origin.ends_with(".view_of()"))) {
+                        (p.locals[j].ty.starts_with("#BoundConst<") && (p.locals[j].slice_origin.ends_with(".view_of()") || p.locals[j].slice_origin.ends_with(".source")))) {
                         access = "&${pointee(b.ty)}"
                     }
                 }
@@ -1405,7 +1409,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64, output_start: u64 = 0) -> str fail
     else if projection { out.push(" -> view ${p.storage_type(pointee(sig.result))?}") }
     else if sig.result != "()" { out.push(" -> ${p.storage_type(sig.result)?}") }
     let cursor_result = if p.record(sig.result) is .Some(id) {
-        for field in p.records[id].fields { if field.bounded_input { break true } } else { false }
+        p.records[id].ranged_record || (for field in p.records[id].fields { if field.bounded_input { break true } } else { false })
     } else { false }
     if tree_step.is_none() && !shared_slots && (projection || cursor_result || p.slice_enum_view(sig.result) || p.result_slice_value(sig.result) || sig.opaque_view_return || native_option_view(sig.result) || p.record_option_view(sig.result) || sig.result == "#IoSlice" ||
         sig.result == "#IoBytes<&[u8]>" || sig.result.starts_with("#TreeCursor<") || shared_slice_cursor(sig.result) || (shared_slice(sig.result) && !promoted)) {
@@ -1656,6 +1660,7 @@ priv fn translate_native(move tokens: Vec<lex.Token>, panic_tests: bool, release
     if release { p.features.push("#release") }
     p.collect()?
     p.prepare_union_storage()
+    p.prepare_ranged_fields()
     p.validate_thread_locals()?
     p.scalar_loan_cells = for record in p.records {
         if p.scalar_loan_record(record.name) { break true }
@@ -1780,6 +1785,7 @@ priv fn translate_native(move tokens: Vec<lex.Token>, panic_tests: bool, release
                 else if p.scalar_loan_field(record, field) { scalar_loan_type(field.ty) }
                 else if field.bounded_input { "([u8], TtSpan)" }
                 else if field.code == byte_field { "TtSpan" }
+                else if field.ranged_slice { "TtShared<${blood_type(element(pointee(field.ty)))}>" }
                 else if shared_slice(field.ty) || mutable_slice(field.ty) { "Vec<${blood_type(element(pointee(field.ty)))}>" }
                 else { p.storage_type(field.ty)? }
             out.push("    ${field.code}: $storage,\n")

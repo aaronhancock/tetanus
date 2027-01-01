@@ -752,6 +752,16 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
             }
         }
         let v = p.expression(0, param.ty)?
+        if tracked_reference(param.ty) && v.ty == "&mut ${pointee(param.ty)}" &&
+            p.record(pointee(param.ty)).is_some() && v.entry_slot == "" && v.projected_slot == "" {
+            v.roots = borrow_roots(v)
+            v.ty = param.ty.clone()
+            v.writable = false
+        }
+        if shared_slice(param.ty) && v.ty.starts_with("&mut Vec<") &&
+            element(pointee(param.ty)) == element(pointee(v.ty)) {
+            v = v.vector_slice()
+        }
         if v.ty.starts_with("#AtomicMut<") {
             let item = type_args(v.ty)[0]
             if param.ref_pattern || param.deref_pattern || f.params.len() != 1 || param.ty != "&mut $item" || v.exclusive_root == "" {
@@ -831,7 +841,8 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
         }
         if is_ref(v.ty) {
             p.check_pointer_input(f.pointer_contract, i, v, at)?
-            p.closures[index].params[i].roots = borrow_roots(v)
+            let place = if p.result_view_enum(p.result) && (result_slice(f.result) || f.result.starts_with("Result<&str,")) { p.regions.slice_projection(v) } else { "" }
+            p.closures[index].params[i].roots = if place == "" { borrow_roots(v) } else { [place.clone()] }
             if !exclusive { for root in borrow_roots(v) { p.reservations.push(root.clone()) } }
         }
         if param.deref_pattern && param.ref_pattern { param.roots = borrow_roots(v) }
@@ -1974,14 +1985,33 @@ priv fn Parser.restore_callback(mut p: Parser, cb: CallbackArgument) {
     p.closures[cb.id].once = cb.once
 }
 
+// Check each return against the wrapper signature before joining paths.
+// A missing origin is not proof that a success value is independent.
+fn Parser.check_wrapper_loan(p: Parser, v: Expr, at: lex.Token) fails { Diagnostic } {
+    if v.error_variant || v.ty == "!" || (!result_slice(v.ty) && !p.result_view_enum(v.ty)) { return }
+    if v.roots.is_empty() { fail error_at(at,"callback result has no proven input loan") }
+    if result_slice(v.ty) {
+        if p.regions.output == "" { fail error_at(at,"missing callback result lifetime") }
+        p.regions.require(v,p.regions.output,at)?
+    } else {
+        if v.field_borrows.is_empty() { fail error_at(at,"callback variant has no proven input loan") }
+        for field in v.field_borrows {
+            if field.0 >= p.regions.output_args.len() || p.regions.output_args[field.0] == "'_" {
+                fail error_at(at,"missing callback variant lifetime")
+            }
+        }
+        p.check_fields(v,p.regions.output_args,at)?
+    }
+}
+
 // Specialize a callback wrapper at the call site. No runtime code pointer is
 // needed: calls through the parameter resolve to a known function or closure.
-fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: Option<Expr>) -> Expr fails { Diagnostic } {
+fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: Option<Expr>, hint: str) -> Expr fails { Diagnostic } {
     let pointer = pointer_wrapper(f)
     if pointer && !f.generic.is_empty() {
         let i = p.pointer_instance(f, at)?
         let concrete = p.functions[i].clone()
-        return p.invoke_callback(concrete, at, receiver)?
+        return p.invoke_callback(concrete, at, receiver, hint)?
     }
     if f.owner != "" && (pointer || tracked_reference(f.result) || (receiver.is_none() && !f.params.is_empty() && f.params[0].name == "self")) {
         fail error_at(at, "unsupported callback method signature")
@@ -2060,7 +2090,7 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
                 }
             }
         } else {
-            if is_ref(ty) { add_roots(mut borrowed, v) }
+            if is_ref(ty) { add_roots(mut borrowed, v); params[0].roots = borrow_roots(v) }
             else {
                 if is_ref(v.ty) { fail error_at(at, "cannot move self from a borrow") }
                 p.check_move(v, at)?
@@ -2215,6 +2245,15 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
     p.expect(")")?
     p.reservations.truncate(reserved)
     if call == std.u64.MAX { fail error_at(at, "missing callback argument") }
+    if !pointer && f.result.contains("<") && type_name(f.result) == type_name(hint) && !hint.contains("#Return<") &&
+        !p.at(".") && !p.at("?") && !p.at("(") {
+        let inferred = types.clone()
+        if (try infer(mut inferred, f.result, hint, at)).is_ok() {
+            for i in 0..types.len() {
+                if types[i].ty == "" && !callable_type(types[i].code) { types[i].ty = inferred[i].ty.clone() }
+            }
+        }
+    }
     for cb in callbacks {
         p.prepare_callback(cb, f, at, mut types, mut params, first, pointer, borrowed, exclusive)?
     }
@@ -2330,8 +2369,26 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
         p.closure_exit = .Some(p.loops)
         p.result = result.clone()
     }
+    let loan_result = early && (result_slice(result) || p.result_view_enum(result)) &&
+        p.region_free_result(type_args(result)[1])
+    let outer_regions = if loan_result { p.regions.clone() } else { Regions {} }
+    let owners: Vec<Vec<str>> = []
+    if loan_result {
+        // Use declaration identities during inlining. Two parameters may
+        // be passed the same array without having the same Rust lifetime.
+        p.regions = f.regions.clone()
+        p.result = result.clone()
+        for i in 0..p.locals.len() {
+            owners.push(p.locals[i].roots.clone())
+            if !is_ref(p.locals[i].ty) { continue }
+            let source = p.locals[i].code.clone()
+            p.locals[i].roots = [source.clone()]
+            p.regions.inputs[i] = (source, p.regions.inputs[i].1.clone())
+        }
+        p.record_regions()
+    }
     let body = if early {
-        if result != "Option<#BoundConst<u8>>" && !copy_scalar(result) && !(option_type(result) && copy_scalar(type_args(result)[0])) {
+        if !loan_result && result != "Option<#BoundConst<u8>>" && !copy_scalar(result) && !(option_type(result) && copy_scalar(type_args(result)[0])) {
             fail error_at(at,"early callback returns require a scalar or scalar option")
         }
         for i in f.start..f.end {
@@ -2350,10 +2407,44 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
         p.expect("}")?
         tail
     } else { p.block(result)? }
+    if propagate || loan_result { p.result = move previous_result }
     if propagate {
         p.closure_exit = previous_exit
-        p.result = move previous_result
         body.code = "loop { break (${body.code}); }"
+    }
+    if loan_result {
+        let roots: Vec<str> = []
+        body.field_borrows = []
+        for root in body.roots {
+            if root == "#static" { roots.push(root.clone()); continue }
+            let source = root.clone()
+            for field in p.regions.fields {
+                if field.place != root { continue }
+                source = field.owner.clone()
+                for j in 0..f.regions.output_args.len() {
+                    if !p.regions.outlives(field.source,f.regions.output_args[j]) { continue }
+                    let projected = Expr { code: root.clone(), ty: result.clone(), roots: [root.clone()] }
+                    outer_regions.view_sources(mut body.field_borrows,j,projected)
+                }
+                break
+            }
+            let i = for j in 0..owners.len() {
+                if is_ref(p.locals[j].ty) && p.locals[j].code == source { break j }
+            } else { fail error_at(at,"callback result must borrow an input") }
+            if owners[i].is_empty() { fail error_at(at,"callback input has no caller loan") }
+            for owner in owners[i] { if !roots.contains(owner) { roots.push(owner.clone()) } }
+        }
+        body.roots = move roots
+        p.regions = move outer_regions
+        if p.result_view_enum(result) {
+            for j in 0..f.regions.output_args.len() {
+                for i in 0..owners.len() {
+                    if !f.regions.outlives(f.regions.inputs[i].1, f.regions.output_args[j]) { continue }
+                    let source = Expr { code: p.locals[i].code.clone(), ty: p.locals[i].ty.clone(), roots: owners[i].clone() }
+                    p.regions.view_sources(mut body.field_borrows,j,source)
+                }
+            }
+        }
     }
     p.byte_output = output
     p.unsafe_depth = caller_depth
@@ -2398,6 +2489,7 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
     }
     code.push("${body.code} })")
     if result == "Option<#BoundConst<u8>>" { return Expr { code, ty:result, slice_origin:byte_origin } }
+    if loan_result { return Expr { code, ty: result, roots: body.roots.clone(), field_borrows: body.field_borrows.clone() } }
     if tracked_reference(result) || p.scalar_loan_record(result) {
         return Expr { code, ty: result, roots: body.roots.clone(), block_like: true }
     }

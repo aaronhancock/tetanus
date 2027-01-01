@@ -256,6 +256,23 @@ println!("{} {} {} {}", unsafe { slots[0].assume_init() },
 """
 
 VALID = {
+    "pointer_offsets_constrain_branch_integers": """
+fn forward(data: &[u8], flag: bool) -> u8 {
+    let ptr = data.as_ptr();
+    let skip = match flag { true => 3, false => 2 };
+    unsafe { ptr.add(skip - 1).read() }
+}
+fn backward(data: &[u8], flag: bool) -> u8 {
+    let ptr = unsafe { data.as_ptr().add(3) };
+    let skip = if flag { -2 } else { -1 };
+    unsafe { ptr.offset(skip).read() }
+}
+fn main() {
+    let input = [1u8, 2, 3, 4];
+    println!("{} {} {} {}", forward(&input, true), forward(&input, false),
+             backward(&input, true), backward(&input, false));
+}
+""",
     "chunk_offsets_share_slice_backing": """
 struct Reader<'a> { bytes: &'a [u8], position: usize }
 fn start(position: usize) -> usize {

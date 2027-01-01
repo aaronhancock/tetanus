@@ -102,6 +102,7 @@ fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fa
     let roots: Vec<str> = []
     let exclusive_root = ""
     let split_origin = ""
+    let field_borrows: Vec<(u64,str)> = []
     if name != "None" {
         let index = if name == "Err" { 1u64 } else { 0u64 }
         p.expect("(")?
@@ -121,8 +122,14 @@ fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fa
             }
             roots = borrow_roots(value)
         } else if is_ref(value.ty) && !value.ty.starts_with("&RefCell<") { fail error_at(at, "borrowed payloads are unsupported") }
+        if name == "Ok" && p.parameter_view(value.ty) {
+            roots = value.roots.clone()
+            field_borrows = value.field_borrows.clone()
+        }
         if view { exclusive_root = value.exclusive_root.clone() }
-        if name == "Err" && value.ty == "&str" { roots = borrow_roots(value) }
+        // Blood stores an owned string here. Both Rust Result variants
+        // still carry the input loan into a subsequent map or unwrap.
+        if family == "Result" && value.ty == "&str" { roots = borrow_roots(value) }
         if value.ty == "#BoundConst<u8>" {
             if args[index] != value.ty || p.byte_output == "" || value.slice_origin != p.byte_output {
                 fail error_at(at,"pointer result requires the input byte range")
@@ -177,7 +184,7 @@ fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fa
     } else if option_slice(ty) { types.push("Vec<${blood_type(option_slice_element(ty))}>") }
     else if native_option_view(ty) || p.record_option_view(ty) { types.push("view ${p.storage_type(pointee(args[0]))?}") }
     else { for t in args { types.push(p.storage_type(t)?) } }
-    Expr { code: "$family.$name<${std.text.join(types, ", ")}>$code", ty, roots, slice_origin: split_origin, exclusive_root }
+    Expr { code: "$family.$name<${std.text.join(types, ", ")}>$code", ty, roots, slice_origin: split_origin, exclusive_root, field_borrows, error_variant: name == "Err" }
 }
 
 fn Parser.propagate(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
@@ -431,6 +438,13 @@ fn Parser.callback(mut p: Parser, parameter: str, hint: str, inline: bool) -> Ca
     Callback { arg, body, required_region: input_region }
 }
 
+priv fn Parser.variant_mapper(p: Parser) -> bool {
+    let name = p.tokens[p.pos].text
+    p.enum_index(name).is_some() && p.tokens[p.pos+1].text == "::" &&
+        p.variant_name(name, p.tokens[p.pos+2].text) &&
+        (p.tokens[p.pos+3].text == ")" || p.tokens[p.pos+3].text == ",")
+}
+
 priv fn Parser.closure_method(mut p: Parser, recv: Expr, at: lex.Token, types: Vec<str>, expected: str) -> Expr fails { Diagnostic } {
     let name = at.text
     let result = types.len() == 2
@@ -449,7 +463,18 @@ priv fn Parser.closure_method(mut p: Parser, recv: Expr, at: lex.Token, types: V
         }
     }
     if name == "map_err" && p.at("From") && p.result.starts_with("Result<") { hint = type_args(p.result)[1].clone() }
-    let cb = p.callback(parameter, hint, false)?
+    let constructor = p.tokens[p.pos].clone()
+    let maps_variant = name == "map" && p.variant_mapper()
+    let cb = if maps_variant {
+        p.pos += 1
+        let arg = "mapper_${p.pos}"
+        let item = if expected.starts_with("Result<") || expected.starts_with("Option<") {
+            type_args(expected)[0].clone()
+        } else { "" }
+        let given = Expr { code: arg.clone(), ty: parameter.clone(), roots: if tracked_reference(parameter) { recv.roots.clone() } else { [] } }
+        let body = p.variant(constructor, item, .Some(given))?
+        Callback { arg, body }
+    } else { p.callback(parameter, hint, false)? }
     let _ = p.eat(",")
     p.expect(")")?
     let ty = cb.body.ty
@@ -469,6 +494,10 @@ priv fn Parser.closure_method(mut p: Parser, recv: Expr, at: lex.Token, types: V
     else { "Option<$ty>" }
     let param = if cb.arg.is_empty() { "" } else { "move ${cb.arg}" }
     let mapped = expr("(${recv.code}).$name({ $param => ${cb.body.code} })", output)
+    if maps_variant && !cb.body.roots.is_empty() {
+        mapped.roots = cb.body.roots.clone()
+        mapped.field_borrows = cb.body.field_borrows.clone()
+    }
     if name == "map_err" && result_slice(output) {
         mapped.roots = borrow_roots(recv)
         mapped.exclusive_root = recv.exclusive_root.clone()
@@ -632,7 +661,8 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token, expected: str 
         let item = if types[0].starts_with("(") { slot.clone() } else { "$slot.1" }
         return Expr { tree_index:true,code:item.clone(),ty:types[0].clone(),entry_setup:setup,entry_slot:item,roots:recv.roots.clone(),exclusive_root:recv.exclusive_root.clone() }
     }
-    if result_slice(ty) && name != "unwrap" && name != "unwrap_err" && name != "err" && name != "map_err" {
+    if result_slice(ty) && name != "unwrap" && name != "unwrap_err" && name != "err" && name != "map_err" &&
+        !(name == "map" && p.variant_mapper()) {
         fail error_at(at, "unsupported method '$name' on a borrowed slice result")
     }
     if optional_split_item(ty) != "" { fail error_at(at, "use match to bind an optional split") }
@@ -782,6 +812,10 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token, expected: str 
             output.roots = borrow_roots(recv)
             if result_slice(ty) { output.exclusive_root = recv.exclusive_root.clone() }
             output.owned_reference = scalar_reference(output.ty) || output.ty == "&String"
+        }
+        if name == "unwrap" && p.result_view_enum(ty) {
+            output.roots = recv.roots.clone()
+            output.field_borrows = recv.field_borrows.clone()
         }
         output.cell_owned = recv.cell_owned
         return output

@@ -205,6 +205,14 @@ fn Parser.enum_code(p: Parser) -> str fails { Diagnostic } {
             out.push(",\n")
         }
         out.push("}\n")
+        // A Blood slice already carries its lender. A view of that
+        // descriptor would instead borrow the local argument slot.
+        if item.view_parameter && item.generic[0].relaxed_size {
+            if !traits.is_empty() { out.push("\n@derive(${std.text.join(traits, ", ")})") }
+            out.push("\nenum TtSlice_${item.name}<T> {\n")
+            for member in item.variants { out.push("    ${member.code}(T),\n") }
+            out.push("}\n")
+        }
         out.push(p.shared_enum_code(item)?)
     }
     if p.cow_str != "" {
@@ -272,7 +280,7 @@ priv fn Parser.variant_args(mut p: Parser, e: Enumeration, at: lex.Token) -> (st
 
 // Rust enum constructors can infer parameters from both the destination
 // and the payloads. Never guess a type for a missing alternative.
-fn Parser.variant(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+fn Parser.variant(mut p: Parser, at: lex.Token, hint: str, supplied: Option<Expr> = .None) -> Expr fails { Diagnostic } {
     let .Some(index) = p.enum_index(at.text) else { fail error_at(at, "unknown enum") }
     if p.at("::") && p.tokens[p.pos+1].kind == "id" && !p.variant_name(at.text, p.tokens[p.pos+1].text) &&
         p.constant_index(at.text, "", p.tokens[p.pos+1].text, at)?.is_some() {
@@ -287,7 +295,7 @@ fn Parser.variant(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagn
         if explicit { fail error_at(at, "duplicate enum type arguments") }
         selected = p.variant_args(e, at)?
     }
-    p.construct_variant(e, move member, at, hint, selected)?
+    p.construct_variant(e, move member, at, hint, selected, supplied)?
 }
 
 fn Parser.imported_constructor(mut p: Parser, at: lex.Token, move owner: str, hint: str) -> Expr fails { Diagnostic } {
@@ -334,7 +342,7 @@ fn Parser.slot_payload(p: Parser, value: Expr) -> str {
 }
 
 priv fn Parser.construct_variant(mut p: Parser, e: Enumeration, move member: Binding, at: lex.Token,
-                                 hint: str, move selected: (str, Vec<str>)) -> Expr fails { Diagnostic } {
+                                 hint: str, move selected: (str, Vec<str>), supplied: Option<Expr> = .None) -> Expr fails { Diagnostic } {
     let (actual, args) = move selected
     // Save the declaration slot before replacing explicit constructor lifetimes.
     let view_label = if e.view_parameter { member.type_lifetimes[0].clone() } else { "" }
@@ -349,7 +357,10 @@ priv fn Parser.construct_variant(mut p: Parser, e: Enumeration, move member: Bin
     if e.name == p.cow_str && member.ty == "String" && actual != e.name {
         fail error_at(at,"Cow::Owned requires a borrowed type")
     }
-    if e.generic.is_empty() { return p.variant_value(at, member, hint)? }
+    if supplied.is_some() && (member.ty == "" || p.named_variant(member.ty) || e.multi.contains(member.name)) {
+        fail error_at(at, "callback constructor must take exactly one argument")
+    }
+    if e.generic.is_empty() { return p.variant_value(at, member, hint, supplied)? }
     let params = e.arguments(actual)
     let payload = ""
     let roots: Vec<str> = []
@@ -363,7 +374,7 @@ priv fn Parser.construct_variant(mut p: Parser, e: Enumeration, move member: Bin
         payload = "(${value.code})"
         roots = value.roots.clone()
     } else if member.ty != "" {
-        p.expect("(")?
+        if supplied.is_none() { p.expect("(")? }
         let multi = e.multi.contains(member.name)
         let fields: Vec<str> = [member.ty.clone()]
         if multi { fields = type_args(member.ty) }
@@ -382,7 +393,8 @@ priv fn Parser.construct_variant(mut p: Parser, e: Enumeration, move member: Bin
                     if params[i].name == field { params[i].ty = "" }
                 }
             }
-            let value = p.expression(0, if expected.starts_with("#Return<") { "" } else { expected })?
+            let value = if supplied is .Some(argument) { argument.clone() }
+                else { p.expression(0, if expected.starts_with("#Return<") { "" } else { expected })? }
             if expected == "&str" && value.ty == "&String" { value.ty = "&str" }
             infer(mut params, field, value.ty, at)?
             require_type(at, p.concrete_type(field, params, at)?, value.ty)?
@@ -394,7 +406,10 @@ priv fn Parser.construct_variant(mut p: Parser, e: Enumeration, move member: Bin
                     add_roots(mut roots, value)
                     p.regions.view_sources(mut field_borrows, j, value)
                 }
-                values.push(value.code.clone())
+                // A view variant must borrow the slice, not the local
+                // slot that stores its descriptor.
+                values.push(if value.ty == "&str" && e.generic[0].relaxed_size { "(${value.code}).clone()" }
+                    else if shared_slice(value.ty) && value.named_place { "(${value.code})[0u64..]" } else { value.code.clone() })
                 continue
             }
             if scalar_reference(value.ty) || (p.result_slice_value(value.ty) && !value.roots.is_empty()) {
@@ -408,8 +423,7 @@ priv fn Parser.construct_variant(mut p: Parser, e: Enumeration, move member: Bin
             value.code = p.slot_payload(value)
             values.push(stored_value(value))
         }
-        let _ = p.eat(",")
-        p.expect(")")?
+        if supplied.is_none() { p.finish_args()? }
         let args = if multi { compound("", values) } else { values[0].clone() }
         payload = "($args)"
     }
@@ -473,10 +487,10 @@ priv fn Parser.variant_field(mut p: Parser, ty: str, at: lex.Token, mut roots: V
     stored_value(value)
 }
 
-fn Parser.variant_value(mut p: Parser, at: lex.Token, member: Binding, hint: str) -> Expr fails { Diagnostic } {
+fn Parser.variant_value(mut p: Parser, at: lex.Token, member: Binding, hint: str, supplied: Option<Expr> = .None) -> Expr fails { Diagnostic } {
     let roots: Vec<str> = []
     let code = "Rs_${at.text}.${member.code}"
-    if member.ty != "" && !p.at("(") && !p.named_variant(member.ty) {
+    if supplied.is_none() && member.ty != "" && !p.at("(") && !p.named_variant(member.ty) {
         // A tuple variant used as a value takes one argument per field.
         // Blood represents multi-field payloads as a single tuple.
         let multi = p.multi_variant(at.text, member.name)
@@ -507,10 +521,10 @@ fn Parser.variant_value(mut p: Parser, at: lex.Token, member: Binding, hint: str
         p.expect(")")?
         code.push("(${compound("", fields)})")
     } else if member.ty != "" {
-        p.expect("(")?
-        let value = if member.ty.starts_with("#EnumLink<") { p.variant_field(member.ty, at, mut roots, member, 0)? }
+        if supplied.is_none() { p.expect("(")? }
+        let value = if supplied.is_none() && member.ty.starts_with("#EnumLink<") { p.variant_field(member.ty, at, mut roots, member, 0)? }
             else {
-                let v = p.expression(0, member.ty)?
+                let v = if supplied is .Some(argument) { argument.clone() } else { p.expression(0, member.ty)? }
                 if member.ty == "&str" && v.ty == "&String" { v.ty = "&str" }
                 require_type(at, member.ty, v.ty)?
                 p.variant_loan(member, 0, v, at)?
@@ -524,8 +538,7 @@ fn Parser.variant_value(mut p: Parser, at: lex.Token, member: Binding, hint: str
                     "(${v.code}).into_inner()"
                 } else { p.slot_payload(v) }
             }
-        let _ = p.eat(",")
-        p.expect(")")?
+        if supplied.is_none() { p.finish_args()? }
         code.push("($value)")
     } else if p.at("(") {
         fail p.error("unit variant '${member.name}' takes no arguments")
@@ -1864,7 +1877,12 @@ fn Parser.parameter_view(p: Parser, ty: str) -> bool {
     p.enums[id].view_parameter
 }
 
+fn Parser.result_view_enum(p: Parser, ty: str) -> bool {
+    ty.starts_with("Result<") && p.parameter_view(type_args(ty)[0])
+}
+
 fn Parser.slice_enum_view(p: Parser, ty: str) -> bool {
+    if p.result_view_enum(ty) { return true }
     if p.cow_str != "" && p.cow_str == ty { return true }
     let .Some(id) = p.enum_index(type_name(ty)) else { return false }
     if p.enums[id].view_parameter { return true }

@@ -107,6 +107,7 @@ fn Parser.loop_jump(mut p: Parser) -> str fails { Diagnostic } {
         if tracked_reference(v.ty) && (v.temporary_storage != "" || v.roots.contains("#temporary")) {
             fail error_at(kind, "temporary value dropped while borrowed")
         }
+        if kind.kind == "wrapper_exit" { p.check_wrapper_loan(v, kind)? }
         p.check_loop_drops(index, kind, true)?
         if kind.kind == "poll_jump" { p.check_move(v, kind)? }
         if p.block_target(index) is .Some(i) {

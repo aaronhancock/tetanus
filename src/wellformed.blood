@@ -676,13 +676,29 @@ fn Parser.validate_field(p: Parser, field: str, generic: Vec<Binding>, placehold
 
 // Check explicitly named regions before erasing type arguments. An
 // outlives bound may be inherited from a trait on the callee parameter.
-fn Parser.static_arguments(p: Parser, start: u64, end: u64, regions: Regions, params: Vec<Binding>) fails { Diagnostic } {
+fn Parser.static_arguments(p: Parser, start: u64, end: u64, regions: Regions, params: Vec<Binding>,
+                           caller: Option<Function> = .None, declared: Vec<str> = []) fails { Diagnostic } {
     let n = 0u64
     let depth = 0u64
     let first = start
+    let lifetimes = if caller.is_some() && !declared.is_empty() { p.path_lifetimes(start) } else { [] }
     for k in start..end {
         if n >= params.len() { break }
         let t = p.tokens[k]
+        if k == first && depth == 0 && !lifetimes.is_empty() && t.kind == "id" &&
+            (p.tokens[k+1].text == "," || p.tokens[k+1].text == ">") {
+            if caller is .Some(f) {
+                for supplied in f.generic {
+                    if supplied.name != t.text { continue }
+                    for required in params[n].type_lifetimes {
+                        for j in 0..std.num.min(declared.len(), lifetimes.len()) {
+                            if declared[j] != required || lifetimes[j] == "'_" { continue }
+                            p.check_explicit_type_region(f, supplied, lifetimes[j], t)?
+                        }
+                    }
+                }
+            }
+        }
         if t.text == ">" || t.text == ">>" {
             let count = if t.text == ">>" { 2u64 } else { 1u64 }
             if depth < count { break }
@@ -701,6 +717,30 @@ fn Parser.static_arguments(p: Parser, start: u64, end: u64, regions: Regions, pa
             }
         }
     }
+}
+
+priv fn Parser.check_explicit_type_region(p: Parser, caller: Function, supplied: Binding,
+                                        required: str, at: lex.Token) fails { Diagnostic } {
+    if supplied.static_bound || p.bound_includes(supplied.name, supplied.code, "'static") { return }
+    for label in supplied.type_lifetimes {
+        if caller.regions.outlives(label, required) { return }
+    }
+    for arg in caller.params {
+        if !is_ref(arg.ty) { continue }
+        if pointee(arg.ty) == supplied.name {
+            if arg.lifetime != "" && caller.regions.outlives(arg.lifetime, required) { return }
+        } else if mentions_parameter(pointee(arg.ty), supplied.name) {
+            // A nested input can supply an implied bound through its type.
+            return
+        }
+    }
+    if is_ref(caller.result) && pointee(caller.result) == supplied.name {
+        if caller.regions.outlives(caller.regions.output, required) { return }
+    } else if mentions_parameter(caller.result, supplied.name) && caller.result.contains("&") {
+        return
+    }
+    if !supplied.trait_lifetimes.is_empty() { return }
+    fail error_at(at, "type argument '${supplied.name}' must outlive $required")
 }
 
 // A chosen concrete instantiation cannot justify moving out of the
@@ -963,7 +1003,12 @@ fn Parser.check_declarations(mut p: Parser) fails { Diagnostic } {
         for k in f.start+1..f.end-1 {
             if p.tokens[k].text != "::" || p.tokens[k+1].text != "<" || p.tokens[k-2].text == "." { continue }
             if p.function(p.tokens[k-1].text) is .Some(id) {
-                p.static_arguments(k+2, f.end, f.regions, p.functions[id].generic)?
+                let callee = p.functions[id]
+                if callee.owner == "" && !f.generic.is_empty() && !callee.regions.declared.is_empty() {
+                    p.static_arguments(k+2, f.end, f.regions, callee.generic, .Some(f.clone()), callee.regions.declared)?
+                } else {
+                    p.static_arguments(k+2, f.end, f.regions, callee.generic)?
+                }
             }
         }
         p.check_box_result(f)?
