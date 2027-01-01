@@ -811,6 +811,13 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
                         }
                     }
                     let roots: Vec<str> = if f.lifetime == "'static" { ["#static"] } else { borrow_roots(recv) }
+                    if f.code == p.byte_record_field(ty) {
+                        let slot = p.byte_record_slot(recv, "$code.f_$field", at)?
+                        if slot.byte_backing.is_none() { return slot }
+                        p.expect(".")?
+                        let method = p.take()?
+                        return p.storage_member(slot, method)?
+                    }
                     if p.scalar_loan_field(p.records[i], f) {
                         let cell = "$code.f_$field"
                         if recv.named_place && !roots.contains(code) { roots.push(code.clone()) }

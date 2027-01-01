@@ -7,6 +7,8 @@ pub struct Diagnostic {
 }
 
 struct Binding {
+    range_reservation: bool = false,
+    byte_backing: Option<ByteBacking> = .None,
     pinned_suffix: str = "",
     exclusive_root: str = "",
     native_record_option: bool = false,
@@ -224,6 +226,7 @@ struct Parser {
 }
 
 struct Expr {
+    byte_backing: Option<ByteBacking> = .None,
     initialized_byte: bool = false,
     pinned_suffix: str = "",
     native_record_option: bool = false,
@@ -435,7 +438,7 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
             if b.slice_binding && !assignment(p.peek()) { code = "${b.code}[offset_${b.code}..]" }
             return Expr { code, ty: access, native_record_option: b.native_record_option, address_place: b.address_place.clone(), match_slot: b.match_slot.clone(), guard_frozen: b.guard_frozen, scalar_loan: b.scalar_loan.clone(), box_setup: b.box_setup.clone(), projected_slot: b.projected_slot.clone(), dynamic_case: b.dynamic_case, writable, named_place: true, borrowed_place: borrowed || b.guard_frozen, shared_owner: b.shared_owner.clone(), roots: b.roots.clone(), slice_binding,
                           array_loan: b.array_loan.clone(), field_borrows: b.field_borrows.clone(), static_slot: b.static_slot.clone(), slice_origin: b.slice_origin.clone(), slice_span: b.slice_span.clone(),
-                          exclusive_root: b.exclusive_root.clone(), pinned_suffix: b.pinned_suffix.clone() }
+                          exclusive_root: b.exclusive_root.clone(), pinned_suffix: b.pinned_suffix.clone(), byte_backing: b.byte_backing.clone() }
         }
     }
     for b in p.constants {
@@ -968,6 +971,11 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
             args.push("${b.code}: ${scalar_loan_type(b.ty)}")
         } else if hidden_borrow_payload(b.ty) {
             args.push("${b.code}: view ${p.parameter_storage(b.ty)?}")
+        } else if p.byte_record_field(b.ty) != "" {
+            if !is_ref(b.ty) { fail p.error("pass a byte slice record by reference") }
+            let backing = ByteBacking { bytes: "raw_${b.code}", slots: "slots_${b.code}", initialized: "raw_kind_${b.code}" }
+            args.push("$mode${b.code}: ${p.parameter_storage(pointer)?}, ${mode}${backing.bytes}: [u8], ${mode}${backing.slots}: [Option<u8>], ${backing.initialized}: bool")
+            p.locals[i].byte_backing = .Some(move backing)
         } else if pinned_slice_binding(b.ty) {
             args.push("${b.code}: ${p.parameter_storage(pointee(pinned))?}, mut offset_${b.code}: u64")
         } else {
@@ -1258,6 +1266,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         let name = if params.is_empty() { "Rs_${record.name}" } else { compound("Rs_${record.name}", params) }
         let linear = if p.handle_record(record.name) { "linear " } else { "" }
         out.push("\n${linear}struct $name {\n")
+        let byte_field = p.byte_record_field(record.name)
         for field in record.fields {
             let placeholders = record.generic.clone()
             for i in 0..placeholders.len() { placeholders[i].ty = "()" }
@@ -1271,10 +1280,11 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
             }
             let storage = if !record.generic.is_empty() && p.storage_field(field.ty) { "Storage_${field.code}" }
                 else if p.scalar_loan_field(record, field) { scalar_loan_type(field.ty) }
+                else if field.code == byte_field { "TtSpan" }
                 else if shared_slice(field.ty) || mutable_slice(field.ty) { "Vec<${blood_type(element(pointee(field.ty)))}>" }
                 else { p.storage_type(field.ty)? }
             out.push("    ${field.code}: $storage,\n")
-            if !record.tuple && record.fields.len() == 1 && mutable_slice(field.ty) {
+            if byte_field == "" && !record.tuple && record.fields.len() == 1 && mutable_slice(field.ty) {
                 out.push("    tt_offset: u64 = 0,\n")
             }
         }

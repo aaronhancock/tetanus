@@ -108,7 +108,56 @@ fn main() {
 }
 """
 
+BORROWED_BYTE_RECORD = """
+use std::mem::MaybeUninit;
+unsafe fn as_slots(slice: &mut [u8]) -> &mut [MaybeUninit<u8>] {
+    unsafe { &mut *(slice as *mut [u8] as *mut [MaybeUninit<u8>]) }
+}
+struct Buffer<'a> {
+    data: &'a mut [MaybeUninit<u8>],
+    filled: usize,
+    initialized: usize,
+}
+impl<'a> Buffer<'a> {
+    fn new(bytes: &'a mut [u8]) -> Self {
+        let initialized = bytes.len();
+        let data = unsafe { as_slots(bytes) };
+        Self { data, filled: 0, initialized }
+    }
+    fn fresh(data: &'a mut [MaybeUninit<u8>]) -> Self {
+        Self { data, filled: 0, initialized: 0 }
+    }
+    fn push(&mut self, byte: u8) {
+        self.data[self.filled].write(byte);
+        self.filled += 1;
+        if self.filled > self.initialized { self.initialized = self.filled; }
+    }
+    fn byte(&self, offset: usize) -> u8 {
+        assert!(offset < self.initialized);
+        unsafe { self.data[offset].assume_init_read() }
+    }
+    fn remaining(&self) -> usize { self.data.len() - self.filled }
+}
+fn append(buffer: &mut Buffer<'_>, byte: u8) { buffer.push(byte); }
+fn main() {
+    let mut bytes = [10u8, 20, 30, 40];
+    let mut raw = Buffer::new(&mut bytes[1..3]);
+    println!("{} {}", raw.byte(1), raw.remaining());
+    append(&mut raw, 42);
+    raw.push(22);
+    println!("{} {}", raw.byte(0), raw.remaining());
+    println!("{} {} {}", bytes[0], bytes[1], bytes[2]);
+    let mut slots = [MaybeUninit::new(91u8), MaybeUninit::uninit(), MaybeUninit::new(17)];
+    let mut fresh = Buffer::fresh(&mut slots[1..3]);
+    append(&mut fresh, 55);
+    println!("{} {}", fresh.byte(0), fresh.remaining());
+    println!("{} {} {}", unsafe { slots[0].assume_init() },
+        unsafe { slots[1].assume_init() }, unsafe { slots[2].assume_init() });
+}
+"""
+
 VALID = {
+    "borrowed_byte_record_writes_through": BORROWED_BYTE_RECORD,
     "initialized_byte_view_updates_backing": INITIALIZED_BYTE_VIEW,
     "pinned_slice_split": PINNED_SPLIT,
     "borrowed_slice_result": BORROWED_SLICE_RESULT,
@@ -511,6 +560,16 @@ fn main() {
 """,
 }
 INVALID = {
+    "borrowed_byte_record_blocks_caller_read": BORROWED_BYTE_RECORD.replace(
+        "    append(&mut raw, 42);", '    println!("{}", bytes[1]);\n    append(&mut raw, 42);',
+    ),
+    "borrowed_byte_record_cannot_return_local_storage": BORROWED_BYTE_RECORD.replace(
+        "fn append(", """fn invalid<'a>() -> Buffer<'a> {
+    let mut data = [MaybeUninit::new(12u8)];
+    Buffer { data: &mut data[..], filled: 0, initialized: 1 }
+}
+fn append(""",
+    ),
     "initialized_byte_view_blocks_backing_write": INITIALIZED_BYTE_VIEW.replace(
         "    let before =", "    data[2] = 99;\n    let before =",
     ),

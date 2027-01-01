@@ -395,7 +395,8 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
                 if taken != v.code { p.move_deferred(v); v.code = taken }
             }
         }
-        if pinned_slice_binding(ty) { args.push(pinned_slice_argument(v, at)?) }
+        if p.byte_record_field(ty) != "" { args.push(p.byte_record_argument(v, ty, at, mut object_setup)?) }
+        else if pinned_slice_binding(ty) { args.push(pinned_slice_argument(v, at)?) }
         else { args.push("${mode_for(ty)}${v.code}") }
     }
     p.expect("(")?
@@ -634,6 +635,18 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             (f.result.contains("#ProjectionItem<$pattern>") || f.result.contains("#ProjectionItem<$pattern, ")) {
             add_roots(mut roots, value)
         }
+        let byte_field = p.byte_record_field(f.result)
+        if byte_field != "" && !is_ref(f.result) && mutable_slice(ty) && value.slice_span != "" {
+            if i != 0 { fail error_at(at, "the byte slice backing must precede other arguments") }
+            let root = value.slice_origin
+            p.check_backing(root, at)?
+            let window = "record_window_${p.pos}"
+            object_setup.push("let $window = ${value.slice_span}; ")
+            value.code = "$root[$window.start..$window.end]"
+            value.roots = [root.clone()]
+            let field = "answer.$byte_field"
+            restore.push("$field = tt_subrange($window, $field.start, $field.end); ")
+        }
         p.borrow_argument(f, i, value, at, mut roots)?
         let pinned = pin_reference(ty)
         let pinned_exclusive = p.hold_pin_argument(ty, value, f.result, roots)
@@ -676,7 +689,8 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             args.push("${mode_for(ty)}$slot")
         } else if slice_window != "" {
             args.push("mut $slice_origin[$slice_window.start..$slice_window.end]")
-        } else if pinned_slice_binding(ty) { args.push(pinned_slice_argument(value, at)?) }
+        } else if p.byte_record_field(ty) != "" { args.push(p.byte_record_argument(value, ty, at, mut object_setup)?) }
+        else if pinned_slice_binding(ty) { args.push(pinned_slice_argument(value, at)?) }
         else { args.push("${mode_for(ty)}${p.by_value(value)}") }
         if !p.eat(",") { p.expect(")")?; break }
     }

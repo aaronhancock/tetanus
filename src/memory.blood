@@ -284,8 +284,81 @@ fn Parser.optional_split_pair(mut p: Parser, head: Expr, item: str, at: lex.Toke
 // access to their parent for the duration of the loan.
 fn Parser.reserve_slice(mut p: Parser, root: str, last: u64) {
     if root != "" && last != 0 {
-        p.locals.push(Binding { name: "", code: root.clone(), ty: "()", loan_end: last })
+        p.locals.push(Binding { name: "", code: root.clone(), ty: "()", loan_end: last, range_reservation: true })
     }
+}
+
+// The record stores a span. The caller's exclusive data loan travels
+// alongside borrowed record parameters, retaining its native element type.
+struct ByteBacking {
+    bytes: str,
+    slots: str,
+    initialized: str,
+}
+
+fn Parser.byte_record_field(p: Parser, ty: str) -> str {
+    let .Some(i) = p.record(pointee(ty)) else { return "" }
+    let record = p.records[i]
+    if record.tuple || record.lifetimes.len() != 1 || !record.generic.is_empty() ||
+        record.derives.contains("repr(C)") || p.destructors.contains(record.name) { return "" }
+    let field = ""
+    for b in record.fields {
+        if b.ty == "&mut [#MaybeUninit<u8>]" {
+            if field != "" || b.lifetime != record.lifetimes[0] { return "" }
+            field = b.code.clone()
+        } else if !copy_scalar(b.ty) { return "" }
+    }
+    field
+}
+
+fn Parser.byte_record_backing(p: Parser, value: Expr, at: lex.Token) -> ByteBacking fails { Diagnostic } {
+    if value.byte_backing is .Some(backing) { return backing.clone() }
+    if value.roots.len() != 1 { fail error_at(at, "byte slice record requires one backing collection") }
+    let root = value.roots[0]
+    for b in p.locals {
+        if b.name == "" || b.code != root { continue }
+        let item = element(pointee(b.ty))
+        if item == "u8" { return ByteBacking { bytes: root.clone(), slots: "", initialized: "true" } }
+        if item == "#MaybeUninit<u8>" { return ByteBacking { bytes: "", slots: root.clone(), initialized: "false" } }
+    }
+    fail error_at(at, "missing byte slice record backing")
+}
+
+fn Parser.byte_record_argument(p: Parser, value: Expr, ty: str, at: lex.Token, mut setup: str) -> str fails { Diagnostic } {
+    if !is_ref(ty) { fail error_at(at, "pass a byte slice record by reference") }
+    let backing = p.byte_record_backing(value, at)?
+    let bytes = backing.bytes.clone()
+    let slots = backing.slots.clone()
+    let empty = "empty_backing_${p.pos}"
+    if bytes == "" {
+        setup.push("let $empty: [u8; 0] = []; ")
+        bytes = empty.clone()
+    } else if slots == "" {
+        setup.push("let $empty: [Option<u8>; 0] = []; ")
+        slots = empty.clone()
+    }
+    let mode = mode_for(ty)
+    "$mode${value.code}, $mode$bytes, $mode$slots, ${backing.initialized}"
+}
+
+fn Parser.byte_record_slot(mut p: Parser, recv: Expr, span: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    if sequence_at(p.tokens, p.pos, [".", "len", "(", ")"]) {
+        p.pos += 4
+        return expr("($span.end - $span.start)", "usize")
+    }
+    if sequence_at(p.tokens, p.pos, [".", "is_empty", "(", ")"]) {
+        p.pos += 4
+        return expr("($span.start == $span.end)", "bool")
+    }
+    let backing = p.byte_record_backing(recv, at)?
+    p.expect("[")?
+    let index = p.expression(0, "usize")?
+    require_type(at, "usize", index.ty)?
+    p.expect("]")?
+    if !p.at(".") { fail error_at(at, "borrowed byte slots require a storage method") }
+    let writable = recv.ty.starts_with("&mut ") || (!is_ref(recv.ty) && recv.writable)
+    Expr { code: "tt_index($span, ${index.code})", ty: "#MaybeUninit<u8>", writable, indexed: true,
+        byte_backing: .Some(move backing), roots: borrow_roots(recv) }
 }
 
 priv fn Parser.bind_range(mut p: Parser, name: str, ty: str, value: Expr, span: str) {
@@ -489,12 +562,25 @@ fn Parser.storage_member(mut p: Parser, value: Expr, at: lex.Token) -> Expr fail
         if !p.at(";") && !(p.at("}") && p.tokens[p.pos+1].text == ";") {
             fail error_at(at, "a reference to the written slot cannot escape")
         }
+        if value.byte_backing is .Some(backing) {
+            let setup = "let index = ${value.code}; let byte = $rhs; "
+            if backing.slots == "" { return expr("({ $setup${backing.bytes}[index] = byte })", "()") }
+            if backing.bytes == "" { return expr("({ $setup${backing.slots}[index] = .Some(byte) })", "()") }
+            return expr("({ ${setup}if ${backing.initialized} { ${backing.bytes}[index] = byte } else { ${backing.slots}[index] = .Some(byte) } })", "()")
+        }
         let stored = if value.initialized_byte { rhs.clone() } else { "Option.Some<${blood_type(ty)}>($rhs)" }
         return expr("({ ${value.code} = $stored })", "()")
     }
     if at.text != "assume_init" && at.text != "assume_init_read" { fail error_at(at, "unsupported MaybeUninit operation") }
     if p.unsafe_depth == 0 { fail error_at(at, "reading storage requires unsafe") }
     p.expect(")")?
+    if value.byte_backing is .Some(backing) {
+        let index = value.code
+        if backing.slots == "" { return expr("${backing.bytes}[$index]", ty) }
+        let read = "let .Some(byte) = ${backing.slots}[index] else { assert false }; byte"
+        if backing.bytes == "" { return expr("({ let index = $index; $read })", ty) }
+        return expr("({ let index = $index; if ${backing.initialized} { ${backing.bytes}[index] } else { $read } })", ty)
+    }
     if value.initialized_byte { return expr(value.code, ty) }
     expr("({ let .Some(item) = ${value.code} else { assert false }; item })", ty)
 }

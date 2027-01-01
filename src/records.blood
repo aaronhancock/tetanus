@@ -406,13 +406,15 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
         }
         // A Blood field must own its storage. Keep the Rust borrow roots
         // above even when the physical representation is a private copy.
-        let text = if shared_slice(pattern) || mutable_slice(pattern) { "tt_vec(${value.code})" } else { copy_borrow(value) }
+        let byte_field = p.byte_record_field(record.name)
+        let text = if field.code == byte_field { slice_bounds(value) }
+            else if shared_slice(pattern) || mutable_slice(pattern) { "tt_vec(${value.code})" } else { copy_borrow(value) }
         if p.scalar_loan_field(record, field) {
             if value.scalar_loan == "" { fail error_at(key, "stored mutable scalar borrows need a stable local or carried input") }
             p.move_scalar_loan(value, key)?
             text = value.scalar_loan.clone()
         }
-        if mutable_slice(pattern) && !record.tuple && record.fields.len() == 1 && value.slice_span != "" {
+        if byte_field == "" && mutable_slice(pattern) && !record.tuple && record.fields.len() == 1 && value.slice_span != "" {
             // Keep the start alongside the owned view. Bounds may have effects,
             // so compute the span once when constructing the wrapper.
             p.check_backing(value.slice_origin, key)?
@@ -451,7 +453,9 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
         if p.destructors.contains(record.name) && !p.copy_capture(substitute(field.ty, params)) {
             fail error_at(at, "cannot move a non-Copy field out of a type implementing Drop")
         }
-        if mutable_slice(field.ty) && record.fields.len() == 1 { fields.push("tt_offset: $update.tt_offset") }
+        if p.byte_record_field(record.name) == "" && mutable_slice(field.ty) && record.fields.len() == 1 {
+            fields.push("tt_offset: $update.tt_offset")
+        }
         fields.push("${field.code}: $update.${field.code}")
     }
     let ty = record.name.clone()

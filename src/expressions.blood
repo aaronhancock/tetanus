@@ -619,6 +619,11 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             (p.tokens[p.pos-1].text == ")" || p.tokens[p.pos-1].text == "None") && p.copy_capture(v.ty)
         let temporary = variant_temp || record_temp || (array_temp && v.ty.starts_with("[") && v.ty.contains(";")) || v.literal_num != ""
         if exclusive && !v.writable && !temporary { fail error_at(t, "cannot mutably borrow an immutable binding") }
+        if !is_ref(v.ty) && p.byte_record_field(v.ty) != "" {
+            let prefix = if exclusive { "&mut " } else { "&" }
+            return Expr { code: v.code.clone(), ty: "$prefix${v.ty}", roots: borrow_roots(v),
+                byte_backing: v.byte_backing.clone() }
+        }
         if exclusive && shared_slice(v.ty) && v.slice_binding != "" {
             let slot = v.slice_binding
             return Expr { code: slot.clone(), ty: "&mut ${v.ty}", roots: [slot.clone()], slice_binding: slot.clone() }
@@ -792,7 +797,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
                       scalar_loan: v.scalar_loan.clone(),
                       roots: v.roots.clone(), borrowed_place: true, entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone(),
                       box_setup: v.box_setup.clone(), projected_slot: v.projected_slot.clone(),
-                      cell_guard: v.cell_guard.clone(), cell_owned: v.cell_owned }
+                      cell_guard: v.cell_guard.clone(), cell_owned: v.cell_owned, byte_backing: v.byte_backing.clone() }
     }
     if name == "try" && p.eat("!") {
         p.expect("(")?
