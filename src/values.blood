@@ -381,6 +381,8 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         p.pos -= 1
     }
     let ty = pointee(recv.ty)
+    if unsafe_cell(ty) { return p.unsafe_cell_member(recv, at)? }
+    if unsafe_cell_pointer(ty) { return p.unsafe_cell_ptr_method(recv, at)? }
     if ty == "#IoSlice" { return p.io_slice_member(recv, at)? }
     if at.text == "waker" && (p.record(ty) is .Some(i) && p.records[i].poll_context) {
         return p.wake_poll_context(recv, p.records[i].fields[0].code, at)?

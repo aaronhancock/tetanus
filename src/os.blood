@@ -86,7 +86,7 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
             "process" => ["Command", "Stdio", "Child", "Output", "ExitStatus"],
             "os" => ["unix"],
             "rc" => ["Rc", "Weak"],
-            "cell" => ["Cell", "RefCell"],
+            "cell" => ["Cell", "RefCell", "UnsafeCell"],
             "thread" => ["AccessError"],
             "sync" => ["Arc", "Mutex", "mpsc"],
             "mpsc" => ["Sender", "Receiver"],
@@ -97,7 +97,10 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
         let network_alias = module == "net" && network_name(t.text) != t.text
         let known = if module == "io" { io_import(t.text) } else { network_alias || allowed.contains(t.text) }
         if !known && !(group && t.text == "self") { fail error_at(t, "unsupported standard library import") }
-        if module == "thread" && t.text == "AccessError" {
+        if module == "cell" && t.text == "UnsafeCell" {
+            let local = if p.eat("as") { p.ident()? } else { t.text.clone() }
+            if local != "_" { p.imported.push(Binding { name: local, code: "", ty: "#UnsafeCellImport" }) }
+        } else if module == "thread" && t.text == "AccessError" {
             let local = if p.eat("as") { p.ident()? } else { t.text.clone() }
             p.aliases.push(Binding { name: local, code: "", ty: "#LocalAccessError" })
         } else if module == "io" && t.text == "Seek" {

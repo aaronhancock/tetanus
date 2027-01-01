@@ -207,6 +207,15 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
         if prec == 10 {
             let type_start = p.pos
             let ty = p.read_type()?
+            if unsafe_cell_pointer(left.ty) {
+                let item = type_args(left.ty)[0]
+                if ty == "#Const<$item>" || ty == "#Const<_>" {
+                    left.ty = "#CellConst<$item>"
+                } else if !left.ty.starts_with("#CellMut<") || (ty != "#AddrMut<$item>" && ty != "#AddrMut<_>") {
+                    fail error_at(op, "UnsafeCell pointer casts must preserve the pointee and access")
+                }
+                continue
+            }
             if left.ty == ty && !ty.contains("&") && (p.record(ty).is_some() || p.enum_index(type_name(ty)).is_some()) {
                 p.check_move(left, op)?
                 left.named_place = false
@@ -679,6 +688,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     }
     if name == "*" {
         let v = p.expression(11, "")?
+        if unsafe_cell_pointer(v.ty) { return p.unsafe_cell_deref(v, t)? }
         if v.ty.starts_with("#Hidden") && !assignment(p.peek()) && p.opaque_deref(v, t)? is .Some(target) {
             return target
         }
@@ -892,6 +902,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     if p.atomic_expression(t)? is .Some(atomic) { return atomic }
     if p.pin_constructor(t, hint)? is .Some(value) { return value }
     if p.io_slice_expression(t)? is .Some(value) { return value }
+    if p.unsafe_cell_constructor(t, hint)? is .Some(value) { return value }
     if p.net_constructor(t)? is .Some(value) { return value }
     if p.os_call(name) { return p.os_expression(t, hint)? }
     let width = p.phantom_path(name, p.pos)

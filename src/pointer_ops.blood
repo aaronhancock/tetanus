@@ -120,6 +120,12 @@ fn pointer_hint(hint: str, value: Expr, at: lex.Token) -> str fails { Diagnostic
 }
 
 fn Parser.raw_reborrow(p: Parser, ptr: Expr, mutable: bool, at: lex.Token) -> Expr fails { Diagnostic } {
+    if unsafe_cell_pointer(ptr.ty) {
+        if mutable && ptr.ty.starts_with("#CellConst<") { fail error_at(at, "cannot take a mutable address through a const pointer") }
+        let value = ptr.clone()
+        if !mutable { value.ty = "#CellConst<${type_args(ptr.ty)[0]}>" }
+        return value
+    }
     if is_ref(ptr.ty) && copy_scalar(pointee(ptr.ty)) {
         let named = for b in p.locals { if b.code == ptr.code { break true } } else { false }
         if !named { fail error_at(at, "raw reborrow needs a named scalar place") }

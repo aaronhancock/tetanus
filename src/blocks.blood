@@ -515,6 +515,11 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         return "let $flag = ${choice.0}; let $slot = if $flag { ${choice.1} } else { ${choice.2} }"
     }
     if value.ty.starts_with("&mut ") { return p.exclusive_binding(name, value, at, writable)? }
+    if unsafe_cell_pointer(value.ty) {
+        if writable { fail error_at(at, "reassigning UnsafeCell pointers is unsupported") }
+        p.locals.push(Binding { name, code: value.code.clone(), ty: value.ty.clone(), roots: value.roots.clone() })
+        return "// borrow of an UnsafeCell place"
+    }
     if writable && value.ty.starts_with("#RawConst<") { scalar_pointer(mut value, "", at)? }
     if value.ty.starts_with("#RawMut<") || value.ty.starts_with("#RawConst<") {
         if writable { fail error_at(at, "reassigning raw pointers is unsupported") }

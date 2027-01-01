@@ -7,6 +7,27 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 VALID = {
+    "unsafe_cell_shared_place": """
+use core::cell::UnsafeCell as Slot;
+use std::sync::atomic::{AtomicUsize, Ordering};
+fn bump(cell: &Slot<u32>) -> u32 {
+    let ptr = cell.get();
+    let read = ptr as *const u32;
+    assert!(!read.is_null());
+    unsafe { *ptr += 1; read.read() }
+}
+struct State { inner: Slot<AtomicUsize> }
+fn main() {
+    let cell = Slot::new(39u32);
+    unsafe { cell.get().write(40); }
+    println!("{} {} {}", bump(&cell), bump(&cell), cell.into_inner());
+    let state = State { inner: Slot::new(AtomicUsize::new(1)) };
+    unsafe { (&*state.inner.get()).store(42, Ordering::Release); }
+    println!("{}", unsafe { (&*state.inner.get()).load(Ordering::Acquire) });
+    println!("{} {}", std::mem::size_of::<Slot<AtomicUsize>>(),
+        std::mem::size_of::<Option<Slot<bool>>>());
+}
+""",
     "guarded_scalar_reference": """
 let mut n = 3i32;
 let equal = 3i32;
@@ -399,6 +420,16 @@ INVALID = {
     "safe_assume_init": "struct A; let x: A = std::mem::MaybeUninit::uninit().assume_init();",
     "wrong_raw_type": "let x = 23; let p = &x as *const u32; let a = x + 1i32;",
     "no_unsafe": "let a = [1u8]; let p = a.as_ptr(); let n = p.read();",
+    "unsafe_cell_read_needs_unsafe": "let c = std::cell::UnsafeCell::new(42); let _ = *c.get();",
+    "unsafe_cell_write_needs_unsafe": "let c = std::cell::UnsafeCell::new(42); c.get().write(41);",
+    "unsafe_cell_const_write": "let c = std::cell::UnsafeCell::new(42); unsafe { *c.get().cast_const() = 41; }",
+    "unsafe_cell_not_sync": """
+fn needs_sync<T: Sync>(_: T) {}
+fn main() {
+    let c = std::cell::UnsafeCell::new(42);
+    needs_sync(&c);
+}
+""",
     "write_shared": "let a = [1u8]; unsafe { a.as_ptr().write(3); }",
     "wrong_item": "let mut a = [1u8]; unsafe { a.as_mut_ptr().write(3u32); }",
     "incompatible_copy": "let a = [1u8]; let mut b = [0u32]; unsafe { a.as_ptr().copy_to(b.as_mut_ptr(), 1); }",
