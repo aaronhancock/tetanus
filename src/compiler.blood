@@ -153,6 +153,7 @@ struct Parser {
     scalar_loan_cells: bool = false,
     selectors: bool = false,
     local_box: str = "",
+    range_bound: str = "",
     category: str = "",
     cow_str: str = "",
     edition2024: bool = false,
@@ -1293,6 +1294,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     let asynchronous = false
     let future_name = false
     let ordering = false
+    let range_bound = false
     let fp_category = false
     let ordered_maps = false
     let lifetime_lint = false
@@ -1311,6 +1313,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         if t.text == "cfg" || t.text == "cfg_attr" || t.text == "test" { cfg = true }
         if t.text == "macro_rules" || t.text == "stringify" || t.text == "matches" || t.text == "thread_local" { macros = true }
         if t.text == "cmp" || t.text == "partial_cmp" { ordering = true }
+        if t.text == "Bound" { range_bound = true }
         if t.text == "classify" || t.text == "FpCategory" { fp_category = true }
         if t.text == "BTreeMap" || t.text == "BTreeSet" { ordered_maps = true }
         if t.text == "async" || t.text == "await" || t.text == "block_on" || t.text == "poll_fn" { asynchronous = true }
@@ -1406,6 +1409,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     let p = Parser { raw_vectors, allocations, allocation_failure, local_box, cell_mode, services, panic_tests, indirect, tokens, borrow_aliases, ordered_maps, spin_hint,
                      functions: [], records: [], enums: [], locals: [] }
     if ordering { p.install_ordering() }
+    if range_bound { p.install_range_bound() }
     if fp_category { p.install_fp_category() }
     p.install_seek_from()
     if release { p.features.push("#release") }

@@ -1,5 +1,60 @@
 namespace tetanus
 
+fn Parser.rwlock_path(p: Parser, at: lex.Token, start: u64) -> Option<u64> {
+    if at.text == "std" && sequence_at(p.tokens,start,["::","sync","::","RwLock"]) { return .Some(4) }
+    for b in p.imported {
+        if b.ty == "#RwLock" && b.name == at.text && b.private_scope == at.scope { return .Some(0) }
+    }
+    .None
+}
+
+fn local_lock_payload(ty: str) -> bool {
+    integer.valid(ty) || ty == "bool" || ty == "char"
+}
+
+// Only unshared locks without write guards can be represented as an
+// exclusively owned slot. No writer can panic while holding such a lock.
+// Reject guard lifetimes and lock-dependent operations at the call site.
+fn Parser.local_lock_new(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    p.expect("::")?
+    let item = if p.at("<") {
+        let args = p.type_list()?
+        if args.len() != 1 { fail error_at(at,"expected one RwLock payload") }
+        p.expect("::")?
+        args[0].clone()
+    } else if hint.starts_with("#RwLock<") { type_args(hint)[0].clone() } else { "" }
+    p.expect("new")?
+    p.expect("(")?
+    let v = p.expression(0,item)?
+    if item != "" { require_type(at,item,v.ty)? }
+    if !local_lock_payload(v.ty) { fail error_at(at,"unsupported local RwLock payload") }
+    p.finish_args()?
+    expr("Box.new(${v.code})","#RwLock<${v.ty}>")
+}
+
+fn Parser.local_lock_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let item = type_args(recv.ty)[0]
+    let name = at.text
+    let code = recv.code
+    let deref = p.pos >= 4 && p.tokens[p.pos-4].text == "*" && p.tokens[p.pos-3].kind == "id" && p.tokens[p.pos-2].text == "."
+    p.expect("(")?
+    if name == "into_inner" {
+        p.unlock_result()?
+        p.check_move(recv,at)?
+        if recv.named_place { p.transfer_local(code) }
+        return expr("($code).into_inner()",item)
+    }
+    if deref && recv.named_place && (name == "read" || name == "get_mut") {
+        if name == "get_mut" && !recv.writable { fail error_at(at,"RwLock::get_mut requires exclusive access") }
+        p.unlock_result()?
+        if !p.at(";") && !p.at(")") && !p.at("}") && !assignment(p.peek()) {
+            fail error_at(at,"local RwLock access requires immediate dereference")
+        }
+        return Expr {code:code.clone(),ty:"Box<$item>",writable:name == "get_mut",named_place:true,roots:borrow_roots(recv)}
+    }
+    fail error_at(at,"shared RwLock operations, poisoning and retained guards need native lock support")
+}
+
 fn mutex_item(ty: str) -> str {
     if !ty.starts_with("Mutex<") && !ty.starts_with("Arc<Mutex<") && !ty.starts_with("Rc<Mutex<") { return "" }
     let raw = ty.clone()

@@ -224,9 +224,9 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
             "rc" => ["Rc", "Weak"],
             "cell" => ["Cell", "RefCell", "UnsafeCell"],
             "thread" => ["AccessError"],
-            "sync" => ["Arc", "Mutex", "mpsc"],
+            "sync" => ["Arc", "Mutex", "RwLock", "mpsc"],
             "mpsc" => ["Sender", "Receiver"],
-            "time" => ["Duration"],
+            "time" => ["Duration","SystemTime","SystemTimeError","UNIX_EPOCH"],
             "net" => ["TcpListener", "TcpStream"],
             _ => [],
         }
@@ -264,6 +264,14 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
             } else {
                 p.aliases.push(Binding { name: local, code: "T", ty: "Result<T, IoError>" })
             }
+        }
+        if module == "time" && t.text != "self" {
+            let local = if p.eat("as") { p.ident()? } else { t.text.clone() }
+            if local != "_" { p.imported.push(Binding {name:local,ty:"#StdTime",code:t.text.clone(),private_scope:t.scope.clone()}) }
+        }
+        if module == "sync" && t.text == "RwLock" {
+            let local = if p.eat("as") { p.ident()? } else { t.text.clone() }
+            if local != "_" { p.imported.push(Binding {name:local,ty:"#RwLock",code:"",private_scope:t.scope.clone()}) }
         }
         if module == "unix_ffi" {
             let label = if p.eat("as") { p.ident()? } else { t.text.clone() }
@@ -311,7 +319,7 @@ fn os_type(ty: str) -> bool {
     if network_type(ty) { return true }
     match ty {
         "Path" | "PathBuf" | "IoError" | "RecvError" | "File" | "Command" | "Output" | "ExitStatus" |
-        "PipedChild" | "IoKind" | "Child" | "Duration" | "DirEntry" | "BufReader<File>" | "Lines<BufReader<File>>" => true,
+        "PipedChild" | "IoKind" | "Child" | "DirEntry" | "BufReader<File>" | "Lines<BufReader<File>>" => true,
         _ => (cell_type(ty) || ty.starts_with("Arc<") || ty.starts_with("Rc<") || ty.starts_with("JoinHandle<") || ty.starts_with("Mutex<") ||
               ty.starts_with("Sender<") || ty.starts_with("Receiver<")) && type_args(ty).len() == 1,
     }
@@ -330,7 +338,6 @@ fn os_target(ty: str) -> str {
         "Output" => "std.sys.BytesOutput",
         "ExitStatus" => "std.sys.Exit",
         "IoKind" => "str", "PipedChild" | "Child" => "std.sys.IoChild",
-        "Duration" => "std.time.Duration",
         _ => {
             let name = match type_name(ty) {
                 "Mutex" => "std.sync.Mutex",
@@ -364,7 +371,7 @@ fn Parser.os_call(p: Parser, name: str) -> bool {
     if name == "String" { return item == "from_utf8_lossy" }
     match name {
         "Path" | "PathBuf" | "File" | "OpenOptions" | "env" | "fs" | "io" | "unix" | "process" |
-        "Command" | "Rc" | "Weak" | "Cell" | "RefCell" | "Arc" | "Mutex" | "Duration" | "thread" | "mpsc" => true,
+        "Command" | "Rc" | "Weak" | "Cell" | "RefCell" | "Arc" | "Mutex" | "thread" | "mpsc" => true,
         _ => false,
     }
 }

@@ -95,6 +95,25 @@ fn Parser.attributes(mut p: Parser, pattern: bool = false) -> Vec<str> fails { D
             if !sequence_at(p.tokens, p.pos, ["]", "fn"]) && !sequence_at(p.tokens, p.pos, ["]", "pub", "fn"]) {
                 fail p.error("track_caller requires a Rust function")
             }
+        } else if name == "diagnostic" && !inner {
+            // These strings customize a failed trait selection diagnostic.
+            // They do not change which implementations are applicable.
+            p.expect("::")?
+            p.expect("on_unimplemented")?
+            p.expect("(")?
+            while !p.at(")") {
+                let key = p.ident()?
+                if key != "message" && key != "label" && key != "note" { fail p.error("unsupported diagnostic option") }
+                p.expect("=")?
+                let text = p.take()?
+                if text.kind != "str" { fail error_at(text,"expected diagnostic string") }
+                let _ = literal.decode(text.text) catch { literal.Invalid { message } => fail error_at(text,message) }
+                if !p.eat(",") { break }
+            }
+            p.expect(")")?
+            if !sequence_at(p.tokens,p.pos,["]","trait"]) && !sequence_at(p.tokens,p.pos,["]","pub","trait"]) {
+                fail p.error("on_unimplemented requires a trait declaration")
+            }
         } else if name == "rustfmt" && !inner {
             p.expect("::")?
             p.expect("skip")?
@@ -1070,7 +1089,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
     if origin == "std" && (sequence_at(p.tokens, p.pos, ["string", "::", "{"]) || sequence_at(p.tokens,p.pos,["vec","::","{"])) { return p.standard_group()? }
     if standard && (p.at("{") || ((p.at("io") || p.at("ffi") || p.at("num") || p.at("hash") || p.at("ptr") || p.at("cmp") || p.at("mem") || p.at("ops") || p.at("borrow") || p.at("hint") || p.at("panic")) && p.pos+2 < p.tokens.len() &&
         p.tokens[p.pos+2].text == "{")) { return p.standard_group()? }
-    if origin == "core" && p.at("cell") { return p.os_import()? }
+    if origin == "core" && (p.at("cell") || sequence_at(p.tokens,p.pos,["time","::","Duration"])) { return p.os_import()? }
     if origin == "std" && os_module(p.peek()) { return p.os_import()? }
     if p.enum_index(origin) is .Some(i) { return p.import_variants(i)? }
     let part = p.ident()?
@@ -1255,6 +1274,13 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             if local != "_" { p.aliases.push(Binding {name:local,code:"",ty:"#RandomState"}) }
             return
         }
+        if part == "str" && name == "FromStr" {
+            let local = if p.eat("as") { p.ident()? } else { name.clone() }
+            p.expect(";")?
+            let scope = p.tokens[p.pos-1].scope.clone()
+            if local != "_" { p.imported.push(Binding {name:local,code:"",ty:"#FromStr",private_scope:scope}) }
+            return
+        }
         if part == "hash" && name == "BuildHasher" {
             let local = if p.eat("as") { p.ident()? } else { name.clone() }
             p.expect(";")?
@@ -1351,6 +1377,24 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             p.imported.push(Binding {name:local,code:"",ty:"#ErrorTrait",private_scope:scope})
             return
         }
+        if part == "ops" && name == "Bound" {
+            if p.eat("::") {
+                let .Some(id) = p.enum_index(p.range_bound.clone()) else { fail p.error("missing Bound") }
+                return p.import_variants(id)?
+            }
+            let label = if p.eat("as") { p.ident()? } else { name.clone() }
+            p.expect(";")?
+            let scope = p.tokens[p.pos-1].scope.clone()
+            if label != "_" { p.imported.push(Binding {name:label,ty:"#BoundImport",code:"",private_scope:scope}) }
+            return
+        }
+        if part == "ops" && standard_range(name) {
+            let label = if p.eat("as") { p.ident()? } else { name.clone() }
+            p.expect(";")?
+            let scope = p.tokens[p.pos-1].scope.clone()
+            if label != "_" { p.imported.push(Binding {name:label,ty:"#RangeImport",code:"#$name",private_scope:scope}) }
+            return
+        }
         if part == "pin" && name == "Pin" {
             let local = if p.eat("as") { p.ident()? } else { "Pin" }
             p.expect(";")?
@@ -1359,11 +1403,10 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
         }
         if (part == "task" && name == "Poll") ||
             (part == "iter" && (name == "FromIterator" || name == "Extend" || name == "IntoIterator" || name == "FusedIterator")) ||
-            (part == "ops" && (name == "RangeBounds" || name == "Range")) ||
+            (part == "ops" && name == "RangeBounds") ||
             (part == "slice" && name == "SliceIndex") ||
             (part == "arch" && name == "asm") ||
             (part == "convert" && (name == "From" || name == "Into" || name == "TryFrom" || name == "TryInto")) ||
-            (part == "str" && name == "FromStr") ||
             (part == "num" && (name == "ParseIntError" || name == "ParseFloatError")) ||
             (part == "str" && name == "ParseBoolError") ||
             (part == "char" && name == "ParseCharError") ||

@@ -1111,6 +1111,13 @@ priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, ar
     if proof.len() >= 48 || proof.contains(obligation) { fail error_at(at, "recursive associated type '$key' for $ty") }
     let next = proof.clone()
     next.push(obligation)
+    let value = ""
+    if key == "Err" && (wanted == "#FromStr" || (wanted == "" &&
+        (for arg in args { if arg.name == owner && arg.code.split("+").contains("#FromStr") { break true } } else { false }))) {
+        let error_type = p.parse_error_for(ty)
+        if error_type == "" { fail error_at(at,"'$ty' does not implement FromStr") }
+        value = error_type
+    }
     if key == "Output" && (integer.valid(ty) || is_float(ty)) {
         let bound = wanted.clone()
         if bound == "" {
@@ -1162,7 +1169,6 @@ priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, ar
         let target = standard_deref_target(ty)
         if target != "" { return target }
     }
-    let value = ""
     if key == "Item" {
         for family in ["Iterator", "IntoIterator"] {
             if p.trait_index(family).is_some() { continue }

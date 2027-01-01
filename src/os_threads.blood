@@ -1,5 +1,78 @@
 namespace tetanus
 
+fn time_type(ty: str) -> bool {
+    ty == "#Duration" || ty == "#SystemTime" || ty == "#SystemTimeError"
+}
+
+fn Parser.time_path(p: Parser, t: lex.Token, start: u64) -> (str,u64) {
+    if (t.text == "std" || t.text == "core") && start+3 < p.tokens.len() &&
+        sequence_at(p.tokens,start,["::","time","::"]) {
+        let name = p.tokens[start+3].text
+        if name == "Duration" || (t.text == "std" && (name == "UNIX_EPOCH" || time_type("#$name"))) { return ("#$name",4) }
+    }
+    for b in p.imported {
+        if b.ty == "#StdTime" && b.name == t.text && b.private_scope == t.scope { return ("#${b.code}",0) }
+    }
+    ("",0)
+}
+
+// Rust Duration has a full u64 seconds field. Delay conversion to
+// Blood's signed nanoseconds until a native clock service actually needs it.
+fn Parser.time_constructor(mut p: Parser, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    let name = p.ident()?
+    if ty == "#SystemTime" && name == "UNIX_EPOCH" { return expr("(0u64,0u32)",ty) }
+    if ty != "#Duration" { fail error_at(at,"unsupported system clock constructor") }
+    if name == "ZERO" { return expr("(0u64,0u32)",ty) }
+    if name == "MAX" { return expr("(std.u64.MAX,999999999u32)",ty) }
+    p.expect("(")?
+    let value = p.arg_code("u64")?
+    if name == "new" {
+        p.expect(",")?
+        let nanos = p.arg_code("u32")?
+        p.finish_args()?
+        return expr("({ let s = $value; let n = $nanos; let carry = (n / 1000000000u32).to_u64(); assert s <= std.u64.MAX-carry; (s+carry, n % 1000000000u32) })",ty)
+    }
+    p.finish_args()?
+    if name == "from_secs" { return expr("($value,0u32)",ty) }
+    let divisor = match name {
+        "from_millis" => 1000u64, "from_micros" => 1000000u64, "from_nanos" => 1000000000u64,
+        _ => fail error_at(at,"unknown duration constructor"),
+    }
+    let scale = 1000000000u64 / divisor
+    expr("({ let n = $value; (n / ${divisor}u64, ((n % ${divisor}u64)*${scale}u64).to_u32()) })",ty)
+}
+
+fn Parser.time_member(mut p: Parser, recv: Expr, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    let name = at.text
+    let code = recv.code
+    p.expect("(")?
+    if ty == "#SystemTime" && name == "checked_add" {
+        let rhs = p.arg_code("#Duration")?
+        p.finish_args()?
+        let body = "({ let a = $code; let b = $rhs; let n = a.1 + b.1; let carry = (n/1000000000u32).to_u64(); "
+        body.push("let limit = std.i64.MAX.to_u64()-a.0; let value: Option<(u64,u32)> = if b.0 > limit || carry > limit-b.0 { .None } else { .Some((a.0+b.0+carry,n%1000000000u32)) }; value })")
+        return expr(body,"Option<#SystemTime>")
+    }
+    if ty == "#SystemTime" && name == "duration_since" {
+        let rhs = p.arg_code("#SystemTime")?
+        p.finish_args()?
+        let body = "({ let a = $code; let b = $rhs; let neg = a.0 < b.0 || (a.0 == b.0 && a.1 < b.1); "
+        body.push("let x = if neg { b } else { a }; let y = if neg { a } else { b }; let d = if x.1 < y.1 { (x.0-y.0-1u64, x.1+1000000000u32-y.1) } else { (x.0-y.0,x.1-y.1) }; ")
+        body.push("let delta: Result<(u64,u32),(u64,u32)> = if neg { .Err(d) } else { .Ok(d) }; delta })")
+        return expr(body,"Result<#Duration, #SystemTimeError>")
+    }
+    p.expect(")")?
+    if ty == "#SystemTimeError" && name == "duration" { return expr(code,"#Duration") }
+    if ty == "#Duration" {
+        if name == "as_secs" { return expr("($code).0","u64") }
+        if name == "subsec_nanos" { return expr("($code).1","u32") }
+        if name == "subsec_millis" { return expr("(($code).1 / 1000000u32)","u32") }
+        if name == "subsec_micros" { return expr("(($code).1 / 1000u32)","u32") }
+        if name == "is_zero" { return expr("({ let d = $code; d.0 == 0 && d.1 == 0 })","bool") }
+    }
+    fail error_at(at,"unsupported clock method '$name'")
+}
+
 // Normalize the standard macro after textual macro expansion. Keeping a
 // static-shaped item lets the ordinary module resolver handle visibility.
 fn lower_thread_locals(tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
@@ -152,16 +225,16 @@ fn Parser.thread_local_member(mut p: Parser, key: Expr, at: lex.Token, hint: str
 }
 
 fn Parser.concurrent_call(mut p: Parser, at: lex.Token, base: str, name: str, hint: str) -> Expr fails { Diagnostic } {
-    if base == "Duration" && (name == "from_secs" || name == "from_millis") {
-        let value = p.arg_code("u64")?
-        p.finish_args()?
-        let scale = if name == "from_secs" { 1000000000u64 } else { 1000000u64 }
-        return expr("std.time.Duration { ns: ($value).to_i64() * $scale }", "Duration")
-    }
     if base == "thread" && name == "sleep" {
-        let value = p.arg_code("Duration")?
+        let value = p.arg_code("#Duration")?
         p.finish_args()?
-        return expr("std.sys.Clock.sleep($value)", "()")
+        // A duration can exceed i64 nanoseconds. Split before casting
+        // seconds. The remainder is strictly smaller than this chunk,
+        // so adding up to 999,999,999 ns still fits in a signed i64.
+        let code = "({ let d = $value; let seconds = d.0; while seconds >= 9223372036u64 { "
+        code.push("std.sys.Clock.sleep(std.time.Duration { ns: 9223372036000000000i64 }); seconds -= 9223372036u64 }; ")
+        code.push("let ns = seconds.to_i64() * 1000000000i64 + d.1.to_i64(); std.sys.Clock.sleep(std.time.Duration { ns: ns }) })")
+        return expr(code, "()")
     }
     if base == "thread" && name == "spawn" { return p.spawn_thread(at)? }
     if base == "mpsc" && name == "channel" {

@@ -138,6 +138,18 @@ priv fn Parser.convert_call(p: Parser, index: u64, code: str) -> Expr {
     expr("${target_fn(f, index)}($mode$code)$suffix", f.result)
 }
 
+fn Parser.parse_error_for(p: Parser, ty: str) -> str {
+    if network_address(ty) { return "#AddrParseError" }
+    for c in p.conversions {
+        if c.method == "from_str" && c.target == ty { return type_args(p.functions[c.index].result)[1].clone() }
+    }
+    if integer.valid(ty) { return "ParseIntError" }
+    if is_float(ty) { return "ParseFloatError" }
+    if ty == "bool" { return "ParseBoolError" }
+    if ty == "char" { return "ParseCharError" }
+    ""
+}
+
 fn Parser.convert_str(p: Parser, code: str, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
     if network_address(ty) {
         return expr("(try ${network_target(ty)}.parse($code))", "Result<$ty, #AddrParseError>")
@@ -157,11 +169,10 @@ fn Parser.convert_str(p: Parser, code: str, ty: str, at: lex.Token) -> Expr fail
             }
         }
     }
-    let kind = if integer.valid(target) { "Int" } else if is_float(target) { "Float" }
-        else if target == "bool" { "Bool" } else if target == "char" { "Char" }
-        else { fail error_at(at, "provide a supported parse target, e.g. .parse::<i32>()") }
+    let parse_error = p.parse_error_for(target)
+    if !parse_error_type(parse_error) { fail error_at(at, "provide a supported parse target, e.g. .parse::<i32>()") }
     let method = if target == "char" { "char" } else { blood_type(target) }
-    expr("tt_parse_$method($code)", "Result<$target, Parse${kind}Error>")
+    expr("tt_parse_$method($code)", "Result<$target, $parse_error>")
 }
 
 priv fn lossless_scalar(src: str, dest: str) -> bool {

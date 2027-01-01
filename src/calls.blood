@@ -74,6 +74,7 @@ fn infer(mut params: Vec<Binding>, pattern: str, actual: str, at: lex.Token) fai
 }
 
 fn Parser.builtin_bound(p: Parser, ty: str, bound: str) -> bool {
+    if bound == "#FromStr" { return p.parse_error_for(ty) != "" }
     if bound == "#BuildHasher" && ty == "#RandomState" { return true }
     if bound == "#StdIoRead" {
         if ty.starts_with("&mut ") { return p.supports_bound(pointee(ty), bound) }
@@ -601,7 +602,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             fail error_at(first, "cannot mutably borrow a pattern binding in its guard")
         }
         if optional_split_item(value.ty) != "" { fail error_at(at, "match the optional split before passing its parts") }
-        if p.at("..") { value = p.stored_range(value, first)? }
+        if p.at("..") || p.at("..=") { value = p.stored_range(value, first)? }
         // With an unresolved element type there was no expression hint.
         // Infer T from the slice view, not from the Vec container.
         if unresolved && shared_slice(expected) && value.ty.starts_with("&Vec<") {

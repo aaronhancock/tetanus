@@ -398,13 +398,59 @@ fn Parser.adapt_iterator(mut p: Parser, left: Expr) -> Expr fails { Diagnostic }
     expr("(move ${left.code}, $skip, $take)", "#UserIter<$source>")
 }
 
+fn standard_range(name: str) -> bool {
+    name == "Range" || name == "RangeInclusive" || name == "RangeFrom" || name == "RangeTo"
+}
+
+fn range_value(ty: str) -> bool {
+    ty.starts_with("#Range<") || ty.starts_with("#RangeInclusive<") || ty.starts_with("#RangeFrom<") || ty.starts_with("#RangeTo<")
+}
+
+fn Parser.range_path(p: Parser, token: lex.Token, start: u64) -> (str,u64) {
+    if (token.text == "std" || token.text == "core") && start+3 < p.tokens.len() &&
+        sequence_at(p.tokens,start,["::","ops","::"]) && standard_range(p.tokens[start+3].text) {
+        return ("#${p.tokens[start+3].text}",4)
+    }
+    for b in p.imported {
+        if b.ty == "#RangeImport" && b.name == token.text && b.private_scope == token.scope { return (b.code.clone(),0) }
+    }
+    ("",0)
+}
+
+fn Parser.range_member(mut p: Parser, recv: Expr) -> Expr fails { Diagnostic } {
+    let at = p.take()?
+    let ty = pointee(recv.ty)
+    let item = type_args(ty)[0]
+    let start = at.text == "start"
+    if !integer.valid(item) { fail error_at(at,"expected integer range bound") }
+    if start && ty.starts_with("#RangeTo<") || !start && ty.starts_with("#RangeFrom<") {
+        fail error_at(at,"no such range bound")
+    }
+    let code = if ty.starts_with("#RangeFrom<") || ty.starts_with("#RangeTo<") { recv.code.clone() }
+        else if start { "(${recv.code}).0" } else { "(${recv.code}).1" }
+    if ty.starts_with("#RangeInclusive<") {
+        p.expect("(")?
+        p.expect(")")?
+        let roots: Vec<str> = if recv.named_place || is_ref(recv.ty) { borrow_roots(recv) } else { ["#statement"] }
+        return Expr {code,ty:"&$item",roots}
+    }
+    let writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
+    Expr {code,ty:item.clone(),writable,roots:borrow_roots(recv),named_place:recv.named_place}
+}
+
 fn Parser.stored_range(mut p: Parser, first: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
-    p.expect("..")?
+    let inclusive = p.eat("..=")
+    if !inclusive { p.expect("..")? }
+    if !inclusive && (p.at(";") || p.at(",") || p.at(")") || p.at("}")) {
+        if !integer.valid(first.ty) { fail error_at(at,"expected integer range bound") }
+        return expr(first.code,"#RangeFrom<${first.ty}>")
+    }
     let end = p.expression(0, first.ty)?
     if !integer.valid(end.ty) { fail error_at(at, "expected integer range") }
     let start = if first.literal_num != "" { number(at, end.ty, false)? } else { first.clone() }
     require_type(at, start.ty, end.ty)?
-    expr("(${start.code}, ${end.code})", "#Range<${end.ty}>")
+    let kind = if inclusive { "#RangeInclusive" } else { "#Range" }
+    expr("(${start.code}, ${end.code})", "$kind<${end.ty}>")
 }
 
 fn Parser.iter_body(mut p: Parser, start: lex.Token, base: u64, roots: Vec<str> = []) -> str fails { Diagnostic } {

@@ -182,6 +182,10 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
                 (type_args(left.ty)[1] == "Iterator" || type_args(left.ty)[1].starts_with("#Sequence<"))) {
                 left.ty = type_args(left.ty)[0].clone()
             }
+            if (p.at("start") || p.at("end")) && range_value(pointee(left.ty)) {
+                left = p.range_member(left)?
+                continue
+            }
             if iterator_type(left.ty) { left = p.resume_iterator(left, hint)?; continue }
             if (p.at("iter") || p.at("iter_mut") || p.at("into_iter")) && p.tokens[p.pos+1].text == "(" &&
                 p.function("${type_name(pointee(left.ty))}::${p.peek()}").is_none() {
@@ -387,6 +391,10 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
     if p.tokens[start].async_body && p.needs_drop(left.ty, true)? && !p.needs_drop(left.ty)? {
         fail error_at(p.tokens[start], "drop of '${left.ty}' is unsupported in async code")
     }
+    if min_prec == 0 && range_value(hint) && (p.at("..") || p.at("..=")) {
+        let token = p.tokens[start].clone()
+        return p.stored_range(left,token)?
+    }
     if shared_slice(hint) && (left.ty.starts_with("&Vec<") || left.ty.starts_with("&mut Vec<")) { return left.vector_slice() }
     if hint != left.ty && hint.starts_with("&") && hint.contains("#Callable") &&
         shared_fn_subtype(left.ty, hint) { left.ty = hint.clone() }
@@ -406,7 +414,8 @@ fn Expr.vector_slice(v: Expr) -> Expr {
 }
 
 fn number(t: lex.Token, hint: str, negative: bool) -> Expr fails { Diagnostic } {
-    let n = integer.parse(t.text, hint, negative) catch {
+    let expected = if range_value(hint) { type_args(hint)[0].clone() } else { hint.clone() }
+    let n = integer.parse(t.text, expected, negative) catch {
         integer.Invalid { message } => fail error_at(t, message),
     }
     Expr { code: n.code.clone(), ty: n.ty.clone(), negative_literal: negative && (n.high != 0 || n.magnitude != 0),
@@ -481,6 +490,10 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         p.install_cow_str()
         t.text = p.cow_str.clone()
     }
+    if p.bound_path(t,p.pos) is .Some(steps) && sequence_at(p.tokens,p.pos+steps,["::"]) {
+        p.pos += steps
+        t.text = p.range_bound.clone()
+    }
     if p.fp_category_path(t.text) { t.text = p.category.clone() }
     if p.ordering_path(t.text) { t.text = "TtOrdering" }
     let seek_owner = p.seek_constructor_owner(t.text)
@@ -495,9 +508,39 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         if t.text == "#await" { return p.prefix(hint)? }
         return expr("()", "()")
     }
+    if t.text == ".." {
+        let expected = if hint.starts_with("#RangeTo<") { type_args(hint)[0].clone() } else { "" }
+        let end = p.expression(0,expected)?
+        if !integer.valid(end.ty) { fail error_at(t,"expected integer range bound") }
+        return expr(end.code,"#RangeTo<${end.ty}>")
+    }
     if t.kind == "api" { return p.library_call(t, hint)? }
     let name = t.text
     if t.kind == "id" {
+        let (range_name,skip_range) = p.range_path(t,p.pos)
+        if range_name == "#RangeInclusive" && sequence_at(p.tokens,p.pos+skip_range,["::","new","("]) {
+            p.pos += skip_range+3
+            let item = if hint.starts_with("#RangeInclusive<") { type_args(hint)[0].clone() } else { "" }
+            let lo = p.expression(0,item)?
+            if !integer.valid(lo.ty) { fail error_at(t,"expected integer range bound") }
+            p.expect(",")?
+            let hi = p.arg_code(lo.ty)?
+            p.finish_args()?
+            return expr("(${lo.code}, $hi)","#RangeInclusive<${lo.ty}>")
+        }
+        let (clock_name,n_time) = p.time_path(t,p.pos)
+        if clock_name == "#UNIX_EPOCH" && (n_time != 0 || !(for b in p.locals { if b.name == t.text { break true } } else { false })) {
+            p.pos += n_time
+            return expr("(0u64,0u32)","#SystemTime")
+        }
+        if time_type(clock_name) && sequence_at(p.tokens,p.pos+n_time,["::"]) {
+            p.pos += n_time+1
+            return p.time_constructor(clock_name,t)?
+        }
+        if p.rwlock_path(t,p.pos) is .Some(count) && sequence_at(p.tokens,p.pos+count,["::"]) {
+            p.pos += count
+            return p.local_lock_new(t,hint)?
+        }
         let (deque,extra_parts) = p.deque_path(t,p.pos)
         if deque != "" && sequence_at(p.tokens,p.pos+extra_parts,["::"]) {
             p.pos += extra_parts+1

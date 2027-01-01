@@ -1808,6 +1808,28 @@ fn Parser.cow_path(p: Parser, root: str, next: u64) -> Option<u64> {
     .None
 }
 
+fn Parser.install_range_bound(mut p: Parser) {
+    p.range_bound = "TtRangeBound"
+    while for token in p.tokens { if token.text == p.range_bound { break true } } else { false } {
+        p.range_bound.push("_")
+    }
+    let variants: Vec<Binding> = [
+        Binding {name:"Included",code:"V_Included",ty:"T"},
+        Binding {name:"Excluded",code:"V_Excluded",ty:"T"},
+        Binding {name:"Unbounded",code:"V_Unbounded",ty:""},
+    ]
+    p.enums.push(Enumeration {name:p.range_bound.clone(),generic:[Binding {name:"T",code:"",ty:""}],variants,tags:[0,1,2]})
+}
+
+fn Parser.bound_path(p: Parser, at: lex.Token, start: u64) -> Option<u64> {
+    if p.range_bound == "" { return .None }
+    if (at.text == "std" || at.text == "core") && sequence_at(p.tokens,start,["::","ops","::","Bound"]) { return .Some(4) }
+    for b in p.imported {
+        if b.ty == "#BoundImport" && b.name == at.text && b.private_scope == at.scope { return .Some(0) }
+    }
+    .None
+}
+
 fn Parser.install_cow_str(mut p: Parser) {
     if p.cow_str != "" { return }
     p.cow_str = "TtCowStr"

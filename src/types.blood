@@ -130,6 +130,8 @@ fn view_tuple_type(ty: str) -> str {
 }
 
 fn blood_type(ty: str) -> str {
+    if time_type(ty) { return "(u64, u32)" }
+    if ty.starts_with("#RwLock<") { return "Box<${blood_type(type_args(ty)[0])}>" }
     if deque_type(ty) { return "std.VecDeque<${deque_payload(type_name(ty),type_args(ty)[0])}>" }
     if ty == "#OsString" || ty == "#OsStr" || ty == "#CString" || ty == "#CStr" { return "Vec<u8>" }
     if ty == "#NulError" { return "(u64, Vec<u8>)" }
@@ -180,7 +182,8 @@ fn blood_type(ty: str) -> str {
     if ty.starts_with("#OneRx<") { return "std.sync.Channel<${blood_type(type_args(ty)[0])}>" }
     if ty == "!" || ty.starts_with("#FieldFn") || ty.starts_with("#FnItem") || ty.starts_with("#PhantomData<") { return "()" }
     if ty.starts_with("#Mapped<") { return "TtMapped<${blood_type(type_args(ty)[1])}>" }
-    if ty.starts_with("#Range<") {
+    if ty.starts_with("#RangeFrom<") || ty.starts_with("#RangeTo<") { return blood_type(type_args(ty)[0]) }
+    if ty.starts_with("#Range<") || ty.starts_with("#RangeInclusive<") {
         let item = blood_type(type_args(ty)[0])
         return "($item, $item)"
     }
@@ -322,6 +325,27 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
     if p.tokens[p.pos].kind == "async_output" {
         let token = p.take()?
         return "#AsyncOutput${token.async_output}"
+    }
+    if p.bound_path(p.tokens[p.pos],p.pos+1) is .Some(steps) {
+        p.pos += steps+1
+        let args = p.type_list()?
+        if args.len() != 1 { fail p.error("expected one Bound payload type") }
+        return compound(p.range_bound,args)
+    }
+    let (range_name,range_skip) = p.range_path(p.tokens[p.pos],p.pos+1)
+    if range_name != "" {
+        p.pos += range_skip+1
+        let args = p.type_list()?
+        if args.len() != 1 { fail p.error("expected one range bound type") }
+        return compound(range_name,args)
+    }
+    let (clock_name,n_time) = p.time_path(p.tokens[p.pos],p.pos+1)
+    if time_type(clock_name) { p.pos += n_time+1; return clock_name }
+    if p.rwlock_path(p.tokens[p.pos],p.pos+1) is .Some(extra) {
+        p.pos += extra+1
+        let args = p.type_list()?
+        if args.len() != 1 { fail p.error("expected one RwLock payload") }
+        return compound("#RwLock",args)
     }
     let (deque,words) = p.deque_path(p.tokens[p.pos],p.pos+1)
     if deque != "" {
@@ -803,7 +827,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
         if arg == "str" || arg.starts_with("#FnPtr<") { return }
         return p.validate_type(arg)?
     }
-    if ty.starts_with("#Fuse<") || ty.starts_with("#IoBytes<") || ty.starts_with("#SliceIter<") || ty.starts_with("#Iter<") || ty.starts_with("#Range<") { return p.validate_type(type_args(ty)[0])? }
+    if ty.starts_with("#Fuse<") || ty.starts_with("#IoBytes<") || ty.starts_with("#SliceIter<") || ty.starts_with("#Iter<") || range_value(ty) { return p.validate_type(type_args(ty)[0])? }
     if ty.starts_with("#Sequence<") { return p.validate_type(type_args(ty)[0])? }
     if owned_tree_cursor(ty) || ty.starts_with("#TreeCursor<") || ty.starts_with("#TreeEntry<") || tree_slot(ty) {
         let args = type_args(ty)
@@ -829,6 +853,8 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
         p.object_context(path, [], false)?
         return
     }
+    if time_type(ty) { return }
+    if ty.starts_with("#RwLock<") && local_lock_payload(type_args(ty)[0]) { return }
     if deque_type(ty) { return deque_element(type_args(ty)[0],p.tokens[0])? }
     if ty.starts_with("#Heap<") { let _ = heap_item(ty, p.tokens[0])?; return }
     if hash_name(type_name(ty)) { return p.validate_hash(ty)? }
@@ -867,6 +893,8 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
 }
 
 fn copy_scalar(ty: str) -> bool {
+    if ty.starts_with("#RangeTo<") && integer.valid(type_args(ty)[0]) { return true }
+    if ty == "#Duration" || ty == "#SystemTime" { return true }
     if wrapping_type(ty) || ty.starts_with("#NonZero<") || ty.starts_with("#CmpReverse<") { return integer.valid(type_args(ty)[0]) }
     if ty.starts_with("#uint") && neon_type(ty[1..]) { return true }
     ty.starts_with("#FieldFn") || stored_fn(ty) || ty == "bool" || ty == "()" || ty == "#AtomicOrdering" ||

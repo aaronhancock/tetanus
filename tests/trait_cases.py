@@ -1603,6 +1603,13 @@ fn main() {
 }
 
 INVALID = {
+    "ambiguous_from_str_projection_in_unused_function": """
+        trait Other { type Err; }
+        fn parse<T: std::str::FromStr + Other>(value: &str) -> Result<T, T::Err> {
+            value.parse()
+        }
+        fn main() {}
+    """,
     "associated_constant_forwarding_requires_bound": """
         trait Flag { const ON: bool; }
         impl<T> Flag for &mut T { const ON: bool = T::ON; }

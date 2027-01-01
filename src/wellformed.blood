@@ -85,6 +85,14 @@ fn Parser.declared_type(p: Parser, ty: str, env: Vec<Binding>, interface: str,
     }
     if ty.starts_with("#Projection") {
         let parts = type_args(ty)
+        if type_name(ty) == "#ProjectionErr" && parts.len() == 1 {
+            for arg in env {
+                if arg.name != parts[0] || !arg.code.split("+").contains("#FromStr") { continue }
+                for bound in arg.code.split("+") {
+                    if p.declares_member(type_name(bound),"Err") { fail p.error("ambiguous associated type 'Err'") }
+                }
+            }
+        }
         // Qualified paths may project from a projection. Both the
         // owner and the trait arguments have their own obligations.
         for part in parts { p.declared_type(part, env, interface, depth+1)? }

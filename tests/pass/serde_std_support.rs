@@ -3,7 +3,10 @@ use std::collections::{BinaryHeap, HashMap, LinkedList, VecDeque};
 use std::ffi::{CString, OsString};
 use std::hash::{BuildHasher, RandomState};
 use std::num::{NonZeroI32, Saturating, Wrapping};
+use std::ops::{Bound, RangeInclusive};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::sync::RwLock;
+use std::time::{Duration, UNIX_EPOCH};
 
 fn map_len<S: BuildHasher>(map: &std::collections::HashMap<u32, i32, S>) -> usize {
     map.len()
@@ -38,6 +41,38 @@ fn collections() {
         deque.pop_back().unwrap(), deque.pop_front().unwrap());
 }
 
+fn parse<T: std::str::FromStr>(value: &str) -> Result<T, T::Err> {
+    value.parse()
+}
+
+fn interval_width(interval: &RangeInclusive<u8>) -> u8 {
+    *interval.end() - *interval.start()
+}
+
+fn bound_value(bound: Bound<u8>) -> u8 {
+    match bound {
+        Bound::Included(value) => value,
+        Bound::Excluded(value) => value + 1,
+        Bound::Unbounded => 0,
+    }
+}
+
+fn time_and_bounds() {
+    let mut state = RwLock::new(7);
+    let first = *state.read().unwrap();
+    *state.get_mut().unwrap() += 5;
+    println!("{} {}", first, state.into_inner().unwrap());
+
+    let duration = Duration::new(2, 1_200_000_000);
+    let later = UNIX_EPOCH.checked_add(duration).unwrap();
+    let elapsed = later.duration_since(UNIX_EPOCH).unwrap();
+    println!("{} {}", elapsed.as_secs(), elapsed.subsec_nanos());
+
+    let interval: RangeInclusive<u8> = 2..=9;
+    println!("{} {}", interval_width(&interval), bound_value(Bound::Excluded(8)));
+    println!("{} {}", parse::<u16>("42").unwrap(), parse::<u16>("-1").is_err());
+}
+
 fn main() {
     collections();
     let mut map: HashMap<u32, i32, RandomState> = HashMap::new();
@@ -62,4 +97,5 @@ fn main() {
     let view = filename.as_os_str();
     println!("{:?}", view.as_bytes());
     println!("{:?}", filename.into_vec());
+    time_and_bounds();
 }
