@@ -476,6 +476,11 @@ fn formatting() {
     println!("{} {} {} {}", first, overflow, last, counter.len);
     counter.write_char('é').unwrap();
     assert_eq!(counter.len, 4);
+
+    let mut writer = Counter { len: 0 };
+    let number = -0.25f64;
+    assert!(write!(writer, "{}", number).is_err());
+    assert_eq!(writer.len, 3);
 }
 
 struct ByteCounter {

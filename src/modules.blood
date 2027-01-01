@@ -1178,7 +1178,9 @@ fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.
             }
         }
         if item.kind == "use" && standard_root && standard_module == "fmt" {
-            if sequence_at(tokens, item.keyword+2, ["::", "fmt", "::", "{"]) {
+            if sequence_at(tokens, item.keyword+2, ["::", "fmt", "::", "{"]) ||
+                (sequence_at(tokens, item.keyword+2, ["::", "fmt", "::", "Write"]) &&
+                 tokens[item.keyword+6].text != "::" && !sequence_at(tokens,item.keyword+6,["as","_"])) {
                 m.read_standard_use(tokens, item, "fmt", root)?
                 continue
             }
@@ -1271,9 +1273,18 @@ fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.
         } else { m.items.push(move item) }
     }
     m.expand_globs(tokens)?
+    let fmt_write = Set.new<str>()
     for key in m.names.keys_view() {
+        if m.names.lookup(key) is .Some(item) && item.kind == "standard_item" &&
+            (item.target == "core::fmt::Write" || item.target == "std::fmt::Write") {
+            let _ = fmt_write.insert(item.owner.clone())
+        }
         if m.names.lookup(key) is .Some(entry) && entry.kind == "use" {
             let resolved = m.lookup_name(entry.target, entry.path, tokens[entry.origin], 0, entry.type_only)?
+            if resolved.kind == "standard_item" &&
+                (resolved.target == "core::fmt::Write" || resolved.target == "std::fmt::Write") {
+                let _ = fmt_write.insert(entry.owner.clone())
+            }
             if entry.type_only && (resolved.kind == "fn" || resolved.kind == "const" || resolved.kind == "static" || resolved.kind == "variant") {
                 fail error_at(tokens[entry.origin], "self import requires a name in the type namespace")
             }
@@ -1286,7 +1297,16 @@ fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.
         }
     }
     let output: Vec<lex.Token> = []
+    // Preserve method lookup after flattening aliases and wildcard imports.
     for item in m.items {
+        if fmt_write.contains(item.scope) {
+            let _ = fmt_write.remove(item.scope)
+            for part in move lex.tokenize("use core::fmt::Write as _;") {
+                if part.kind == "eof" { continue }
+                part.scope = item.scope.clone()
+                output.push(move part)
+            }
+        }
         let first = output.len()
         m.expand_item(tokens, item, mut output)?
         for i in first..output.len() { output[i].scope = item.scope.clone() }

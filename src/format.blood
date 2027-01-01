@@ -664,11 +664,52 @@ fn Parser.format_message(mut p: Parser, newline: bool, capture:bool = false) -> 
     p.format_value(parts, move args, newline, t,capture)?
 }
 
+// The default fmt::Write::write_fmt forwards a float as several write_str
+// calls. Limit this path to a mutable local and one independent float place.
+priv fn Parser.write_float(mut p: Parser, at: lex.Token, writer: Expr, index: u64) -> Expr fails { Diagnostic } {
+    if !writer.writable || writer.guard_frozen || !writer.named_place || !p.functions[index].generic.is_empty() ||
+        p.function("${writer.ty}::write_fmt").is_some() {
+        fail error_at(at, "expected a mutable local fmt::Write implementation")
+    }
+    if !(for b in p.imported { if b.ty == "#FmtWrite" && b.private_scope == at.scope { break true } } else { false }) {
+        fail error_at(at, "fmt::Write must be in scope")
+    }
+    p.expect(",")?
+    p.expect("\"{}\"")?
+    p.expect(",")?
+    let start = p.pos
+    p.reservations.push("#exclusive:${writer.code}")
+    let number = p.expression(0, "")?
+    p.reservations.truncate(p.reservations.len()-1)
+    if !is_float(number.ty) || p.tokens[start].kind != "id" ||
+        !(p.pos == start+1 || (p.pos == start+3 && p.tokens[start+1].text == ".")) {
+        fail error_at(at, "expected a float local or field")
+    }
+    p.finish_args()?
+    let f = p.functions[index]
+    let heap = if p.cell_mode { "heap, " } else { "" }
+    let call = "${target_fn(f,index)}(${heap}mut ${writer.code}, fragment)"
+    // Explicit fmt::Error is a value. An I/O failure cannot unwind past
+    // a live linear handle, as in ordinary method calls.
+    if f.io {
+        let thread = p.box_io && (for b in p.locals { if b.ty.starts_with("JoinHandle<") { break true } } else { false })
+        if thread || p.live_arc() { call = "($call catch { _ => tt_abort<Result<(), ()>>() })" }
+        else { call.push("?") }
+    }
+    let text = scalar_show(number.code,number.ty,false)
+    formatter_attempt("let fragments = tt_float_parts($text); for fragment in fragments { if ($call) is .Err(()) { tt_failed = true; break } }")
+}
+
 fn Parser.format_macro(mut p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic } {
     p.expect("(")?
     let dest = ""
     if name == "write" || name == "writeln" {
+        let start = p.pos
         let v = p.expression(0, "")?
+        if name == "write" && p.pos == start+1 && p.tokens[start].kind == "id" &&
+            p.function("${v.ty}::fmt#write_str") is .Some(index) {
+            return p.write_float(at,v,index)?
+        }
         require_type(at, "&mut Formatter", v.ty)?
         dest = v.code.clone()
         p.expect(",")?

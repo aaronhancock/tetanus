@@ -4,6 +4,42 @@ namespace tetanus
 // receives a value once, even for sign-sensitive and alternate formatting.
 fn format_support(source: str) -> str {
     let out = ""
+    if source.contains("tt_float_parts(") {
+        out.push(r#"
+// rustc splits shortest float Display into sign, digits, point, and
+// zero padding. Its padding buffer is 64 bytes.
+fn tt_float_parts(text: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let start = 0u64
+    if text.starts_with("-") { parts.push("-"); start = 1 }
+    let dot = text.find(".") ?? text.len()
+    let end = text.len()
+    if dot < end && text[start..dot] != "0" {
+        parts.push(text[start..dot].clone())
+        parts.push(".")
+        parts.push(text[dot+1..].clone())
+        return parts
+    }
+    if dot < end {
+        parts.push("0.")
+        start = dot+1
+    } else {
+        while end > start+1 && text[end-1..end] == "0" { end -= 1 }
+        parts.push(text[start..end].clone())
+        start = end
+        end = text.len()
+    }
+    while start < end && text[start..start+1] == "0" {
+        let i = start
+        while i < end && i < start+64 && text[i..i+1] == "0" { i += 1 }
+        parts.push(text[start..i].clone())
+        start = i
+    }
+    if start < end { parts.push(text[start..end].clone()) }
+    parts
+}
+"#)
+    }
     if source.contains("tt_pad(") {
         out.push(r#"
 fn tt_pad(text: str, width: u64, fill: str, align: str, plus: bool, zero: bool, prefix: str) -> str {

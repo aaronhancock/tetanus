@@ -247,11 +247,36 @@ priv fn Cursor.punctuation(mut c: Cursor) -> bool {
     false
 }
 
+// An inner attribute starts with #[...], with ! between # and [.
+// Rust permits whitespace and ordinary comments before the bracket.
+priv fn Cursor.starts_inner_attribute(cursor: Cursor) -> bool {
+    let c = cursor.clone()
+    c.pos += 2
+    while c.pos < c.source.len() {
+        if std.text.is_ascii_space(c.peek(0)) { c.bump(); continue }
+        if c.peek(0) == '[' { return true }
+        if c.peek(0) != '/' { break }
+        let third = c.peek(2)
+        let fourth = c.peek(3)
+        if c.eat("//") {
+            if third == '!' || (third == '/' && fourth != '/') { break }
+            while c.pos < c.source.len() && c.peek(0) != '\n' { c.bump() }
+        } else if c.eat("/*") {
+            if third == '!' || (third == '*' && fourth != '*' && fourth != '/') { break }
+            if !c.block_comment() { break }
+        } else { break }
+    }
+    false
+}
+
 /// Return all tokens through the first diagnostic, always followed by EOF.
 pub fn tokenize(source: str) -> Vec<Token> {
     let c = Cursor { source }
     // A leading UTF-8 byte order mark is removed before lexing.
     if source.starts_with("\u{feff}") { c.pos = 3 }
+    if c.peek(0) == '#' && c.peek(1) == '!' && !c.starts_inner_attribute() {
+        while c.pos < source.len() && c.peek(0) != '\n' { c.bump() }
+    }
     let tokens: Vec<Token> = []
     while c.pos < source.len() {
         let start = c.pos

@@ -1,3 +1,4 @@
+#!/usr/bin/env rustx
 fn value() -> i32 { 1 }
 
 struct Marker(i32);
