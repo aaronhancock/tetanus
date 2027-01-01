@@ -347,7 +347,19 @@ fn Parser.standard_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -
                     }
                     if b.shared_owner == recv.code { fail error_at(at, "slice is already borrowed") }
                 }
-                return expr("tt_reverse_span(mut ${recv.slice_origin}, ${recv.slice_span})", "()")
+                let root = recv.slice_origin
+                let tag = p.slot_owner(root,item)
+                if tag != "" {
+                    let reverse = "let .$tag(slots) = move $root else { assert false }; defer $root = .$tag(move slots); tt_reverse_span(mut slots.0, part)"
+                    if p.allocations && p.slot_heap(root,item,at)? is .Some(t) {
+                        let n = scalar_width(item) ?? fail error_at(at,"expected a sized scalar")
+                        let code = "for i in 0..(part.end-part.start)/2 { let a = tt_step(heap,data.${t.field},part.start+i,${n}u64,false); let b = tt_step(heap,data.${t.field},part.end-i-1,${n}u64,false); "
+                        code.push("let x = tt_load(heap,a,${n}u64,${n}u64); let y = tt_load(heap,b,${n}u64,${n}u64); tt_store(heap,a,${n}u64,${n}u64,y); tt_store(heap,b,${n}u64,${n}u64,x) }")
+                        reverse = "if $root is .${t.variant}(data) { $code } else { $reverse }"
+                    }
+                    return expr("({ let part = ${recv.slice_span}; $reverse })","()")
+                }
+                return expr("tt_reverse_span(mut $root, ${recv.slice_span})", "()")
             }
             return expr("tt_reverse(mut $code)", "()")
         }

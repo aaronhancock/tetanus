@@ -324,6 +324,19 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
             } else { false }) { hint = p.result.clone() }
         }
     }
+    if hint == "" && p.depth == 1 && !by_ref && p.record(type_name(p.result)).is_some() &&
+        sequence_at(p.tokens, p.pos, [type_name(p.result), "::"]) && p.defining_function is .Some(index) {
+        let end = p.functions[index].end
+        if end > p.pos+3 && p.tokens[end-2].text == name && p.tokens[end-3].text == ";" {
+            let shadowed = for i in p.pos+1..end-2 {
+                if p.tokens[i].text != "let" { continue }
+                let binding = if p.tokens[i+1].text == "mut" { i+2 } else { i+1 }
+                if p.tokens[binding].text == name || p.tokens[binding].text == "(" ||
+                    p.tokens[binding].text == "[" { break true }
+            } else { false }
+            if !shadowed { hint = p.result.clone() }
+        }
+    }
     if hint == "" && p.result.starts_with("(") && !by_ref && name != "_" &&
         (sequence_at(p.tokens, p.pos, ["Arc", "::", "new", "("]) ||
          sequence_at(p.tokens, p.pos, ["std", "::", "sync", "::", "Arc", "::", "new", "("])) {
@@ -440,6 +453,16 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     if byte_slot_pointer(value.ty) && hint.starts_with("#AddrMut<") {
         let item = if value.ty == "#ByteSlotWritePtr" { "u8" } else { "#MaybeUninit<u8>" }
         require_type(at, type_args(hint)[0], item)?
+        hint = value.ty.clone()
+    }
+    if p.allocations && value.ty.starts_with("#AddrMut<") && value.slice_origin != "" &&
+        (hint.starts_with("#AddrConst<") || hint.starts_with("#Const<")) {
+        let item = type_args(value.ty)[0]
+        require_type(at,type_args(hint)[0],item)?
+        let tag = p.slot_owner(value.slice_origin,item)
+        if tag == "" { fail error_at(at,"missing inline pointer storage") }
+        value.code = "({ let address = ${value.code}; let cursor:TtStorageCursor = if address.inline_slot { let .$tag(slots) = ${value.slice_origin} else { assert false }; assert slots.2 == address.addr; .Inline(tt_full(slots.1.len())) } else { .Allocation(address) }; cursor })"
+        value.ty = "#SelectedConst<$item>"
         hint = value.ty.clone()
     }
     if hint.starts_with("#Const<") && value.ty.starts_with("#AddrConst<") {
@@ -716,7 +739,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         p.locals[i].loan_end = p.last_local_use(name)
         return "let $code: TtStorageCursor = .Inline(${value.code})"
     }
-    if value.ty.starts_with("#BoundNonNull<") || value.ty.starts_with("Option<#BoundNonNull<") || value.ty.starts_with("#SlotMut<") || value.ty.starts_with("#SlotConst<") || backed_ptr(value.ty) || wide_ptr(value.ty) || value.ty.starts_with("#ArrayPtr<") || byte_slot_pointer(value.ty) {
+    if value.ty.starts_with("#SelectedConst<") || value.ty.starts_with("#BoundNonNull<") || value.ty.starts_with("Option<#BoundNonNull<") || value.ty.starts_with("#SlotMut<") || value.ty.starts_with("#SlotConst<") || backed_ptr(value.ty) || wide_ptr(value.ty) || value.ty.starts_with("#ArrayPtr<") || byte_slot_pointer(value.ty) {
         if writable { fail error_at(at, "reassigning collection pointers is unsupported") }
         let i = p.locals.len()-1
         let last = p.last_local_use(name)
@@ -1699,10 +1722,12 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     require_type(at, "bool", cond.ty)?
     // A write in one arm cannot initialize a moved slot on the other path.
     let vacant: Vec<u64> = []
+    let active: Vec<u64> = []
     if !p.destructors.is_empty() {
         for i in 0..p.locals.len() {
             let b = p.locals[i]
             if b.deferred_drop && b.ty == "#dropped" && b.dropped_ty != "" && b.roots.is_empty() { vacant.push(i) }
+            if b.deferred_drop && b.ty != "#dropped" && b.roots.is_empty() && b.moved_fields.is_empty() { active.push(i) }
         }
     }
     let yes = p.block(hint)?
@@ -1713,6 +1738,16 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         p.locals[i].dropped_ty = p.locals[i].ty.clone()
         p.locals[i].ty = "#dropped"
     }
+    // Moving a destructor-bearing local in one branch does not move it
+    // on the other path. At the join, every reachable path must own it.
+    let moved: Vec<u64> = []
+    for i in active {
+        if p.locals[i].ty == "#dropped" && p.locals[i].dropped_ty != "" {
+            if yes.ty != "!" { moved.push(i) }
+            p.locals[i].ty = p.locals[i].dropped_ty.clone()
+            p.locals[i].dropped_ty = ""
+        }
+    }
     let code = "if ${cond.code} ${yes.code}"
     let ty = "()"
     let roots: Vec<str> = []
@@ -1720,6 +1755,12 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     if p.eat("else") {
         let expected = if hint == "" && yes.ty != "!" { yes.ty.clone() } else { hint.clone() }
         let other = if p.at("if") { p.expression(0, expected)? } else { p.block(expected)? }
+        for i in active {
+            if !moved.contains(i) && other.ty == "!" && p.locals[i].ty == "#dropped" && p.locals[i].dropped_ty != "" {
+                p.locals[i].ty = p.locals[i].dropped_ty.clone()
+                p.locals[i].dropped_ty = ""
+            }
+        }
         if yes.tuple_target.is_some() || other.tuple_target.is_some() {
             fail error_at(at, "destructure the borrowed tuple before branching")
         }
@@ -1762,6 +1803,13 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         code.push(" else ${other.code}")
     } else {
         require_type(at, "()", yes.ty)?
+    }
+    for i in moved {
+        if p.locals[i].ty != "#dropped" {
+            p.locals[i].dropped_ty = p.locals[i].ty.clone()
+            p.locals[i].ty = "#dropped"
+            p.locals[i].drop_depth = p.depth+1
+        }
     }
     Expr { code, ty, block_like: true, roots, exclusive_root }
 }

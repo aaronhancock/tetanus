@@ -482,13 +482,8 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
         if p.record(pointee(owner)).is_none() { fail p.error("expected a local IntoIterator type, found $owner") }
         p.impl_associated(["Item", "IntoIter"], free)?
         let iter = p.associated_types[0].ty.clone()
-        let item = p.associated_types[1].ty.clone()
         if p.associated_types[0].name == "Self::Item" {
             iter = p.associated_types[1].ty.clone()
-            item = p.associated_types[0].ty.clone()
-        }
-        if !p.prove_bound(iter, "Iterator<#AssocItem<$item>>", p.impl_types, []) {
-            fail p.error("IntoIter must implement Iterator with the declared Item")
         }
         let _ = p.attributes()?
         p.expect("fn")?

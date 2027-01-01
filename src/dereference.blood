@@ -383,6 +383,11 @@ fn Parser.index_call(mut p: Parser, v: Expr, at: lex.Token, mut_place: bool = fa
         return Expr { code: "tt_view($root, $call)", ty: output, writable: true, slice_origin: root,
                       slice_span: call, slice_parent: v.code.clone(), roots: borrow_roots(v) }
     }
+    if p.allocations && p.slot_owner(root,output) != "" {
+        let span = "({ let offset = $call; TtSpan { start: offset, end: offset+1u64 } })"
+        return Expr { code:call.clone(), ty:output.clone(), writable:true, indexed:true,
+                      slice_origin:root, slice_span:span, element_index:"0u64", roots:borrow_roots(v) }
+    }
     let slot = "$root[slot_${p.pos}]"
     return Expr { code: slot.clone(), ty: output.clone(), writable: true, entry_setup: "let slot_${p.pos} = $call",
                   entry_slot: slot, indexed: true }

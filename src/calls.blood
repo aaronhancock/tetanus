@@ -461,7 +461,11 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             exclusive_root = v.code.clone()
         }
         if v.named_place && p.shared_drop_record(ty) { p.transfer_local(v.code) }
-        if at.kind == "poll_value" && !is_ref(ty) && v.named_place {
+        if !is_ref(ty) && v.named_place && p.destructors.contains(type_name(v.ty)) && p.scalar_storage(v.ty) {
+            p.check_move(v,at)?
+            let taken = p.take_deferred(v)
+            if taken != v.code { p.move_deferred(v); v.code = taken }
+        } else if at.kind == "poll_value" && !is_ref(ty) && v.named_place {
             if p.cell_mode && p.cell_release(v.ty, v.code, 0)? != "" {
                 v.code = p.move_handle(v)?
             } else {
@@ -954,8 +958,19 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         let field = p.storage_parameter(owner,type_args(type_args(result)[0])[0])
         if field != "" && owner.ty.starts_with("&mut ") {
             let index = if p.cell_mode { 1u64 } else { 0u64 }
-            if !args[index].starts_with("mut ") || !p.at(";") { fail error_at(at,"destructure the borrowed storage tuple immediately") }
+            if !args[index].starts_with("mut ") || (!p.at(";") && !sequence_at(p.tokens,p.pos,[".","0"])) { fail error_at(at,"destructure the borrowed storage tuple immediately") }
             slice_origin = "${args[index][4..]}${field[owner.code.len()..]}"
+            p.check_backing(slice_origin,at)?
+        }
+    }
+    if p.allocations && integer_pointer(result) && p.functions[target].params.len() == 1 {
+        let owner = p.functions[target].params[0]
+        let field = p.storage_parameter(owner,type_args(result)[0])
+        if field != "" && is_ref(owner.ty) {
+            let index = if p.cell_mode { 1u64 } else { 0u64 }
+            let arg = args[index]
+            let place = if arg.starts_with("mut ") { arg[4..].clone() } else { arg.clone() }
+            slice_origin = "$place${field[owner.code.len()..]}"
             p.check_backing(slice_origin,at)?
         }
     }

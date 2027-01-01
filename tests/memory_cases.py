@@ -213,6 +213,25 @@ impl Storage {
 """
 
 POSITIVE = {
+    "forget_owns_the_value_on_only_one_path": """
+struct Handle { id: u32 }
+impl Drop for Handle {
+    fn drop(&mut self) { println!("drop {}", self.id); }
+}
+impl Handle {
+    fn finish(self, forget: bool) -> u32 {
+        let id = self.id;
+        if forget { std::mem::forget(self); } else { println!("keep {}", self.id); }
+        id
+    }
+}
+fn main() {
+    let first = Handle { id: 1 };
+    let second = Handle { id: 2 };
+    println!("{}", first.finish(true));
+    println!("{}", second.finish(false));
+}
+""",
     "slice_through_wrapped_pointer_and_tuple": """
 use std::{alloc::Layout, mem::MaybeUninit, ptr::NonNull, slice};
 trait Array { type Item; }
@@ -1011,6 +1030,15 @@ fn main() {
 }
 
 INVALID = {
+    "forget_moves_the_value_out_of_the_join": """
+struct Handle { id: u32 }
+impl Drop for Handle { fn drop(&mut self) {} }
+fn choose(value: Handle, forget: bool) {
+    if forget { std::mem::forget(value); }
+    println!("{}", value.id);
+}
+fn main() { choose(Handle { id: 1 }, false); }
+""",
     "allocator_call_requires_unsafe": """
 use std::alloc::Layout;
 fn main() { let _ = std::alloc::alloc(Layout::new::<i32>()); }

@@ -1321,6 +1321,11 @@ priv fn Parser.replace_call(mut p: Parser, at: lex.Token, hint: str) -> Expr fai
 fn Parser.memory_operation(mut p: Parser, at: lex.Token, hint: str, statement: bool) -> Expr fails { Diagnostic } {
     p.expect("::")?
     if at.text == "std" || at.text == "core" {
+        if p.at("slice") && (sequence_at(p.tokens,p.pos,["slice","::","from_raw_parts_mut"]) ||
+            sequence_at(p.tokens,p.pos,["slice","::","from_raw_parts"])) {
+            let module = p.take()?
+            return p.associated(module,hint)?
+        }
         if p.eat("cmp") { return p.cmp_call(at)? }
         if at.text == "std" && p.eat("alloc") {
             p.expect("::")?
@@ -1442,6 +1447,30 @@ fn Parser.memory_function(mut p: Parser, at: lex.Token, name: str, hint: str = "
         if ty == "" || ty == "_" || (!explicit && statement && p.at(";")) { fail error_at(at, "zeroed needs a type annotation") }
         p.validate_type(ty)?
         return expr(p.zero_storage(ty, at, 0)?, ty)
+    }
+    if name == "forget" {
+        let expected = ""
+        if p.eat("::") {
+            let types = p.type_list()?
+            if types.len() != 1 { fail error_at(at,"forget expects a single type") }
+            expected = types[0].clone()
+        }
+        p.expect("(")?
+        let value = p.expression(0,expected)?
+        p.finish_args()?
+        require_type(at,expected,value.ty)?
+        p.check_move(value,at)?
+        if value.guard_frozen || !p.scalar_storage(value.ty) { fail error_at(at, "forget requires plain owned storage") }
+        if p.copy_capture(value.ty) { return expr("({ let _ = ${value.code} })","()") }
+        if !value.named_place { return expr("({ let _ = move (${value.code}) })","()") }
+        for owner in p.locals {
+            if owner.loan_end >= p.pos && owner.roots.contains(value.code) { fail error_at(at,"cannot forget borrowed storage") }
+        }
+        let slot = for b in p.locals { if b.code == value.code { break b.clone() } } else { fail error_at(at,"forget requires a local") }
+        if !slot.moved_fields.is_empty() || slot.drop_writeback != "" || !slot.drop_fields.is_empty() { fail error_at(at,"expected intact owned storage") }
+        p.move_deferred(value)
+        if slot.deferred_drop { return expr("({ live_${value.code} = false })","()") }
+        return expr("({ let _ = move ${value.code} })","()")
     }
     if name == "drop" { return p.drop_value()? }
     if name == "swap" { return p.swap_call(at)? }

@@ -247,7 +247,7 @@ fn Parser.ptr_free_call(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         p.expect(",")?
         return p.ptr_copy(source, op, false)?
     }
-    if source.ty.starts_with("#SelectedMut<") {
+    if source.ty.starts_with("#SelectedMut<") || source.ty.starts_with("#SelectedConst<") {
         if op.text == "write" { p.expect(",")? }
         return p.selected_pointer(source, op)?
     }
@@ -555,6 +555,12 @@ fn Parser.heap_access(mut p: Parser, ptr: Expr, at: lex.Token) -> Expr fails { D
     if !integer.valid(item) || integer.wide(item) { fail error_at(at, "unsupported allocation element") }
     let width = scalar_width(item) ?? fail error_at(at, "unsupported element width")
     let op = at.text
+    let tag = p.slot_owner(ptr.slice_origin,item)
+    if tag != "" && (op == "add" || op == "sub" || op == "read" || op == "write") {
+        let ty = if ptr.ty.starts_with("#AddrConst<") { "#SelectedConst<$item>" } else { "#SelectedMut<$item>" }
+        let code = "({ let address = ${ptr.code}; let cursor:TtStorageCursor = if address.inline_slot { let .$tag(slots) = ${ptr.slice_origin} else { assert false }; assert slots.2 == address.addr; .Inline(tt_full(slots.1.len())) } else { .Allocation(address) }; cursor })"
+        return p.selected_pointer(Expr { code,ty,slice_origin:ptr.slice_origin.clone() },at)?
+    }
     let align = if op.ends_with("_unaligned") { 1u64 } else { width }
     if op == "add" || op == "sub" {
         let n = p.arg_code("usize")?
@@ -594,6 +600,7 @@ fn Parser.selected_pointer(mut p: Parser, ptr: Expr, at: lex.Token) -> Expr fail
     }
     if op != "read" && op != "write" { fail error_at(at, "expected an element read or write") }
     let writing = op == "write"
+    if writing && ptr.ty.starts_with("#SelectedConst<") { fail error_at(at,"expected a mutable pointer") }
     if writing { setup.push("let operand = ${p.arg_code(item)?}; ") }
     p.finish_args()?
     let root = ptr.slice_origin

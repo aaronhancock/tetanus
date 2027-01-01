@@ -92,6 +92,15 @@ fn Parser.scalar_storage(p: Parser, ty: str, depth: u64 = 0) -> bool {
     // transfers responsibility for destruction to the destination.
     if copy_scalar(ty) || ty.starts_with("#PhantomData<") || (p.cell_mode && ty.starts_with("#Cell<")) { return true }
     if depth >= 32 || ty.len() > 4096 { return false }
+    if p.allocations && ty.starts_with("#NonNull<") { return true }
+    if p.allocations && ty.starts_with("#MaybeUninit<[") && inline_array(type_args(ty)[0]) { return true }
+    if p.allocations && p.slot_variant(ty,"") != "" && p.enum_index(type_name(ty)) is .Some(n) {
+        let e = p.enums[n]
+        for v in e.variants {
+            if v.ty != "" && !p.scalar_storage(substitute(v.ty,e.arguments(ty)),depth+1) { return false }
+        }
+        return true
+    }
     if ty.starts_with("(") {
         for field in type_args(ty) { if !p.scalar_storage(field, depth+1) { return false } }
         return true

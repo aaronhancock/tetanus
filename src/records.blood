@@ -419,6 +419,10 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
         let byte_field = p.byte_record_field(record.name)
         let text = if field.code == byte_field { slice_bounds(value) }
             else if shared_slice(pattern) || mutable_slice(pattern) { "tt_vec(${value.code})" } else { copy_borrow(value) }
+        if value.named_place && !is_ref(value.ty) && p.destructors.contains(type_name(value.ty)) {
+            let taken = p.take_deferred(value)
+            if taken != value.code { p.move_deferred(value); text = taken }
+        }
         if p.scalar_loan_field(record, field) {
             if value.scalar_loan == "" { fail error_at(key, "stored mutable scalar borrows need a stable local or carried input") }
             p.move_scalar_loan(value, key)?

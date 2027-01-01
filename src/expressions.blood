@@ -149,6 +149,18 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
         if p.eat(".") {
             if left.tuple_target.is_some() { fail p.error("destructure the borrowed tuple before accessing its fields") }
             if p.custom_iterator(left) { left = p.adapt_iterator(left)?; continue }
+            if p.at("into_iter") && p.record(left.ty).is_some() && p.supports_bound(left.ty, "IntoIterator") &&
+                p.function("${type_name(left.ty)}::into_iter").is_none() {
+                let at = p.take()?
+                p.expect("(")?
+                p.finish_args()?
+                left = p.into_iterator(left, at)?
+                continue
+            }
+            if p.at("collect") && p.user_iterator(left.ty) && p.function("${type_name(left.ty)}::collect").is_none() {
+                left = p.collect_user_iterator(left, hint)?
+                continue
+            }
             // count consumes the iterator without revealing its hidden item.
             if hidden_iterator(left.ty) || (p.at("count") && left.ty.starts_with("#Hidden") &&
                 (type_args(left.ty)[1] == "Iterator" || type_args(left.ty)[1].starts_with("#Sequence<"))) {
@@ -666,7 +678,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         }
         if exclusive && v.element_index != "" && p.result.starts_with("&mut ") && !mutable_slice(p.result) {
             return Expr { code: v.code.clone(), ty: "&mut ${v.ty}", slice_origin: v.slice_origin.clone(),
-                          element_index: v.element_index.clone() }
+                          element_index: v.element_index.clone(), slice_span:v.slice_span.clone() }
         }
         if exclusive && v.slice_span != "" && v.ty.starts_with("[") {
             return Expr { code: v.code.clone(), ty: "&mut ${v.ty}", slice_origin: v.slice_origin.clone(),

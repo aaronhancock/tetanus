@@ -715,7 +715,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         p.expect(")")?
         return Expr { code: recv.code.clone(), ty: "#SelectedMut<${type_args(ty)[0]}>", slice_origin: recv.slice_origin.clone() }
     }
-    if ty.starts_with("#SelectedMut<") && p.eat("(") { return p.selected_pointer(recv, at)? }
+    if (ty.starts_with("#SelectedMut<") || ty.starts_with("#SelectedConst<")) && p.eat("(") { return p.selected_pointer(recv, at)? }
     if ty.starts_with("#BoundNonNull<") && name == "as_ptr" {
         p.expect("(")?
         p.expect(")")?
@@ -907,13 +907,19 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     // Prefer methods on the wrapper. Only project a dynamic target after
     // exhausting the receiver's own inherent and trait candidates.
     if p.at("(") && p.record(ty).is_some() {
-        let write = name == "push" || name == "push_str" || name == "pop" || name == "clear"
+        let write = name == "push" || name == "push_str" || name == "pop" || name == "clear" || name == "reverse"
         if write || name == "len" || name == "is_empty" {
             let source = recv.clone()
             source.ty = ty.clone()
             source.writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
             if p.project_deref(source, at, write)? is .Some(target) &&
-                (target.ty.starts_with("Vec<") || target.ty == "String") {
+                (target.ty.starts_with("Vec<") || target.ty == "String" ||
+                 (slice_type(target.ty) && (name == "reverse" || name == "len" || name == "is_empty"))) {
+                if slice_type(target.ty) && write {
+                    let slice = target.clone()
+                    slice.ty = "&mut ${target.ty}"
+                    return p.standard_method(slice, at, hint)?
+                }
                 p.pos -= 1
                 let result = p.member(target, hint)?
                 if target.box_setup != "" { result.code = "({ ${target.box_setup}${result.code} })" }

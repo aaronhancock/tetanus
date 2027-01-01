@@ -633,6 +633,7 @@ fn Parser.signature(mut p: Parser, inherited: Vec<(str, str)> = []) fails { Diag
             calls.push("deref")
             calls.push("deref_mut")
         }
+        if t.text == "reverse" && p.at("(") { calls.push("deref_mut") }
         if t.text == "mut" && p.at("*") { calls.push("deref_mut") }
         if t.text == "drop_in_place" && (p.at("(") || p.at("::")) { calls.push("drop") }
         // A local function pointer can invoke its initializer indirectly.
@@ -891,6 +892,17 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
         }
     }
     for rule in p.trait_impls {
+        if rule.name == "IntoIterator" && p.trait_index("IntoIterator").is_none() {
+            let iter = rule.associated[0].ty.clone()
+            let item = rule.associated[1].ty.clone()
+            if rule.associated[0].name == "Self::Item" {
+                iter = rule.associated[1].ty.clone()
+                item = rule.associated[0].ty.clone()
+            }
+            if !p.prove_bound(iter, "Iterator<#AssocItem<$item>>", rule.generic, []) {
+                fail error_at(p.tokens[p.functions[rule.methods[0]].start], "IntoIter must implement Iterator with the declared Item")
+            }
+        }
         if rule.name != "Copy" || p.trait_index("Copy").is_some() { continue }
         let .Some(index) = p.record(rule.owner) else { continue }
         let record = p.records[index]
@@ -998,7 +1010,8 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
             p.pos = resume
         }
     }
-    if !sig.params.is_empty() && sig.params[0].name == "self" && sig.params[0].ty == "Box<${sig.owner}>" &&
+    if !sig.params.is_empty() && sig.params[0].name == "self" && (sig.params[0].ty == "Box<${sig.owner}>" ||
+        (!is_ref(sig.params[0].ty) && p.destructors.contains(type_name(sig.params[0].ty)) && p.scalar_storage(sig.params[0].ty))) &&
         p.needs_drop(sig.params[0].ty)? {
         let slot = sig.params[0].code
         let drop = p.drop_call(sig.params[0].ty, slot, p.tokens[sig.start])?

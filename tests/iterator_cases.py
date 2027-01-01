@@ -17,6 +17,30 @@ FACTORY = """
 """
 
 PROGRAMS = {
+    "owned_into_iterator_collects_and_drops": """
+        struct Input { n: i32 }
+        struct Cursor { n: i32 }
+        impl IntoIterator for Input {
+            type Item = i32;
+            type IntoIter = Cursor;
+            fn into_iter(self) -> Cursor { Cursor { n: self.n } }
+        }
+        impl Iterator for Cursor {
+            type Item = i32;
+            fn next(&mut self) -> Option<i32> {
+                println!("next {}", self.n);
+                if self.n == 0 { None } else { self.n -= 1; Some(self.n) }
+            }
+        }
+        impl Drop for Cursor {
+            fn drop(&mut self) { println!("drop {}", self.n); }
+        }
+        fn consume(n: i32) -> Vec<i32> { Input { n }.into_iter().collect() }
+        fn main() {
+            println!("{:?}", consume(2));
+            println!("{:?}", consume(0));
+        }
+    """,
     "borrowed_records_outlive_cursor": """
         struct Row { name: String }
         struct Rows { data: Vec<Row> }

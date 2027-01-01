@@ -839,6 +839,25 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         }
         tuple_roots.push(if tracked_reference(next.ty) { borrow_roots(next) } else { next.roots.clone() })
         if next.named_place && p.shared_drop_record(next.ty) { p.transfer_local(next.code) }
+        if p.allocations && values.len() == 1 && hint == p.result && storage_tuple(hint) &&
+            next.ty == "&mut usize" && p.defining_function is .Some(id) && p.functions[id].params.len() == 1 {
+            let param = p.functions[id].params[0]
+            let root = p.storage_parameter(param,type_args(types[0])[0])
+            if root != "" && param.ty.starts_with("&mut ") {
+                let places = p.storage_targets(root,first)?
+                if next.selector != "" {
+                    let valid = for b in p.locals {
+                        if b.code == next.selector && b.targets.len() == 1 {
+                            let t = b.targets[0]
+                            break t.owner == places[1].owner && t.variant == places[1].variant && t.field == places[1].field
+                        }
+                    } else { false }
+                    if !valid { fail error_at(first,"unexpected storage projection") }
+                    next.code = "1u64"
+                } else if next.code == places[0].owner { next.code = "0u64" }
+                else { fail error_at(first,"expected a loan of the input storage length") }
+            }
+        }
         values.push(p.by_value(next))
         types.push(next.ty.clone())
         if !p.eat(",") { p.expect(")")?; break }
@@ -959,9 +978,8 @@ fn Parser.tuple_let(mut p: Parser, borrowed: bool = false) -> str fails { Diagno
         types[i] = pointee(types[i])
     }
     let storage = value.slice_origin != "" && storage_tuple(value.ty)
-    if storage && refs[1] != "&mut " && names[1] != "_" {
-        fail error_at(at,"borrowed storage length requires an immediate Copy pattern")
-    }
+    let length_slot = std.u64.MAX
+    if storage && type_args(value.ty)[1] != "&mut usize" { fail error_at(at,"expected a usize storage length") }
     if split_result(value.ty) { return p.bind_pair(value, names, at)? }
     if !implicit && value.field_loans.len() == types.len() && !writes.contains(true) && !refs.contains("&") && !refs.contains("&mut ") {
         return p.bind_box_fields(value.field_loans, names, types)
@@ -976,6 +994,7 @@ fn Parser.tuple_let(mut p: Parser, borrowed: bool = false) -> str fails { Diagno
             p.locals[slot].loan_end = p.last_local_use(names[i])
         } else {
             output.push(p.bind(names[i], types[i], writes[i]))
+            if storage && i == 1 { length_slot = p.locals.len()-1 }
             if storage && i == 0 { p.locals[p.locals.len()-1].slice_origin = value.slice_origin.clone() }
             if tracked_reference(types[i]) && i < value.tuple_roots.len() && !value.tuple_roots[i].is_empty() {
                 let slot = p.locals.len()-1
@@ -990,6 +1009,21 @@ fn Parser.tuple_let(mut p: Parser, borrowed: bool = false) -> str fails { Diagno
     let source = if types.len() == 2 && shared_slice(types[0]) && shared_slice(types[1]) && !value.named_place { value.code.clone() }
         else if p.copy_capture(value.ty) { "(${value.code}).clone()" } else { stored_value(value) }
     let suffix = ""
+    if length_slot != std.u64.MAX {
+        let places = p.storage_targets(value.slice_origin,at)?
+        if refs[1] == "&mut " {
+            let loan = p.locals[length_slot].clone()
+            loan.targets = places.clone()
+            loan.code = "selected_${output[1]}"
+            suffix = "; let ${output[1]} = ${loan.read_selected()}"
+            output[1] = loan.code.clone()
+        } else {
+            p.selectors = true
+            p.locals[length_slot].targets = places.clone()
+            p.locals[length_slot].loan_end = p.last_local_use(names[1])
+            p.locals[length_slot].roots = [value.slice_origin.split(".")[0].clone()]
+        }
+    }
     if value.tuple_target is .Some(t) && names[1] != "_" && refs[1] == "" {
         let slot = p.locals.len()-1
         p.selectors = true

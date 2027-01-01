@@ -314,6 +314,7 @@ fn Parser.iterator_impl(mut p: Parser, lifetimes: Vec<str>) fails { Diagnostic }
 }
 
 fn Parser.into_iterator(mut p: Parser, source: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    if p.const_context { fail error_at(at, "non-const call in const function") }
     p.check_move(source, at)?
     let i = p.resolve_method(source.ty, "IntoIterator", "into_iter", at)?
     let f = p.functions[i].clone()
@@ -323,8 +324,10 @@ fn Parser.into_iterator(mut p: Parser, source: Expr, at: lex.Token) -> Expr fail
     let idx = if args.is_empty() { i } else { p.specialize(f, args, at)? }
     let prefix = if p.cell_mode { "heap, " } else { "" }
     let suffix = if f.io { "?" } else { "" }
-    if !p.copy_capture(source.ty) { p.transfer_local(source.code) }
-    expr("${target_fn(p.functions[idx], idx)}(${prefix}move ${source.code})$suffix", p.functions[idx].result)
+    let taken = p.take_deferred(source)
+    if taken != source.code { p.move_deferred(source) }
+    else if !p.copy_capture(source.ty) { p.transfer_local(source.code) }
+    expr("${target_fn(p.functions[idx], idx)}(${prefix}move $taken)$suffix", p.functions[idx].result)
 }
 
 fn Parser.user_iterator(p: Parser, ty: str) -> bool {
@@ -384,8 +387,7 @@ fn Parser.iter_body(mut p: Parser, start: lex.Token, base: u64, roots: Vec<str> 
     body.code
 }
 
-fn Parser.user_iter_loop(mut p: Parser, name: str, writable: bool, first: Expr, start: lex.Token) -> str fails { Diagnostic } {
-    let owner = type_args(first.ty)[0]
+fn Parser.user_iterator_next(mut p: Parser, owner: str, start: lex.Token) -> u64 fails { Diagnostic } {
     let .Some(index) = p.function("${type_name(owner)}::next") else { fail error_at(start, "unknown Iterator implementation") }
     let idx = index
     if !p.functions[index].generic.is_empty() {
@@ -395,6 +397,38 @@ fn Parser.user_iter_loop(mut p: Parser, name: str, writable: bool, first: Expr, 
         p.resolve_bounds(mut map, start)?
         idx = p.specialize(generic, map, start)?
     }
+    idx
+}
+
+fn Parser.collect_user_iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
+    let at = p.take()?
+    if p.const_context { fail error_at(at, "non-const call in const function") }
+    let target = p.iter_target(at, hint)?
+    let index = p.user_iterator_next(recv.ty, at)?
+    let item = type_args(p.functions[index].result)[0]
+    let call = target_fn(p.functions[index], index)
+    let suffix = if p.functions[index].io { "?" } else { "" }
+    let result = "Vec<$item>"
+    if !target.starts_with("Vec<") || is_ref(item) { fail error_at(at, "expected a vector of owned iterator elements") }
+    require_type(at, target, result)?
+    p.expect("(")?
+    p.finish_args()?
+    p.check_move(recv, at)?
+    let cursor = "collect_cursor_${p.pos}"
+    let taken = p.take_deferred(recv)
+    if taken != recv.code { p.move_deferred(recv) }
+    else if !p.copy_capture(recv.ty) { p.transfer_local(recv.code) }
+    let cleanup = p.drop_call(recv.ty, cursor, at)?
+    let drop = if cleanup == "" { "" } else { "defer { $cleanup }; " }
+    let prefix = if p.cell_mode { "heap, " } else { "" }
+    let next = "$call(${prefix}mut $cursor)$suffix"
+    let ty = p.storage_type(result)?
+    expr("({ let $cursor = move ($taken); ${drop}let result: $ty = []; while true { let .Some(item) = move ($next) else { break }; result.push(move item) }; result })", result)
+}
+
+fn Parser.user_iter_loop(mut p: Parser, name: str, writable: bool, first: Expr, start: lex.Token) -> str fails { Diagnostic } {
+    let owner = type_args(first.ty)[0]
+    let idx = p.user_iterator_next(owner, start)?
     if p.needs_drop(owner)? { fail error_at(start, "iterator destruction on early exit is unsupported") }
     let f = p.functions[idx]
     let item = type_args(f.result)[0]
