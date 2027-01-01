@@ -24,6 +24,36 @@ pub mod future { pub use super::block_on; }
 """
 
 PASS = {
+    "function_items": ("""
+use std::future::Future;
+async fn work(n: i32) -> i32 { print!("poll "); n + 1 }
+async fn other(n: i32) -> i32 { print!("other "); n * 2 }
+fn input(n: i32) -> i32 { print!("arg "); n }
+fn call<F, R>(constructor: F, n: i32, drive: bool) -> i32
+where F: FnOnce(i32) -> R, R: Future<Output = i32> {
+    let future = constructor(input(n));
+    print!("built ");
+    if drive { pollster::block_on(future) } else { drop(future); 0 }
+}
+fn main() {
+    let constructor = work;
+    println!("{}", call(constructor, 41, false));
+    println!("{}", call(constructor, 41, true));
+    println!("{}", call(other, 21, true));
+}
+""", "arg built 0\narg built poll 42\narg built other 42\n"),
+    "function_item_frame_layout": ("""
+async fn empty() {}
+async fn mixed(_: u8, _: u32) {}
+fn main() {
+    let first = empty;
+    let second = mixed;
+    let x = first();
+    let y = second(1, 2);
+    println!("{} {} {}", std::mem::size_of_val(&x), std::mem::size_of_val(&y),
+             std::mem::align_of_val(&y));
+}
+""", "1 8 4\n"),
     "sync_future_consumer": ("""
 use std::future::Future;
 fn forget<R, Work, F>(_: Work, callback: F, n: i32) -> i32
@@ -527,6 +557,42 @@ fn main() { println!("{}", futures::executor::block_on(count())); }
 }
 
 REJECT = {
+    "function_item_frame_clone": ("""
+async fn work() {}
+fn main() {
+    let constructor = work;
+    let future = constructor();
+    let _ = future.clone();
+}
+""", "do not implement Clone"),
+    "function_item_nested_frame_clone": ("""
+async fn work() {}
+fn main() {
+    let constructor = work;
+    let future = Some(constructor());
+    let _ = future.clone();
+}
+""", "do not implement Clone"),
+    "function_item_frame_field": ("""
+async fn work(x: i32) -> i32 { x }
+fn main() {
+    let constructor = work;
+    let future = constructor(42);
+    println!("{}", future.arg0);
+}
+""", "arg0"),
+    "function_item_unpin": ("""
+use std::future::Future;
+async fn work() -> i32 { 42 }
+fn needs_unpin<F, R>(_: F) where F: FnOnce() -> R, R: Future<Output=i32> + Unpin {}
+fn main() { needs_unpin(work); }
+""", "unsatisfied bound"),
+    "function_item_output": ("""
+use std::future::Future;
+async fn work() -> i32 { 42 }
+fn needs_unsigned<F, R>(_: F) where F: FnOnce() -> R, R: Future<Output=u32> {}
+fn main() { needs_unsigned(work); }
+""", "unsatisfied bound"),
     "sync_consumer_rejects_closure": (
         "use std::future::Future; fn consume<F:Future<Output=i32>>(_:F){} "
         "fn main(){let _ = async {}; consume(||3);}", "future argument"),

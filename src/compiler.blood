@@ -95,6 +95,8 @@ struct Function {
 }
 
 struct Record {
+    async_frame: bool = false,
+    async_suspends: bool = false,
     invariant_lifetimes: Vec<str> = [],
     callback_regions: Vec<u64> = [],
     // Union members of the same type share one lowered storage location.
@@ -576,8 +578,14 @@ fn Parser.signature(mut p: Parser, inherited: Vec<(str, str)> = []) fails { Diag
 }
 
 fn Parser.structure(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
+    let token = p.tokens[p.pos].clone()
     let name = p.type_ident(derives.contains("repr(C)"))?
     p.record_body(name, derives)?
+    if token.async_frame {
+        let index = p.records.len()-1
+        p.records[index].async_frame = true
+        p.records[index].async_suspends = token.async_suspends
+    }
 }
 
 fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagnostic } {

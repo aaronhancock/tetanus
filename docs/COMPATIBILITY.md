@@ -17,7 +17,9 @@ Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 903/987 standalone progr
 
 Four of the 91 check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
 
-Trait inference revisits unresolved bounds when another bound supplies a type. A blanket implementation can infer a callback's return type from `FnOnce` and use a trait on that return type to determine the callback's associated output. The [trait resolution tests](../tests/resolution_cases.py) verify the result at runtime and reject a mismatched output. Passing an async function as a value still requires a constructor that preserves its future type.
+Eligible free async functions can be passed as values to generic callbacks. Calling the constructor evaluates and stores the owned arguments in a distinct future type. The [async tests](../tests/async_cases.py) compare argument evaluation, dropping the future before execution, polling it through a generic `Future::Output` bound, using distinct constructors with the same output type and measuring nonsuspending frame layout. The tests reject access to hidden fields, cloning, an `Unpin` requirement and incompatible outputs. Borrowed arguments, opaque outputs, layout and auto-trait proofs across suspension remain incomplete in this path.
+
+Trait inference revisits unresolved bounds when another bound supplies a type. A blanket implementation can infer a callback's return type from `FnOnce` and use a trait on that return type to determine the callback's associated output. The [trait resolution tests](../tests/resolution_cases.py) verify the result at runtime and reject a mismatched output.
 
 The upstream `regions/regions-lifetime-nonfree-late-bound` program matches Rust at runtime. Generic calls infer noncapturing closures inside `Box<F>` or `Option<Box<F>>` from a concrete `Fn` or `FnMut` bound. The [boxed closure tests](../tests/boxed_cases.py) call through the option and pass references with distinct lifetimes to a higher-ranked trait object. They reject a callback limited to `'static` and calls through an immutable `FnMut` box. Captured environments still need separate lowering in this path.
 
@@ -795,7 +797,7 @@ The reference is stable Rust with rustc 1.94.1 and Cargo on Apple Silicon macOS.
 | Layout and initialization | Partial | Selected size, alignment and `MaybeUninit` operations. Do not assume Rust ABI compatibility. |
 | [Reference counting and interior mutability](../tests/cell_cases.py) | Partial | Selected `Cell`, `Rc`, `Weak` and `RefCell` operations with shared storage and dynamic `RefCell` borrow checks. The shared object store is single-threaded. |
 | Destruction and unwinding | Partial | Selected local destructors and explicit drops work. General drop analysis and panic unwinding remain unsupported. Custom async cleanup blocks Tokio source translation. |
-| [Async functions](../tests/async_cases.py) | Partial | Blocks, closures, selected methods, boxed futures, lazy factories and conservative `Send` checks. |
+| [Async functions](../tests/async_cases.py) | Partial | Blocks, closures, selected methods, boxed futures, lazy factories, free function items with owned arguments and conservative `Send` checks. |
 | [Futures and executors](../tests/polling_cases.py) | Partial | Ready futures, self-waking polling, selected `block_on` calls and simple `pin!` loops with a no-op waker. External wakeups and a general Tokio executor are unsupported. |
 | Threads and synchronization | Partial | Selected threads, channels and local scalar mutex guards. Broad atomic and synchronization semantics are unverified. |
 | [Foreign functions](../tests/native_calls.py) | Partial | Explicit Unix math symbols and C integer `abs` with checked signatures. Independent builds need Blood permissions and native libraries. |

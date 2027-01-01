@@ -574,13 +574,16 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
                 return p.prove_bound(pointee(ty), required, assumptions, path)
             }
             if p.record(ty) is .Some(i) {
+                let record = p.records[i]
+                // An async function's future is !Unpin. With suspension,
+                // its auto traits also depend on live locals in the body.
+                if record.async_frame && (bound == "Unpin" || record.async_suspends) { return false }
                 // Auto traits are structural. A recursive occurrence on
                 // the same obligation is coinductive through indirection.
                 let obligation = "$ty:$bound"
                 if path.contains(obligation) { return true }
                 let next = path.clone()
                 next.push(obligation)
-                let record = p.records[i]
                 let args = record.types_for(ty)
                 for b in record.fields {
                     if !p.prove_bound(substitute(b.ty, args), bound, assumptions, next) { return false }

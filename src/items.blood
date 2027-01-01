@@ -1340,7 +1340,18 @@ priv fn Parser.rust_layout(p: Parser, ty: str, at: lex.Token, depth: u64, align_
         let r = p.records[i]
         let subst = r.types_for(ty)
         let layout = RustLayout { size: 0, align: r.requested_alignment() }
-        if !r.union_members.is_empty() {
+        if r.async_frame {
+            if r.async_suspends { fail error_at(at, "layout of a future with suspension is unknown") }
+            // A nonsuspending coroutine has its arguments and a state
+            // byte. rustc groups its fields by descending alignment.
+            layout.size = 1
+            for f in r.fields {
+                let part = p.rust_layout(substitute(f.ty, subst), at, depth+1, align_only)?
+                if part.size > std.u64.MAX / 2 - layout.size { fail error_at(at, "future size overflow") }
+                layout.size += part.size
+                layout.align = std.num.max(layout.align, part.align)
+            }
+        } else if !r.union_members.is_empty() {
             for f in r.union_members {
                 let part = p.rust_layout(substitute(f.ty, subst), at, depth+1, align_only)?
                 layout.align = std.num.max(layout.align, part.align)

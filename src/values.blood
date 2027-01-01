@@ -826,7 +826,13 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         }
         return expr("($code).unsigned_abs()", "u${ty[1..]}")
     }
-    if name == "clone" { return expr("($code).clone()", ty) }
+    if name == "clone" {
+        if p.owns_async_frame(ty) {
+            if recv.ty == "&$ty" { return recv.clone() }
+            fail error_at(at, "async function futures do not implement Clone")
+        }
+        return expr("($code).clone()", ty)
+    }
     if name == "as_str" && ty == "String" { return expr(code, "&str") }
     if name == "to_string" && p.implements.contains("$ty:Display") {
         return expr(p.display_value(code, ty, at)?, "String")
