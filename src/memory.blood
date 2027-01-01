@@ -294,6 +294,37 @@ struct ByteBacking {
     bytes: str,
     slots: str,
     initialized: str,
+    valid: str = "",
+    legacy: str = "false",
+}
+
+fn borrowed_byte_slots(ty: str) -> bool {
+    ty == "&[#MaybeUninit<u8>]" || ty == "&mut [#MaybeUninit<u8>]"
+}
+
+fn byte_slots_view_input(ty: str, result: str) -> bool {
+    borrowed_byte_slots(ty) && result == "&[u8]"
+}
+
+fn Parser.byte_slots_input(p: Parser, ty: str, result: str) -> bool {
+    byte_slots_view_input(ty, result) || (borrowed_byte_slots(ty) && p.byte_record_field(result) != "")
+}
+
+// Select split storage at the allocation, before a borrow can expose
+// its address. Independent MaybeUninit arrays keep their existing layout.
+fn Parser.byte_planes_local(p: Parser, name: str) -> bool {
+    for i in p.pos..p.last_local_use(name) {
+        if i < 2 || !sequence_at(p.tokens, i, ["&"]) { continue }
+        let slot = if p.tokens[i+1].text == "mut" { i+2 } else { i+1 }
+        if p.tokens[slot].text != name || p.tokens[i-1].text != "(" { continue }
+        let function = if i >= 4 && p.tokens[i-3].text == "::" {
+            "${p.tokens[i-4].text}::${p.tokens[i-2].text}"
+        } else { p.tokens[i-2].text.clone() }
+        let .Some(j) = p.function(function) else { continue }
+        let f = p.functions[j]
+        if !f.params.is_empty() && p.byte_slots_input(f.params[0].ty, f.result) { return true }
+    }
+    false
 }
 
 fn Parser.byte_record_field(p: Parser, ty: str) -> str {
@@ -313,51 +344,52 @@ fn Parser.byte_record_field(p: Parser, ty: str) -> str {
 
 fn Parser.byte_record_backing(p: Parser, value: Expr, at: lex.Token) -> ByteBacking fails { Diagnostic } {
     if value.byte_backing is .Some(backing) { return backing.clone() }
-    if value.roots.len() != 1 { fail error_at(at, "byte slice record requires one backing collection") }
-    let root = value.roots[0]
+    let root = if value.slice_origin != "" { value.slice_origin.clone() }
+        else if value.roots.len() == 1 { value.roots[0].clone() } else { value.code.clone() }
     for b in p.locals {
         if b.name == "" || b.code != root { continue }
+        if b.byte_backing is .Some(backing) { return backing.clone() }
         let item = element(pointee(b.ty))
         if item == "u8" { return ByteBacking { bytes: root.clone(), slots: "", initialized: "true" } }
-        if item == "#MaybeUninit<u8>" { return ByteBacking { bytes: "", slots: root.clone(), initialized: "false" } }
+        if item == "#MaybeUninit<u8>" {
+            return ByteBacking { bytes: "", slots: root.clone(), initialized: "false", legacy: "true" }
+        }
     }
     fail error_at(at, "missing byte slice record backing")
 }
 
-fn Parser.byte_record_argument(p: Parser, value: Expr, ty: str, at: lex.Token, mut setup: str) -> str fails { Diagnostic } {
-    if !is_ref(ty) { fail error_at(at, "pass a byte slice record by reference") }
+fn Parser.byte_record_argument(p: Parser, value: Expr, ty: str, result: str, at: lex.Token, mut setup: str) -> str fails { Diagnostic } {
+    if !is_ref(ty) { fail error_at(at, "pass a byte slice or byte slice record by reference") }
     let backing = p.byte_record_backing(value, at)?
     let bytes = backing.bytes.clone()
     let slots = backing.slots.clone()
+    let valid = backing.valid.clone()
+    if bytes == "" && result == "&[u8]" {
+        fail error_at(at, "a borrowed byte prefix requires contiguous byte backing")
+    }
     let empty = "empty_backing_${p.pos}"
     if bytes == "" {
         setup.push("let $empty: [u8; 0] = []; ")
         bytes = empty.clone()
-    } else if slots == "" {
-        setup.push("let $empty: [Option<u8>; 0] = []; ")
-        slots = empty.clone()
+    }
+    if slots == "" {
+        slots = "slots_$empty"
+        setup.push("let $slots: [Option<u8>; 0] = []; ")
+    }
+    if valid == "" {
+        valid = "valid_$empty"
+        setup.push("let $valid: [bool; 0] = []; ")
     }
     let mode = mode_for(ty)
-    "$mode${value.code}, $mode$bytes, $mode$slots, ${backing.initialized}"
+    let input = if borrowed_byte_slots(ty) { slice_bounds(value) } else { "$mode${value.code}" }
+    "$input, $mode$bytes, $mode$slots, $mode$valid, ${backing.initialized}, ${backing.legacy}"
 }
 
-fn Parser.byte_record_slot(mut p: Parser, recv: Expr, span: str, at: lex.Token) -> Expr fails { Diagnostic } {
-    if sequence_at(p.tokens, p.pos, [".", "len", "(", ")"]) {
-        p.pos += 4
-        return expr("($span.end - $span.start)", "usize")
-    }
-    if sequence_at(p.tokens, p.pos, [".", "is_empty", "(", ")"]) {
-        p.pos += 4
-        return expr("($span.start == $span.end)", "bool")
-    }
+fn Parser.byte_record_slice(p: Parser, recv: Expr, span: str, at: lex.Token) -> Expr fails { Diagnostic } {
     let backing = p.byte_record_backing(recv, at)?
-    p.expect("[")?
-    let index = p.expression(0, "usize")?
-    require_type(at, "usize", index.ty)?
-    p.expect("]")?
-    if !p.at(".") { fail error_at(at, "borrowed byte slots require a storage method") }
     let writable = recv.ty.starts_with("&mut ") || (!is_ref(recv.ty) && recv.writable)
-    Expr { code: "tt_index($span, ${index.code})", ty: "#MaybeUninit<u8>", writable, indexed: true,
+    let ty = if writable { "&mut [#MaybeUninit<u8>]" } else { "&[#MaybeUninit<u8>]" }
+    Expr { code: span.clone(), ty, writable, slice_span: span.clone(),
         byte_backing: .Some(move backing), roots: borrow_roots(recv) }
 }
 
@@ -394,6 +426,17 @@ fn Parser.bind_pair(mut p: Parser, value: Expr, names: Vec<str>, at: lex.Token) 
 
 fn memory_support(code: str) -> str {
     let out = ""
+    if code.contains("tt_byte_prefix(") {
+        out.push(r#"
+fn tt_byte_prefix(bytes: [u8], valid: [bool], initialized: bool, legacy: bool, span: TtSpan) -> [u8] from { bytes } {
+    assert !legacy
+    if !initialized {
+        for i in span.start..span.end { assert valid[i] }
+    }
+    bytes[span.start..span.end]
+}
+"#)
+    }
     if code.contains("tt_initialized(") {
         out.push(r#"
 fn tt_initialized(bytes: [Option<u8>]) -> Vec<u8> {
@@ -411,7 +454,8 @@ fn tt_initialized(bytes: [Option<u8>]) -> Vec<u8> {
         // integer. The generated program traps before making a view.
         out.push("\nfn tt_no_storage<T>(_address: u64, _len: u64) -> [T] { assert false }\n")
     }
-    if code.contains("tt_index(") || code.contains("tt_full(") || code.contains("TtSpan") || code.contains("tt_cursor(") {
+    if code.contains("tt_index(") || code.contains("tt_full(") || code.contains("TtSpan") || code.contains("tt_cursor(") ||
+        code.contains("tt_byte_prefix(") {
         out.push(r#"
 @derive(Copy)
 struct TtSpan { start: u64, end: u64, lower: u64 = 0 }
@@ -564,9 +608,11 @@ fn Parser.storage_member(mut p: Parser, value: Expr, at: lex.Token) -> Expr fail
         }
         if value.byte_backing is .Some(backing) {
             let setup = "let index = ${value.code}; let byte = $rhs; "
-            if backing.slots == "" { return expr("({ $setup${backing.bytes}[index] = byte })", "()") }
             if backing.bytes == "" { return expr("({ $setup${backing.slots}[index] = .Some(byte) })", "()") }
-            return expr("({ ${setup}if ${backing.initialized} { ${backing.bytes}[index] = byte } else { ${backing.slots}[index] = .Some(byte) } })", "()")
+            let write = "${backing.bytes}[index] = byte"
+            if backing.valid != "" { write.push("; if !${backing.initialized} { ${backing.valid}[index] = true }") }
+            if backing.slots == "" { return expr("({ $setup$write })", "()") }
+            return expr("({ ${setup}if ${backing.legacy} { ${backing.slots}[index] = .Some(byte) } else { $write } })", "()")
         }
         let stored = if value.initialized_byte { rhs.clone() } else { "Option.Some<${blood_type(ty)}>($rhs)" }
         return expr("({ ${value.code} = $stored })", "()")
@@ -576,10 +622,12 @@ fn Parser.storage_member(mut p: Parser, value: Expr, at: lex.Token) -> Expr fail
     p.expect(")")?
     if value.byte_backing is .Some(backing) {
         let index = value.code
-        if backing.slots == "" { return expr("${backing.bytes}[$index]", ty) }
         let read = "let .Some(byte) = ${backing.slots}[index] else { assert false }; byte"
         if backing.bytes == "" { return expr("({ let index = $index; $read })", ty) }
-        return expr("({ let index = $index; if ${backing.initialized} { ${backing.bytes}[index] } else { $read } })", ty)
+        let native = if backing.valid == "" { "${backing.bytes}[index]" }
+            else { "assert ${backing.initialized} || ${backing.valid}[index]; ${backing.bytes}[index]" }
+        if backing.slots == "" { return expr("({ let index = $index; $native })", ty) }
+        return expr("({ let index = $index; if ${backing.legacy} { $read } else { $native } })", ty)
     }
     if value.initialized_byte { return expr(value.code, ty) }
     expr("({ let .Some(item) = ${value.code} else { assert false }; item })", ty)

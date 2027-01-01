@@ -619,6 +619,11 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             (p.tokens[p.pos-1].text == ")" || p.tokens[p.pos-1].text == "None") && p.copy_capture(v.ty)
         let temporary = variant_temp || record_temp || (array_temp && v.ty.starts_with("[") && v.ty.contains(";")) || v.literal_num != ""
         if exclusive && !v.writable && !temporary { fail error_at(t, "cannot mutably borrow an immutable binding") }
+        if v.ty == "[#MaybeUninit<u8>]" && v.byte_backing.is_some() {
+            let prefix = if exclusive { "&mut " } else { "&" }
+            v.ty = "$prefix${v.ty}"
+            return v
+        }
         if !is_ref(v.ty) && p.byte_record_field(v.ty) != "" {
             let prefix = if exclusive { "&mut " } else { "&" }
             return Expr { code: v.code.clone(), ty: "$prefix${v.ty}", roots: borrow_roots(v),
@@ -733,6 +738,10 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         }
         if v.ty == "#InitBytes" {
             if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
+            if v.byte_backing is .Some(backing) {
+                return Expr { code: "tt_byte_prefix(${backing.bytes}, ${backing.valid}, ${backing.initialized}, ${backing.legacy}, ${slice_bounds(v)})",
+                    ty: "[u8]", roots: borrow_roots(v) }
+            }
             return Expr { code: "tt_initialized(${v.code}).view_of()", ty: "[u8]", roots: borrow_roots(v) }
         }
         if v.ty.starts_with("#Const<") {
@@ -1263,6 +1272,11 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str) -> Expr fails { Diagnost
     if close == ")" && first != "" && p.eat(",") && !p.at(")") { fail p.error("expected one index") }
     if p.eat(close) {
         if first == "" { fail error_at(at, "expected an index") }
+        if item == "#MaybeUninit<u8>" && v.byte_backing.is_some() {
+            if !p.at(".") && !assignment(p.peek()) { fail error_at(at, "borrowed byte slots require a storage operation") }
+            return Expr { code: "tt_index(${slice_bounds(v)}, $first)", ty: item, writable, indexed: true,
+                byte_backing: v.byte_backing.clone(), roots: borrow_roots(v) }
+        }
         if item == "#MaybeUninit<u8>" && v.slice_span != "" && p.initialized_byte_backing(v.slice_origin) {
             // This is a byte place with a MaybeUninit view. Keep it a
             // place until a storage operation selects its representation.
@@ -1310,6 +1324,10 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str) -> Expr fails { Diagnost
             let lo = if first == "" { "0u64" } else { first.clone() }
             span = "tt_subrange($span, $lo, $last)"
         } else if first != "" { span = "tt_advance($span, $first)" }
+        if item == "#MaybeUninit<u8>" && v.byte_backing.is_some() && v.slice_span != "" {
+            return Expr { code: span.clone(), ty: slice, writable, roots: borrow_roots(v),
+                slice_span: span, byte_backing: v.byte_backing.clone() }
+        }
         return Expr { code: "$source[$first..$last]", ty: slice, writable, roots: borrow_roots(v),
                       slice_origin: slice_root(v), slice_span: span, slice_parent: v.code.clone() }
     }

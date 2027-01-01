@@ -472,6 +472,18 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     }
     if name == "_" { return "let _ = ${value.code}" }
     if value.ty.starts_with("#Pin<") { fail error_at(at, "local pin storage is unsupported") }
+    if borrowed_byte_slots(value.ty) && value.byte_backing.is_some() {
+        if by_ref || writable { fail error_at(at, "bind the borrowed byte range to an immutable local") }
+        let roots = borrow_roots(value)
+        let last = p.last_local_use(name)
+        let slot = p.bind(name, value.ty, false)
+        let i = p.locals.len()-1
+        p.locals[i].byte_backing = value.byte_backing.clone()
+        p.locals[i].slice_span = slot.clone()
+        p.locals[i].roots = roots.clone()
+        p.locals[i].loan_end = last
+        return "let $slot = ${slice_bounds(value)}"
+    }
     if value.slice_binding != "" && value.ty.starts_with("&mut ") {
         fail error_at(at, "storing a mutable borrow of a pinned slice binding is unsupported")
     }
@@ -540,6 +552,14 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     }
     if slice_cursor_type(value.ty) && value.named_place { p.transfer_local(value.code) }
     let code = p.bind(name, value.ty, writable)
+    if value.ty.starts_with("[#MaybeUninit<u8>; ") && p.byte_planes_local(name) {
+        let n = array_extent(value.ty)
+        let input = "init_$code"
+        let valid = "valid_$code"
+        p.locals[p.locals.len()-1].byte_backing = .Some(ByteBacking { bytes: code.clone(), slots: "",
+            initialized: "false", valid: valid.clone() })
+        return "let $input: [Option<u8>; $n] = ${value.code}; let $code: [u8; $n] = [0u8; $n]; let $valid: [bool; $n] = [false; $n]; for i in 0..${n}u64 { if $input[i] is .Some(byte) { $code[i] = byte; $valid[i] = true } }"
+    }
     p.locals[p.locals.len()-1].native_record_option = value.native_record_option
     if !writable { p.locals[p.locals.len()-1].pinned_suffix = value.pinned_suffix.clone() }
     if !p.borrow_aliases.is_empty() && p.tokens[type_start-1].text == ":" && p.record(value.ty).is_some() {
@@ -762,6 +782,14 @@ fn assignment(op: str) -> bool {
 fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     let op = p.take()?
     if !lhs.writable { fail error_at(op, "assignment requires a mutable binding or field") }
+    if lhs.ty == "#MaybeUninit<u8>" && lhs.byte_backing is .Some(backing) {
+        if op.text != "=" || backing.initialized != "false" || backing.legacy != "false" || backing.valid == "" {
+            fail error_at(op, "use write to update a borrowed byte slot")
+        }
+        let rhs = p.expression(0, lhs.ty)?
+        require_type(op, lhs.ty, rhs.ty)?
+        return "({ let next = ${rhs.code}; let i = ${lhs.code}; if next is .Some(byte) { ${backing.bytes}[i] = byte; ${backing.valid}[i] = true } else { ${backing.valid}[i] = false } })"
+    }
     if lhs.ty == "#PinSliceSlot" { return p.advance_pinned_slice(lhs, op)? }
     if pinned_slice_binding(lhs.ty) { fail error_at(op, "replacing a pinned slice reference is unsupported") }
     if p.scalar_loan_cells && p.scalar_loan_record(lhs.ty) { fail error_at(op, "rebind the record carrying a mutable loan in a new local") }

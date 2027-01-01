@@ -971,11 +971,14 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
             args.push("${b.code}: ${scalar_loan_type(b.ty)}")
         } else if hidden_borrow_payload(b.ty) {
             args.push("${b.code}: view ${p.parameter_storage(b.ty)?}")
-        } else if p.byte_record_field(b.ty) != "" {
+        } else if p.byte_record_field(b.ty) != "" || p.byte_slots_input(b.ty, sig.result) {
             if !is_ref(b.ty) { fail p.error("pass a byte slice record by reference") }
-            let backing = ByteBacking { bytes: "raw_${b.code}", slots: "slots_${b.code}", initialized: "raw_kind_${b.code}" }
-            args.push("$mode${b.code}: ${p.parameter_storage(pointer)?}, ${mode}${backing.bytes}: [u8], ${mode}${backing.slots}: [Option<u8>], ${backing.initialized}: bool")
+            let backing = ByteBacking { bytes: "raw_${b.code}", slots: "slots_${b.code}", initialized: "raw_kind_${b.code}",
+                valid: "valid_${b.code}", legacy: "legacy_${b.code}" }
+            let parameter = if borrowed_byte_slots(b.ty) { "${b.code}: TtSpan" } else { "$mode${b.code}: ${p.parameter_storage(pointer)?}" }
+            args.push("$parameter, ${mode}${backing.bytes}: [u8], ${mode}${backing.slots}: [Option<u8>], ${mode}${backing.valid}: [bool], ${backing.initialized}: bool, ${backing.legacy}: bool")
             p.locals[i].byte_backing = .Some(move backing)
+            if borrowed_byte_slots(b.ty) { p.locals[i].slice_span = b.code.clone() }
         } else if pinned_slice_binding(b.ty) {
             args.push("${b.code}: ${p.parameter_storage(pointee(pinned))?}, mut offset_${b.code}: u64")
         } else {
@@ -1005,8 +1008,11 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     if projection || p.result_slice_value(sig.result) || sig.opaque_view_return || native_option_view(sig.result) || p.record_option_view(sig.result) || sig.result == "#IoSlice" ||
         sig.result.starts_with("#TreeCursor<") || shared_slice_cursor(sig.result) || (shared_slice(sig.result) && !promoted) {
         let origins: Vec<str> = []
-        for input in sig.regions.inputs {
-            if sig.regions.outlives(input.1, sig.regions.output) { origins.push(input.0.clone()) }
+        for i in 0..sig.regions.inputs.len() {
+            let input = sig.regions.inputs[i]
+            if !sig.regions.outlives(input.1, sig.regions.output) { continue }
+            if !byte_slots_view_input(sig.params[i].ty, sig.result) { origins.push(input.0.clone()) }
+            if p.locals[i].byte_backing is .Some(backing) { origins.push(backing.bytes.clone()) }
         }
         out.push(" from { ${std.text.join(origins, ", ")} }")
     } else if !p.region_free_result(sig.result) {

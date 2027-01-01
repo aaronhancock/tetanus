@@ -360,6 +360,14 @@ priv fn Expr.box_field(v: Expr, field: str) -> str {
 
 fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
+    if recv.byte_backing.is_some() && borrowed_byte_slots(recv.ty) && (at.text == "len" || at.text == "is_empty") {
+        p.pos += 1
+        p.expect("(")?
+        p.expect(")")?
+        let span = slice_bounds(recv)
+        let result = if at.text == "is_empty" { "part.start == part.end" } else { "part.end - part.start" }
+        return expr("({ let part = $span; $result })", if at.text == "is_empty" { "bool" } else { "usize" })
+    }
     let pinned = pin_reference(recv.ty)
     if pinned != "" {
         if at.text != "get_ref" && at.text != "get_mut" && at.text != "get_unchecked_mut" &&
@@ -812,11 +820,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
                     }
                     let roots: Vec<str> = if f.lifetime == "'static" { ["#static"] } else { borrow_roots(recv) }
                     if f.code == p.byte_record_field(ty) {
-                        let slot = p.byte_record_slot(recv, "$code.f_$field", at)?
-                        if slot.byte_backing.is_none() { return slot }
-                        p.expect(".")?
-                        let method = p.take()?
-                        return p.storage_member(slot, method)?
+                        return p.byte_record_slice(recv, "$code.f_$field", at)?
                     }
                     if p.scalar_loan_field(p.records[i], f) {
                         let cell = "$code.f_$field"

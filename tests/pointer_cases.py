@@ -156,7 +156,38 @@ fn main() {
 }
 """
 
+BORROWED_BYTE_PREFIX = BORROWED_BYTE_RECORD.replace(
+    "struct Buffer<'a>", """unsafe fn slot_bytes(data: &[MaybeUninit<u8>]) -> &[u8] {
+    unsafe { &*(data as *const [MaybeUninit<u8>] as *const [u8]) }
+}
+struct Buffer<'a>""",
+).replace(
+    "    fn remaining", """    fn filled(&self) -> &[u8] {
+        let prefix = &self.data[..self.filled];
+        unsafe { slot_bytes(prefix) }
+    }
+    fn remaining""",
+).replace(
+    '    println!("{} {}", raw.byte(0), raw.remaining());',
+    '    let prefix = raw.filled();\n    println!("{} {}", prefix[0], prefix[1]);',
+).replace(
+    "    let mut slots = [MaybeUninit::new(91u8), MaybeUninit::uninit(), MaybeUninit::new(17)];",
+    """    let mut slots = [MaybeUninit::<u8>::uninit(); 3];
+    slots[0] = MaybeUninit::new(91);
+    slots[2].write(17);""",
+).replace(
+    "    append(&mut fresh, 55);", """    println!("{}", fresh.filled().len());
+    append(&mut fresh, 55);
+    let first = fresh.filled();
+    println!("{}", first[0]);
+    fresh.push(73);""",
+).replace(
+    '    println!("{} {}", fresh.byte(0), fresh.remaining());',
+    '    let view = fresh.filled();\n    println!("{} {}", view[0], view[1]);',
+)
+
 VALID = {
+    "checked_byte_prefix_borrows_original_storage": BORROWED_BYTE_PREFIX,
     "borrowed_byte_record_writes_through": BORROWED_BYTE_RECORD,
     "initialized_byte_view_updates_backing": INITIALIZED_BYTE_VIEW,
     "pinned_slice_split": PINNED_SPLIT,
@@ -560,6 +591,12 @@ fn main() {
 """,
 }
 INVALID = {
+    "filled_prefix_blocks_receiver_mutation": BORROWED_BYTE_PREFIX.replace(
+        "    let prefix = raw.filled();", "    let prefix = raw.filled();\n    raw.push(9);",
+    ),
+    "filled_prefix_blocks_backing_mutation": BORROWED_BYTE_PREFIX.replace(
+        "    let view = fresh.filled();", "    let view = fresh.filled();\n    slots[1].write(9);",
+    ),
     "borrowed_byte_record_blocks_caller_read": BORROWED_BYTE_RECORD.replace(
         "    append(&mut raw, 42);", '    println!("{}", bytes[1]);\n    append(&mut raw, 42);',
     ),

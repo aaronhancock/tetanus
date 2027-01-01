@@ -376,6 +376,10 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             v.roots.push("#temporary")
         }
         p.borrow_argument(f, 0, v, at, mut roots)?
+        if shared_slice(f.result) && p.byte_record_field(ty) != "" &&
+            f.regions.outlives(f.regions.inputs[0].1, f.regions.output) && !roots.contains(v.code) {
+            roots.push(v.code.clone())
+        }
         let pinned_exclusive = p.hold_pin_argument(ty, v, f.result, roots)
         if pinned_exclusive != "" { exclusive_root = pinned_exclusive.clone() }
         if ty.starts_with("&mut ") && f.result.starts_with("Option<") {
@@ -395,7 +399,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
                 if taken != v.code { p.move_deferred(v); v.code = taken }
             }
         }
-        if p.byte_record_field(ty) != "" { args.push(p.byte_record_argument(v, ty, at, mut object_setup)?) }
+        if p.byte_record_field(ty) != "" || p.byte_slots_input(ty, f.result) { args.push(p.byte_record_argument(v, ty, f.result, at, mut object_setup)?) }
         else if pinned_slice_binding(ty) { args.push(pinned_slice_argument(v, at)?) }
         else { args.push("${mode_for(ty)}${v.code}") }
     }
@@ -636,7 +640,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             add_roots(mut roots, value)
         }
         let byte_field = p.byte_record_field(f.result)
-        if byte_field != "" && !is_ref(f.result) && mutable_slice(ty) && value.slice_span != "" {
+        if byte_field != "" && !is_ref(f.result) && mutable_slice(ty) && !borrowed_byte_slots(ty) && value.slice_span != "" {
             if i != 0 { fail error_at(at, "the byte slice backing must precede other arguments") }
             let root = value.slice_origin
             p.check_backing(root, at)?
@@ -647,7 +651,14 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             let field = "answer.$byte_field"
             restore.push("$field = tt_subrange($window, $field.start, $field.end); ")
         }
+        if byte_field != "" && borrowed_byte_slots(ty) && value.slice_origin != "" && value.slice_span != "" {
+            value.roots = [value.slice_origin.clone()]
+        }
         p.borrow_argument(f, i, value, at, mut roots)?
+        if shared_slice(f.result) && p.byte_record_field(ty) != "" &&
+            f.regions.outlives(f.regions.inputs[i].1, f.regions.output) && !roots.contains(value.code) {
+            roots.push(value.code.clone())
+        }
         let pinned = pin_reference(ty)
         let pinned_exclusive = p.hold_pin_argument(ty, value, f.result, roots)
         if pinned_exclusive != "" { exclusive_root = pinned_exclusive.clone() }
@@ -689,7 +700,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             args.push("${mode_for(ty)}$slot")
         } else if slice_window != "" {
             args.push("mut $slice_origin[$slice_window.start..$slice_window.end]")
-        } else if p.byte_record_field(ty) != "" { args.push(p.byte_record_argument(value, ty, at, mut object_setup)?) }
+        } else if p.byte_record_field(ty) != "" || p.byte_slots_input(ty, f.result) { args.push(p.byte_record_argument(value, ty, f.result, at, mut object_setup)?) }
         else if pinned_slice_binding(ty) { args.push(pinned_slice_argument(value, at)?) }
         else { args.push("${mode_for(ty)}${p.by_value(value)}") }
         if !p.eat(",") { p.expect(")")?; break }
