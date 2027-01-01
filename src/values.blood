@@ -169,6 +169,7 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         return expr("tt_utf8(${v.code})", "Result<&str, Utf8Error>")
     }
     if at.text == "BinaryHeap" && p.heap_imported() { return p.heap_constructor(at, hint)? }
+    if at.text == "BTreeMap" && p.ordered_map_imported(at.scope) { return p.ordered_map_constructor(at, hint)? }
     if hash_name(at.text) { return p.hash_constructor(at, hint)? }
     let ty_hint = hint.clone()
     if p.at("<") && (at.text == "Vec" || at.text == "Box") {
@@ -611,6 +612,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     if os_method(ty, name) { return p.os_member(recv, at, hint)? }
     if ty.starts_with("#Heap<") { return p.heap_member(recv, at)? }
     if hash_name(type_name(ty)) { return p.hash_member(recv, at, hint)? }
+    if ty.starts_with("#BTreeMap<") { return p.ordered_map_member(recv, at)? }
     let owner = if ty.starts_with("dyn ") { ty.clone() } else { type_name(ty) }
     let method_call = p.at("(") || sequence_at(p.tokens, p.pos, ["::", "<"])
     if method_call && p.function("$owner::$name") is .Some(i) {

@@ -319,6 +319,11 @@ fn Parser.iterator(mut p: Parser, recv: Expr, hint: str, statement: bool) -> Exp
     let method = p.take()?
     let base = pointee(recv.ty)
     if method.text == "iter" { while is_ref(base) { base = pointee(base) } }
+    if base.starts_with("#BTreeMap<") && method.text == "iter" {
+        p.expect("(")?
+        p.finish_args()?
+        return p.tree_cursor(recv, "tt_btree_all(${recv.code})")
+    }
     if base.starts_with("HashMap<") && method.text == "iter" {
         p.expect("(")?
         p.expect(")")?

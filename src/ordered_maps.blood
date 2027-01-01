@@ -1,0 +1,223 @@
+namespace tetanus
+
+fn Parser.ordered_map_imported(p: Parser, scope: str) -> bool {
+    for b in p.imported {
+        if b.ty == "#BTreeMap" && b.private_scope == scope { return true }
+    }
+    false
+}
+
+fn unresolved_ordered_map(ty: str) -> bool {
+    ty.starts_with("#BTreeMap<") && type_args(ty).contains("_")
+}
+
+// Use native Ord only where Blood's representation has Rust's order.
+// In particular wide integers and user-defined Ord need adapters.
+fn Parser.native_ordered_key(p: Parser, ty: str, depth: u64 = 0) -> bool {
+    if depth >= 24 { return false }
+    if (integer.valid(ty) && !integer.wide(ty)) || ty == "String" || ty == "&str" ||
+        ty == "char" || ty == "bool" || ty == "()" { return true }
+    if ty.starts_with("(") {
+        for item in type_args(ty) { if !p.native_ordered_key(item, depth+1) { return false } }
+        return true
+    }
+    let .Some(i) = p.record(ty) else { return false }
+    let record = p.records[i]
+    if !record.derives.contains("Ord") || !record.generic.is_empty() || !record.union_members.is_empty() {
+        return false
+    }
+    for field in record.fields { if !p.native_ordered_key(field.ty, depth+1) { return false } }
+    true
+}
+
+fn Parser.validate_ordered_map(p: Parser, ty: str) fails { Diagnostic } {
+    let args = type_args(ty)
+    if args.len() != 2 { fail p.error("BTreeMap requires a key and value type") }
+    for item in args { p.validate_type(item)? }
+}
+
+fn Parser.ordered_map_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let ty = if hint.starts_with("#BTreeMap<") { hint.clone() } else { "#BTreeMap<_, _>" }
+    if p.at("<") {
+        ty = compound("#BTreeMap", p.type_list()?)
+        p.expect("::")?
+    }
+    if !unresolved_ordered_map(ty) { p.validate_ordered_map(ty)? }
+    let method = p.ident()?
+    if method != "new" && method != "default" { fail error_at(at, "unsupported BTreeMap constructor") }
+    p.expect("(")?
+    p.finish_args()?
+    let args = if unresolved_ordered_map(ty) { "" } else {
+        "<${std.text.join([blood_type(item) for item in type_args(ty)], ", ")}>"
+    }
+    expr("tt_btree_new$args()", ty)
+}
+
+fn Parser.ordered_map_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let ty = pointee(recv.ty)
+    let args = type_args(ty)
+    if args.len() != 2 { fail error_at(at, "BTreeMap requires a key and value type") }
+    let code = recv.code
+    let name = at.text
+    let writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
+    if (name == "insert" || name == "remove" || name == "clear") && !writable {
+        fail error_at(at, "'$name' requires a mutable BTreeMap")
+    }
+    p.expect("(")?
+    if name == "insert" {
+        let key = p.expression(0, args[0])?
+        require_type(at, args[0], key.ty)?
+        p.expect(",")?
+        let value = p.call_argument(args[1], ")")?
+        require_type(at, args[1], value.ty)?
+        p.finish_args()?
+        if !p.native_ordered_key(key.ty) { fail error_at(at, "BTreeMap key requires supported Ord") }
+        if p.needs_drop(key.ty)? || p.needs_drop(value.ty)? || p.owns_files(value.ty) {
+            fail error_at(at, "BTreeMap entries with Rust destructors are unsupported")
+        }
+        for entry in [key.clone(), value.clone()] {
+            if tracked_reference(entry.ty) {
+                let loan = entry.clone()
+                loan.roots = borrow_roots(entry)
+                p.regions.require(loan, "'static", at)?
+            } else if !entry.roots.is_empty() { p.regions.require(entry, "'static", at)? }
+        }
+        p.check_move(key, at)?
+        p.check_move(value, at)?
+        if key.named_place && !p.copy_capture(key.ty) { p.transfer_local(key.code) }
+        if value.named_place && !p.copy_capture(value.ty) { p.transfer_local(value.code) }
+        if unresolved_ordered_map(ty) {
+            let local = for i in 0..p.locals.len() { if p.locals[i].code == code { break i } }
+                else { fail error_at(at, "add a BTreeMap type annotation") }
+            p.locals[local].ty = "#BTreeMap<${key.ty}, ${value.ty}>"
+        }
+        let types = "${p.storage_type(key.ty)?}, ${p.storage_type(value.ty)?}"
+        return expr("tt_btree_insert<$types>(mut $code, ${stored_value(key)}, ${stored_value(value)})", "Option<${value.ty}>")
+    }
+    if unresolved_ordered_map(ty) { fail error_at(at, "add a BTreeMap type annotation or insert an entry first") }
+    if name == "contains_key" || name == "remove" || name == "get" {
+        if !p.native_ordered_key(args[0]) { fail error_at(at, "BTreeMap key requires supported Ord") }
+        let key = p.hash_key(at, args[0])?
+        p.finish_args()?
+        if name == "contains_key" { return expr("tt_btree_contains($code, $key)", "bool") }
+        if name == "get" {
+            let result = "Option<&${args[1]}>"
+            if !native_option_view(result) { fail error_at(at, "unsupported borrowed BTreeMap option") }
+            return Expr { code: "tt_btree_get($code, $key)", ty: result, roots: borrow_roots(recv) }
+        }
+        return expr("tt_btree_remove(mut $code, $key)", "Option<${args[1]}>")
+    }
+    if name == "range" {
+        let key = args[0]
+        if !p.native_ordered_key(key) { fail error_at(at, "BTreeMap key requires supported Ord") }
+        if (key == "String" || key == "&str") && (sequence_at(p.tokens, p.pos, ["..", ")"]) ||
+            sequence_at(p.tokens, p.pos, ["..", ","])) {
+            fail error_at(at, "cannot infer BTreeMap range key")
+        }
+        let low = p.tree_bound(key, at, p.at("..") || p.at("..="))?
+        let inclusive = p.eat("..=")
+        if !inclusive { p.expect("..")? }
+        let high = p.tree_bound(key, at, !inclusive && (p.at(")") || p.at(",")))?
+        p.finish_args()?
+        return p.tree_cursor(recv, "tt_btree_range($code, $low, $high, $inclusive)")
+    }
+    p.finish_args()?
+    if name == "len" { return expr("($code).entries.len()", "usize") }
+    if name == "is_empty" { return expr("($code).entries.is_empty()", "bool") }
+    if name == "clear" { return expr("($code).entries.clear()", "()") }
+    fail error_at(at, "unsupported BTreeMap method '$name'")
+}
+
+fn Parser.ordered_map_index(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let args = type_args(pointee(recv.ty))
+    if args.len() != 2 || !p.native_ordered_key(args[0]) {
+        fail error_at(at, "BTreeMap key requires supported Ord")
+    }
+    let key = p.hash_key(at, args[0])?
+    p.expect("]")?
+    Expr { code: "tt_btree_at(${recv.code}, $key)", ty: args[1].clone(),
+        indexed: true, borrowed_place: true, roots: borrow_roots(recv) }
+}
+
+priv fn Parser.tree_bound(mut p: Parser, key: str, at: lex.Token, unbounded: bool) -> str fails { Diagnostic } {
+    let ty = blood_type(key)
+    if unbounded { return "Option.None<$ty>" }
+    let value = p.expression(0, key)?
+    require_type(at, key, value.ty)?
+    p.check_move(value, at)?
+    if value.named_place && !p.copy_capture(value.ty) { p.transfer_local(value.code) }
+    "Option.Some<$ty>(${stored_value(value)})"
+}
+
+fn Parser.tree_cursor(p: Parser, recv: Expr, code: str) -> Expr {
+    Expr { code: code.clone(), ty: compound("#TreeCursor", type_args(pointee(recv.ty))), roots: borrow_roots(recv) }
+}
+
+fn ordered_map_code() -> str {
+    r#"
+struct TtBTreeMap<K, V> { entries: Vec<(K, V)> }
+
+fn tt_btree_new<K, V>() -> TtBTreeMap<K, V> { TtBTreeMap { entries: [] } }
+
+fn tt_btree_lower<K: std.Ord, V>(table: TtBTreeMap<K, V>, key: K) -> u64 {
+    let lo = 0u64
+    let hi = table.entries.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if table.entries[mid].0 < key { lo = mid + 1u64 } else { hi = mid }
+    }
+    lo
+}
+
+fn tt_btree_contains<K: std.Ord, V>(table: TtBTreeMap<K, V>, key: K) -> bool {
+    let i = tt_btree_lower(table, key)
+    i < table.entries.len() && !(key < table.entries[i].0)
+}
+
+fn tt_btree_get<K: std.Ord, V>(table: TtBTreeMap<K, V>, key: K) -> Option<view V> from { table } {
+    let i = tt_btree_lower(table, key)
+    if i == table.entries.len() || key < table.entries[i].0 { return .None }
+    .Some(table.entries[i].1)
+}
+
+fn tt_btree_at<K: std.Ord, V>(table: TtBTreeMap<K, V>, key: K) -> view V from { table } {
+    let i = tt_btree_lower(table, key)
+    assert i < table.entries.len() && !(key < table.entries[i].0)
+    table.entries[i].1
+}
+
+fn tt_btree_insert<K: std.Ord, V: std.Storable>(mut table: TtBTreeMap<K, V>, move key: K, move value: V) -> Option<V> {
+    let i = tt_btree_lower(table, key)
+    if i < table.entries.len() && !(key < table.entries[i].0) {
+        return .Some(std.mem.replace(mut table.entries[i].1, move value))
+    }
+    table.entries.insert(i, (move key, move value)) catch { std.NotFound {} => assert false }
+    .None
+}
+
+fn tt_btree_remove<K: std.Ord, V: std.Storable>(mut table: TtBTreeMap<K, V>, key: K) -> Option<V> {
+    let i = tt_btree_lower(table, key)
+    if i == table.entries.len() || key < table.entries[i].0 { return .None }
+    let (_, value) = move (table.entries.remove(i) catch { std.NotFound {} => assert false })
+    .Some(move value)
+}
+
+fn tt_btree_all<K, V>(table: TtBTreeMap<K, V>) -> (view TtBTreeMap<K, V>, u64, u64) from { table } {
+    (table, 0u64, table.entries.len())
+}
+
+fn tt_btree_range<K: std.Ord, V>(table: TtBTreeMap<K, V>, lo: Option<K>, hi: Option<K>, inclusive: bool)
+    -> (view TtBTreeMap<K, V>, u64, u64) from { table } {
+    if lo is .Some(a) && hi is .Some(b) { assert !(b < a) }
+    let start = match lo { .Some(key) => tt_btree_lower(table, key), .None => 0u64 }
+    let end = match hi {
+        .None => table.entries.len(),
+        .Some(key) => {
+            let i = tt_btree_lower(table, key)
+            if inclusive && i < table.entries.len() && !(key < table.entries[i].0) { i + 1u64 } else { i }
+        }
+    }
+    (table, start, end)
+}
+"#
+}

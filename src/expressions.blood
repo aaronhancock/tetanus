@@ -891,6 +891,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             p.expect("::")?
             let at = p.take()?
             if at.text == "BinaryHeap" { p.expect("::")?; return p.heap_constructor(at, hint)? }
+            if at.text == "BTreeMap" { p.expect("::")?; return p.ordered_map_constructor(at, hint)? }
             if !hash_name(at.text) { fail p.error("unknown collection") }
             return p.associated(at, hint)?
         }
@@ -1115,6 +1116,7 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str) -> Expr fails { Diagnost
         return p.subscript(view, close)?
     }
     if ty.starts_with("HashMap<") { return p.hash_index(v, at)? }
+    if ty.starts_with("#BTreeMap<") { return p.ordered_map_index(v, at)? }
     let item = element(ty)
     let text = ty == "String" || ty == "&str"
     if !text && item.is_empty() {

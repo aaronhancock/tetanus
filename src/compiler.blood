@@ -1015,6 +1015,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     let macros = false
     let asynchronous = false
     let ordering = false
+    let ordered_maps = false
     let lifetime_lint = false
     let raw_lifetimes = false
     let deny = false
@@ -1031,6 +1032,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         if t.text == "cfg" || t.text == "cfg_attr" || t.text == "test" { cfg = true }
         if t.text == "macro_rules" || t.text == "stringify" || t.text == "matches" { macros = true }
         if t.text == "cmp" || t.text == "partial_cmp" { ordering = true }
+        if t.text == "BTreeMap" { ordered_maps = true }
         if t.text == "async" || t.text == "await" || t.text == "block_on" || t.text == "poll_fn" { asynchronous = true }
         // Flat imports such as use crate::Enum::* belong to the enum
         // parser. Qualified expressions also need the module resolver.
@@ -1145,6 +1147,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         }
         if record.derives.contains("PartialEq") { traits.push("Eq") }
         if record.derives.contains("Hash") { traits.push("Hash") }
+        if ordered_maps && record.derives.contains("Ord") && p.native_ordered_key(record.name) { traits.push("Ord") }
         if !traits.is_empty() { out.push("\n@derive(${std.text.join(traits, ", ")})") }
         let params = ["Rs_${arg.name}" for arg in record.generic]
         for field in record.fields {
@@ -1191,6 +1194,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     out.push(p.definitions[definitions_emitted..])
     if out.contains("Dyn_") || !p.object_cases.is_empty() || !p.upcasts.is_empty() { out.push(p.object_code(out)?) }
     if out.contains("TtAny") || !p.any_queries.is_empty() { out.push(p.any_code()?) }
+    if out.contains("TtBTreeMap") || out.contains("tt_btree_") { out.push(ordered_map_code()) }
     if out.contains("tt_uninhabited") {
         out.push("\nfn tt_uninhabited<T>() -> T {\n    let empty: Option<T> = .None\n")
         out.push("    let .Some(v) = move empty else { assert false }\n    v\n}\n")

@@ -438,7 +438,67 @@ fn main() {
 }
 """
 
-ACCEPT = [nested_reborrow, disjoint_update, heap, temporary_conditions, mutable_callbacks, callback_context, nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
+ordered_map = """
+use std::collections::BTreeMap;
+
+#[derive(Eq, PartialEq, Ord, PartialOrd)]
+struct Key { rank: i32, label: String }
+
+fn key(rank: i32, label: &str) -> Key {
+    Key { rank, label: label.to_string() }
+}
+
+fn main() {
+    let mut tree = BTreeMap::new();
+    assert!(tree.insert(key(2, "b"), String::from("old")).is_none());
+    assert!(tree.insert(key(1, "a"), String::from("first")).is_none());
+    assert!(tree.insert(key(3, "c"), String::from("last")).is_none());
+    let previous = tree.insert(key(2, "b"), String::from("new"));
+    println!("{} {}", previous.unwrap(), tree.contains_key(&key(2, "b")));
+    for (k, v) in tree.range(key(2, "b")..=key(3, "c")) {
+        println!("{} {} {}", k.rank, k.label, v);
+    }
+    for (k, v) in &tree {
+        println!("{} {}", k.rank, v);
+        break;
+    }
+    println!("{} {}", tree.remove(&key(1, "a")).unwrap(), tree.len());
+    tree.clear();
+    assert!(tree.is_empty());
+}
+"""
+
+ordered_map_borrow = """
+use std::collections::BTreeMap;
+fn main() {
+    let mut tree = BTreeMap::new();
+    tree.insert(2i32, Box::new(String::from("second")));
+    tree.insert(1, Box::new(String::from("first")));
+    let cursor = tree.iter();
+    for (&k, v) in cursor {
+        println!("{} {}", k, (**v).len());
+    }
+    tree.insert(3, Box::new(String::from("third")));
+    for (k, v) in tree.range(..3i32) { println!("{} {}", k, (**v).len()); }
+}
+"""
+
+ordered_map_lookup = """
+trait Score { fn score(&self) -> i32; }
+impl Score for i32 { fn score(&self) -> i32 { *self } }
+fn main() {
+    let mut entries: std::collections::BTreeMap<i32, Box<dyn Score>> = std::collections::BTreeMap::new();
+    let score: Box<dyn Score> = Box::new(10i32);
+    entries.insert(3, score);
+    println!("{}", entries.get(&3).unwrap().score());
+    assert!(entries.get(&4).is_none());
+    let mut words: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    words.insert(String::from("k"), String::from("value"));
+    println!("{}", words["k"].len());
+}
+"""
+
+ACCEPT = [ordered_map, ordered_map_borrow, ordered_map_lookup, nested_reborrow, disjoint_update, heap, temporary_conditions, mutable_callbacks, callback_context, nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
           reassign, wrappers, sharing, typed, array_keys, large_keys]
 
 REJECT = {
@@ -459,6 +519,39 @@ REJECT = {
 }
 
 REJECT = {name: "use std::collections::HashMap; fn main() { " + body + " }" for name, body in REJECT.items()}
+
+REJECT["ordered_map_live_cursor"] = """
+use std::collections::BTreeMap;
+fn main() {
+    let mut tree = BTreeMap::new();
+    tree.insert(2i32, Box::new(String::from("second")));
+    tree.insert(1, Box::new(String::from("first")));
+    let cursor = tree.iter();
+    tree.clear();
+    for (&k, v) in cursor {
+        println!("{} {}", k, (**v).len());
+    }
+    tree.insert(3, Box::new(String::from("third")));
+    for (k, v) in tree.range(..3i32) { println!("{} {}", k, (**v).len()); }
+}
+"""
+REJECT["ordered_map_ambiguous_range"] = """
+fn main(){let m=std::collections::BTreeMap::<String,i32>::new(); for _ in m.range(..) {}}
+"""
+REJECT["ordered_map_float_key"] = """
+use std::collections::BTreeMap;
+fn main() { let mut map = BTreeMap::new(); map.insert(1.0f32, 2i32); }
+"""
+REJECT["ordered_map_escaping_value"] = """
+use std::collections::BTreeMap;
+fn bad() -> BTreeMap<i32, &'static String> {
+    let text = String::new();
+    let mut tree = BTreeMap::new();
+    tree.insert(1, &text);
+    tree
+}
+fn main() {}
+"""
 
 DEREF = """
 use std::ops::Deref;

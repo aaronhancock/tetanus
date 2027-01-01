@@ -43,15 +43,20 @@ fn unknown_hash(ty: str) -> bool {
 fn Parser.hash_import(mut p: Parser) fails { Diagnostic } {
     if p.eat("*") {
         p.imported.push(Binding { name: "BinaryHeap", ty: "#Heap", code: "" })
+        p.imported.push(Binding { name: "BTreeMap", ty: "#BTreeMap", code: "", private_scope: p.tokens[p.pos-1].scope.clone() })
         p.expect(";")?
         return
     }
     let grouped = p.eat("{")
     let names: Vec<str> = []
     while true {
+        let at = p.tokens[p.pos].clone()
         let name = p.ident()?
         if name == "BinaryHeap" { p.imported.push(Binding { name: name.clone(), ty: "#Heap", code: "" }) }
-        if (!hash_name(name) && name != "BinaryHeap") || names.contains(name) { fail p.error("unknown or duplicate collection '$name'") }
+        if name == "BTreeMap" { p.imported.push(Binding { name: name.clone(), ty: "#BTreeMap", code: "", private_scope: at.scope.clone() }) }
+        if (!hash_name(name) && name != "BinaryHeap" && name != "BTreeMap") || names.contains(name) {
+            fail p.error("unknown or duplicate collection '$name'")
+        }
         names.push(name)
         if !grouped || !p.eat(",") || p.at("}") { break }
     }
@@ -239,7 +244,7 @@ fn Parser.hash_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fail
     expr("$target.$method$types($capacity)", ty)
 }
 
-priv fn Parser.hash_key(mut p: Parser, at: lex.Token, key: str) -> str fails { Diagnostic } {
+fn Parser.hash_key(mut p: Parser, at: lex.Token, key: str) -> str fails { Diagnostic } {
     let text = key == "&str" || key == "String"
     let expected = if text { "&str" } else { "&$key" }
     let v = p.expression(0, expected)?

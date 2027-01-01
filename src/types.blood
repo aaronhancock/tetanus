@@ -193,6 +193,8 @@ fn blood_type(ty: str) -> str {
         let args = [blood_type(arg) for arg in type_args(ty)]
         let base = type_name(ty)
         if base == "#Heap" { return compound("std.BinaryHeap", args) }
+        if base == "#BTreeMap" { return compound("TtBTreeMap", args) }
+        if base == "#TreeCursor" { return "(view ${compound("TtBTreeMap", args)}, u64, u64)" }
         if hash_name(base) { return compound(hash_target(base), args) }
         if base == "" || base == "Option" || base == "Vec" || base == "Box" || base == "Result" {
             return compound(base, args)
@@ -268,6 +270,11 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
         let ty = compound("#Heap", p.type_list()?)
         let _ = heap_item(ty, at)?
         return ty
+    }
+    if (p.at("BTreeMap") && p.ordered_map_imported(p.tokens[p.pos].scope)) ||
+        (p.at("std") && sequence_at(p.tokens, p.pos+1, ["::", "collections", "::", "BTreeMap"])) {
+        p.pos += if p.at("std") { 5 } else { 1 }
+        return compound("#BTreeMap", p.type_list()?)
     }
     if p.tokens[p.pos].kind == "api" {
         let at = p.take()?
@@ -633,6 +640,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
     }
     if ty.starts_with("#Heap<") { let _ = heap_item(ty, p.tokens[0])?; return }
     if hash_name(type_name(ty)) { return p.validate_hash(ty)? }
+    if ty.starts_with("#BTreeMap<") { return p.validate_ordered_map(ty)? }
     if cell_type(ty) {
         if type_args(ty).len() != 1 { fail p.error("expected one type argument") }
         return p.validate_type(type_args(ty)[0])?
