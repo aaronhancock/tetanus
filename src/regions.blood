@@ -613,6 +613,10 @@ fn Parser.callback_regions(p: Parser, begin: u64, declared: Vec<str>, mut slots:
 fn Parser.record_regions(mut p: Parser) {
     for index in 0..p.locals.len() {
         let b = p.locals[index]
+        if pinned_slice_binding(b.ty) && index < p.regions.inputs.len() {
+            p.regions.fields.push(FieldRegion { owner: b.code.clone(), place: "#pin_data:${b.code}",
+                source: p.regions.inputs[index].1.clone(), output: "", parameter: 0 })
+        }
         // Dereferencing a nested reference can expose a longer inner loan.
         if (b.ty.starts_with("&&") || b.ty.starts_with("&mut &")) && !b.type_lifetimes.is_empty() && index < p.regions.inputs.len() {
             let inner = b.type_lifetimes[0]

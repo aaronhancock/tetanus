@@ -62,7 +62,35 @@ fn main() {
 }
 """
 
+PINNED_SPLIT = """
+use std::pin::Pin;
+fn take<'a>(mut slot: Pin<&'a mut &[u16]>, requested: usize) -> &'a [u16] {
+    let count = std::cmp::min(slot.len(), requested);
+    let pair = slot.split_at(count);
+    *slot = pair.1;
+    let rest = pair.1;
+    *slot = rest;
+    *slot = slot.split_at(0).1;
+    pair.0
+}
+fn main() {
+    let data = [10u16, 20, 30, 40, 50, 60];
+    let parts = (&data[1..]).split_at(1);
+    let head = parts.0;
+    let tail = parts.1;
+    println!("{} {}", head[0], tail[0]);
+    let mut slot = &data[1..5];
+    let first = take(Pin::new(&mut slot), 1);
+    println!("{} {}", first.len(), first[0]);
+    let second = take(Pin::new(&mut slot), 2);
+    println!("{} {}", second[0], second[1]);
+    let end = take(Pin::new(&mut slot), 8);
+    println!("{} {}", end.len(), slot.len());
+}
+"""
+
 VALID = {
+    "pinned_slice_split": PINNED_SPLIT,
     "borrowed_slice_result": BORROWED_SLICE_RESULT,
     "pinned_slice_binding": PINNED_SLICE,
     "generic_unsafe_cell_storage": """
@@ -463,6 +491,11 @@ fn main() {
 """,
 }
 INVALID = {
+    "pinned_slice_split_borrows_input": PINNED_SPLIT.replace(
+        '    println!("{} {}", first.len(), first[0]);',
+        '    println!("{}", slot.len());\n    println!("{} {}", first.len(), first[0]);',
+    ),
+    "pinned_slice_split_cannot_escape": PINNED_SPLIT.replace("-> &'a [u16]", "-> &'static [u16]"),
     "wrapped_slice_result_cannot_escape": BORROWED_SLICE_RESULT.replace(
         "Completion<Result<&'a [u16], u32>>", "Completion<Result<&'static [u16], u32>>",
     ),

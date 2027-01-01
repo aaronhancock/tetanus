@@ -891,9 +891,13 @@ fn Parser.tuple_let(mut p: Parser, borrowed: bool = false) -> str fails { Diagno
                 p.locals[slot].roots = value.tuple_roots[i].clone()
                 p.locals[slot].loan_end = p.last_local_use(names[i])
             }
+            if i == 1 && !writes[i] && refs[i] == "" && shared_slice(types[i]) {
+                p.locals[p.locals.len()-1].pinned_suffix = value.pinned_suffix.clone()
+            }
         }
     }
-    let source = if p.copy_capture(value.ty) { "(${value.code}).clone()" } else { stored_value(value) }
+    let source = if types.len() == 2 && shared_slice(types[0]) && shared_slice(types[1]) && !value.named_place { value.code.clone() }
+        else if p.copy_capture(value.ty) { "(${value.code}).clone()" } else { stored_value(value) }
     let binding = "let ${compound("", output)} = $source"
     if value.ty.starts_with("(#OneTx<") && names.contains("_") {
         fail error_at(at, "bind both oneshot endpoints and explicitly drop unused handles")

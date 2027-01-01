@@ -541,6 +541,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     if slice_cursor_type(value.ty) && value.named_place { p.transfer_local(value.code) }
     let code = p.bind(name, value.ty, writable)
     p.locals[p.locals.len()-1].native_record_option = value.native_record_option
+    if !writable { p.locals[p.locals.len()-1].pinned_suffix = value.pinned_suffix.clone() }
     if !p.borrow_aliases.is_empty() && p.tokens[type_start-1].text == ":" && p.record(value.ty).is_some() {
         p.locals[p.locals.len()-1].type_lifetimes = p.type_lifetimes(type_start)
     }
@@ -573,7 +574,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         p.locals[p.locals.len()-1].type_lifetimes = labels
     }
     if tracked_reference(value.ty) || value.ty == "BufReader<&TcpStream>" || (!value.roots.is_empty() &&
-        (p.record(value.ty).is_some() || p.enum_index(value.ty).is_some() || option_type(value.ty) || reference_collection(value.ty) || p.result_slice_value(value.ty) || value.ty.starts_with("#Iter<Vec<&") || value.ty.starts_with("#Iter<&") || value.ty.starts_with("Box<") ||
+        (p.record(value.ty).is_some() || p.enum_index(value.ty).is_some() || option_type(value.ty) || reference_collection(value.ty) || p.result_slice_value(value.ty) || borrowed_tuple(value.ty) || value.ty.starts_with("#Iter<Vec<&") || value.ty.starts_with("#Iter<&") || value.ty.starts_with("Box<") ||
         value.ty.starts_with("#HiddenView") || hidden_borrow_payload(value.ty) || value.ty.starts_with("#TreeCursor<"))) {
         // Blood may store a copy of a slice. Keep the Rust owner read-only
         // while a named shared result is still used in this block.
@@ -759,6 +760,7 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     let op = p.take()?
     if !lhs.writable { fail error_at(op, "assignment requires a mutable binding or field") }
     if lhs.ty == "#PinSliceSlot" { return p.advance_pinned_slice(lhs, op)? }
+    if pinned_slice_binding(lhs.ty) { fail error_at(op, "replacing a pinned slice reference is unsupported") }
     if p.scalar_loan_cells && p.scalar_loan_record(lhs.ty) { fail error_at(op, "rebind the record carrying a mutable loan in a new local") }
     if optional_split_item(lhs.ty) != "" { fail error_at(op, "rebind the optional split result in a new local") }
     if lhs.ty.starts_with("&mut ") && !mutable_slice(lhs.ty) {

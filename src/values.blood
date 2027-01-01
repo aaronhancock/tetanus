@@ -476,9 +476,11 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
             let borrowed = is_ref(recv.ty) || recv.borrowed_place
             let roots: Vec<str> = []
             if is_ref(args[i]) && i < recv.tuple_roots.len() { roots = recv.tuple_roots[i].clone() }
+            else if shared_slice(args[i]) && !recv.roots.is_empty() { roots = borrow_roots(recv) }
             else if borrowed { roots = borrow_roots(recv) }
             return Expr { code: "${recv.code}.$i", ty: args[i].clone(), writable, roots, borrowed_place: borrowed,
-                          named_place: recv.named_place, box_setup: recv.box_setup.clone(), projected_slot: recv.box_field("$i") }
+                          named_place: recv.named_place, box_setup: recv.box_setup.clone(), projected_slot: recv.box_field("$i"),
+                          pinned_suffix: if i == 1 { recv.pinned_suffix.clone() } else { "" } }
         }
         if p.record(ty) is .Some(r) && p.records[r].tuple && i < p.records[r].fields.len() {
             p.records[r].fields[i].visible(at)?
@@ -587,6 +589,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
             (name == "as_mut_slice" && ty.starts_with("Vec<"))))) {
         return p.slice_method(recv, at)?
     }
+    if name == "split_at" && shared_slice(recv.ty) && p.at("(") { return p.split_shared_slice(recv, at)? }
     if name == "as_ref" && p.at("(") && (((ty == "String" || recv.ty == "&str") && hint == "&str") ||
         (ty.starts_with("Vec<") && hint == "&[${element(ty)}]")) {
         p.expect("(")?

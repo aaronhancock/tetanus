@@ -35,11 +35,18 @@ fn pinned_slice_read(value: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
 }
 
 fn Parser.advance_pinned_slice(mut p: Parser, lhs: Expr, op: lex.Token) -> str fails { Diagnostic } {
-    p.expect("&")?
+    let slot = lhs.slice_binding
+    if op.text != "=" { fail error_at(op, "expected a suffix of the pinned slice") }
+    if !p.eat("&") {
+        let value = p.expression(0, "")?
+        if !shared_slice(value.ty) || value.pinned_suffix != slot {
+            fail error_at(op, "expected a suffix of this pinned slice")
+        }
+        return "offset_$slot = $slot.len() - (${value.code}).len()"
+    }
     let at = p.take()?
     let source = p.local(at.text, at)?
-    let slot = lhs.slice_binding
-    if source.slice_binding != slot || op.text != "=" { fail error_at(at, "expected a suffix of the pinned slice") }
+    if source.slice_binding != slot { fail error_at(at, "expected a suffix of the pinned slice") }
     p.expect("[")?
     let count = p.expression(0, "usize")?
     require_type(at, "usize", count.ty)?
@@ -47,6 +54,26 @@ fn Parser.advance_pinned_slice(mut p: Parser, lhs: Expr, op: lex.Token) -> str f
     p.expect("]")?
     let _ = p.local(at.text, at)?
     "({ let count = ${count.code}; assert count <= $slot.len() - offset_$slot; offset_$slot += count })"
+}
+
+fn Parser.split_shared_slice(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let pinned = pinned_slice_binding(recv.ty)
+    let view = if pinned { pinned_slice_read(recv, at)? } else { recv.clone() }
+    let mark = p.reservations.len()
+    if pinned { p.reservations.push(recv.slice_binding.clone()) }
+    else { for root in borrow_roots(recv) { p.reservations.push(root.clone()) } }
+    p.expect("(")?
+    let count = p.expression(0, "usize")?
+    require_type(at, "usize", count.ty)?
+    p.finish_args()?
+    p.reservations.truncate(mark)
+    let suffix = if pinned { recv.slice_binding.clone() } else { "" }
+    // Both views refer to the immutable backing. A later cursor advance
+    // changes the reference slot without changing either existing view.
+    let roots: Vec<str> = if pinned { ["#pin_data:$suffix"] } else { borrow_roots(recv) }
+    let code = "({ let data = ${view.code}; let count = ${count.code}; assert count <= data.len(); (data[..count], data[count..]) })"
+    Expr { code, ty: "(${view.ty}, ${view.ty})", roots: roots.clone(), tuple_roots: [roots.clone(), roots.clone()],
+        pinned_suffix: suffix }
 }
 
 // A borrowed Pin retains its ordinary borrow in the native ABI. Its Rust
@@ -89,6 +116,11 @@ fn Parser.pin_constructor(mut p: Parser, at: lex.Token, hint: str) -> Option<Exp
 
 fn Parser.pin_projection(mut p: Parser, move recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
     if pinned_slice_binding(recv.ty) {
+        if at.text == "len" || at.text == "is_empty" { return p.member(pinned_slice_read(recv, at)?, "")? }
+        if at.text == "split_at" {
+            p.pos += 1
+            return p.split_shared_slice(recv, at)?
+        }
         fail error_at(at, "use a pinned slice binding directly")
     }
     let reference = pin_reference(recv.ty)
