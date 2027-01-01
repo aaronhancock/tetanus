@@ -538,6 +538,10 @@ priv fn Parser.field_shape(p: Parser, field: str, generic: Vec<Binding>) -> str 
 }
 
 fn Parser.validate_field(p: Parser, field: str, generic: Vec<Binding>, placeholders: Vec<Binding>) fails { Diagnostic } {
+    // UnsafeCell storage is checked when the generic payload is known.
+    if unsafe_cell(field) {
+        for param in generic { if type_args(field)[0] == param.name { return } }
+    }
     p.validate_type(substitute(p.field_shape(field, generic)?, placeholders))?
 }
 
@@ -594,6 +598,8 @@ priv fn Parser.check_poll_projections(p: Parser, f: Function) fails { Diagnostic
             field += 1
         }
         if assignment(p.tokens[field].text) { continue }
+        if ty.starts_with("Option<") && p.enum_index("Option").is_none() &&
+            sequence_at(p.tokens, field, ["as_ref", "(", ")"]) { continue }
         if sequence_at(p.tokens, field, ["clone", "(", ")"]) && p.prove_bound(ty, "Clone", f.generic, []) { continue }
         if before == "*" { ty = pointee(ty) }
         if !p.prove_bound(ty, "Copy", f.generic, []) { fail error_at(at, "moving a pinned field requires Copy") }

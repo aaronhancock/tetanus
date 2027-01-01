@@ -37,6 +37,12 @@ fn Parser.unsafe_cell_constructor(mut p: Parser, at: lex.Token, hint: str) -> Op
     if item != "" { require_type(at, item, value.ty)? }
     p.finish_args()?
     let ty = value.ty
+    // An owned Waker needs storage that can hold a linear value.
+    if ty == "#MaybeUninit<#Waker>" {
+        p.check_move(value, at)?
+        if value.named_place { p.transfer_local(value.code) }
+        return .Some(expr("std.sync.Mutex.new(move (${value.code}))", "#UnsafeCell<$ty>"))
+    }
     // An atomic already provides mutable storage through a shared view.
     // Scalar cells use Blood's inline, unsynchronized Cell.
     if atomic_type(ty) { return .Some(expr(p.by_value(value), "#UnsafeCell<$ty>")) }
@@ -52,6 +58,7 @@ fn Parser.unsafe_cell_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr f
     if at.text == "into_inner" && !is_ref(recv.ty) && !recv.borrowed_place {
         p.check_move(recv, at)?
         if recv.named_place { p.transfer_local(recv.code) }
+        if item == "#MaybeUninit<#Waker>" { return expr("std.sync.Mutex.into_inner(move (${recv.code}))", item) }
         let code = if atomic_type(item) { recv.code.clone() } else { "(${recv.code}).into_inner()" }
         return expr(code, item)
     }

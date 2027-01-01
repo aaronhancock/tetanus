@@ -132,6 +132,7 @@ fn blood_type(ty: str) -> str {
     if unsafe_cell(ty) {
         let item = type_args(ty)[0]
         let payload = blood_type(item)
+        if item == "#MaybeUninit<#Waker>" { return "std.sync.Mutex<$payload>" }
         return if atomic_type(item) { payload } else { "std.cell.Cell<$payload>" }
     }
     if ty == "#IoSlice" { return "[u8]" }
@@ -644,7 +645,9 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
     if ty == "#Waker" { return }
     if unsafe_cell(ty) {
         let item = type_args(ty)[0]
-        if !atomic_type(item) && !unsafe_cell_scalar(item) { fail p.error("UnsafeCell payload needs supported inline storage") }
+        if !atomic_type(item) && !unsafe_cell_scalar(item) && item != "#MaybeUninit<#Waker>" {
+            fail p.error("UnsafeCell payload needs supported inline storage")
+        }
         return
     }
     if ty == "#IoSlice" { return }

@@ -254,7 +254,41 @@ fn main() {
 }
 """
 
+OPTION_PROJECTION = """
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+struct Task<T> { field: Option<T> }
+impl<T: Unpin> Future for Task<T> {
+    type Output = bool;
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<bool> {
+        let state = self.get_mut();
+        Poll::Ready(state.field.as_ref().is_some())
+    }
+}
+fn main() {
+    let task = Task { field: Some(String::new()) };
+    println!("{}", pollster::block_on(task));
+}
+"""
+
 PASS = {
+    "borrow_pinned_option": (OPTION_PROJECTION, "true\n"),
+    "owned_waker_in_generic_cell": ("""
+use std::cell::UnsafeCell;
+use std::mem::MaybeUninit;
+use std::task::Waker;
+struct Slot<T>(UnsafeCell<T>);
+struct Task(Slot<MaybeUninit<Waker>>);
+fn main() {
+    let first = Waker::noop().clone();
+    let task = Task(Slot(UnsafeCell::new(MaybeUninit::new(first.clone()))));
+    let storage = task.0.0.into_inner();
+    let restored = unsafe { storage.assume_init() };
+    println!("{}", restored.will_wake(&first));
+    restored.wake();
+}
+""", "true\n"),
     "owned_noop_waker_storage": ("""
 use core::mem::MaybeUninit;
 use std::task::{Waker as TaskWaker};
@@ -487,6 +521,9 @@ fn main() {
 # Some of these are valid Rust that requires an external wake or ownership
 # rules outside the supported subset. They must never become a busy loop.
 REJECT = {
+    "move_pinned_option": (
+        OPTION_PROJECTION.replace("state.field.as_ref().is_some()", "{ let moved = state.field; moved.is_some() }"),
+        "moving a pinned field requires Copy"),
     "shared_waker_cannot_be_consumed": (
         "fn main() { std::task::Waker::noop().wake(); }", "wake requires an owned Waker"),
     "read_waker_storage_requires_unsafe": (

@@ -7,6 +7,17 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 VALID = {
+    "generic_unsafe_cell_storage": """
+use std::cell::UnsafeCell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+struct Slot<T>(UnsafeCell<T>);
+fn main() {
+    let scalar = Slot(UnsafeCell::new(42i32));
+    let atomic = Slot(UnsafeCell::new(AtomicUsize::new(11)));
+    let value = atomic.0.into_inner();
+    println!("{} {}", scalar.0.into_inner(), value.load(Ordering::Relaxed));
+}
+""",
     "unsafe_cell_atomic_deref": """
 use std::cell::UnsafeCell;
 use std::ops::{Deref, DerefMut};
