@@ -78,6 +78,21 @@ priv fn Parser.item_signature(p: Parser, ty: str, bound: str) -> str {
 // determine generic parameters seen only in a where clause.
 fn Parser.infer_bounds(p: Parser, mut params: Vec<Binding>, at: lex.Token,
                        assumptions: Vec<Binding>, obligations: Vec<str>) fails { Diagnostic } {
+    let remaining = 0u64
+    for param in params { if param.ty == "" { remaining += 1 } }
+    loop {
+        p.infer_bound_pass(mut params, at, assumptions, obligations)?
+        let unresolved = 0u64
+        for param in params { if param.ty == "" { unresolved += 1 } }
+        // A newly resolved receiver can unlock a bound visited earlier.
+        // Each repeated pass must resolve at least one parameter.
+        if unresolved == 0 || unresolved >= remaining { break }
+        remaining = unresolved
+    }
+}
+
+priv fn Parser.infer_bound_pass(p: Parser, mut params: Vec<Binding>, at: lex.Token,
+                               assumptions: Vec<Binding>, obligations: Vec<str>) fails { Diagnostic } {
     for i in 0..params.len() {
         if params[i].ty == "" || !params[i].code.contains("<") { continue }
         let constraints = params[i].code.split("+")

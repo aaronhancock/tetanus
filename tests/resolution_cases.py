@@ -33,7 +33,29 @@ trait Read<T>: core::ops::Index<usize, Output=T> {
 }
 """
 
+CALLBACK_OUTPUT = """
+trait Source { type Item; fn take(self) -> Self::Item; }
+struct Middle(u32);
+impl Source for Middle {
+    type Item = u32;
+    fn take(self) -> Self::Item { self.0 }
+}
+trait Callback { type Out; fn run(self) -> Self::Out; }
+impl<T, S, F> Callback for F where S: Source<Item = T>, F: FnOnce() -> S {
+    type Out = T;
+    fn run(self) -> Self::Out { self().take() }
+}
+fn factory() -> Middle { Middle(42) }
+fn run<F: Callback<Out = u32>>(f: F) -> u32 { f.run() }
+"""
+
 PAIRS = {
+    "transitive_callback_output": (
+        CALLBACK_OUTPUT + "fn check() { let _ = run(factory); }",
+        CALLBACK_OUTPUT.replace("u32", "u8", 2) +
+        "fn check() { let _ = run(factory); }",
+        "unsupported or unsatisfied bound",
+    ),
     "index_output": (
         INDEX_ROW + "impl Read<i32> for Row {}",
         INDEX_ROW + "impl Read<u8> for Row {}",
@@ -768,6 +790,9 @@ trait Reduce<T> {fn lower(&self, n:T)->T {n}}
 impl Reduce<isize> for u8 {}
 fn f<T,V:Reduce<T>>(v:V,n:T)->T { v.lower(n) }
 fn main(){println!("{}", f(5, 42));}
+""",
+    "transitive_callback_output": CALLBACK_OUTPUT + """
+fn main() { println!("{}", run(factory)); }
 """,
 }
 
