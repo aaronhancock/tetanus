@@ -1,4 +1,4 @@
-"""Compare single-threaded shared graphs, mutation and weak lifetimes with rustc."""
+"""Compare shared graphs, interior mutability and thread-local storage with rustc."""
 
 import argparse
 import os
@@ -11,6 +11,33 @@ from textwrap import dedent
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAMS = {
+    "thread_local_isolation": """
+        use std::cell::Cell;
+        use std::thread;
+        use std::thread::AccessError;
+        ::std::thread_local! {
+            static COUNT: Cell<u32> = const { Cell::new(7) };
+            static BASE: u32 = const { 3 };
+            static NEGATIVE: i8 = const { -1 };
+        }
+        fn read() -> Result<u32, AccessError> {
+            COUNT.try_with(|slot| slot.get())
+        }
+        fn step(amount: u32) -> u32 {
+            COUNT.with(|slot| {
+                // Nested access to the same key must not hold a backend lock.
+                let before = read().unwrap();
+                slot.set(before + amount);
+                slot.get()
+            })
+        }
+        fn main() {
+            let local = step(BASE.with(|n| *n));
+            let first = thread::spawn(move || step(8)).join().unwrap();
+            let second = thread::spawn(move || step(5)).join().unwrap();
+            println!("{local} {first} {second} {} {}", read().unwrap(), NEGATIVE.with(|n| *n));
+        }
+    """,
     "cell_reexport": """
         mod facade {
             mod base { pub use core::*; }
@@ -223,6 +250,8 @@ CONFLICT = """
 
 
 REJECTED = {
+    "thread_local_reference_escape": "thread_local! { static KEY: Cell<u32> = const { Cell::new(1) }; } let _ = KEY.with(|value| value);",
+    "thread_local_integer_overflow": "thread_local! { static KEY: u8 = const { 255u8 + 1 }; } KEY.with(|n| println!(\"{}\", n));",
     "non_copy_get": "let c=Cell::new(String::new()); let _x=c.get();",
     "moved_cell": "let c=Cell::new(1); let d=c; c.set(3);",
     "bad_cell_set": "let c=Cell::new(1); c.set(true);",
@@ -285,7 +314,7 @@ def main():
             if not failed.returncode or message not in failed.stderr:
                 raise AssertionError(f"{argv!r} failed to trap a conflicting borrow: {failed.stderr!r}")
         print("ok conflicting_borrow")
-    print(f"{len(PROGRAMS)} shared graph programs matched and {len(REJECTED)} invalid cases were rejected")
+    print(f"{len(PROGRAMS)} cell and thread-local programs matched and {len(REJECTED)} invalid cases were rejected")
 
 
 if __name__ == "__main__":

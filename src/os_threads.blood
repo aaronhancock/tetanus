@@ -1,5 +1,156 @@
 namespace tetanus
 
+// Normalize the standard macro after textual macro expansion. Keeping a
+// static-shaped item lets the ordinary module resolver handle visibility.
+fn lower_thread_locals(tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
+    if !for t in tokens { if t.text == "thread_local" { break true } } else { false } { return tokens.clone() }
+    let mates = local_delimiters(tokens)?
+    let out: Vec<lex.Token> = []
+    let i = 0u64
+    let last = tokens.len()-1
+    while i < last {
+        let name = i
+        if sequence_at(tokens, i, ["::", "std", "::", "thread_local"]) { name = i+3 }
+        else if sequence_at(tokens, i, ["std", "::", "thread_local"]) { name = i+2 }
+        let global = i == 0 || tokens[i-1].text != "::"
+        if !global || tokens[name].text != "thread_local" || tokens[name+1].text != "!" {
+            out.push(tokens[i].clone())
+            i += 1
+            continue
+        }
+        let end = mates[name+2]
+        if end <= name+2 { fail error_at(tokens[name], "expected a thread_local declaration group") }
+        i = name+3
+        while i < end {
+            while i+1 < end && sequence_at(tokens, i, ["#", "["]) {
+                let after = mates[i+1]+1
+                for j in i..after { out.push(tokens[j].clone()) }
+                i = after
+            }
+            if tokens[i].text == "pub" {
+                out.push(tokens[i].clone())
+                i += 1
+                if tokens[i].text == "(" {
+                    let after = mates[i]+1
+                    for j in i..after { out.push(tokens[j].clone()) }
+                    i = after
+                }
+            }
+            if tokens[i].text != "static" || !sequence_at(tokens, i+2, [":"]) {
+                fail error_at(tokens[i], "expected static NAME: Type in thread_local")
+            }
+            let keyword = tokens[i].clone()
+            keyword.thread_local = true
+            out.push(move keyword)
+            i += 1
+            while i < end && tokens[i].text != "=" {
+                if tokens[i].text == ";" { fail error_at(tokens[i], "expected a thread-local initializer") }
+                let after = if mates[i] > i { mates[i]+1 } else { i+1 }
+                for j in i..after { out.push(tokens[j].clone()) }
+                i = after
+            }
+            if i == end { fail error_at(tokens[name], "expected a thread-local initializer") }
+            while i < end && tokens[i].text != ";" {
+                let after = if mates[i] > i { mates[i]+1 } else { i+1 }
+                for j in i..after { out.push(tokens[j].clone()) }
+                i = after
+            }
+            if i < end && tokens[i].text == ";" { i += 1 }
+            else if i != end { fail error_at(tokens[i], "expected ';' after thread-local initializer") }
+            append_fragment(mut out, ";")
+        }
+        i = end+1
+        if tokens[i].text == ";" { i += 1 }
+    }
+    out.push(tokens[last].clone())
+    out
+}
+
+fn Parser.thread_local_item(mut p: Parser) fails { Diagnostic } {
+    let at = p.take()?
+    let name = p.ident()?
+    if p.function(name).is_some() || (for b in p.constants { if b.name == name { break true } } else { false }) {
+        fail error_at(at, "duplicate thread-local item '$name'")
+    }
+    p.expect(":")?
+    let ty = p.read_type()?
+    if !p.thread_local_type(ty, 0) { fail error_at(at, "thread-local type needs constant storage without a destructor") }
+    p.expect("=")?
+    if !p.eat("const") || !p.at("{") { fail error_at(at, "thread-local storage requires a const initializer") }
+    let previous = p.const_context
+    p.const_context = true
+    let literal = if p.tokens[p.pos+1].text == "-" { p.pos+2 } else { p.pos+1 }
+    let simple = p.tokens[literal].kind == "num" && p.tokens[literal+1].text == "}"
+    let value = if integer.valid(ty) && !integer.wide(ty) && !simple {
+        let number = p.integer_constant(ty)?
+        if number > integer.max_value(ty) { fail error_at(at, "integer overflow in thread-local initializer") }
+        expr("$number${integer.target(ty)}", ty)
+    } else { p.expression(0, ty)? }
+    p.const_context = previous
+    require_type(at, ty, value.ty)?
+    p.expect(";")?
+    let field = "local_${p.thread_locals.len()}"
+    p.thread_locals.push(Binding { name: field.clone(), ty: ty.clone(), code: value.code.clone() })
+    p.constants.push(Binding { name, ty: "#LocalKey<$ty>", code: field })
+}
+
+fn Parser.validate_thread_locals(p: Parser) fails { Diagnostic } {
+    for key in p.thread_locals {
+        if !p.thread_local_type(key.ty, 0) { fail p.error("thread-local type needs constant storage without a destructor") }
+    }
+}
+
+priv fn Parser.thread_local_type(p: Parser, ty: str, depth: u64) -> bool {
+    if depth >= 24 || is_ref(ty) { return false }
+    if copy_scalar(ty) { return true }
+    if ty.starts_with("#Cell<") || ty.starts_with("Option<") {
+        return p.thread_local_type(type_args(ty)[0], depth+1)
+    }
+    if p.destructors.contains(type_name(ty)) { return false }
+    if p.record(ty) is .Some(id) {
+        let record = p.records[id]
+        for field in record.fields {
+            if !p.thread_local_type(substitute(field.ty, record.types_for(ty)), depth+1) { return false }
+        }
+        return true
+    }
+    false
+}
+
+fn Parser.thread_local_member(mut p: Parser, key: Expr, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    if at.text != "with" && at.text != "try_with" { fail error_at(at, "expected LocalKey::with or LocalKey::try_with") }
+    if !(for declared in p.thread_locals { if declared.name == key.code { break true } } else { false }) {
+        fail error_at(at, "expected a directly named thread-local key")
+    }
+    if p.const_context { fail error_at(at, "cannot access thread-local storage in a const initializer") }
+    p.expect("(")?
+    p.expect("|")?
+    let name = p.ident()?
+    p.expect("|")?
+    let last = p.outer_token(p.pos, p.tokens.len(), ")")
+    for i in p.pos..last {
+        let word = p.tokens[i].text
+        if word == "return" || word == "break" || word == "continue" || word == "?" {
+            fail error_at(p.tokens[i], "control flow across a thread-local callback is unsupported")
+        }
+    }
+    let base = p.locals.len()
+    let ty = type_args(key.ty)[0]
+    let slot = p.bind(name, "&$ty", false)
+    p.locals[p.locals.len()-1].roots.push("#thread_local")
+    let item_hint = if at.text == "try_with" && hint.starts_with("Result<") { type_args(hint)[0].clone() } else { hint.clone() }
+    let value = p.expression(0, item_hint)?
+    p.finish_args()?
+    p.locals.truncate(base)
+    if integer_pointer(value.ty) || !p.region_free_result(value.ty) {
+        fail error_at(at, "thread-local callback cannot return a borrowed value")
+    }
+    p.check_move(value, at)?
+    let code = "({ let .Some($slot) = heap.${key.code} else { assert false }; ${value.code} })"
+    if at.text == "with" { return expr(code, value.ty) }
+    expr("Result.Ok<${blood_type(value.ty)}, ()>($code)", "Result<${value.ty}, #LocalAccessError>")
+}
+
 fn Parser.concurrent_call(mut p: Parser, at: lex.Token, base: str, name: str, hint: str) -> Expr fails { Diagnostic } {
     if base == "Duration" && (name == "from_secs" || name == "from_millis") {
         let value = p.arg_code("u64")?
@@ -103,6 +254,9 @@ fn Parser.concurrent_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str)
 // because its generated environment happens to contain portable fields.
 priv fn Parser.check_thread_type(p: Parser, ty: str, at: lex.Token) fails { Diagnostic } {
     if ty.contains("Rc<") || ty.contains("Weak<") { fail error_at(at, "thread value is not Send") }
+    if p.cell_mode && p.thread_heap_value(ty, []) {
+        fail error_at(at, "values backed by a thread's cell heap cannot cross to another thread")
+    }
     if ty.contains("#Callable") {
         for i in 0..p.boxes.len() {
             if !p.boxes[i].send && ty.contains("Box<#Callable$i>") {
@@ -110,6 +264,27 @@ priv fn Parser.check_thread_type(p: Parser, ty: str, at: lex.Token) fails { Diag
             }
         }
     }
+}
+
+priv fn Parser.thread_heap_value(p: Parser, ty: str, seen: Vec<str>) -> bool {
+    if cell_type(ty) || ty.starts_with("#LocalKey<") { return true }
+    if seen.contains(ty) { return false }
+    if seen.len() >= 48 { return true }
+    let path = seen.clone()
+    path.push(ty.clone())
+    if is_ref(ty) { return p.thread_heap_value(pointee(ty), path) }
+    if ty.starts_with("[") { return p.thread_heap_value(element(ty), path) }
+    for item in type_args(ty) { if p.thread_heap_value(item, path) { return true } }
+    if p.record(ty) is .Some(i) {
+        let record = p.records[i]
+        let args = record.types_for(ty)
+        for field in record.fields { if p.thread_heap_value(substitute(field.ty, args), path) { return true } }
+    } else if p.enum_index(type_name(ty)) is .Some(i) {
+        let item = p.enums[i]
+        let args = item.arguments(ty)
+        for variant in item.variants { if p.thread_heap_value(substitute(variant.ty, args), path) { return true } }
+    }
+    false
 }
 
 // Native thread entries take their captures by value. A move closure may
@@ -183,7 +358,8 @@ priv fn Parser.spawn_thread(mut p: Parser, at: lex.Token) -> Expr fails { Diagno
     let arg = compound("", captures)
     let bind = if names.is_empty() { "" } else { "let ${compound("", names)} = move captured; " }
     let value = if fallible { "try ${body.code} catch { _ => tt_abort<${blood_type(body.ty)}>() }" } else { body.code.clone() }
-    let enter = "{ move captured => $bind$cleanup$value }"
+    let heap = if p.cell_mode { "let heap = tt_heap(); defer tt_finish(move heap); " } else { "" }
+    let enter = "{ move captured => $heap$bind$cleanup$value }"
     cleanup.push(on_failure)
     let failed = if cleanup == "" { "_" } else { "err" }
     let drop = if cleanup == "" { "" } else { "let ${compound("", names)} = move err.arg; $cleanup" }

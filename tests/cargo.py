@@ -393,6 +393,33 @@ def exercise(root, driver, env):
     write(caller.parent / "src/main.rs", "use rules::private_rule; fn main() { private_rule!(); }")
     compare("private macro stays private", "check", file=caller, reject=True)
 
+    generated = root / "generated-dep"
+    write(generated / "Cargo.toml", """
+        [package]
+        name = "generated-dep"
+        version = "0.1.0"
+        edition = "2021"
+    """)
+    write(generated / "src/lib.rs", """
+        #[macro_use]
+        mod support;
+        mod hidden;
+        macro_rules! setup { () => { pub mod loaded; }; }
+        setup!();
+    """)
+    write(generated / "src/support.rs", "macro_rules! late { () => { crate::hidden::payload() }; }\n")
+    write(generated / "src/hidden.rs", "pub fn payload() -> u32 { 42 }\n")
+    write(generated / "src/loaded.rs", "pub fn read() -> u32 { late!() }\n")
+    generated_caller = package(root, "generated-caller", """
+        fn main() { println!("{}", generated_dep::loaded::read()); }
+    """, '[dependencies]\ngenerated-dep = { path = "../generated-dep" }')
+    compare("macro-generated reachable module", "run", file=generated_caller, expected=b"42\n")
+    if driver:
+        result = invoke([driver, "cargo", "run", "--trusted", "--reachable",
+                         "--manifest-path", generated_caller], root, env)
+        if result.returncode or result.stdout != b"42\n":
+            raise AssertionError(f"reachable generated module failed: {result.stderr!r}")
+
     compare("workspace check", "check", "--workspace")
     compare("multiple package names", "test", *select, "--package", "score-base", "--lib",
             "--features", "verify_shared,score-base/bonus", test_name="shared_member_feature")

@@ -115,15 +115,43 @@ priv fn crate_source(path: str, features: Vec<str>, testing: bool, release: bool
     let project = alias != "" && wanted.contains(alias)
     let names = if project { wanted.clone() } else { [] }
     if module != "" { collect_exports(ts, module, mut exports, mut names)? }
+    let source = if project { ts.clone() } else { [] }
     if project { ts = reachable_items(ts, names)? }
-    if for t in ts { if t.text == "macro_rules" || t.text == "stringify" { break true } } else { false } {
+    if for t in ts { if t.text == "macro_rules" || t.text == "stringify" || t.text == "thread_local" { break true } } else { false } {
+        let start = inputs.len()
+        let selected = ts.len()
         ts = expand_file_macros(ts, path, info.env, mut cfg, mut inputs, edition)?
+        if project && inputs.len() > start {
+            ts = expand_generated_dependencies(ts, source, selected, names, path, info.env, mut cfg, mut inputs, edition)?
+        }
         // Item macros can generate definitions with no direct textual
         // reference to the macro itself. Select their expanded items.
         if project { ts = reachable_items(ts, names)? }
     }
     if for t in ts { if t.text == "use" { break true } } else { false } { ts = expand_groups(ts)? }
     ts
+}
+
+// An initially unreachable item can become needed by a file loaded from
+// a generated module declaration. Grow the source projection until all
+// such references have had a chance to reach their original definitions.
+priv fn expand_generated_dependencies(move expanded: Vec<lex.Token>, source: Vec<lex.Token>, selected: u64, wanted: Vec<str>,
+                                     path: str, env: Vec<Binding>, mut cfg: Vec<str>, mut inputs: Vec<str>, edition: str) -> Vec<lex.Token>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Diagnostic, std.sys.IoError } {
+    let names = wanted.clone()
+    let size = selected
+    for _ in 0..16 {
+        mention_names(mut names, expanded, 0, expanded.len())
+        let next = reachable_items(source, names)?
+        if next.len() == size { return move expanded }
+        size = next.len()
+        let opened: Vec<str> = []
+        expanded = expand_file_macros(next, path, env, mut cfg, mut opened, edition)?
+        for file in move opened {
+            if !inputs.contains(file) { inputs.push(move file) }
+        }
+    }
+    fail error_at(source[0], "generated module reachability did not converge")
 }
 
 struct CargoMode { testing: bool, release: bool, build: Vec<BuildInfo>, expanded: bool, reachable: bool, library_apis: bool }

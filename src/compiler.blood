@@ -131,6 +131,7 @@ struct Parser {
     regions: Regions = Regions {},
     cell_mode: bool = false,
     cell_types: Vec<str> = [],
+    thread_locals: Vec<Binding> = [],
     tokens: Vec<lex.Token>,
     features: Vec<str> = [],
     split_tokens: Vec<(u64, lex.Token)> = [],
@@ -757,6 +758,7 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
             if p.at("error") || p.at("Error") { p.error_impl()? }
             else { p.impl_block(false)? }
         }
+        else if p.tokens[p.pos].thread_local { p.thread_local_item()? }
         else if p.at("static") && p.tokens[p.pos+1].text == "mut" {
             p.pos += 2
             p.mutable_static()?
@@ -1062,7 +1064,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         if braces > 0 && (t.text == "fn" || t.text == "struct" || t.text == "enum" ||
             t.text == "impl" || t.text == "trait" || t.text == "const" || t.text == "static" || t.text == "type") { nested = true }
         if t.text == "cfg" || t.text == "cfg_attr" || t.text == "test" { cfg = true }
-        if t.text == "macro_rules" || t.text == "stringify" || t.text == "matches" { macros = true }
+        if t.text == "macro_rules" || t.text == "stringify" || t.text == "matches" || t.text == "thread_local" { macros = true }
         if t.text == "cmp" || t.text == "partial_cmp" { ordering = true }
         if t.text == "BTreeMap" { ordered_maps = true }
         if t.text == "async" || t.text == "await" || t.text == "block_on" || t.text == "poll_fn" { asynchronous = true }
@@ -1130,6 +1132,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     if ordering { p.install_ordering() }
     if release { p.features.push("#release") }
     p.collect()?
+    p.validate_thread_locals()?
     p.scalar_loan_cells = for record in p.records {
         if p.scalar_loan_record(record.name) { break true }
     } else { false }

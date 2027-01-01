@@ -14,7 +14,7 @@ fn runtime_requirements(tokens: Vec<lex.Token>) -> (str, bool, bool) {
     for i in 0..tokens.len() {
         let t = tokens[i]
         if t.kind != "id" { continue }
-        if t.text == "Cell" || t.text == "RefCell" || t.text == "Weak" || t.text == "downgrade" || t.text == "weak_count" { cells = true }
+        if t.thread_local || t.text == "Cell" || t.text == "RefCell" || t.text == "Weak" || t.text == "downgrade" || t.text == "weak_count" { cells = true }
         let callback = i+1
         if t.text == "dyn" && sequence_at(tokens, callback, ["for", "<"]) {
             callback += 2
@@ -84,6 +84,7 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
             "os" => ["unix"],
             "rc" => ["Rc", "Weak"],
             "cell" => ["Cell", "RefCell"],
+            "thread" => ["AccessError"],
             "sync" => ["Arc", "Mutex", "mpsc"],
             "mpsc" => ["Sender", "Receiver"],
             "time" => ["Duration"],
@@ -92,7 +93,10 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
         }
         let known = if module == "io" { io_import(t.text) } else { allowed.contains(t.text) }
         if !known && !(group && t.text == "self") { fail error_at(t, "unsupported standard library import") }
-        if module == "io" && (t.text == "Result" || t.text == "Error") {
+        if module == "thread" && t.text == "AccessError" {
+            let local = if p.eat("as") { p.ident()? } else { t.text.clone() }
+            p.aliases.push(Binding { name: local, code: "", ty: "#LocalAccessError" })
+        } else if module == "io" && (t.text == "Result" || t.text == "Error") {
             let local = if p.eat("as") { p.ident()? } else { t.text.clone() }
             for alias in p.aliases { if alias.name == local { fail error_at(t, "duplicate import '$local'") } }
             if t.text == "Error" {

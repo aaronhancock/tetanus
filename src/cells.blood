@@ -1,7 +1,7 @@
 namespace tetanus
 
-// Shared<T> is linear and has no weak handles. For single-threaded Rust
-// code using interior mutability, pass typed storage down the call stack.
+// Shared<T> is linear and has no weak handles. Pass each Rust thread's
+// typed storage for interior mutability down its call stack.
 // Handles are one-based indices. Zero denotes an empty Weak; a slot is
 // never reused while an expired Weak could still refer to its index.
 fn cell_type(ty: str) -> bool {
@@ -203,7 +203,19 @@ fn Parser.cell_support(mut p: Parser, source: str) -> str fails { Diagnostic } {
     let init: Vec<str> = []
     let end = ""
     let body = ""
+    let seed = ""
+    let release_locals = ""
     let names: Vec<str> = []
+    for key in p.thread_locals {
+        let field = key.name
+        let target = blood_type(key.ty)
+        fields.push("$field: Option<$target>")
+        names.push("$field: _")
+        init.push("$field: .None")
+        seed.push("let init_$field = ${key.code}; heap.$field = .Some(move init_$field); ")
+        let cleanup = p.cell_release(key.ty, "value", 0)?
+        if cleanup != "" { release_locals.push("if heap.$field is .Some(value) { $cleanup }; ") }
+    }
     // A slot can own other handles even when the constructor never runs.
     let next = 0u64
     while next < p.cell_types.len() {
@@ -245,8 +257,10 @@ fn Parser.cell_support(mut p: Parser, source: str) -> str fails { Diagnostic } {
         if !changed { break }
     }
     let out = "\nstruct TtHeap { ${std.text.join(fields, ", ")} }\n"
-    out.push("fn tt_heap() -> TtHeap { TtHeap { ${std.text.join(init, ", ")} } }\n")
-    out.push("fn tt_finish(move heap: TtHeap) { let TtHeap { ${std.text.join(names, ", ")} } = move heap; $end }\n")
+    let initial = "TtHeap { ${std.text.join(init, ", ")} }"
+    let make = if seed == "" { initial.clone() } else { "let heap = $initial; ${seed}move heap" }
+    out.push("fn tt_heap() -> TtHeap { $make }\n")
+    out.push("fn tt_finish(move heap: TtHeap) { ${release_locals}let TtHeap { ${std.text.join(names, ", ")} } = move heap; $end }\n")
     out.push(r#"
 struct TtHandle { id: u64 }
 struct TtSlot<T> { strong: u64, weak: u64, value: Option<T>, loans: i64 = 0 }
