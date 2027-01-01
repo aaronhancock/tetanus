@@ -283,6 +283,13 @@ fn Parser.convert_value(mut p: Parser, value: Expr, target: str, method: str, at
             return p.convert_call(index, value.code)
         }
     }
+    if !fallible && shared_slice(value.ty) && copy_scalar(element(pointee(value.ty))) {
+        // Box<[T]> owns its elements independently of the borrowed slice.
+        let boxed = "Box<${pointee(value.ty)}>"
+        if target == boxed {
+            return expr("Box.new(tt_vec(${value.code}))", boxed)
+        }
+    }
     if !fallible && target == "Box<_>" && integer.valid(value.ty) {
         return expr("Box.new(${value.code})", "Box<${value.ty}>")
     }

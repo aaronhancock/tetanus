@@ -67,6 +67,50 @@ PATTERN_ERRORS = {
 }
 
 RUNTIME = {
+    "lexicographic_array_order": """
+        fn values(marker: u8, first: f32) -> [f32; 2] {
+            println!("{}", marker);
+            [first, 3.0]
+        }
+        fn main() {
+            let lhs = [1u8, 2];
+            let rhs = [1u8, 3];
+            println!("{} {} {} {}", lhs < rhs, lhs <= lhs, rhs > lhs, lhs >= rhs);
+            println!("{}", values(1, f32::NAN) < values(2, 1.0));
+            let empty: [u8; 0] = [];
+            println!("{} {}", empty < empty, empty <= empty);
+        }
+    """,
+    "compound_assignment_from_boxed_array": """
+        struct Table { masks: Box<[u16; 2]> }
+        impl Table {
+            fn search(&self, bytes: &[u8]) -> bool {
+                let mut result = !1;
+                for &byte in bytes.iter() {
+                    result |= self.masks[usize::from(byte)];
+                    result <<= 1;
+                    if result & 2 == 0 { return true; }
+                }
+                false
+            }
+        }
+        fn main() {
+            let table = Table { masks: Box::from([0u16, 1u16]) };
+            println!("{} {}", table.search(&[0]), table.search(&[1]));
+        }
+    """,
+    "box_owns_copy_of_borrowed_slice": """
+        extern crate alloc;
+        fn owned(bytes: &[u8]) -> alloc::boxed::Box<[u8]> {
+            alloc::boxed::Box::from(bytes)
+        }
+        fn main() {
+            let mut input = [6u8, 7];
+            let output = owned(&input);
+            input[1] = 9;
+            println!("{} {}", output[1], input[1]);
+        }
+    """,
     "inferred_constant_table_and_box": """
         const fn make_table() -> [i16; 8] {
             let mut table = [0; 8];

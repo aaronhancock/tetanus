@@ -10,6 +10,10 @@ fn main() {
     println!("{x} {x:?} {y} {} {} {}", x > 0.0, 0.25f32 + 0.25, 1.0e-8);
     println!("{} {} {} {} {}", 9.0f64.sqrt(), y as i8, 300.5f64 as u8, true as u32, 5u32 as f32);
     println!("{} {} {}", f64::NAN.is_nan(), f32::INFINITY.is_infinite(), (-0.0f64).is_sign_negative());
+    assert_eq!(std::f32::NAN as i32, 0);
+    assert_eq!(std::f32::NEG_INFINITY as i32, i32::MIN);
+    assert_eq!(std::f32::INFINITY as f64, std::f64::INFINITY);
+    assert!((std::f64::NAN as f32).is_nan());
     let crab = '\u{1F_980}';
     let letter = b'A' as char;
     println!("{crab} {crab:?} {} {} {} {}", crab as u32, crab.len_utf8(), letter.to_ascii_lowercase(), 'å'.is_alphabetic());

@@ -35,6 +35,12 @@ if untested:
 
 
 REJECT = {
+    "unconstrained_box_from_slice": (
+        "fn main() { let bytes = [1u8]; let slice = &bytes[..]; let _boxed = Box::from(slice); }"
+    ),
+    "unimported_alloc_box_constructor": (
+        "fn main() { let bytes = [1u8]; let _boxed: Box<[u8]> = alloc::boxed::Box::from(&bytes[..]); }"
+    ),
     "invalid_macro_expression_follower": (
         "macro_rules! invalid { ($value:expr [ $index:expr ]) => { () }; } "
         "fn main() {}"

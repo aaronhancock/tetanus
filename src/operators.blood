@@ -222,6 +222,21 @@ fn Parser.overload(mut p: Parser, lhs: Expr, op: lex.Token, rhs: Expr) -> Expr f
     if addresses != "" { return expr(addresses, "bool") }
     if !p.trait_impls.is_empty() && p.custom_operator(lhs, op, rhs)? is .Some(v) { return v.clone() }
     let ty = pointee(lhs.ty)
+    if lhs.ty.starts_with("[") && !slice_type(lhs.ty) &&
+        (op.text == "<" || op.text == "<=" || op.text == ">" || op.text == ">=") {
+        require_type(op, lhs.ty, rhs.ty)?
+        let element = element(lhs.ty)
+        if integer.valid(element) || scalar_type(element) {
+            let different = op.clone()
+            different.text = "!="
+            let left = expr("array_left[index]", element)
+            let right = expr("array_right[index]", element)
+            let differs = p.overload(left, different, right)?.code
+            let before = p.overload(left, op, right)?.code
+            let inclusive = op.text == "<=" || op.text == ">="
+            return expr("({ let array_left = ${lhs.code}; let array_right = ${rhs.code}; let ordered = $inclusive; for index in 0u64..array_left.len() { if $differs { ordered = $before; break } }; ordered })", "bool")
+        }
+    }
     if (op.text == "==" || op.text == "!=") && ordered_comparison_type(ty) {
         require_type(op, lhs.ty, rhs.ty)?
         return p.compare_ordered_collections(ty, lhs.code, rhs.code, op.text == "!=", op)?

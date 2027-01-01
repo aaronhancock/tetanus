@@ -1309,13 +1309,13 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         }
         if (name == "std" || name == "core") && is_float(p.tokens[p.pos+1].text) {
             p.pos += 1
-            let ty = p.take()?.text
+            let primitive = p.take()?
             p.expect("::")?
-            p.expect("consts")?
+            if !p.eat("consts") { return scalar_constant(primitive, p.ident()?)? }
             p.expect("::")?
             let key = p.ident()?
             if key != "PI" && key != "TAU" { fail error_at(t, "unsupported floating point constant") }
-            return expr("std.$ty.$key", ty)
+            return expr("std.${primitive.text}.$key", primitive.text)
         }
         if name == "std" && (sequence_at(p.tokens, p.pos, ["::", "boxed", "::", "Box"]) ||
             sequence_at(p.tokens, p.pos, ["::", "vec", "::", "Vec"])) {

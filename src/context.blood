@@ -174,6 +174,28 @@ fn Parser.next_context(mut p: Parser, name: str) -> str {
                 if inferred != "" { return inferred }
             }
             let prev = p.tokens[i-1].text.clone()
+            // An assignment from an indexed field constrains the accumulator
+            // to its element type. Shift counts are independent.
+            if (p.at("!") || p.at("-") || p.tokens[p.pos].kind == "num") &&
+                (prev == "{" || prev == ";") && i+7 < p.tokens.len() && assignment(p.tokens[i+1].text) &&
+                p.tokens[i+1].text != "<<=" && p.tokens[i+1].text != ">>=" &&
+                p.tokens[i+3].text == "." && p.tokens[i+5].text == "[" {
+                let receiver = p.tokens[i+2]
+                let end = i+6
+                while end < p.tokens.len() && p.tokens[end].text != "]" && p.tokens[end].text != ";" { end += 1 }
+                if sequence_at(p.tokens, end, ["]", ";"]) && !(for j in p.pos..i {
+                    if p.tokens[j].text == receiver.text { break true }
+                } else { false }) && (try p.local(receiver.text, receiver)) is .Ok(value) &&
+                    p.record(pointee(value.ty)) is .Some(r) {
+                    for field in p.records[r].fields {
+                        if field.name != p.tokens[i+4].text { continue }
+                        let ty = pointee(field.ty)
+                        if ty.starts_with("Box<") { ty = type_args(ty)[0].clone() }
+                        let item = element(ty)
+                        if integer.valid(item) { return item }
+                    }
+                }
+            }
             if prev == "[" && p.tokens[i+1].text == "]" && p.tokens[i-2].kind == "id" &&
                 (p.tokens[p.pos].kind == "num" || p.at("match") || p.at("if")) {
                 let indexed = p.tokens[i-2]
