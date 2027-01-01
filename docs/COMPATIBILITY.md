@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 922/987 standalone programs that passed rustc metadata checks (+393 since 0.22), rejected 1,311/1,311 invalid ones and matched 558/572 valid run-pass programs (+215). The [reviewed list](../tests/upstream-runtime.csv) includes 495 nonempty and 63 empty entry points. All earlier compile agreements and runtime matches held. The remaining 65 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 923/987 standalone programs that passed rustc metadata checks (+394 since 0.22), rejected 1,311/1,311 invalid ones and matched 558/572 valid run-pass programs (+215). The [reviewed list](../tests/upstream-runtime.csv) includes 495 nonempty and 63 empty entry points. All earlier compile agreements and runtime matches held. The remaining 64 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
 Four remaining check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+Module resolution preserves associated type equality names when a module item has the same spelling. The pinned `traits/issue-104322.rs` now passes. Async functions and synchronous consumers accept qualified `std::future::Future` and `core::future::Future` bounds in supported calls. A future that owns another deferred task and observable nested future layout remain open.
 
 Dynamic dispatch supports owning `self: Box<Self>` receivers with a concrete return type. Higher-ranked object casts check repeated lifetime arguments and impl outlives constraints before dispatch. The [trait tests](../tests/trait_cases.py) exercise destructor order, alpha-renamed binders, and rejection of calls through a borrow or after a move. References tied to the receiver retain its loan. The higher-ranked check covers lifetime arguments of the principal trait. Method calls use the instantiated lifetime arguments to check static inputs and results.
 
@@ -882,9 +884,9 @@ These results cover the current compiler. The runtime denominator includes valid
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 59/60 | 133/133 | 31/32 | 1 |
 | regions | 84/88 | 104/104 | 61/63 | 4 |
-| traits | 198/210 | 189/189 | 137/140 | 12 |
+| traits | 199/210 | 189/189 | 137/140 | 11 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 922/987 | 1311/1311 | 558/572 | 65 |
+| Total | 923/987 | 1311/1311 | 558/572 | 64 |
 
 ## Language changes in 0.22
 

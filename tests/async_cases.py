@@ -49,6 +49,22 @@ fn main() { accept(work); }
 """
 
 PASS = {
+    "qualified_future_arguments": ("""
+async fn leaf(n: i32) -> i32 { print!("leaf "); n + 1 }
+async fn next(input: impl core::future::Future<Output = i32>) -> i32 {
+    input.await + 1
+}
+fn drive<F: std::future::Future<Output = i32>>(task: F) -> i32 {
+    pollster::block_on(task)
+}
+fn input() -> i32 { print!("arg "); 38 }
+fn main() {
+    let task = next(leaf(input()));
+    print!("built ");
+    println!("{}", pollster::block_on(task));
+    println!("{}", drive(leaf(41)));
+}
+""", "arg built leaf 40\nleaf 42\n"),
     "eager_future_factory": ("""
 use std::future::Future;
 struct Client(String);

@@ -2045,14 +2045,46 @@ priv fn poll_imports(ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } 
     out
 }
 
+// The ordinary type parser reads a trait name in a bound. Give a
+// qualified standard Future path the same treatment as an import alias.
+// Leave use declarations for import collection and custom namespaces
+// for the normal module resolver.
+priv fn qualified_future_paths(ts: Vec<lex.Token>, name: str) -> Vec<lex.Token> {
+    let shadows = for i in 1..ts.len()-1 {
+        if (ts[i].text == "std" || ts[i].text == "core") &&
+            (ts[i-1].text == "mod" || ts[i-1].text == "as") { break true }
+    } else { false }
+    if shadows { return ts.clone() }
+    let out: Vec<lex.Token> = []
+    let i = 0u64
+    while i < ts.len() {
+        let token = ts[i].clone()
+        if i > 0 && (token.text == "std" || token.text == "core") &&
+            sequence_at(ts, i+1, ["::", "future", "::", "Future"]) &&
+            (ts[i-1].text == "impl" || ts[i-1].text == "dyn" ||
+             ts[i-1].text == ":" || ts[i-1].text == "+" || ts[i-1].text == "as") &&
+            ts[i+5].text != "::" {
+            token.text = name.clone()
+            i += 4
+        }
+        out.push(move token)
+        i += 1
+    }
+    out
+}
+
 fn lower_async(ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
-    let tokens = poll_imports(ts)?
+    let name = "__tt_qualified_future"
+    while for t in ts { if t.kind == "id" && t.text == name { break true } } else { false } { name.push("_") }
+    let tokens = qualified_future_paths(poll_imports(ts)?, name)
     let mates = local_delimiters(tokens)?
     let a = AsyncPass { ts: tokens, mates }
+    a.aliases.insert(name.clone(), "future_trait")
     if !a.collect()? {
         let lifted = lift_items(a.ts)?
         let pairs = local_delimiters(lifted)?
         a = AsyncPass { ts: lifted, mates: pairs }
+        a.aliases.insert(name, "future_trait")
         if !a.collect()? { fail error_at(a.ts[0], "cannot resolve nested async function") }
     }
     a.find_constructors()

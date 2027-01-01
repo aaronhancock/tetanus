@@ -514,7 +514,11 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
             }
             if found { i += 1; continue }
         }
-        if t.kind != "id" || before == "." || before == "::" || after == "!" || item.kind == "use" ||
+        // In a generic argument list, the left side of an associated type
+        // equality belongs to the trait, even if the module imports a type
+        // with the same spelling.
+        let associated_binding = after == "=" && (before == "<" || before == ",")
+        if t.kind != "id" || before == "." || before == "::" || after == "!" || item.kind == "use" || associated_binding ||
             (before == "fn" && item.kind != "fn") ||
             ((item.kind == "trait" || item.kind == "impl") && (before == "type" || before == "const")) {
             output.push(t.clone()); i += 1; continue
