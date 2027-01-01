@@ -49,6 +49,13 @@ fn main() { accept(work); }
 """
 
 PASS = {
+    "plain_future_module_import": ("""
+mod worker {
+    use std::future;
+    pub async fn answer() -> u32 { future::ready(42u32).await }
+}
+fn main() { println!("{}", pollster::block_on(worker::answer())); }
+""", "42\n"),
     "enum_variant_imports_in_modules": ("""
 mod state {
     pub enum Item { Value(i32), Empty }

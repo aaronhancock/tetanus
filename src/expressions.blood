@@ -193,7 +193,11 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
             }
             continue
         }
-        if p.eat("[") { left = p.subscript(left, "]")?; continue }
+        if p.eat("[") {
+            if pointee(left.ty) == "#IoSlice" { left = io_slice_view(left) }
+            left = p.subscript(left, "]")?
+            continue
+        }
         // At a statement boundary a complete block can be followed by
         // a borrow or dereference without an intervening semicolon.
         if statement && left.block_like && (p.at("&") || p.at("&&") || p.at("*")) { break }
@@ -430,6 +434,8 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     let t = p.take()?
     if t.text == "::" && (p.at("std") || p.at("core")) { t = p.take()? }
     if p.ordering_path(t.text) { t.text = "TtOrdering" }
+    let seek_owner = p.seek_constructor_owner(t.text)
+    if seek_owner != "" { t.text = seek_owner.clone() }
     if t.kind == "async_drop" {
         p.check_async_drop(t)?
         if t.text == "#await" { return p.prefix(hint)? }
@@ -885,6 +891,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     }
     if p.atomic_expression(t)? is .Some(atomic) { return atomic }
     if p.pin_constructor(t, hint)? is .Some(value) { return value }
+    if p.io_slice_expression(t)? is .Some(value) { return value }
     if p.os_call(name) { return p.os_expression(t, hint)? }
     let width = p.phantom_path(name, p.pos)
     p.pos += width

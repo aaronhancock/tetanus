@@ -180,6 +180,7 @@ priv fn standard_export(module: str, name: str) -> bool {
     }
     if module == "result" { return name == "Result" }
     if module == "hint" { return name == "spin_loop" || name == "black_box" || name == "unreachable_unchecked" }
+    if module == "io" { return name == "SeekFrom" || name == "IoSlice" }
     if module == "ops" { return name == "Drop" }
     if module == "marker" {
         return name == "PhantomData" || name == "Unpin" || name == "Sized" || name == "Send" || name == "Sync"
@@ -489,6 +490,9 @@ priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: 
         }
         if target.kind == "standard" && target.target == "std::io" && i+1 == path.len() {
             if !io_import(path[i]) { fail error_at(at, "unsupported std::io import") }
+            if standard_export("io", path[i]) {
+                return ModuleName { owner: "std::io", visible: "", kind: "standard_item", target: "std::io::${path[i]}" }
+            }
             // A private alias can still name public items for a reexport.
             return ModuleName { owner: "std::io", visible: "", kind: "io", target: path[i].clone() }
         }
@@ -1009,6 +1013,11 @@ fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.
                     visible: item.visible.clone(), kind: "standard", target: "$root::$standard_module" })?
                 continue
             }
+            if item.end == item.keyword+5 && sequence_at(tokens, item.keyword+2, ["::", standard_module.clone(), ";"]) {
+                m.register_name(tokens[item.keyword+3], ModuleName { owner: item.scope.clone(),
+                    visible: item.visible.clone(), kind: "standard", target: "$root::$standard_module" })?
+                continue
+            }
         }
         if item.kind == "use" && standard_root && standard_module == "marker" &&
             sequence_at(tokens, item.keyword+2, ["::", "marker", "::"]) &&
@@ -1021,6 +1030,12 @@ fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.
             sequence_at(tokens, item.keyword+2, ["::", "ops", "::", "Drop"]) &&
             tokens[item.keyword+6].text != "::" {
             m.read_standard_use(tokens, item, "ops", root)?
+            continue
+        }
+        if item.kind == "use" && standard_root && root == "std" &&
+            sequence_at(tokens, item.keyword+2, ["::", "io", "::"]) && standard_export("io", tokens[item.keyword+5].text) &&
+            tokens[item.keyword+6].text != "::" {
+            m.read_standard_use(tokens, item, "io")?
             continue
         }
         if item.kind == "use" && (root == "std" || root == "core") &&

@@ -14,8 +14,14 @@ priv fn Parser.match_constructor(p: Parser, pos: u64) -> Option<MatchConstructor
     let owner = ""
     let field = at.text.clone()
     let end = pos+1
-    if p.tokens[pos+1].text == "::" && p.tokens[pos+2].kind == "id" {
+    let width = seek_qualifier(p.tokens, at.text, end)
+    if width != 0 && p.seek_type != "" && sequence_at(p.tokens, end+width, ["::"]) {
+        owner = p.seek_type.clone()
+        field = p.tokens[end+width+1].text.clone()
+        end += width+2
+    } else if p.tokens[pos+1].text == "::" && p.tokens[pos+2].kind == "id" {
         owner = at.text.clone()
+        for b in p.aliases { if b.name == owner && p.enum_index(b.ty).is_some() { owner = b.ty.clone(); break } }
         field = p.tokens[pos+2].text.clone()
         end = pos+3
     } else {

@@ -590,6 +590,10 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
             }
         }
     }
+    if value.ty == "#IoSlice" {
+        if writable { fail error_at(at, "mutable IoSlice storage is unsupported") }
+        return "let $code = ${value.code}"
+    }
     if backed_ptr(value.ty) || wide_ptr(value.ty) || value.ty.starts_with("#ArrayPtr<") {
         if writable { fail error_at(at, "reassigning collection pointers is unsupported") }
         let i = p.locals.len()-1

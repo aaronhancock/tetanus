@@ -136,6 +136,42 @@ fn complete(frame: Frame<'_>) {
 """
 
 POSITIVE = {
+    "file_seek": """
+mod offsets { pub use std::io::SeekFrom as Offset; }
+use std::fs::{self, File};
+use std::io::{Seek, Read};
+use offsets::Offset;
+fn describe(delta: Offset) -> i64 {
+    match delta {
+        Offset::Start(x) => x as i64,
+        std::io::SeekFrom::End(x) => x,
+        Offset::Current(x) => x,
+    }
+}
+fn main() {
+    fs::write("seek-data", "abcdef").unwrap();
+    let mut data = File::open("seek-data").unwrap();
+    println!("{}", data.seek(Offset::Start(2)).unwrap());
+    println!("{}", data.seek(std::io::SeekFrom::Current(-1)).unwrap());
+    println!("{}", data.seek(Offset::End(-2)).unwrap());
+    println!("{}", describe(Offset::Current(-3)));
+    let mut text = String::new();
+    data.read_to_string(&mut text).unwrap();
+    println!("{text}");
+    println!("{:?}", data.seek(Offset::Start(u64::MAX)).unwrap_err().kind());
+}
+""",
+    "io_slice_views": """
+use std::io::IoSlice;
+fn view(data: &[u8]) -> IoSlice<'_> { IoSlice::new(data) }
+fn first(slice: IoSlice<'_>) -> u8 { slice[0] }
+fn main() {
+    let bytes: [u8; 3] = [4, 2, 7];
+    let slice = view(&bytes);
+    let copy = slice;
+    println!("{} {} {} {}", slice.len(), slice.is_empty(), first(copy), slice.as_ref()[1]);
+}
+""",
     "atomic_reexports": """
 mod upstream {
     pub(crate) use core::sync::atomic::{self as operations, AtomicBool, AtomicU8 as Count, Ordering};
@@ -467,6 +503,25 @@ fn main() {
 }
 
 INVALID = {
+    "io_slice_stays_nominal": """
+use std::io::IoSlice;
+fn main() { let data = [4u8]; let _: &[u8] = IoSlice::new(&data); }
+""",
+    "io_slice_lifetime_escape": """
+use std::io::IoSlice;
+fn escape(data: &[u8]) -> IoSlice<'static> { IoSlice::new(data) }
+fn main() {}
+""",
+    "io_slice_as_ref_retains_buffer_borrow": """
+use std::io::IoSlice;
+fn main() {
+    let mut data = [4u8];
+    let slice = IoSlice::new(&data);
+    let borrow = slice.as_ref();
+    data[0] = 7;
+    println!("{}", borrow[0]);
+}
+""",
     "atomic_invalid_ordering": """
 use std::sync::atomic::{AtomicU16, Ordering};
 fn main() { let value = AtomicU16::new(1); value.load(Ordering::Release); }

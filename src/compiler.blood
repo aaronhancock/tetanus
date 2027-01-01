@@ -125,6 +125,7 @@ struct Record {
 }
 
 struct Parser {
+    seek_type: str = "",
     spin_hint: bool = false,
     ordered_maps: bool = false,
     scalar_loan_cells: bool = false,
@@ -481,7 +482,7 @@ fn is_ref(ty: str) -> bool { ty.starts_with("&") && ty != "&str" }
 fn mode_for(ty: str) -> str {
     let pin = pin_reference(ty)
     if ty.starts_with("&mut ") || pin.starts_with("&mut ") { return "mut " }
-    if ty.starts_with("&") || pin != "" { return "" }
+    if ty.starts_with("&") || pin != "" || ty == "#IoSlice" { return "" }
     "move "
 }
 
@@ -975,7 +976,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     }
     else if projection { out.push(" -> view ${p.storage_type(pointee(sig.result))?}") }
     else if sig.result != "()" { out.push(" -> ${p.storage_type(sig.result)?}") }
-    if projection || sig.opaque_view_return || native_option_view(sig.result) || p.record_option_view(sig.result) ||
+    if projection || sig.opaque_view_return || native_option_view(sig.result) || p.record_option_view(sig.result) || sig.result == "#IoSlice" ||
         sig.result.starts_with("#TreeCursor<") || shared_slice_cursor(sig.result) || (shared_slice(sig.result) && !promoted) {
         let origins: Vec<str> = []
         for input in sig.regions.inputs {
@@ -1148,6 +1149,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     let p = Parser { local_box, cell_mode, services, panic_tests, indirect, tokens, borrow_aliases, ordered_maps, spin_hint,
                      functions: [], records: [], enums: [], locals: [] }
     if ordering { p.install_ordering() }
+    p.install_seek_from()
     if release { p.features.push("#release") }
     p.collect()?
     p.validate_thread_locals()?
@@ -1283,6 +1285,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     if modules { let apis = library_runtime(out); out.push(apis) }
     let system = os_support(out)
     out.push(system)
+    if out.contains("tt_seek_fd(") && p.seek_type != "" { out.push(seek_support(p.seek_type)) }
     if p.spin_hint { out.push(SPIN_SERVICE) }
     let memory = memory_support(out)
     out.push(memory)

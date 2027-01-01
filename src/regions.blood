@@ -72,6 +72,7 @@ fn option_slice_element(ty: str) -> str {
 fn option_slice(ty: str) -> bool { option_slice_element(ty) != "" }
 
 fn reference_collection(ty: str) -> bool {
+    if ty == "#IoSlice" { return true }
     if option_slice(ty) { return true }
     if tree_cursor_type(ty) || slice_cursor_type(ty) { return true }
     if ty.starts_with("#Sequence<(") || ty.starts_with("Vec<(") { return borrowed_tuple(type_args(ty)[0]) }
@@ -308,7 +309,10 @@ fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, param
             if r.output_args.len() != 2 { fail p.error("expected two lifetimes in the optional split result") }
         }
         if reference_collection(result) || (result.starts_with("Option<&") && tracked_reference(type_args(result)[0])) {
-            if reference_collection(result) && !r.output_args.is_empty() {
+            if result == "#IoSlice" && (r.output_args.is_empty() || r.output_args[0] == "'_") {
+                r.output = elided_output_region(params, r, p.tokens[arrow+1])?
+                r.output_args = [r.output.clone()]
+            } else if reference_collection(result) && !r.output_args.is_empty() {
                 r.output = r.output_args[0].clone()
             } else if sequence_at(p.tokens, arrow+1, ["Option", "<", "&"]) && explicit_lifetime(p.tokens[arrow+4]) {
                 r.output = p.tokens[arrow+4].text.clone()

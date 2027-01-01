@@ -1,0 +1,49 @@
+namespace tetanus
+
+fn Parser.install_seek_from(mut p: Parser) {
+    if !(for t in p.tokens { if t.kind == "id" && t.text == "SeekFrom" { break true } } else { false }) { return }
+    let name = "TtSeekFrom"
+    while for t in p.tokens { if t.kind == "id" && t.text == name { break true } } else { false } { name.push("_") }
+    p.seek_type = name.clone()
+    let variants: Vec<Binding> = [
+        Binding { name: "Start", code: "V_Start", ty: "u64" },
+        Binding { name: "End", code: "V_End", ty: "i64" },
+        Binding { name: "Current", code: "V_Current", ty: "i64" },
+    ]
+    p.enums.push(Enumeration { name, variants, tags: [0, 1, 2], derives: ["Copy", "Clone", "Debug", "PartialEq", "Eq"] })
+}
+
+fn seek_qualifier(tokens: Vec<lex.Token>, root: str, pos: u64) -> u64 {
+    if root == "std" && sequence_at(tokens, pos, ["::", "io", "::", "SeekFrom"]) { return 4 }
+    if root == "io" && sequence_at(tokens, pos, ["::", "SeekFrom"]) { return 2 }
+    0
+}
+
+fn Parser.seek_constructor_owner(mut p: Parser, root: str) -> str {
+    if p.seek_type == "" { return "" }
+    let width = seek_qualifier(p.tokens, root, p.pos)
+    if width != 0 { p.pos += width; return p.seek_type.clone() }
+    if p.at("::") {
+        for alias in p.aliases {
+            if alias.name == root && alias.ty == p.seek_type { return p.seek_type.clone() }
+        }
+    }
+    ""
+}
+
+fn seek_support(ty: str) -> str {
+    "
+fn tt_seek_fd(file: std.os.Fd, offset: Rs_$ty) -> Result<u64, std.sys.IoError> needs { std.os.Libc } {
+    let (delta, origin) = match offset {
+        .V_Start(n) => {
+            if n > 9223372036854775807u64 { return .Err(std.sys.io(.Invalid, \"\")) }
+            (n.to_i64(), std.os.SEEK_SET)
+        },
+        .V_End(n) => (n, std.os.SEEK_END),
+        .V_Current(n) => (n, std.os.SEEK_CUR),
+    }
+    let position = file.lseek(delta, origin) catch { std.os.Errno { code } => return .Err(std.sys.io_of(code, \"\")) }
+    .Ok(position)
+}
+"
+}

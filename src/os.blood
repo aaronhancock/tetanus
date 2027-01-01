@@ -11,6 +11,7 @@ fn runtime_requirements(tokens: Vec<lex.Token>) -> (str, bool, bool) {
     let threads = false
     let sockets = false
     let unlink = false
+    let seek = false
     for i in 0..tokens.len() {
         let t = tokens[i]
         if t.kind != "id" { continue }
@@ -35,6 +36,7 @@ fn runtime_requirements(tokens: Vec<lex.Token>) -> (str, bool, bool) {
         if t.text == "thread" { threads = true }
         if t.text == "TcpStream" || t.text == "TcpListener" { sockets = true }
         if t.text == "remove_file" || t.text == "remove_dir" { unlink = true }
+        if t.text == "seek" { seek = true }
     }
     let services = ""
     if files { services.push(", std.sys.Fs") }
@@ -42,7 +44,7 @@ fn runtime_requirements(tokens: Vec<lex.Token>) -> (str, bool, bool) {
     if process { services.push(", std.sys.Process") }
     if sockets { services.push(", std.sys.Net") }
     if threads { services.push(", std.sys.Threads, std.sys.Clock") }
-    if unlink { services.push(", std.os.Libc") }
+    if unlink || (files && seek) { services.push(", std.os.Libc") }
     (services, cells, indirect)
 }
 
@@ -55,7 +57,7 @@ fn os_module(name: str) -> bool {
 
 fn io_import(name: str) -> bool {
     match name {
-        "Read" | "Write" | "BufRead" | "BufReader" | "Error" | "ErrorKind" | "Result" => true,
+        "Read" | "Write" | "Seek" | "SeekFrom" | "IoSlice" | "BufRead" | "BufReader" | "Error" | "ErrorKind" | "Result" => true,
         _ => false,
     }
 }
@@ -68,6 +70,7 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
         p.expect("::")?
         p.expect("*")?
         p.expect(";")?
+        p.imported.push(Binding { name: "Seek", code: "", ty: "#IoSeekTrait", private_scope: p.tokens[p.pos-1].scope.clone() })
         return
     }
     if module == "sync" && p.at("mpsc") && p.tokens[p.pos+1].text == "::" {
@@ -96,10 +99,21 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
         if module == "thread" && t.text == "AccessError" {
             let local = if p.eat("as") { p.ident()? } else { t.text.clone() }
             p.aliases.push(Binding { name: local, code: "", ty: "#LocalAccessError" })
-        } else if module == "io" && (t.text == "Result" || t.text == "Error") {
+        } else if module == "io" && t.text == "Seek" {
+            let local = if p.eat("as") { p.ident()? } else { t.text.clone() }
+            p.imported.push(Binding { name: local, code: "", ty: "#IoSeekTrait", private_scope: t.scope.clone() })
+        } else if module == "io" && (t.text == "Result" || t.text == "Error" || t.text == "SeekFrom" || t.text == "IoSlice") {
+            if !group && t.text == "SeekFrom" && p.eat("::") {
+                let .Some(i) = p.enum_index(p.seek_type) else { fail p.error("missing SeekFrom definition") }
+                return p.import_variants(i)?
+            }
             let local = if p.eat("as") { p.ident()? } else { t.text.clone() }
             for alias in p.aliases { if alias.name == local { fail error_at(t, "duplicate import '$local'") } }
-            if t.text == "Error" {
+            if t.text == "SeekFrom" {
+                if local != "_" { p.aliases.push(Binding { name: local, code: "", ty: p.seek_type.clone() }) }
+            } else if t.text == "IoSlice" {
+                if local != "_" { p.aliases.push(Binding { name: local, code: "", ty: "#IoSlice" }) }
+            } else if t.text == "Error" {
                 p.aliases.push(Binding { name: local, code: "", ty: "IoError" })
             } else {
                 p.aliases.push(Binding { name: local, code: "T", ty: "Result<T, IoError>" })
@@ -131,6 +145,7 @@ fn Parser.os_read_type(mut p: Parser) -> str fails { Diagnostic } {
     p.expect("io")?
     p.expect("::")?
     if p.eat("Error") { return "IoError" }
+    if p.eat("SeekFrom") { return p.seek_type.clone() }
     let name = p.ident()?
     let args = p.type_list()?
     if args.len() != 1 { fail p.error("expected one type argument") }
@@ -440,6 +455,14 @@ fn Parser.os_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr
             return expr("(try tt_read_owned(move ($code), mut $dest))", "Result<usize, IoError>")
         }
         if !mutable { fail error_at(at, "expected a mutable File") }
+        if name == "seek" {
+            if !(for b in p.imported {
+                if b.ty == "#IoSeekTrait" && b.private_scope == at.scope { break true }
+            } else { false }) { fail error_at(at, "File::seek requires Seek in scope") }
+            let offset = p.arg_code(p.seek_type)?
+            p.finish_args()?
+            return expr("tt_seek_fd($code, $offset)", "Result<u64, IoError>")
+        }
         if name == "write_all" {
             let bytes = p.expression(0, "&[u8]")?
             require_type(at, "&[u8]", bytes.ty)?
