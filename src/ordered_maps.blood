@@ -76,6 +76,34 @@ fn Parser.ordered_map_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr f
         fail error_at(at, "'$name' requires a mutable BTreeMap")
     }
     p.expect("(")?
+    if name == "entry" {
+        if !writable || unresolved_ordered_map(ty) || !p.native_ordered_key(args[0]) ||
+            p.needs_drop(args[0])? || p.needs_drop(args[1])? || p.owns_files(args[1]) {
+            fail error_at(at,"entry requires a mutable ordered map with owned storage")
+        }
+        let owner = for b in p.locals {
+            if b.code == code && b.ty == recv.ty { break code.clone() }
+            if b.name == "self" && b.code == p.locals[0].code && b.ty.starts_with("&mut ") && code == p.map_lender(b,args[1],ty) && p.entry_map(p.result) == ty {
+                break b.code.clone()
+            }
+        } else { fail error_at(at,"entry requires a stable map owner") }
+        let mark = p.reservations.len()
+        p.reservations.push(code.clone())
+        let key = p.expression(0,args[0])?
+        p.reservations.truncate(mark)
+        require_type(at,args[0],key.ty)?
+        if tracked_reference(key.ty) || !key.roots.is_empty() {
+            let loan = key.clone()
+            loan.roots = borrow_roots(key)
+            p.regions.require(loan,"'static",at)?
+        }
+        p.check_move(key,at)?
+        if key.named_place && !p.copy_capture(key.ty) { p.transfer_local(key.code) }
+        p.finish_args()?
+        if !p.at("{") { fail p.error("match the map entry directly") }
+        return Expr { code:"tt_btree_entry($code, ${stored_value(key)})", ty:compound("#TreeEntry",args),
+            roots:[owner], exclusive_root:code.clone() }
+    }
     if name == "insert" {
         let key = p.expression(0, args[0])?
         require_type(at, args[0], key.ty)?
@@ -158,6 +186,25 @@ fn Parser.ordered_map_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr f
         return p.tree_cursor(recv, "tt_btree_range($code, $low, $high, $inclusive)", "#TreeRange")
     }
     p.finish_args()?
+    if name == "into_iter" || name == "into_keys" || name == "into_values" {
+        if is_ref(recv.ty) || !recv.named_place || code.contains(".") || unresolved_ordered_map(ty) ||
+            p.needs_drop(args[0])? || p.needs_drop(args[1])? || p.owns_files(args[1]) {
+            fail error_at(at,"owned iterator requires a local map")
+        }
+        p.check_move(recv, at)?
+        p.transfer_local(recv.code)
+        let kind = if name == "into_iter" { "#TreeIntoIter" } else if name == "into_keys" { "#TreeIntoKeys" } else { "#TreeIntoValues" }
+        return Expr { code:code.clone(), ty:compound(kind,args), roots:recv.roots.clone() }
+    }
+    if name == "iter_mut" || name == "values_mut" {
+        if !writable || !recv.named_place || unresolved_ordered_map(ty) || code.contains(".") {
+            fail error_at(at,"mutable iterator requires a named mutable map")
+        }
+        let kind = if name == "iter_mut" { "#TreeIterMut" } else { "#TreeValuesMut" }
+        let cursor = p.tree_cursor(recv,"$code.entries.len()",kind)
+        cursor.exclusive_root = code.clone()
+        return cursor
+    }
     if name == "keys" || name == "values" {
         return p.tree_cursor(recv, "tt_btree_all($code)", if name == "keys" { "#TreeKeys" } else { "#TreeValues" })
     }
@@ -194,8 +241,18 @@ fn Parser.tree_cursor(p: Parser, recv: Expr, code: str, kind: str = "") -> Expr 
     Expr { code: code.clone(), ty: compound("#TreeCursor", args), roots: borrow_roots(recv) }
 }
 
+fn owned_tree_cursor(ty: str) -> bool {
+    ty.starts_with("#TreeIntoIter<") || ty.starts_with("#TreeIntoKeys<") || ty.starts_with("#TreeIntoValues<")
+}
+
+fn mutable_tree_cursor(ty: str) -> bool {
+    ty.starts_with("#TreeCursor<") && (ty.ends_with(", #TreeIterMut>") || ty.ends_with(", #TreeValuesMut>"))
+}
+
 fn tree_cursor_item(ty: str) -> str {
     let args = type_args(ty)
+    if args.len() == 3 && args[2] == "#TreeIterMut" { return "(&${args[0]}, &mut ${args[1]})" }
+    if args.len() == 3 && args[2] == "#TreeValuesMut" { return "&mut ${args[1]}" }
     if args.len() == 3 && args[2] != "#TreeRange" {
         let key = args[2] == "#TreeKey" || args[2] == "#TreeKeys"
         return "&${args[if key { 0u64 } else { 1u64 }]}"
@@ -211,6 +268,20 @@ fn tree_cursor_type(ty: str) -> bool {
 fn Parser.tree_cursor_method(mut p: Parser, cursor: Expr) -> Expr fails { Diagnostic } {
     let at = p.take()?
     p.expect("(")?
+    if owned_tree_cursor(cursor.ty) {
+        if at.text != "len" && at.text != "count" { fail error_at(at,"expected len or count on an owning map iterator") }
+        p.finish_args()?
+        if at.text == "count" && cursor.named_place { p.check_move(cursor,at)?; p.transfer_local(cursor.code) }
+        return expr("${cursor.code}.entries.len()","usize")
+    }
+    if mutable_tree_cursor(cursor.ty) {
+        if cursor.exclusive_root == "" || (at.text != "count" && at.text != "len") {
+            fail error_at(at,"expected a local mutable map iterator")
+        }
+        p.finish_args()?
+        if at.text == "count" && cursor.named_place { p.transfer_local(cursor.code) }
+        return expr(cursor.code,"usize")
+    }
     p.check_move(cursor, at)?
     if cursor.named_place { p.transfer_local(cursor.code) }
     if at.text == "count" {
@@ -247,6 +318,48 @@ fn Parser.tree_cursor_loop(mut p: Parser, bindings: Vec<IterPattern>, source: Ex
     p.check_move(source, at)?
     if source.named_place { p.transfer_local(source.code) }
     let args = type_args(source.ty)
+    if owned_tree_cursor(source.ty) {
+        let pairs = source.ty.starts_with("#TreeIntoIter<")
+        if pairs != (bindings.len() == 2) || p.needs_drop(args[0])? || p.needs_drop(args[1])? || p.owns_files(args[1]) {
+            fail error_at(at,"expected a matching owned map pattern")
+        }
+        let base = p.locals.len()
+        let names = ["_", "_"]
+        for n in 0..bindings.len() {
+            let b = bindings[n]
+            if b.name == "_" { continue }
+            if b.deref || (n > 0 && b.name == bindings[0].name) { fail error_at(at,"expected an owned map binding") }
+            let field = if source.ty.starts_with("#TreeIntoValues<") { 1u64 } else { n }
+            names[field] = p.bind(b.name,args[field],b.writable)
+        }
+        let body = p.iter_body(at,base)?
+        return "for pair in move ${source.code}.entries { let (${names[0]}, ${names[1]}) = move pair; $body }"
+    }
+    if mutable_tree_cursor(source.ty) {
+        let map = source.exclusive_root
+        let pairs = args[2] == "#TreeIterMut"
+        if map == "" || pairs != (bindings.len() == 2) { fail error_at(at,"expected a matching mutable map pattern") }
+        let base = p.locals.len()
+        let index = "entry_${p.pos}"
+        let setup = "for $index in 0u64..${source.code} { "
+        for n in 0..bindings.len() {
+            let b = bindings[n]
+            if b.name == "_" { continue }
+            if n > 0 && b.name == bindings[0].name { fail error_at(at,"duplicate map binding") }
+            if pairs && n == 0 {
+                if b.deref && !copy_scalar(args[0]) { fail error_at(at,"map keys require a Copy pattern") }
+                let k = p.bind(b.name,if b.deref {args[0].clone()} else {"&${args[0]}"},b.writable)
+                if !b.deref { p.locals[p.locals.len()-1].roots = source.roots.clone() }
+                setup.push("let $k = $map.entries[$index].0; ")
+            } else {
+                if b.deref || b.writable { fail error_at(at,"bind a mutable value by reference") }
+                p.locals.push(Binding { name:b.name.clone(), code:"$map.entries[$index].1", ty:"&mut ${args[1]}",
+                                        roots:source.roots.clone(), scope_depth:p.depth })
+            }
+        }
+        let body = p.iter_body(at,base,["#exclusive:$map"])?
+        return "$setup$body }"
+    }
     let projected = args.len() == 3 && args[2] != "#TreeRange"
     if projected != (bindings.len() == 1) { fail error_at(at, "ordered iterator pattern has the wrong arity") }
     let base = p.locals.len()
@@ -291,6 +404,14 @@ fn tt_btree_lower<K: std.Ord, V>(table: TtBTreeMap<K, V>, key: K) -> u64 {
 fn tt_btree_contains<K: std.Ord, V>(table: TtBTreeMap<K, V>, key: K) -> bool {
     let i = tt_btree_lower(table, key)
     i < table.entries.len() && !(key < table.entries[i].0)
+}
+
+enum TtBTreeEntry<K> { Vacant((K, u64)), Occupied(u64) }
+
+fn tt_btree_entry<K:std.Ord, V>(table:TtBTreeMap<K,V>, move key:K) -> TtBTreeEntry<K> {
+    let slot = tt_btree_lower(table,key)
+    if slot < table.entries.len() && !(key < table.entries[slot].0) { return .Occupied(slot) }
+    .Vacant((move key,slot))
 }
 
 fn tt_btree_get<K: std.Ord, V>(table: TtBTreeMap<K, V>, key: K) -> Option<view V> from { table } {
@@ -347,16 +468,132 @@ fn tt_btree_range<K: std.Ord, V>(table: TtBTreeMap<K, V>, lo: Option<K>, hi: Opt
 "#
 }
 
-fn Parser.map_lender(p: Parser, receiver: Binding, item: str) -> str {
+fn Parser.map_lender(p: Parser, receiver: Binding, item: str, expected: str = "") -> str {
     let ty = pointee(receiver.ty)
     let .Some(id) = p.record(ty) else { return "" }
     let record = p.records[id]
     let result = ""
     for field in record.fields {
         let ft = substitute(field.ty, record.types_for(ty))
+        if expected != "" && expected != ft { continue }
         if !ft.starts_with("#BTreeMap<") || type_args(ft).len() != 2 || type_args(ft)[1] != item { continue }
         if result != "" { return "" }
         result = "${receiver.code}.${field.code}"
     }
     result
+}
+
+fn tree_slot(ty: str) -> bool {
+    ty.starts_with("#TreeVacantEntry<") || ty.starts_with("#TreeOccupiedEntry<")
+}
+
+fn Parser.tree_entry_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let map = recv.exclusive_root
+    if map == "" || !recv.named_place { fail error_at(at,"entry has no map owner") }
+    let args = type_args(recv.ty)
+    let vacant = recv.ty.starts_with("#TreeVacantEntry<")
+    let entry = recv.code
+    let slot = if vacant { "$entry.1" } else { entry.clone() }
+    let pair = "$map.entries[$slot]"
+    let name = at.text
+    p.expect("(")?
+    if name == "key" || (!vacant && name == "get") {
+        p.finish_args()?
+        let field = if name == "key" { 0u64 } else { 1u64 }
+        let code = if vacant { "$entry.0" } else { "$pair.$field" }
+        return Expr { code, ty:"&${args[field]}", roots:[entry.clone()], borrowed_place:true }
+    }
+    if recv.borrowed_place { fail error_at(at,"entry is borrowed") }
+    let reborrow = map == "tt_owner" && p.locals[0].ty.starts_with("&mut ")
+    if reborrow && name != "get_mut" { fail error_at(at, "cannot move a borrowed entry") }
+    if name == "insert" {
+        let mark = p.reservations.len()
+        p.reservations.push(entry.clone())
+        p.reservations.push("#exclusive:$map")
+        let value = p.expression(0,args[1])?
+        p.reservations.truncate(mark)
+        require_type(at,args[1],value.ty)?
+        p.check_move(value,at)?
+        if tracked_reference(value.ty) || !value.roots.is_empty() {
+            let loan = value.clone()
+            loan.roots = borrow_roots(value)
+            p.regions.require(loan,"'static",at)?
+        }
+        if value.named_place && !p.copy_capture(value.ty) { p.transfer_local(value.code) }
+        p.finish_args()?
+        if !vacant {
+            if !recv.writable { fail error_at(at,"occupied insert requires a mutable entry") }
+            return expr("std.mem.replace(mut $pair.1, ${stored_value(value)})",args[1])
+        }
+        p.consume_tree_entry(entry)
+        let pos = "slot_${p.pos}"
+        let setup = "let (key_$pos,$pos) = move $entry; $map.entries.insert($pos,(move key_$pos,${stored_value(value)})) catch { std.NotFound {} => assert false }"
+        return Expr { code:"({ $setup; $pos })", ty:"&mut ${args[1]}", entry_setup:setup,
+                      element_index:"({ $setup; $pos })",
+                      entry_slot:"$map.entries[$pos].1", roots:[map.clone()], exclusive_root:map.clone(),
+                      slice_origin:map.clone() }
+    }
+    p.finish_args()?
+    if !vacant && (name == "get_mut" || name == "into_mut") {
+        if name == "get_mut" && !recv.writable { fail error_at(at,"get_mut requires a mutable entry") }
+        let take = name == "into_mut"
+        if take { p.consume_tree_entry(entry) }
+        let pos = "slot_${p.pos}"
+        let owner = if take { map.clone() } else { entry.clone() }
+        return Expr { code:slot.clone(), ty:"&mut ${args[1]}", entry_setup:"let $pos = $slot", element_index:slot.clone(),
+                      entry_slot:"$map.entries[$pos].1", roots:[owner.clone()], exclusive_root:owner,
+                      slice_origin:if take || reborrow { map.clone() } else { "" } }
+    }
+    if vacant && name == "into_key" {
+        p.consume_tree_entry(entry)
+        return expr("({ let (key,_) = move $entry; key })",args[0])
+    }
+    if !vacant && (name == "remove" || name == "remove_entry") {
+        p.consume_tree_entry(entry)
+        let remove = "$map.entries.remove($slot) catch { std.NotFound {} => assert false }"
+        if name == "remove_entry" { return expr(remove,compound("",args)) }
+        return expr("({ let (_,value) = move ($remove); value })",args[1])
+    }
+    fail error_at(at,"unsupported entry operation")
+}
+
+fn Parser.consume_tree_entry(mut p: Parser, code: str) {
+    for i in 0..p.locals.len() {
+        if p.locals[i].code != code && !(code.starts_with("${p.locals[i].code}.f_") && p.locals[i].exclusive_root == "tt_owner") { continue }
+        p.locals[i].ty = "#dropped"
+        p.locals[i].loan_end = 0
+        break
+    }
+}
+
+// An entry owns its discriminant and possibly the absent key. The
+// exclusive map borrow travels separately through the call boundary.
+fn Parser.entry_map(p: Parser, ty: str, depth: u64 = 0) -> str {
+    if !p.ordered_maps || depth > 3 || is_ref(ty) { return "" }
+    if tree_slot(ty) { return compound("#BTreeMap",type_args(ty)) }
+    if p.record(ty) is .Some(i) {
+        let r = p.records[i]
+        if r.lifetimes.len() == 1 && r.fields.len() == 1 && r.generic.is_empty() && tree_slot(r.fields[0].ty) {
+            return p.entry_map(r.fields[0].ty,depth+1)
+        }
+    } else if p.enum_index(ty) is .Some(i) {
+        let e = p.enums[i]
+        if e.lifetimes.len() != 1 || !e.generic.is_empty() { return "" }
+        let map = ""
+        for v in e.variants {
+            let current = p.entry_map(v.ty,depth+1)
+            if current == "" || (map != "" && current != map) { return "" }
+            map = current
+        }
+        return map
+    }
+    ""
+}
+
+fn Parser.consumed_map(p: Parser, f: Function) -> str {
+    if !p.ordered_maps || !f.result.starts_with("&mut ") || f.params.is_empty() || f.params[0].name != "self" { return "" }
+    if f.params[0].ty.starts_with("&") && !f.params[0].ty.starts_with("&mut ") { return "" }
+    let ty = p.entry_map(pointee(f.params[0].ty))
+    if ty != "" && type_args(ty)[1] == pointee(f.result) { return ty }
+    ""
 }

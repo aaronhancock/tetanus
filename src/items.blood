@@ -286,7 +286,7 @@ fn Parser.alias(mut p: Parser) fails { Diagnostic } {
     }
     p.expect(";")?
     for alias in p.aliases { if alias.name == name { fail p.error("duplicate type alias '$name'") } }
-    if ty.starts_with("#BTreeMap<") {
+    if ty.starts_with("#BTreeMap<") || tree_slot(ty) {
         for i in 0..p.records.len() {
             if for param in p.records[i].generic { if param.name == name { break true } } else { false } { continue }
             for j in 0..p.records[i].fields.len() {
@@ -422,8 +422,24 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool, pass: ImplPass = .Initial) 
         p.trait_index(type_name(trait_name)).is_none() { return p.comparison_impl(owner, trait_name)? }
     if (trait_name == "ExactSizeIterator" || trait_name == "FusedIterator") && p.trait_index(trait_name).is_none() {
         if !p.prove_bound(owner, "Iterator", p.impl_types, []) { fail p.error("$trait_name requires Iterator") }
+        if p.implements.contains("$owner:$trait_name") { fail p.error("duplicate $trait_name implementation") }
         p.expect("{")?
+        if trait_name == "ExactSizeIterator" && !p.at("}") {
+            let _ = p.attributes()?
+            p.expect("fn")?
+            p.owner = owner.clone()
+            let index = p.functions.len()
+            p.signature()?
+            p.functions[index].regions.owner_args = owner_regions.clone()
+            p.owner = ""
+            let f = p.functions[index]
+            if f.source_name != "len" || f.params.len() != 1 || f.params[0].name != "self" ||
+                f.params[0].ty != "&$owner" || f.result != "usize" || f.generic.len() != p.impl_types.len() {
+                fail p.error("expected ExactSizeIterator::len(&self) -> usize")
+            }
+        }
         p.expect("}")?
+        p.implements.push("$owner:$trait_name")
         p.trait_impls.push(TraitImpl { name: trait_name, owner, generic: move p.impl_types, associated: [], methods: [] })
         p.impl_types = []
         return
@@ -1185,6 +1201,17 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
         if part == "hash" && (name == "Hash" || name == "Hasher") {
             p.expect(";")?
             p.imported.push(Binding { name, code: "", ty: "#HashTrait" })
+            return
+        }
+        if part == "num" && name == "FpCategory" {
+            if p.eat("::") {
+                let .Some(id) = p.enum_index(p.category.clone()) else { fail p.error("missing FpCategory") }
+                return p.import_variants(id)?
+            }
+            let local = if p.eat("as") { p.ident()? } else { name.clone() }
+            p.expect(";")?
+            for alias in p.aliases { if alias.name == local { fail p.error("duplicate import '$local'") } }
+            if local != "_" { p.aliases.push(Binding { name:local, code:"", ty:p.category.clone() }) }
             return
         }
         if part == "num" && name == "TryFromIntError" {

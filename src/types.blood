@@ -216,7 +216,12 @@ fn blood_type(ty: str) -> str {
         let args = [blood_type(arg) for arg in type_args(ty)]
         let base = type_name(ty)
         if base == "#Heap" { return compound("std.BinaryHeap", args) }
+        if base == "#TreeEntry" { return "TtBTreeEntry<${args[0]}>" }
+        if base == "#TreeVacantEntry" { return "(${args[0]}, u64)" }
+        if base == "#TreeOccupiedEntry" { return "u64" }
         if base == "#BTreeMap" { return compound("TtBTreeMap", args) }
+        if owned_tree_cursor(ty) { return compound("TtBTreeMap", args) }
+        if mutable_tree_cursor(ty) { return "u64" }
         if base == "#TreeCursor" { return "(view TtBTreeMap<${args[0]}, ${args[1]}>, u64, u64)" }
         if hash_name(base) { return compound(hash_target(base), args) }
         if base == "" || base == "Option" || base == "Vec" || base == "Box" || base == "Result" {
@@ -324,14 +329,17 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
         p.pos += 2
         let kind = p.ident()?
         p.open_type()?
-        if p.tokens[p.pos].kind == "lifetime" { p.pos += 1; p.expect(",")? }
+        let owned = kind == "IntoIter" || kind == "IntoValues" || kind == "IntoKeys"
+        if !owned && p.tokens[p.pos].kind == "lifetime" { p.pos += 1; p.expect(",")? }
         let key = p.read_type()?
         p.expect(",")?
         let value = p.read_type()?
         let _ = p.eat(",")
         p.close_type()?
         let args: Vec<str> = [key, value]
-        if kind == "Range" || kind == "Keys" || kind == "Values" { args.push("#Tree$kind") }
+        if owned { return compound("#Tree$kind", args) }
+        if kind == "Entry" || kind == "VacantEntry" || kind == "OccupiedEntry" { return compound("#Tree$kind", args) }
+        if kind == "Range" || kind == "Keys" || kind == "Values" || kind == "ValuesMut" || kind == "IterMut" { args.push("#Tree$kind") }
         else if kind != "Iter" { fail p.error("unsupported btree_map type '$kind'") }
         return compound("#TreeCursor", args)
     }
@@ -429,6 +437,7 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
     }
     if p.at("std") || p.at("core") || p.at("cmp") {
         let root = p.take()?
+        if p.fp_category_path(root.text) { return p.category.clone() }
         if p.ordering_path(root.text) { p.install_ordering(); return "TtOrdering" }
         if !p.standard_family(root.text) { p.pos -= 1 }
     }
@@ -731,7 +740,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
     }
     if ty.starts_with("#SliceIter<") || ty.starts_with("#Iter<") || ty.starts_with("#Range<") { return p.validate_type(type_args(ty)[0])? }
     if ty.starts_with("#Sequence<") { return p.validate_type(type_args(ty)[0])? }
-    if ty.starts_with("#TreeCursor<") {
+    if owned_tree_cursor(ty) || ty.starts_with("#TreeCursor<") || ty.starts_with("#TreeEntry<") || tree_slot(ty) {
         let args = type_args(ty)
         return p.validate_ordered_map("#BTreeMap<${args[0]}, ${args[1]}>")?
     }

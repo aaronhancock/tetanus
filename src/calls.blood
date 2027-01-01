@@ -438,6 +438,10 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             v = Expr { code: "(${v.code}).clone()", ty: owner, roots }
         }
         if !is_ref(ty) { p.check_move(v, at)? }
+        if v.exclusive_root != "" && p.entry_map(v.ty) != "" {
+            p.reservations.push("#exclusive:${v.exclusive_root.split(".")[0]}")
+            if v.named_place { p.reservations.push("#exclusive:${v.code}") }
+        }
         if f.opaque_view_return && !v.named_place && !v.borrowed_place && !v.indexed &&
             !is_ref(v.ty) && v.roots.is_empty() {
             v.roots.push("#temporary")
@@ -933,6 +937,26 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         // Explicit Rust Result errors still travel as ordinary values.
         return expr("($code(${std.text.join(args, ", ")}) catch { _ => tt_abort<${blood_type(result)}>() })", result)
     }
+    if p.consumed_map(p.functions[target]) != "" {
+        let .Some(recv) = receiver else { fail error_at(at,"entry receiver required") }
+        if recv.exclusive_root == "" || p.cell_mode { fail error_at(at,"entry requires a stable map owner") }
+        let owner = recv.exclusive_root
+        let borrow = f.params[0].ty.starts_with("&mut ")
+        let setup = ""
+        if borrow {
+            if !recv.named_place { fail error_at(at,"mutable entry borrow requires a named owner") }
+        } else {
+            let tmp = "cursor_${p.pos}"
+            setup = "let $tmp = ${args[0]}; "
+            args[0] = "move $tmp"
+            if recv.named_place { p.consume_tree_entry(recv.code) }
+        }
+        args.push("mut $owner")
+        let span = "({ $setup$code(${std.text.join(args, ", ")})$suffix })"
+        let pos = "entry_${p.pos}"
+        return Expr { code:span.clone(),ty:result,writable:true,slice_origin:owner.clone(),element_index:span.clone(),
+            entry_setup:"let $pos = $span",entry_slot:"$owner.entries[$pos].1",exclusive_root:if borrow { recv.code.clone() } else { owner.clone() },roots:recv.roots.clone() }
+    }
     if result.starts_with("&mut ") {
         if slice_origin == "" { fail error_at(at, "missing mutable slice backing input") }
         let span = "$code(${std.text.join(args, ", ")})$suffix"
@@ -980,6 +1004,17 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         n -= 1
         let (handle, view) = shared_views[n]
         invoke = "($handle).with({ $view => $invoke })"
+    }
+    let map_type = p.entry_map(result)
+    if map_type != "" {
+        let .Some(recv) = receiver else { fail error_at(at,"map entry needs a receiver") }
+        let first = p.functions[target].params[0]
+        let field = p.map_lender(first,type_args(map_type)[1],map_type)
+        if !recv.named_place || !first.ty.starts_with("&mut ") || field == "" || p.cell_mode {
+            fail error_at(at,"map entry requires an exclusive map input")
+        }
+        let owner = "${recv.code}${field[first.code.len()..]}"
+        return Expr {code:invoke,ty:result,exclusive_root:owner,roots:borrow_roots(recv)}
     }
     if p.allocations && storage_tuple(result) && p.functions[target].params.len() == 1 {
         let owner = p.functions[target].params[0]

@@ -612,7 +612,69 @@ fn main() {
 }
 """
 
-ACCEPT = [typed_btree_iterators, btree_method_borrow_predicate, borrowed_key_index_mut, opaque_ordered_range, ordered_range_forward_return, ordered_map, ordered_map_borrow, ordered_map_lookup, nested_reborrow, disjoint_update, heap, temporary_conditions, mutable_callbacks, callback_context, nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
+wrapped_map_entries = """
+use std::collections::{btree_map, BTreeMap};
+
+struct Item { value: i32 }
+struct Store { map: BTreeMap<String, Item> }
+struct Missing<'a> { slot: btree_map::VacantEntry<'a, String, Item> }
+struct Found<'a> { slot: btree_map::OccupiedEntry<'a, String, Item> }
+enum Entry<'a> { Missing(Missing<'a>), Found(Found<'a>) }
+
+impl Store {
+    fn entry(&mut self, key: String) -> Entry<'_> {
+        return match self.map.entry(key) {
+            btree_map::Entry::Vacant(slot) => Entry::Missing(Missing { slot }),
+            btree_map::Entry::Occupied(slot) => Entry::Found(Found { slot }),
+        };
+    }
+}
+
+impl<'a> Entry<'a> {
+    fn or_insert(self, item: Item) -> &'a mut Item {
+        match self {
+            Entry::Missing(entry) => entry.slot.insert(item),
+            Entry::Found(entry) => entry.slot.into_mut(),
+        }
+    }
+}
+
+fn main() {
+    let mut store = Store { map: BTreeMap::new() };
+    let entry = store.entry(String::from("key"));
+    let item = entry.or_insert(Item { value: 2 });
+    item.value += 3;
+    let item = store.entry(String::from("key")).or_insert(Item { value: 42 });
+    item.value *= 2;
+    println!("{} {}", store.map.len(), store.map["key"].value);
+}
+"""
+
+owned_and_mutable_map_iterators = """
+use std::collections::{btree_map, BTreeMap};
+
+struct Item { value: i32 }
+
+fn main() {
+    let mut map = BTreeMap::<String, Item>::new();
+    map.insert(String::from("b"), Item { value: 3 });
+    map.insert(String::from("a"), Item { value: 5 });
+    for (key, item) in map.iter_mut() {
+        item.value += 4;
+        println!("{} {}", key, item.value);
+    }
+    for item in map.values_mut() {
+        item.value += 2;
+    }
+    let items: btree_map::IntoIter<String, Item> = map.into_iter();
+    println!("{}", items.len());
+    for (key, item) in items {
+        println!("{} {}", key, item.value);
+    }
+}
+"""
+
+ACCEPT = [wrapped_map_entries, owned_and_mutable_map_iterators, typed_btree_iterators, btree_method_borrow_predicate, borrowed_key_index_mut, opaque_ordered_range, ordered_range_forward_return, ordered_map, ordered_map_borrow, ordered_map_lookup, nested_reborrow, disjoint_update, heap, temporary_conditions, mutable_callbacks, callback_context, nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
           reassign, wrappers, sharing, typed, array_keys, large_keys]
 
 REJECT = {
@@ -641,6 +703,16 @@ fn main() {
     let _: btree_map::Keys<'_, i32, i32> = map.values();
 }
 """
+
+REJECT["wrapped_map_entry_keeps_exclusive_loan"] = wrapped_map_entries.replace(
+    "    let item = entry.or_insert",
+    '    let _second = store.entry(String::from("key"));\n    let item = entry.or_insert',
+)
+
+REJECT["mutable_map_iterator_keeps_exclusive_loan"] = owned_and_mutable_map_iterators.replace(
+    "        item.value += 4;",
+    "        let _ = map.len();\n        item.value += 4;",
+)
 
 REJECT["btree_iterator_outlives_map"] = """
 use std::collections::{btree_map, BTreeMap};

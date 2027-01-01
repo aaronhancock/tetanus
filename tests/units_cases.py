@@ -8,6 +8,26 @@ ROOT = Path(__file__).resolve().parents[1]
 
 WIDEN = "fn widen<T:Into<u64>>(n:T)->u64 { n.into() }"
 CASES = {
+    "float_category": """
+        use core::num::FpCategory::{Infinite, Nan, Normal, Subnormal, Zero};
+
+        fn rank(category: std::num::FpCategory) -> i32 {
+            match category {
+                Nan => 0, Infinite => 1, Zero => 2, Subnormal => 3, Normal => 4,
+            }
+        }
+
+        fn main() {
+            println!("{} {} {} {} {}",
+                rank(f32::NAN.classify()), rank(f32::NEG_INFINITY.classify()),
+                rank((-0.0f32).classify()), rank(f32::from_bits(1).classify()),
+                rank(1.0f32.classify()));
+            println!("{} {} {} {} {}",
+                rank(f64::NAN.classify()), rank(f64::INFINITY.classify()),
+                rank(0.0f64.classify()), rank(f64::from_bits(1).classify()),
+                rank((-1.0f64).classify()));
+        }
+    """,
     "float_to_wide": """
         fn cast(x: f64) { println!("{} {}", x as u128, x as i128); }
         fn main() {
@@ -216,6 +236,7 @@ INVALID = {
     "nonconst": "fn f()->i32 {1} const fn g()->i32 {f()} fn main(){g();}",
     "const_io": 'const fn f(){println!("no");} fn main(){f();}',
     "float_precision": "fn main(){ let v=f32::from(1u32); }",
+    "float_from_bits_wrong_width": "fn main(){ let _ = f64::from_bits(1u32); }",
     "signed": WIDEN + "fn main(){widen(-1i32);}",
     "from_narrow": "fn keep<T:From<u16>>(n:T)->T { n } fn main(){keep(8u8);}",
     "shared": "fn main(){let a=2; let b=3; std::mem::swap(&a,&b);}",

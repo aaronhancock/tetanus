@@ -131,7 +131,41 @@ priv fn char_method(code: str, at: lex.Token) -> Expr fails { Diagnostic } {
     }
 }
 
-fn scalar_method(recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+fn Parser.install_fp_category(mut p: Parser) {
+    p.category = "TtFpCategory"
+    while for token in p.tokens { if token.text == p.category { break true } } else { false } {
+        p.category.push("_")
+    }
+    let variants: Vec<Binding> = []
+    for name in ["Nan","Infinite","Zero","Subnormal","Normal"] {
+        variants.push(Binding { name:name.clone(), code:"V_$name", ty:"" })
+    }
+    p.enums.push(Enumeration { name:p.category.clone(), variants, tags:[0,1,2,3,4],
+        derives:["Copy","Clone","Debug","PartialEq","Eq"] })
+}
+
+fn Parser.fp_category_path(mut p: Parser, root: str) -> bool {
+    if p.category == "" || !p.at("::") { return false }
+    if (root == "std" || root == "core") && sequence_at(p.tokens,p.pos,["::","num","::","FpCategory"]) {
+        p.pos += 4
+        return true
+    }
+    for alias in p.aliases { if alias.name == root && alias.ty == p.category { return true } }
+    false
+}
+
+// Inspect the unsigned magnitude without floating-point operations so that
+// signed zeros, subnormals and all NaN payloads retain their classification.
+fn classify_float(code: str, ty: str, category: str) -> Expr {
+    let (mask,minimum,infinity) = if ty == "f32" { ("2147483647u32","8388608u32","2139095040u32") }
+        else { ("9223372036854775807u64","4503599627370496u64","9218868437227405312u64") }
+    let body = "({ let bits = ($code).to_bits() & $mask; if bits == 0 { Rs_${category}.V_Zero } "
+    body.push("else if bits < $minimum { Rs_${category}.V_Subnormal } else if bits < $infinity { Rs_${category}.V_Normal } ")
+    body.push("else if bits == $infinity { Rs_${category}.V_Infinite } else { Rs_${category}.V_Nan } })")
+    expr(body,category)
+}
+
+fn Parser.scalar_method(p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
     let ty = pointee(recv.ty)
     let code = recv.code
     let name = at.text
@@ -143,6 +177,7 @@ fn scalar_method(recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
         "trunc" | "fract" | "signum" | "exp" | "ln" | "log2" | "log10" | "exp2" |
         "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" |
         "cbrt" => expr(call, ty),
+        "classify" => classify_float(code,ty,p.category),
         "is_nan" | "is_finite" | "is_infinite" => expr(call, "bool"),
         "recip" => expr("(1.0$ty / ($code))", ty),
         "to_bits" => expr(call, if ty == "f32" { "u32" } else { "u64" }),

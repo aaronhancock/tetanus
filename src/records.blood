@@ -423,7 +423,15 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
         require_type(key, p.concrete_type(pattern, params, key)?, value.ty)?
         if !record.lifetimes.is_empty() { p.check_field_regions(field, value, key)? }
         if optional_split_item(value.ty) != "" { fail error_at(key, "store optional split results in a local") }
-        if !is_ref(value.ty) { p.check_move(value, key)? }
+        if tree_slot(value.ty) && p.entry_map(record.name) != "" {
+            if !value.named_place || value.exclusive_root == "" || p.entry_map(p.result) != p.entry_map(record.name) ||
+                p.locals.is_empty() || p.locals[0].name != "self" ||
+                value.exclusive_root != p.map_lender(p.locals[0],type_args(value.ty)[1],p.entry_map(record.name)) {
+                fail error_at(key,"entry wrapper must retain its map")
+            }
+            add_roots(mut roots,value)
+            p.transfer_local(value.code)
+        } else if !is_ref(value.ty) { p.check_move(value, key)? }
         // A freshly boxed owned callback has no external loan to propagate.
         if lifetime != "" && !(boxed_signature(value.ty).is_some() && value.roots.is_empty()) {
             if lifetime == "'static" {

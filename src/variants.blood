@@ -463,7 +463,7 @@ fn Parser.variant_value(mut p: Parser, at: lex.Token, member: Binding, hint: str
                 let v = p.expression(0, member.ty)?
                 require_type(at, member.ty, v.ty)?
                 p.variant_loan(member, 0, v, at)?
-                if scalar_reference(v.ty) || shared_slice(member.ty) { add_roots(mut roots, v) }
+                if scalar_reference(v.ty) || shared_slice(member.ty) || p.entry_map(member.ty) != "" { add_roots(mut roots, v) }
                 if p.slice_enum_view(at.text) && boxed_slice_payload(member.ty) {
                     p.check_move(v, at)?
                     "(${v.code}).into_inner()"
@@ -1152,6 +1152,25 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         } else if !loans.is_empty() { "" } else if singleton && !bracket { p.expect("_")?; "_" }
             else if choices.is_empty() { p.match_pattern(subject.ty, mut checks, whole)? } else { key.clone() }
         p.mutable_patterns = prior_mutable
+        if subject.exclusive_root != "" && !tree_slot(subject.ty) && p.entry_map(subject.ty) != "" {
+            for i in base..p.locals.len() {
+                if p.entry_map(p.locals[i].ty) != p.entry_map(subject.ty) { fail p.error("bind an entry wrapper directly") }
+                p.locals[i].exclusive_root = subject.exclusive_root.clone()
+                p.locals[i].range_parent = subject.exclusive_root.split(".")[0].clone()
+                p.locals[i].roots = subject.roots.clone()
+                p.locals[i].loan_end = std.u64.MAX
+            }
+        }
+        if subject.ty.starts_with("#TreeEntry<") {
+            if subject.exclusive_root == "" || !p.at("=>") { fail p.error("expected an unguarded map entry") }
+            for i in base..p.locals.len() {
+                if !tree_slot(p.locals[i].ty) { fail p.error("bind a single map entry variant") }
+                p.locals[i].roots = subject.roots.clone()
+                p.locals[i].exclusive_root = subject.exclusive_root.clone()
+                p.locals[i].range_parent = subject.exclusive_root.clone()
+                p.locals[i].loan_end = std.u64.MAX
+            }
+        }
         if bracket {
             let _ = p.eat(",")
             p.expect("]")?
@@ -1362,6 +1381,22 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         if p.at("{") {
             p.pos += 1
             for i in base..p.locals.len() {
+                if tree_slot(p.locals[i].ty) {
+                    // Keep the reservation through the full expression of
+                    // the last entry access. Nested control flow is handled
+                    // conservatively since a loop can revisit the entry.
+                    let last = p.last_local_use(p.locals[i].name)
+                    if last == 0 { p.locals[i].loan_end = 0; continue }
+                    let start = p.pos
+                    while start < last {
+                        let stop = p.outer_token(start,p.tokens.len(),";")
+                        if stop >= p.tokens.len() { break }
+                        if for k in start..stop { if p.tokens[k].text == "{" { break true } } else { false } { break }
+                        if stop >= last { p.locals[i].loan_end = stop; break }
+                        start = stop+1
+                    }
+                    continue
+                }
                 if !p.locals[i].ref_pattern { continue }
                 let last = p.last_local_use(p.locals[i].name)
                 p.locals[i].loan_end = last
@@ -1398,6 +1433,22 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         let arm = if lending { p.match_arm_value(pointer_hint, initializing, base)? } else {
             let expected_arm = if ty != "!" { ty } else if choice != "" { choice } else { hint }
             p.match_arm_value(expected_arm, initializing, base)?
+        }
+        if subject.exclusive_root == "tt_owner" && arm.ty.starts_with("&mut ") {
+            if arm.slice_origin != "tt_owner" || arm.element_index == "" { fail error_at(at, "wrong entry owner") }
+            arm.code = arm.element_index.clone()
+        }
+        if subject.ty.starts_with("#TreeEntry<") {
+            if p.entry_map(arm.ty) != "" && !arm.roots.is_empty() { add_roots(mut roots,arm) }
+            if tree_slot(arm.ty) { fail error_at(at,"entry cannot escape the match") }
+            if arm.ty.starts_with("&mut ") && arm.slice_origin != subject.exclusive_root {
+                fail error_at(at,"mutable map value requires a consuming entry operation")
+            }
+            if tracked_reference(arm.ty) {
+                for j in base..p.locals.len() {
+                    if arm.roots.contains(p.locals[j].code) { fail error_at(at,"borrow escapes entry") }
+                }
+            }
         }
         if is_ref(subject.ty) && p.slice_enum_view(pointee(subject.ty)) && shared_slice(hint) &&
             arm.ty == "&Box<${pointee(hint)}>" && (for i in base..p.locals.len() {
@@ -1553,6 +1604,16 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
     } else if restore && consume { subject.code.push(".take()") }
     code = "match $mode(${subject.code}) {\n$code$guard_ends${p.indent()}}"
     if prefix != "" { code = "({ $prefix$code$suffix })" }
+    if subject.exclusive_root == "tt_owner" && ty.starts_with("&mut ") {
+        return Expr { code:code.clone(),ty,block_like:true,slice_origin:"tt_owner",element_index:code,
+            roots:subject.roots.clone() }
+    }
+    if subject.ty.starts_with("#TreeEntry<") && ty.starts_with("&mut ") {
+        let slot = "entry_${p.pos}"
+        let root = subject.exclusive_root
+        return Expr { code:code.clone(),ty,block_like:true,entry_setup:"let $slot = $code",
+            entry_slot:"$root.entries[$slot].1",exclusive_root:root.clone(),roots:[root.clone()] }
+    }
     if projection.is_some() { return Expr { code, ty, block_like: true, tuple_target: projection } }
     if lending {
         return Expr { code, ty, block_like: true, slice_origin: subject.code.clone() }

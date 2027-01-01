@@ -301,6 +301,13 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
     }
     if is_float(at.text) {
         if !p.eat("(") { return scalar_constant(at, name)? }
+        if name == "from_bits" {
+            let bits = if at.text == "f32" { "u32" } else { "u64" }
+            let value = p.expression(0, bits)?
+            require_type(at, bits, value.ty)?
+            p.finish_args()?
+            return expr("std.${at.text}.from_bits(${value.code})", at.text)
+        }
         let v = p.expression(0, at.text)?
         require_type(at, at.text, v.ty)?
         if name == "powi" || name == "powf" {
@@ -308,7 +315,7 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
             return p.float_power(v, name)?
         }
         p.finish_args()?
-        return scalar_method(v, lex.Token { kind: "id", text: name, line: at.line, col: at.col })?
+        return p.scalar_method(v, lex.Token { kind: "id", text: name, line: at.line, col: at.col })?
     }
     if at.text == "String" && name == "new" {
         p.expect("(")?
@@ -794,6 +801,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     if os_method(ty, name) { return p.os_member(recv, at, hint)? }
     if ty.starts_with("#Heap<") { return p.heap_member(recv, at)? }
     if hash_name(type_name(ty)) { return p.hash_member(recv, at, hint)? }
+    if tree_slot(ty) { return p.tree_entry_member(recv, at)? }
     if ty.starts_with("#BTreeMap<") { return p.ordered_map_member(recv, at)? }
     let owner = if ty.starts_with("dyn ") { ty.clone() } else { type_name(ty) }
     let method_call = p.at("(") || sequence_at(p.tokens, p.pos, ["::", "<"])
@@ -987,6 +995,10 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
                         }
                     }
                     let roots: Vec<str> = if f.lifetime == "'static" { ["#static"] } else { borrow_roots(recv) }
+                    if tree_slot(f.ty) && recv.exclusive_root == "tt_owner" {
+                        return Expr { code:"$code.f_$field",ty:f.ty.clone(),named_place:true,
+                            exclusive_root:recv.exclusive_root.clone(),roots:borrow_roots(recv),writable }
+                    }
                     if f.bounded_input {
                         if !recv.named_place { fail error_at(at,"expected a named cursor record") }
                         let origin = for member in p.records[i].fields {
@@ -1119,7 +1131,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     }
     if scalar_type(ty) {
         if name == "to_string" { return expr(scalar_show(code, ty, false), "String") }
-        return scalar_method(recv, at)?
+        return p.scalar_method(recv, at)?
     }
     fail error_at(at, "unsupported method '$name' on '$ty'")
 }

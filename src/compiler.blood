@@ -153,6 +153,7 @@ struct Parser {
     scalar_loan_cells: bool = false,
     selectors: bool = false,
     local_box: str = "",
+    category: str = "",
     edition2024: bool = false,
     regions: Regions = Regions {},
     cell_mode: bool = false,
@@ -411,6 +412,13 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
             }
             if p.selectors { p.check_selected(i, field, at)? }
             for j in i+1..p.locals.len() {
+                if tree_slot(p.locals[j].ty) && p.locals[j].exclusive_root == b.code {
+                    for k in j+1..p.locals.len() {
+                        if p.locals[k].loan_end >= p.pos && p.locals[k].roots.contains(p.locals[j].code) {
+                            fail error_at(at, "cannot use a map while its entry is borrowed")
+                        }
+                    }
+                }
                 if p.locals[j].loan_end >= p.pos && p.locals[j].array_loan is .Some(loan) && loan.owner == b.code {
                     if projecting { continue }
                     if loan.exclusive { fail error_at(at, "array element is mutably borrowed") }
@@ -430,7 +438,7 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
                     (p.locals[j].shared_owner == b.code || p.locals[j].roots.contains(b.code)) &&
                     (p.locals[j].pattern_owner == "" || overlapping_fields(p.locals[j].pattern_owner, "${b.code}${field}")) {
                     if (p.locals[j].ty.starts_with("&mut ") || p.locals[j].ty.starts_with("[&mut ") ||
-                        optional_split_item(p.locals[j].ty) != "" || p.exclusive_record(p.locals[j].ty)) &&
+                        optional_split_item(p.locals[j].ty) != "" || tree_slot(p.locals[j].ty) || p.exclusive_record(p.locals[j].ty)) &&
                         !p.locals[j].guard_frozen && p.locals[j].roots.contains(b.code) {
                         fail error_at(at, "cannot use '$name' while exclusively borrowed")
                     }
@@ -498,6 +506,7 @@ fn Parser.function(p: Parser, name: str) -> Option<u64> {
 }
 
 fn Parser.exclusive_record(p: Parser, ty: str) -> bool {
+    if mutable_tree_cursor(ty) || p.entry_map(ty) != "" { return true }
     let .Some(i) = p.record(ty) else { return false }
     if p.records[i].tuple { return false }
     for field in p.records[i].fields {
@@ -601,7 +610,9 @@ fn Parser.signature(mut p: Parser, inherited: Vec<(str, str)> = [], index_mut: b
         for t in generic { if t.name == item { generic_item = true } }
         let map_index = index_mut && params.len() == 2 &&
             params[0].ty.starts_with("&mut ") && p.map_lender(params[0], item) != ""
-        if !map_index && !generic_item && !(for b in params { if b.ty == result { break true } } else { false }) {
+        let carries = if params.is_empty() { "" } else { p.entry_map(pointee(params[0].ty)) }
+        let entry = carries != "" && type_args(carries)[1] == item && params[0].name == "self"
+        if !entry && !map_index && !generic_item && !(for b in params { if b.ty == result { break true } } else { false }) {
             fail p.error("expected a mutable slice, element or input return")
         }
     }
@@ -1095,6 +1106,17 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
         prelude.push("let live_$slot = true; defer { if live_$slot { $drop } }; ")
     }
     p.closures.clear()
+    let entry_map = p.consumed_map(sig)
+    if entry_map != "" {
+        let borrow = sig.params[0].ty.starts_with("&mut ")
+        if sig.regions.owner_args.len() != 1 || (if borrow { sig.regions.output != sig.regions.inputs[0].1 }
+            else { sig.regions.output != sig.regions.owner_args[0] }) {
+            fail error_at(p.tokens[sig.start],"entry projection requires the owner lifetime")
+        }
+        p.locals[0].exclusive_root = "tt_owner"
+        p.locals[0].roots = [sig.params[0].code.clone()]
+        p.regions.inputs[0] = (sig.params[0].code.clone(),sig.regions.output.clone())
+    }
     p.split_origin = p.split_parameter(sig, p.tokens[sig.start])?
     p.validate_type(sig.result)?
     if sig.result.starts_with("#Pin<") { fail p.error("returning a pin is unsupported") }
@@ -1141,6 +1163,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
             }
         }
     }
+    if entry_map != "" { args.push("mut tt_owner: ${p.storage_type(entry_map)?}") }
     if sig.name.contains("::debug#fmt") { args.push("tt_alternate: bool = false") }
     let fallible = sig.name == "main" && sig.result != "()"
     let name = if fallible { "fn program_main" } else if sig.name == "main" { "pub fn main" } else { "fn ${target_fn(sig, index)}" }
@@ -1260,6 +1283,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     let asynchronous = false
     let future_name = false
     let ordering = false
+    let fp_category = false
     let ordered_maps = false
     let lifetime_lint = false
     let raw_lifetimes = false
@@ -1277,6 +1301,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         if t.text == "cfg" || t.text == "cfg_attr" || t.text == "test" { cfg = true }
         if t.text == "macro_rules" || t.text == "stringify" || t.text == "matches" || t.text == "thread_local" { macros = true }
         if t.text == "cmp" || t.text == "partial_cmp" { ordering = true }
+        if t.text == "classify" || t.text == "FpCategory" { fp_category = true }
         if t.text == "BTreeMap" { ordered_maps = true }
         if t.text == "async" || t.text == "await" || t.text == "block_on" || t.text == "poll_fn" { asynchronous = true }
         if t.kind == "id" && (t.text == "Future" || t.text == "Ready") { future_name = true }
@@ -1371,6 +1396,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     let p = Parser { raw_vectors, allocations, allocation_failure, local_box, cell_mode, services, panic_tests, indirect, tokens, borrow_aliases, ordered_maps, spin_hint,
                      functions: [], records: [], enums: [], locals: [] }
     if ordering { p.install_ordering() }
+    if fp_category { p.install_fp_category() }
     p.install_seek_from()
     if release { p.features.push("#release") }
     p.collect()?

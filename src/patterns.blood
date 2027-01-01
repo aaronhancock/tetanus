@@ -654,6 +654,7 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>,
         return tmp
     }
     let at = p.take()?
+    if p.fp_category_path(at.text) { at.text = p.category.clone() }
     if p.ordering_path(at.text) { at.text = "TtOrdering" }
     let seek_owner = p.seek_constructor_owner(at.text)
     if seek_owner != "" { at.text = seek_owner.clone() }
@@ -684,6 +685,25 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>,
         p.owner = owner
         p.pos = resume
         return pattern
+    }
+    if ty.starts_with("#TreeEntry<") && p.at("::") {
+        if p.tree_module(p.pos-1) {
+            if at.text == "std" || at.text == "alloc" { p.pos += 4 }
+            p.expect("::")?
+            p.expect("Entry")?
+        } else if !(for b in p.imported {
+            if b.ty == "#BTreeEntry" && b.name == at.text && b.private_scope == at.scope { break true }
+        } else { false }) { fail error_at(at, "expected btree_map::Entry") }
+        p.expect("::")?
+        let kind = p.ident()?
+        if kind != "Occupied" && kind != "Vacant" { fail error_at(at,"unknown map entry variant") }
+        p.expect("(")?
+        let writable = p.eat("mut")
+        let name = p.ident()?
+        let local = if name == "_" { "_" } else { p.bind(name,compound("#Tree${kind}Entry", type_args(ty)),writable) }
+        let _ = p.eat(",")
+        p.expect(")")?
+        return ".$kind($local)"
     }
     if ty == "IoKind" && at.text == "ErrorKind" { return p.io_kind()? }
     if p.record(at.text) is .Some(i) && p.at("::") &&

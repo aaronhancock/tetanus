@@ -740,6 +740,11 @@ fn Parser.check_fields(p: Parser, value: Expr, args: Vec<str>, at: lex.Token) fa
 }
 
 fn Parser.require_record(p: Parser, value: Expr, at: lex.Token) fails { Diagnostic } {
+    if p.entry_map(p.result) != "" && value.ty != "!" &&
+        (p.locals.is_empty() || p.locals[0].name != "self" || !p.locals[0].ty.starts_with("&mut ") ||
+        value.roots.len() != 1 || value.roots[0] != p.locals[0].code) {
+        fail error_at(at,"entry must borrow its receiver")
+    }
     let r = p.regions
     p.check_fields(value, r.output_args, at)?
     if r.output_args.len() == 1 && !is_ref(value.ty) && !value.roots.is_empty() &&

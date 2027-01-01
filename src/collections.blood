@@ -56,8 +56,11 @@ fn Parser.hash_import(mut p: Parser) fails { Diagnostic } {
         if name == "BinaryHeap" { p.imported.push(Binding { name: name.clone(), ty: "#Heap", code: "" }) }
         if name == "BTreeMap" { p.imported.push(Binding { name: name.clone(), ty: "#BTreeMap", code: "", private_scope: at.scope.clone() }) }
         if name == "btree_map" {
-            let label = if p.eat("as") { p.ident()? } else { name.clone() }
-            p.imported.push(Binding { name: label, ty: "#BTreeModule", code: "", private_scope: at.scope.clone() })
+            let direct = p.eat("::")
+            if direct { p.expect("Entry")? }
+            let label = if p.eat("as") { p.ident()? } else if direct { "Entry" } else { name.clone() }
+            let kind = if direct { "#BTreeEntry" } else { "#BTreeModule" }
+            p.imported.push(Binding { name: label, ty: kind, code: "", private_scope: at.scope.clone() })
         }
         if (!hash_name(name) && name != "BinaryHeap" && name != "BTreeMap" && name != "btree_map") || names.contains(name) {
             fail p.error("unknown or duplicate collection '$name'")

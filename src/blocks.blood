@@ -39,6 +39,7 @@ priv fn Parser.copy_return(mut p: Parser, v: Expr) -> str {
 // An indexed place may be borrowed, assigned to or projected. Moving the
 // element out would leave an uninitialized hole, even for owned arrays.
 fn Parser.check_move(p: Parser, value: Expr, at: lex.Token) fails { Diagnostic } {
+    if tree_slot(value.ty) { fail error_at(at,"entry cannot escape the map match") }
     if value.borrowed_place && !p.copy_capture(value.ty) {
         fail error_at(at, "cannot move a non-Copy value out of a static, borrow or field protected by Drop")
     }
@@ -643,6 +644,11 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
             initialized: "false", valid: valid.clone() })
         return "let $input: [Option<u8>; $n] = ${value.code}; let $code: [u8; $n] = [0u8; $n]; let $valid: [bool; $n] = [false; $n]; for i in 0..${n}u64 { if $input[i] is .Some(byte) { $code[i] = byte; $valid[i] = true } }"
     }
+    if p.entry_map(value.ty) != "" {
+        if value.exclusive_root == "" { fail error_at(at,"unknown entry owner") }
+        p.locals[p.locals.len()-1].exclusive_root = value.exclusive_root.clone()
+        p.locals[p.locals.len()-1].range_parent = value.exclusive_root.split(".")[0].clone()
+    }
     p.locals[p.locals.len()-1].native_record_option = value.native_record_option
     if p.byte_record_field(value.ty) != "" { p.locals[p.locals.len()-1].byte_backing = value.byte_backing.clone() }
     if !writable { p.locals[p.locals.len()-1].pinned_suffix = value.pinned_suffix.clone() }
@@ -656,7 +662,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     p.consume_opaque_view(value)
     if writable && tracked_reference(value.ty) { p.locals[p.locals.len()-1].lifetime = lifetime.clone() }
     p.locals[p.locals.len()-1].field_borrows = value.field_borrows.clone()
-    if (reference_collection(hint) || p.result_slice_value(hint) || p.slice_enum_view(hint)) && p.tokens[type_start-1].text == ":" {
+    if (reference_collection(hint) || p.result_slice_value(hint) || p.slice_enum_view(hint) || p.entry_map(hint) != "") && p.tokens[type_start-1].text == ":" {
         let labels = p.type_lifetimes(type_start)
         if !labels.is_empty() {
             p.regions.require(value, labels[0], at)?
@@ -810,7 +816,12 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         p.locals[i].loan_end = end
         return "let $code = ${value.code}"
     }
-    if tree_cursor_type(value.ty) {
+    if mutable_tree_cursor(value.ty) {
+        if value.exclusive_root == "" { fail error_at(at,"expected a mutable map cursor with a backing place") }
+        p.locals[p.locals.len()-1].exclusive_root = value.exclusive_root.clone()
+        p.locals[p.locals.len()-1].range_parent = value.exclusive_root.clone()
+    }
+    if owned_tree_cursor(value.ty) || tree_cursor_type(value.ty) {
         if value.named_place { p.transfer_local(value.code) }
         return "let $code = move ${value.code}"
     }
@@ -950,6 +961,7 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
         }
         fail error_at(op, "incompatible pointer backing")
     }
+    if mutable_tree_cursor(lhs.ty) || p.entry_map(lhs.ty) != "" { fail error_at(op,"reassigning an entry requires a new backing map") }
     if lhs.selector != "" && lhs.ty.starts_with("&mut ") { return p.redirect_scalar(lhs, op)? }
     if lhs.ty.starts_with("&mut ") && !mutable_slice(lhs.ty) {
         fail error_at(op, "reassigning an exclusive reference requires a new backing place")
@@ -1643,7 +1655,7 @@ fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {
         }
         let first = p.expression(0, range_hint)?
         if hidden_iterator(first.ty) { first.ty = type_args(first.ty)[0].clone() }
-        if first.ty.starts_with("#TreeCursor<") {
+        if owned_tree_cursor(first.ty) || first.ty.starts_with("#TreeCursor<") {
             return p.tree_cursor_loop([IterPattern { name, writable, deref }], first, start)?
         }
         if p.at("..") && p.tokens[p.pos+1].text == "{" { return p.open_range_loop(name, first, first_token)? }
