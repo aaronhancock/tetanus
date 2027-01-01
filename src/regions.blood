@@ -114,10 +114,12 @@ fn hidden_borrow_payload(ty: str) -> bool {
 }
 
 fn Parser.projection_return(p: Parser, f: Function) -> bool {
-    if !tracked_reference(f.result) || f.regions.output == "" || f.regions.output == "'static" ||
-        f.impl_trait != "" || f.name.contains("::trait#") { return false }
+    if !tracked_reference(f.result) || f.regions.output == "" || f.regions.output == "'static" { return false }
     let ty = pointee(f.result)
     if copy_scalar(ty) { return false }
+    if f.source_name == "index" && f.params.len() == 2 && p.map_lender(f.params[0], ty) != "" &&
+        f.regions.outlives(f.regions.inputs[0].1, f.regions.output) { return true }
+    if f.impl_trait != "" || f.name.contains("::trait#") { return false }
     if p.record(ty) is .Some(i) && p.records[i].fields.is_empty() &&
         !(for arg in f.params { if slice_cursor_type(arg.ty) { break true } } else { false }) { return false }
     if !(ty.starts_with("(") || (ty.starts_with("[") && !slice_type(ty)) || p.record(ty).is_some()) {

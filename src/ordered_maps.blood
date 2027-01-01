@@ -107,10 +107,34 @@ fn Parser.ordered_map_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr f
         return expr("tt_btree_insert<$types>(mut $code, ${stored_value(key)}, ${stored_value(value)})", "Option<${value.ty}>")
     }
     if unresolved_ordered_map(ty) { fail error_at(at, "add a BTreeMap type annotation or insert an entry first") }
-    if name == "contains_key" || name == "remove" || name == "get" {
+    if name == "get_mut" && writable && p.split_origin == code && p.result == "&mut ${args[1]}" {
+        if !p.native_ordered_key(args[0]) { fail error_at(at,"BTreeMap key requires supported Ord") }
+        let key = p.hash_key(at, args[0])?
+        p.finish_args()?
+        p.expect(".")?
+        let message = if p.eat("expect") {
+            p.expect("(")?
+            if p.tokens[p.pos].kind != "str" { fail p.error("expected literal map error message") }
+            p.expression(0,"&str")?.code.clone()
+        } else { p.expect("unwrap")?; p.expect("(")?; "\"called `Option::unwrap()` on a `None` value\"" }
+        p.finish_args()?
+        if !p.at("}") || p.depth != 1 { fail p.error("expected a direct mutable map return") }
+        let failure = if p.panic_tests { "tt_panic<()>($message); assert false" } else { "assert false" }
+        let slot = "({ let .Some(slot) = tt_btree_slot($code, $key) else { $failure }; slot })"
+        return Expr { code: "$code.entries[$slot].1", ty: p.result.clone(), slice_origin:code.clone(),
+                      element_index:slot, roots:borrow_roots(recv) }
+    }
+    if name == "index" || name == "contains_key" || name == "remove" || name == "get" {
         if !p.native_ordered_key(args[0]) { fail error_at(at, "BTreeMap key requires supported Ord") }
         let key = p.hash_key(at, args[0])?
         p.finish_args()?
+        if name == "index" {
+            if !(for b in p.imported {
+                if (b.ty == "#OperatorTrait" && b.name == "Index") ||
+                    (b.ty == "#OperatorGlob" && b.private_scope == at.scope) { break true }
+            } else { false }) { fail error_at(at, "import Index to call index") }
+            return Expr { code:"tt_btree_at($code, $key)", ty:"&${args[1]}", roots:borrow_roots(recv) }
+        }
         if name == "contains_key" { return expr("tt_btree_contains($code, $key)", "bool") }
         if name == "get" {
             let result = "Option<&${args[1]}>"
@@ -275,6 +299,12 @@ fn tt_btree_get<K: std.Ord, V>(table: TtBTreeMap<K, V>, key: K) -> Option<view V
     .Some(table.entries[i].1)
 }
 
+fn tt_btree_slot<K: std.Ord, V>(table: TtBTreeMap<K, V>, key: K) -> Option<u64> {
+    let i = tt_btree_lower(table, key)
+    if i == table.entries.len() || key < table.entries[i].0 { return .None }
+    .Some(i)
+}
+
 fn tt_btree_at<K: std.Ord, V>(table: TtBTreeMap<K, V>, key: K) -> view V from { table } {
     let i = tt_btree_lower(table, key)
     assert i < table.entries.len() && !(key < table.entries[i].0)
@@ -315,4 +345,18 @@ fn tt_btree_range<K: std.Ord, V>(table: TtBTreeMap<K, V>, lo: Option<K>, hi: Opt
     (table, start, end)
 }
 "#
+}
+
+fn Parser.map_lender(p: Parser, receiver: Binding, item: str) -> str {
+    let ty = pointee(receiver.ty)
+    let .Some(id) = p.record(ty) else { return "" }
+    let record = p.records[id]
+    let result = ""
+    for field in record.fields {
+        let ft = substitute(field.ty, record.types_for(ty))
+        if !ft.starts_with("#BTreeMap<") || type_args(ft).len() != 2 || type_args(ft)[1] != item { continue }
+        if result != "" { return "" }
+        result = "${receiver.code}.${field.code}"
+    }
+    result
 }

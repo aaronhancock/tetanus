@@ -539,7 +539,7 @@ fn pointee(ty: str) -> str {
 }
 
 // Collect signatures before lowering bodies so calls may be forward or recursive.
-fn Parser.signature(mut p: Parser, inherited: Vec<(str, str)> = []) fails { Diagnostic } {
+fn Parser.signature(mut p: Parser, inherited: Vec<(str, str)> = [], index_mut: bool = false) fails { Diagnostic } {
     let async_output = p.tokens[p.pos].async_output
     let source_name = p.ident()?
     let name = if p.owner == "" { source_name.clone() } else if p.owner.starts_with("dyn ") {
@@ -599,7 +599,9 @@ fn Parser.signature(mut p: Parser, inherited: Vec<(str, str)> = []) fails { Diag
         let item = pointee(result)
         let generic_item = item.starts_with("#Projection") && !generic.is_empty()
         for t in generic { if t.name == item { generic_item = true } }
-        if !generic_item && !(for b in params { if b.ty == result { break true } } else { false }) {
+        let map_index = index_mut && params.len() == 2 &&
+            params[0].ty.starts_with("&mut ") && p.map_lender(params[0], item) != ""
+        if !map_index && !generic_item && !(for b in params { if b.ty == result { break true } } else { false }) {
             fail p.error("expected a mutable slice, element or input return")
         }
     }

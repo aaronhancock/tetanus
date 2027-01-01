@@ -586,7 +586,33 @@ fn main() {
 }
 """
 
-ACCEPT = [typed_btree_iterators, btree_method_borrow_predicate, opaque_ordered_range, ordered_range_forward_return, ordered_map, ordered_map_borrow, ordered_map_lookup, nested_reborrow, disjoint_update, heap, temporary_conditions, mutable_callbacks, callback_context, nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
+borrowed_key_index_mut = """
+use std::borrow::Borrow;
+use std::collections::BTreeMap;
+use std::ops::{Index, IndexMut};
+
+struct Item { value: i32 }
+struct Table<K, V> { map: Storage<K, V> }
+type Storage<K, V> = BTreeMap<K, V>;
+impl<Q: ?Sized + Ord> Index<&Q> for Table<String, Item> where String: Borrow<Q> {
+    type Output = Item;
+    fn index(&self, key: &Q) -> &Item { self.map.index(key) }
+}
+impl<Q: ?Sized + Ord> IndexMut<&Q> for Table<String, Item> where String: Borrow<Q> {
+    fn index_mut(&mut self, key: &Q) -> &mut Item { self.map.get_mut(key).expect("missing key") }
+}
+fn main() {
+    let mut map = BTreeMap::new();
+    map.insert(String::from("a"), Item { value: 10 });
+    map.insert(String::from("b"), Item { value: 6 });
+    let mut table = Table { map };
+    table["a"] = Item { value: 3 };
+    table["b"] = Item { value: table["a"].value + 5 };
+    println!("{} {}", table["b"].value, table["a"].value);
+}
+"""
+
+ACCEPT = [typed_btree_iterators, btree_method_borrow_predicate, borrowed_key_index_mut, opaque_ordered_range, ordered_range_forward_return, ordered_map, ordered_map_borrow, ordered_map_lookup, nested_reborrow, disjoint_update, heap, temporary_conditions, mutable_callbacks, callback_context, nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
           reassign, wrappers, sharing, typed, array_keys, large_keys]
 
 REJECT = {
@@ -626,6 +652,11 @@ fn main() {}
 
 REJECT["unsatisfied_btree_method_borrow_predicate"] = btree_method_borrow_predicate.replace(
     "table.has(\"abc\")", "table.has(&7)"
+)
+
+REJECT["borrowed_key_index_mut_conflicting_loan"] = borrowed_key_index_mut.replace(
+    'table["a"] = Item { value: 3 };',
+    'let held = &table["a"]; table["a"] = Item { value: 3 }; println!("{}", held.value);',
 )
 
 REJECT["ordered_map_live_cursor"] = """

@@ -289,7 +289,10 @@ fn Parser.split_parameter(p: Parser, f: Function, at: lex.Token) -> str fails { 
                     }
                 }
             }
-            if p.allocations && !mutable_slice(f.result) && f.source_name == "index_mut" && f.params.len() == 2 &&
+            if f.source_name == "index_mut" && p.map_lender(b,item) != "" {
+                if origin != "" { fail error_at(at,"ambiguous map origin") }
+                origin = p.map_lender(b,item)
+            } else if p.allocations && !mutable_slice(f.result) && f.source_name == "index_mut" && f.params.len() == 2 &&
                 f.params[1].ty == "usize" && p.storage_parameter(b,item) != "" {
                 if origin != "" { fail error_at(at, "ambiguous mutable element origin") }
                 origin = p.storage_parameter(b,item)

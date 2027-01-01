@@ -299,6 +299,15 @@ fn endpoints<T>() -> (Writer<T>, Reader<T>) {
 """
 
 VALID = {
+    "qualified_formatter_result": """
+struct Label(u32);
+impl core::fmt::Debug for Label {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> std::result::Result<(), core::fmt::Error> {
+        write!(formatter, "label {}", self.0)
+    }
+}
+fn main() { println!("{:?}", Label(42)); }
+""",
     "unsafe_function_pointer_field": """
 struct Handler { scale: usize, callback: Callback }
 struct Counter { value: usize }

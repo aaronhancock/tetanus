@@ -612,7 +612,7 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
     if (p.at("std") || p.at("core")) && p.pos+4 < p.tokens.len() {
         let name = p.tokens[p.pos+4].text
         if sequence_at(p.tokens, p.pos+1, ["::", "fmt", "::"]) &&
-            (name == "Formatter" || name == "Result" || name == "Display" || name == "Debug") {
+            (name == "Formatter" || name == "Result" || name == "Error" || name == "Display" || name == "Debug") {
             p.pos += 2
         } else if sequence_at(p.tokens, p.pos+1, ["::", "pin", "::", "Pin"]) {
             p.pos += 5
@@ -635,6 +635,7 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
     if name == "fmt" && p.eat("::") {
         name = p.ident()?
         if name == "Result" { return "FmtResult" }
+        if name == "Error" { return "#FmtError" }
         if name != "Formatter" && name != "Display" && name != "Debug" { fail p.error("unsupported fmt type") }
     }
     // A path fragment can keep its expression disambiguator when
@@ -678,6 +679,7 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
             return p.default_type(compound(name, args))
         }
         if args.len() != want { fail p.error("wrong number of type arguments for '$name'") }
+        if name == "Result" && args[0] == "()" && args[1] == "#FmtError" { return "FmtResult" }
         return compound(name, args)
     }
     for arg in p.substitutions {

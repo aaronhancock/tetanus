@@ -318,7 +318,7 @@ fn Parser.index_impl(mut p: Parser, owner: str, interface: str) fails { Diagnost
     p.expect("fn")?
     let method = if mutable { "index_mut" } else { "index" }
     if !p.at(method) { fail p.error("expected $method") }
-    let index = p.trait_signature()?
+    let index = p.trait_signature([], mutable)?
     let f = p.functions[index]
     let tag = if mutable { "&mut " } else { "&" }
     if f.params.len() != 2 || f.params[0].name != "self" || f.params[0].ty != "$tag$owner" ||
@@ -378,6 +378,12 @@ fn Parser.index_call(mut p: Parser, v: Expr, at: lex.Token, mut_place: bool = fa
     }
     let field = p.split_parameter(body, at)?
     let root = "${v.code}${field[body.params[0].code.len()..]}"
+    if field != "" && p.map_lender(body.params[0], output) == field {
+        if p.needs_drop(output)? || p.owns_files(output) { fail error_at(at,"unsupported indexed destructor") }
+        let slot = "$root.entries[slot_${p.pos}].1"
+        return Expr { code: slot.clone(), ty: output.clone(), writable:true, indexed:true,
+                      entry_setup:"let slot_${p.pos} = $call", entry_slot:slot }
+    }
     p.check_backing(root, at)?
     if full && slice_type(output) {
         return Expr { code: "tt_view($root, $call)", ty: output, writable: true, slice_origin: root,

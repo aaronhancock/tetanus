@@ -286,6 +286,20 @@ fn Parser.alias(mut p: Parser) fails { Diagnostic } {
     }
     p.expect(";")?
     for alias in p.aliases { if alias.name == name { fail p.error("duplicate type alias '$name'") } }
+    if ty.starts_with("#BTreeMap<") {
+        for i in 0..p.records.len() {
+            if for param in p.records[i].generic { if param.name == name { break true } } else { false } { continue }
+            for j in 0..p.records[i].fields.len() {
+                let field = p.records[i].fields[j].ty
+                if type_name(field) != name { continue }
+                let args = type_args(field)
+                if names.len() != args.len() { fail p.error("wrong type argument count for alias") }
+                let mapping: Vec<Binding> = []
+                for n in 0..args.len() { mapping.push(Binding { name: names[n].clone(), code: "", ty: args[n].clone() }) }
+                p.records[i].fields[j].ty = substitute(ty, mapping)
+            }
+        }
+    }
     p.aliases.push(Binding { name, code: std.text.join(names, ","), ty })
 }
 
