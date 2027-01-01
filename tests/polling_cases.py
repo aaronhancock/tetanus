@@ -255,6 +255,24 @@ fn main() {
 """
 
 PASS = {
+    "owned_noop_waker_storage": ("""
+use core::mem::MaybeUninit;
+use std::task::{Waker as TaskWaker};
+fn main() {
+    let noop = TaskWaker::noop();
+    let _ = noop.clone();
+    noop.clone();
+    let first = noop.clone();
+    let _ = first;
+    let before = first.will_wake(noop);
+    let storage = MaybeUninit::new(first.clone());
+    let restored = unsafe { storage.assume_init() };
+    let after = restored.will_wake(&first);
+    restored.wake_by_ref();
+    restored.wake();
+    println!("{} {}", before, after);
+}
+""", "true true\n"),
     "future_import_with_local_std_module": ("""
 mod local {
     mod std {
@@ -469,6 +487,11 @@ fn main() {
 # Some of these are valid Rust that requires an external wake or ownership
 # rules outside the supported subset. They must never become a busy loop.
 REJECT = {
+    "shared_waker_cannot_be_consumed": (
+        "fn main() { std::task::Waker::noop().wake(); }", "wake requires an owned Waker"),
+    "read_waker_storage_requires_unsafe": (
+        "fn main() { let slot = std::mem::MaybeUninit::new(std::task::Waker::noop().clone()); "
+        "let _ = slot.assume_init(); }", "reading storage requires unsafe"),
     "pin_projection_requires_unsafe": (
         CHILD_POLL.replace("unsafe { self.map_unchecked_mut(|state| &mut state.child) }",
                            "self.map_unchecked_mut(|state| &mut state.child)"),

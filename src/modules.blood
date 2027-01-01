@@ -1052,6 +1052,12 @@ fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.
             m.read_standard_use(tokens, item, "mem", root)?
             continue
         }
+        if item.kind == "use" && standard_root &&
+            sequence_at(tokens, item.keyword+2, ["::", "task", "::", "Waker"]) &&
+            tokens[item.keyword+6].text != "::" {
+            m.read_standard_use(tokens, item, "task", root)?
+            continue
+        }
         if item.kind == "use" && (root == "std" || root == "core") &&
             sequence_at(tokens, item.keyword+2, ["::", "default", "::", "Default", ";"]) {
             if m.names.lookup("${item.scope}::Default") is .Some(target) &&

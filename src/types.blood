@@ -127,6 +127,8 @@ fn view_tuple_type(ty: str) -> str {
 }
 
 fn blood_type(ty: str) -> str {
+    if ty == "#Waker" { return "TtWaker" }
+    if ty == "#NoopWakerRef" { return "()" }
     if unsafe_cell(ty) {
         let item = type_args(ty)[0]
         let payload = blood_type(item)
@@ -268,6 +270,10 @@ fn Parser.read_type(mut p: Parser, width: u64 = std.u64.MAX) -> str fails { Diag
 }
 
 fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
+    if p.waker_path(p.peek(), p.pos+1) is .Some(after) {
+        p.pos = after
+        return "#Waker"
+    }
     if p.unsafe_cell_path(p.peek(), p.pos+1) is .Some(after) {
         p.pos = after
         let args = p.type_list()?
@@ -635,6 +641,7 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
 }
 
 fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
+    if ty == "#Waker" { return }
     if unsafe_cell(ty) {
         let item = type_args(ty)[0]
         if !atomic_type(item) && !unsafe_cell_scalar(item) { fail p.error("UnsafeCell payload needs supported inline storage") }
@@ -656,7 +663,8 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
     if integer_pointer(ty) || ty.starts_with("#NonNull<") { return p.validate_type(type_args(ty)[0])? }
     if ty == "!" || ty == "#Error" || boxed_error(ty) || ty == "Utf8Error" || ty.starts_with("#Const<") { return }
     if ty.starts_with("#MaybeUninit<") {
-        if !copy_scalar(type_args(ty)[0]) { fail p.error("stored MaybeUninit requires a scalar") }
+        let item = type_args(ty)[0]
+        if !copy_scalar(item) && item != "#Waker" { fail p.error("stored MaybeUninit requires a scalar or Waker") }
         return
     }
     if ty.starts_with("#PhantomData<") {

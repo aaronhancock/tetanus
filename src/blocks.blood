@@ -455,6 +455,11 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         return value.entry_setup.clone()
     }
     if name == "_" && value.cell_owned { return p.discard_cell(value)? }
+    if name == "_" && value.ty == "#Waker" {
+        if for local in p.locals { if local.code == value.code { break true } } else { false } { return "()" }
+        p.check_move(value, at)?
+        return p.drop_handle(value)?.code
+    }
     // A wildcard on an existing place leaves it live.
     if name == "_" && !value.named_place && !value.indexed && !value.borrowed_place &&
         !p.destructors.is_empty() && p.needs_drop(value.ty)? && !p.owns_files(value.ty) {
@@ -1231,6 +1236,10 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                     fail error_at(at, "expected a unit-valued statement")
                 }
                 if value.ty == "!" { ty = "!" }
+                else if value.ty == "#Waker" {
+                    p.check_move(value, at)?
+                    value.code = p.drop_handle(value)?.code
+                }
                 else if value.ty != "()" && !p.destructors.is_empty() && !value.named_place && !value.borrowed_place &&
                     !value.indexed && p.needs_drop(value.ty)? && !p.owns_files(value.ty) {
                     value.code = p.discard_temporary(value, at)?

@@ -1,0 +1,93 @@
+namespace tetanus
+
+fn Parser.waker_path(p: Parser, root: str, start: u64) -> Option<u64> {
+    if (root == "std" || root == "core") && sequence_at(p.tokens, start, ["::", "task", "::", "Waker"]) {
+        return .Some(start+4)
+    }
+    for entry in p.imported {
+        if entry.name == root && entry.ty == "#WakerImport" { return .Some(start) }
+    }
+    .None
+}
+
+fn Parser.waker_expression(mut p: Parser, at: lex.Token) -> Option<Expr> fails { Diagnostic } {
+    let .Some(after) = p.waker_path(at.text, p.pos) else { return .None }
+    if !sequence_at(p.tokens, after, ["::"]) { return .None }
+    p.pos = after
+    p.expect("::")?
+    p.expect("noop")?
+    p.expect("(")?
+    p.expect(")")?
+    // A shared reference to Rust's static noop has no handle to release.
+    .Some(expr("()", "#NoopWakerRef"))
+}
+
+fn Parser.waker_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    p.pos += 1
+    p.expect("(")?
+    let noop = recv.ty == "#NoopWakerRef"
+    let code = recv.code
+    if at.text == "will_wake" {
+        let other = p.expression(0, "")?
+        p.finish_args()?
+        if other.ty != "&#Waker" && other.ty != "&mut #Waker" && other.ty != "#NoopWakerRef" {
+            fail error_at(at, "will_wake requires a shared Waker")
+        }
+        let left = if noop { "0u64" } else { "tt_waker_identity($code)" }
+        let right = if other.ty == "#NoopWakerRef" { "0u64" } else { "tt_waker_identity(${other.code})" }
+        return expr("($left == $right)", "bool")
+    }
+    p.expect(")")?
+    if at.text == "clone" {
+        return expr(if noop { "tt_waker_noop()" } else { "tt_waker_clone($code)" }, "#Waker")
+    }
+    if at.text == "wake_by_ref" { return expr(if noop { "()" } else { "tt_waker_notify($code)" }, "()") }
+    if at.text == "wake" {
+        if recv.ty != "#Waker" { fail error_at(at, "wake requires an owned Waker") }
+        p.check_move(recv, at)?
+        if recv.named_place { p.transfer_local(recv.code) }
+        return expr("tt_waker_wake(move ($code))", "()")
+    }
+    fail error_at(at, "unsupported Waker operation '${at.text}'")
+}
+
+fn waker_support() -> str {
+    r#"
+struct TtWakeState {
+    id: u64,
+    pending: std.sync.Atomic<bool>,
+    permits: std.sync.Semaphore,
+}
+linear struct TtWaker { state: Option<std.sync.Shared<TtWakeState>> }
+
+fn tt_waker_noop() -> TtWaker { TtWaker { state: .None } }
+
+fn tt_waker_clone(waker: TtWaker) -> TtWaker {
+    if waker.state is .Some(state) { return TtWaker { state: .Some(state.share()) } }
+    tt_waker_noop()
+}
+
+fn tt_waker_identity(waker: TtWaker) -> u64 {
+    if waker.state is .Some(state) { return state.with({ task => task.id }) }
+    0u64
+}
+
+fn tt_waker_notify(waker: TtWaker) {
+    if waker.state is .Some(state) {
+        state.with({ task =>
+            if !task.pending.swap(true, .AcqRel) { task.permits.release(1) }
+        })
+    }
+}
+
+fn tt_waker_release(move waker: TtWaker) {
+    let TtWaker { state } = move waker
+    if move state is .Some(shared) { shared.release() }
+}
+
+fn tt_waker_wake(move waker: TtWaker) {
+    tt_waker_notify(waker)
+    tt_waker_release(move waker)
+}
+"#
+}

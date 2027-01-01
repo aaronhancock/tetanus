@@ -430,6 +430,11 @@ fn Parser.uninit_value(mut p: Parser, at: lex.Token, hint: str, wrapped: bool) -
         let v = p.expression(0, ty)?
         p.finish_args()?
         if ty != "" { require_type(at, ty, v.ty)? }
+        if v.ty == "#Waker" {
+            p.check_move(v, at)?
+            if v.named_place { p.transfer_local(v.code) }
+            return expr("Option.Some<TtWaker>(move (${v.code}))", "#MaybeUninit<#Waker>")
+        }
         if !copy_scalar(v.ty) { fail error_at(at, "expected a scalar storage type") }
         return expr("Option.Some<${blood_type(v.ty)}>(${v.code})", "#MaybeUninit<${v.ty}>")
     }
@@ -437,7 +442,7 @@ fn Parser.uninit_value(mut p: Parser, at: lex.Token, hint: str, wrapped: bool) -
     p.expect("(")?
     p.expect(")")?
     if wrapped && !sequence_at(p.tokens, p.pos, [".", "assume_init"]) {
-        if !copy_scalar(ty) { fail error_at(at, "expected a scalar storage type") }
+        if !copy_scalar(ty) && ty != "#Waker" { fail error_at(at, "expected a scalar storage type or Waker") }
         return expr("Option.None<${blood_type(ty)}>", "#MaybeUninit<$ty>")
     }
     if p.unsafe_depth == 0 { fail error_at(at, "reading uninitialized storage requires unsafe") }
@@ -456,6 +461,16 @@ fn Parser.uninit_value(mut p: Parser, at: lex.Token, hint: str, wrapped: bool) -
 fn Parser.storage_member(mut p: Parser, value: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
     let ty = type_args(pointee(value.ty))[0]
     p.expect("(")?
+    if ty == "#Waker" {
+        if at.text != "assume_init" || is_ref(value.ty) {
+            fail error_at(at, "stored Waker requires a consuming assume_init")
+        }
+        if p.unsafe_depth == 0 { fail error_at(at, "reading storage requires unsafe") }
+        p.expect(")")?
+        p.check_move(value, at)?
+        if value.named_place { p.transfer_local(value.code) }
+        return expr("({ let .Some(item) = move (${value.code}) else { assert false }; move item })", ty)
+    }
     if at.text == "write" {
         if !value.writable { fail error_at(at, "storage must be mutable") }
         let rhs = p.arg_code(ty)?

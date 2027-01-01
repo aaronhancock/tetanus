@@ -1022,7 +1022,11 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
         if (part == "fmt" || part == "convert" || part == "task") && p.eat("{") {
             while !p.eat("}") {
                 let item = p.take()?
-                if part == "task" && item.text != "Context" && item.text != "Poll" {
+                if part == "task" && item.text == "Waker" {
+                    let local = if p.eat("as") { p.ident()? } else { item.text.clone() }
+                    if local != "_" { p.imported.push(Binding { name: local, ty: "#WakerImport", code: "" }) }
+                }
+                if part == "task" && item.text != "Context" && item.text != "Poll" && item.text != "Waker" {
                     fail error_at(item, "unsupported task import")
                 }
                 if part == "fmt" && item.text != "self" && item.text != "Display" &&
@@ -1076,6 +1080,12 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             let local = if p.eat("as") { p.ident()? } else { name.clone() }
             p.expect(";")?
             p.aliases.push(Binding { name: local, code: "", ty: "#TaskContext" })
+            return
+        }
+        if part == "task" && name == "Waker" {
+            let local = if p.eat("as") { p.ident()? } else { name.clone() }
+            p.expect(";")?
+            if local != "_" { p.imported.push(Binding { name: local, ty: "#WakerImport", code: "" }) }
             return
         }
         if part == "marker" && (name == "Send" || name == "Sync" || name == "Sized" || name == "Unpin") {

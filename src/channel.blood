@@ -56,7 +56,7 @@ priv fn Parser.channel_payload(mut p: Parser, at: u64, start: u64, depth: u64) -
 }
 
 fn arc_owner(ty: str) -> bool {
-    ty.starts_with("Arc<") || ty.starts_with("Option<Arc<") ||
+    ty == "#Waker" || ty.starts_with("Arc<") || ty.starts_with("Option<Arc<") ||
         (ty.starts_with("Rc<") && (shared_object(ty) || copy_scalar(type_args(ty)[0])))
 }
 
@@ -72,6 +72,7 @@ fn Parser.live_arc(p: Parser) -> bool {
 }
 
 fn Parser.release_handle(p: Parser, local: Binding) -> str {
+    if local.ty == "#Waker" { return "tt_waker_release(move ${local.code})" }
     if local.ty.starts_with("Option<Arc<") {
         let payload = Binding { name: "_", code: "handle", ty: type_args(local.ty)[0].clone() }
         return "{ if move ${local.code} is .Some(handle) { ${p.release_handle(payload)} } }"
