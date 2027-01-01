@@ -289,11 +289,11 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
             return "let $code = ()"
         }
     }
-    if p.at("|") || p.at("||") || p.at("move") || p.grouped_closure(";") {
+    if !hint.starts_with("#UnsafeFn<") && (p.at("|") || p.at("||") || p.at("move") || p.grouped_closure(";")) {
         if hint != "" && hint != "_" { fail error_at(at, "closure does not match the annotated binding type") }
         return p.closure_binding(name, writable)?
     }
-    if at.kind == "id" && p.tokens[p.pos+1].text == ";" && p.closure_id(at.text) is .Some(id) {
+    if !hint.starts_with("#UnsafeFn<") && at.kind == "id" && p.tokens[p.pos+1].text == ";" && p.closure_id(at.text) is .Some(id) {
         if by_ref || (hint != "" && hint != "_") { fail error_at(at, "unsupported closure binding type") }
         p.pos += 2
         return p.transfer_closure(id, name, writable, at)?
@@ -391,7 +391,9 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         let inferred = p.next_context(name)
         if inferred.starts_with("[") { inferred } else { "" }
     } else { hint.clone() }
-    let value = if delayed { p.first_write(name, hint, 0)? } else { p.expression(0, context)? }
+    let value = if delayed { p.first_write(name, hint, 0)? }
+        else if hint.starts_with("#UnsafeFn<") && p.choice_value(hint, ";")? is .Some(callback) { callback.clone() }
+        else { p.expression(0, context)? }
     if async_storage { p.check_async_storage(value.ty, at)? }
     if reborrow && !tracked_reference(value.ty) { fail error_at(at, "expected a shared reference") }
     if delayed { p.locals.truncate(p.locals.len()-1) }
@@ -1323,7 +1325,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
             p.discard_closure(";")?
         } else if p.eat("return") {
             let value = if p.at(";") || p.at("}") { expr("", "()") }
-                else if p.result.starts_with("#FnPtr<") && p.choice_value(p.result.clone(), ";")? is .Some(callback) { callback.clone() }
+                else if (p.result.starts_with("#FnPtr<") || p.result.starts_with("#UnsafeFn<")) && p.choice_value(p.result.clone(), ";")? is .Some(callback) { callback.clone() }
                 else {
                     let return_hint = if p.result.contains("#Return<") && !option_type(p.result) &&
                         p.enum_index(type_name(p.result)).is_none() { "" } else { p.result.clone() }
@@ -1398,7 +1400,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
         } else if at.kind == "lifetime" || p.at("while") || p.at("for") {
             out.push(p.labelled_loop()?)
         } else {
-            let value = if hint.starts_with("#FnPtr<") && p.choice_value(hint, "}")? is .Some(callback) { callback.clone() }
+            let value = if (hint.starts_with("#FnPtr<") || hint.starts_with("#UnsafeFn<")) && p.choice_value(hint, "}")? is .Some(callback) { callback.clone() }
                 else { p.expression(0, hint, true)? }
             if value.ty == "JoinHandle<()>" && p.at(";") {
                 // Complete main-scope workers before releasing resources they

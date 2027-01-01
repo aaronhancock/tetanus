@@ -902,6 +902,16 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
     }
     if p.function("main").is_none() { fail p.error("missing fn main()") }
 
+    // A record can name a concrete alias declared later in the module.
+    for alias in p.aliases {
+        if !alias.code.is_empty() || !indirect_callable(alias.ty) { continue }
+        for i in 0..p.records.len() {
+            if for b in p.records[i].generic { if b.name == alias.name { break true } } else { false } { continue }
+            for j in 0..p.records[i].fields.len() {
+                if p.records[i].fields[j].ty == alias.name { p.records[i].fields[j].ty = alias.ty.clone() }
+            }
+        }
+    }
     let end = p.pos
     for i in imports { p.pos = i; p.import_item()? }
     let delayed = move p.delayed_impls

@@ -2714,10 +2714,14 @@ fn Parser.storable_signature(p: Parser, signature: str) -> bool fails { Diagnost
     for i in 0..parts.len() {
         if copy_scalar(parts[i]) { continue }
         if i+1 == parts.len() {
+            if option_type(parts[i]) && copy_scalar(type_args(parts[i])[0]) { return true }
             if parts[i].starts_with("Box<dyn ") { return !p.needs_drop(parts[i])? }
             return p.enum_index(parts[i]) is .Some(e) && p.enums[e].lifetimes.is_empty() &&
                 !p.needs_drop(parts[i])? && !p.owns_files(parts[i])
         }
+        if parts[i].starts_with("&mut ") && copy_scalar(pointee(parts[i])) { continue }
+        if shared_slice(parts[i]) && copy_scalar(element(pointee(parts[i]))) { continue }
+        if is_ref(parts[i]) && p.record(pointee(parts[i])) is .Some(r) && p.records[r].lifetimes.is_empty() { continue }
         if parts[i] == "String" { continue }
         if scalar_reference(parts[i]) || parts[i].starts_with("&dyn ") ||
             parts[i] == "&Path" || parts[i] == "Option<&Path>" { continue }
@@ -2733,7 +2737,12 @@ fn Parser.pointer_cast(p: Parser) -> bool {
     if p.at("(") && i < p.tokens.len() && (p.tokens[i].text == "|" || p.tokens[i].text == "||" || p.tokens[i].text == "move") {
         i = p.outer_token(i, p.tokens.len(), ")")+1
     }
-    i+1 < p.tokens.len() && p.tokens[i].text == "as" && (p.tokens[i+1].text == "fn" || p.tokens[i+1].text == "for")
+    if i+1 >= p.tokens.len() || p.tokens[i].text != "as" { return false }
+    if p.tokens[i+1].text == "fn" || p.tokens[i+1].text == "for" || sequence_at(p.tokens, i+1, ["unsafe", "fn"]) { return true }
+    for alias in p.aliases {
+        if alias.name == p.tokens[i+1].text && alias.ty.starts_with("#UnsafeFn<") { return true }
+    }
+    false
 }
 
 fn Parser.choice_hint(p: Parser, arms: bool) -> str {
@@ -2886,6 +2895,7 @@ fn Parser.choice_value(mut p: Parser, hint: str, stop: str) -> Option<Expr> fail
         let base = p.locals.len()
         id = p.closures.len()
         let _ = p.capture_closure("_", false, if grouped { ")" } else { stop })?
+        if !grouped && stop == ";" && hint.starts_with("#UnsafeFn<") { p.pos -= 1 }
         p.locals.truncate(base)
         if grouped { p.expect(")")? }
     } else {
@@ -2903,8 +2913,12 @@ fn Parser.choice_value(mut p: Parser, hint: str, stop: str) -> Option<Expr> fail
     let signature = if record_pointer(hint) { hint.clone() }
         else if declared { compound("#FnPtr", type_args(hint)) } else { "" }
     let cast = p.eat("as")
+    let unchecked = hint.starts_with("#UnsafeFn<")
     if cast {
         let ty = p.read_type()?
+        unchecked = ty.starts_with("#UnsafeFn<")
+        if unchecked && declared && !hint.starts_with("#UnsafeFn<") { fail error_at(at, "unsafe pointer cannot become a safe pointer") }
+        if unchecked { ty = compound("#FnPtr", type_args(ty)) }
         if !ty.starts_with("#FnPtr<") && !record_pointer(ty) { fail error_at(at, "expected a function pointer cast") }
         if record_pointer(signature) && record_pointer(ty) && ty.starts_with("#FnPtrStatic") &&
             !signature.starts_with("#FnPtrStatic") && type_args(signature) == type_args(ty) {
@@ -2930,7 +2944,7 @@ fn Parser.choice_value(mut p: Parser, hint: str, stop: str) -> Option<Expr> fail
             let types: Vec<str> = []
             for arg in c.params {
                 if arg.ty == "" { fail error_at(at, "cannot infer closure parameter type") }
-                names.push(arg.code.clone())
+                names.push(if arg.ty.starts_with("&mut ") { "mut ${arg.code}" } else { arg.code.clone() })
                 types.push(arg.ty.clone())
             }
             let const_context = p.const_context
@@ -2959,7 +2973,7 @@ fn Parser.choice_value(mut p: Parser, hint: str, stop: str) -> Option<Expr> fail
         if f.private_scope != "" && f.private_scope != "crate" && at.scope != f.private_scope &&
             !at.scope.starts_with("${f.private_scope}::") { fail error_at(at, "private function") }
         if !f.generic.is_empty() || f.io || f.name == "main" || p.cell_mode { fail error_at(at, "expected a concrete pure function") }
-        if f.unsafe_fn && (cast || !hint.starts_with("#UnsafeFn<")) { fail error_at(at, "unsafe function requires an unsafe pointer") }
+        if f.unsafe_fn && !unchecked { fail error_at(at, "unsafe function requires an unsafe pointer") }
         let item = pointer_signature(f)
         if record_pointer(signature) {
             require_type(at, compound("#FnPtr", type_args(signature)), item)?
@@ -2977,18 +2991,23 @@ fn Parser.choice_value(mut p: Parser, hint: str, stop: str) -> Option<Expr> fail
             }
         }
         signature = pointer_signature(f)
+        if unchecked && (for b in f.params { if !is_ref(b.ty) { break false } } else { true }) {
+            if !p.storable_signature(signature)? { fail error_at(at, "unsupported stored function signature") }
+            return .Some(expr(target_fn(f, target), compound("#UnsafeFn", type_args(signature))))
+        }
         // Rust scalar parameters are passed by value. Stored Blood
         // functions read their arguments, so adapt the calling convention.
         let names: Vec<str> = []
         let args: Vec<str> = []
         for i in 0..f.params.len() {
-            names.push("arg$i")
+            names.push(if f.params[i].ty.starts_with("&mut ") { "mut arg$i" } else { "arg$i" })
             args.push("${mode_for(f.params[i].ty)}arg$i")
         }
         code = "{ ${std.text.join(names, ", ")} => ${target_fn(f, target)}(${std.text.join(args, ", ")}) }"
     }
     if !p.storable_signature(signature)? { fail error_at(at, "unsupported stored function signature") }
-    let ty = if declared { hint.clone() } else { compound("#StoredFn", type_args(signature)) }
+    let ty = if unchecked { compound("#UnsafeFn", type_args(signature)) }
+        else if declared { hint.clone() } else { compound("#StoredFn", type_args(signature)) }
     .Some(expr("({ let selected: ${blood_type(ty)} = $code; selected })", ty))
 }
 
@@ -3027,6 +3046,8 @@ fn Parser.call_stored(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
             require_type(at, "String", arg.ty)?
             p.check_move(arg, at)?
             args.push("({ let owned = ${stored_value(arg)}; owned })")
+        } else if signature[i].starts_with("&mut ") {
+            args.push("mut ${p.arg_code(signature[i])?}")
         } else { args.push(p.arg_code(signature[i])?) }
     }
     if !args.is_empty() { let _ = p.eat(",") }

@@ -144,7 +144,7 @@ fn blood_type(ty: str) -> str {
     if ty == "#IoSlice" { return "[u8]" }
     if ty.starts_with("#HiddenView") { return view_tuple_type(type_args(ty)[0]) }
     if stored_fn(ty) || ty.starts_with("#FnPtr") {
-        let args = [blood_type(t) for t in type_args(ty)]
+        let args = [if t.starts_with("&mut ") { "mut ${blood_type(t)}" } else { blood_type(t) } for t in type_args(ty)]
         let result = args.pop() ?? "()"
         return "fn(${std.text.join(args, ", ")}) -> $result"
     }
@@ -381,6 +381,21 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
             }
         }
         return ty
+    }
+    if p.eat("unsafe") {
+        p.expect("fn")?
+        let start = p.pos
+        let sig = p.callback_signature("#FnPtr")?
+        for t in p.tokens[start..p.pos] {
+            if t.kind == "lifetime" && t.text != "'_" { fail error_at(t, "unsafe pointer requires independent elided input lifetimes") }
+        }
+        if !sig.starts_with("#FnPtr<") { fail p.error("unsupported unsafe pointer signature") }
+        for part in type_args(sig) {
+            if pointee(part).contains("&") || part.contains("#FnPtr") || part.contains("#UnsafeFn") {
+                fail p.error("nested unsafe pointer signatures require lifetime checking")
+            }
+        }
+        return compound("#UnsafeFn", type_args(sig))
     }
     if p.eat("fn") { return p.pointer_type()? }
     if (p.at("std") || p.at("core")) && sequence_at(p.tokens, p.pos+1, ["::", "ptr", "::", "NonNull"]) {

@@ -299,6 +299,37 @@ fn endpoints<T>() -> (Writer<T>, Reader<T>) {
 """
 
 VALID = {
+    "unsafe_function_pointer_field": """
+struct Handler { scale: usize, callback: Callback }
+struct Counter { value: usize }
+type Callback = unsafe fn(&Handler, &mut Counter, &[u8], &[u8]) -> Option<usize>;
+unsafe fn increment(handler: &Handler, counter: &mut Counter, data: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.len() > data.len() { return None; }
+    counter.value += handler.scale * (data.len() - needle.len());
+    Some(counter.value)
+}
+fn main() {
+    let handler = Handler { scale: 3, callback: increment };
+    let mut counter = Counter { value: 5 };
+    let x = unsafe { (handler.callback)(&handler, &mut counter, b"abc", b"b") }.unwrap();
+    let f: Callback = handler.callback;
+    let y = unsafe { f(&handler, &mut counter, b"x", b"ab") }.unwrap_or(90);
+    let g = increment as Callback;
+    let z = unsafe { g(&handler, &mut counter, b"abcd", b"b") }.unwrap();
+    println!("{} {} {} {}", x, y, z, counter.value);
+}
+""",
+    "integer_inference_from_propagated_assignment": """
+fn step(data: &[u8]) -> Option<usize> {
+    if data.is_empty() { None } else { Some(1) }
+}
+fn advance(data: &[u8]) -> Option<usize> {
+    let mut offset = 0;
+    offset += step(&data[offset..])?;
+    Some(offset)
+}
+fn main() { println!("{:?} {:?}", advance(b"abc"), advance(b"")); }
+""",
     "standard_string_group": """
 use std::string::{String, ToString};
 fn text<T: ToString>(value: T) -> String { value.to_string() }
@@ -1528,6 +1559,20 @@ fn main() {
 }
 
 INVALID = {
+    "unsafe_function_pointer_call_requires_unsafe": """
+unsafe fn increment(n: i32) -> i32 { n + 1 }
+fn main() {
+    let f: unsafe fn(i32) -> i32 = increment;
+    println!("{}", f(4));
+}
+""",
+    "unsafe_function_pointer_cannot_coerce_to_safe": """
+unsafe fn increment(n: i32) -> i32 { n + 1 }
+fn main() {
+    let f: fn(i32) -> i32 = increment;
+    println!("{}", f(4));
+}
+""",
     "duplicate_string_import": """
 use std::string::{String, ToString, ToString};
 fn main() {}
