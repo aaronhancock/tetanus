@@ -727,7 +727,7 @@ fn Parser.signature(mut p: Parser, inherited: Vec<(str, str)> = [], index_mut: b
         if params[j].ty != "#Const<u8>" { continue }
         // Keep a checked byte cursor alongside the borrowed allocation for
         // direct vector loads and helpers that return a vector by value.
-        if result.starts_with("#uint") && neon_type(result[1..]) {
+        if result.starts_with("#") && neon_type(result[1..]) {
             params[j].bounded_input = true
             continue
         }
@@ -1590,7 +1590,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         out.push("    let none: Option<T> = .None\n")
         out.push("    let .Some(v) = move none else { assert false }\n    v\n}\n")
     }
-    if out.contains("tt_neon_pack(") || out.contains("tt_neon_pairmax(") { out.push(NEON_SUPPORT) }
+    if out.contains("tt_neon_") { out.push(NEON_SUPPORT) }
     if out.contains("tt_drop(") { out.push("\nfn tt_drop<T>(move value: T) {}\n") }
     if out.contains("TtMapped") { out.push("\nstruct TtMapped<S> { source: S }\n") }
     if out.contains("tt_utf8(") { out.push(utf8_support()) }

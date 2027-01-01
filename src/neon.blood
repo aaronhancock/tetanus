@@ -6,13 +6,42 @@ fn native_neon() -> bool {
 }
 
 fn neon_type(name:str) -> bool {
+    name == "int8x16_t" || name == "int16x8_t" || name == "int32x2_t" || name == "int32x4_t" ||
+    name == "uint16x4_t" || name == "uint32x2_t" || name == "uint32x4_t" ||
     name == "uint8x16_t" || name == "uint16x8_t" || name == "uint64x2_t" || name == "uint8x8_t" || name == "uint64x1_t"
 }
 
-fn neon_op(name:str) -> bool {
+fn neon_half(ty:str) -> bool {
+    ty == "#uint8x8_t" || ty == "#uint64x1_t" || ty == "#int32x2_t" || ty == "#uint32x2_t" || ty == "#uint16x4_t"
+}
+
+priv fn neon_cast(name:str) -> (str,str) {
     match name {
+        "vreinterpret_u64_u8" => ("#uint8x8_t","#uint64x1_t"),
+        "vreinterpret_s32_u32" => ("#uint32x2_t","#int32x2_t"),
+        "vreinterpret_s32_u64" => ("#uint64x1_t","#int32x2_t"),
+        "vreinterpret_u16_s32" => ("#int32x2_t","#uint16x4_t"),
+        "vreinterpret_u32_s32" => ("#int32x2_t","#uint32x2_t"),
+        "vreinterpretq_s16_s32" => ("#int32x4_t","#int16x8_t"),
+        "vreinterpretq_s32_u32" => ("#uint32x4_t","#int32x4_t"),
+        "vreinterpretq_s8_u8" => ("#uint8x16_t","#int8x16_t"),
+        "vreinterpretq_u16_s8" => ("#int8x16_t","#uint16x8_t"),
+        "vreinterpretq_u16_u8" => ("#uint8x16_t","#uint16x8_t"),
+        "vreinterpretq_u64_u8" => ("#uint8x16_t","#uint64x2_t"),
+        "vreinterpretq_u8_s16" => ("#int16x8_t","#uint8x16_t"),
+        "vreinterpretq_u8_u64" => ("#uint64x2_t","#uint8x16_t"),
+        _ => ("",""),
+    }
+}
+
+fn neon_op(name:str) -> bool {
+    if name.starts_with("vreinterpret") { return neon_cast(name).0 != "" }
+    match name {
+        "vmla_n_s32" | "vmlaq_n_s16" | "vmlaq_n_s32" | "vqdmulh_n_s32" | "vqdmulhq_n_s16" |
+        "vqdmulhq_n_s32" | "vshll_n_u16" | "vshr_n_u32" => true,
+        "vaddq_u16" | "vcgtzq_s8" | "vcombine_s32" | "vcreate_u64" | "vdup_n_s32" | "vdupq_n_s8" |
+        "vget_low_u8" | "vqtbl1q_u8" | "vrev64q_u8" | "vsetq_lane_u64" | "vst1q_u8" => true,
         "vdupq_n_u8" | "vld1q_u8" | "vceqq_u8" | "vandq_u8" | "vorrq_u8" |
-        "vreinterpretq_u16_u8" | "vreinterpretq_u64_u8" | "vreinterpret_u64_u8" |
         "vshrn_n_u16" | "vget_lane_u64" | "vgetq_lane_u64" | "vpmaxq_u8" | "vgetq_lane_u8" => true,
         _ => false,
     }
@@ -50,7 +79,7 @@ fn Parser.neon_path(p: Parser, token:lex.Token, start:u64) -> (str,u64) {
 fn Parser.neon_call(mut p: Parser, op:str, at:lex.Token) -> Expr fails { Diagnostic } {
     if p.unsafe_depth == 0 { fail error_at(at,"AArch64 NEON call requires unsafe") }
     let narrow = op == "vshrn_n_u16"
-    let immediate = narrow || op.starts_with("vget")
+    let immediate = narrow || op == "vshll_n_u16" || op == "vshr_n_u32" || op == "vsetq_lane_u64" || op.starts_with("vget_lane") || op.starts_with("vgetq_lane")
     let generic = immediate && p.eat("::")
     let t = at.clone()
     if generic {
@@ -59,6 +88,23 @@ fn Parser.neon_call(mut p: Parser, op:str, at:lex.Token) -> Expr fails { Diagnos
         p.expect(">")?
     }
     p.expect("(")?
+    if op.starts_with("vreinterpret") {
+        let (input,output) = neon_cast(op)
+        let a = p.arg_code(input)?
+        p.finish_args()?
+        return expr(a,output)
+    }
+    if op == "vst1q_u8" {
+        let ptr = p.expression(0,"")?
+        if ptr.ty != "#BoundMut<u8>" || ptr.slice_origin == "" { fail error_at(at,"expected a bounded mutable byte pointer") }
+        let root = ptr.slice_origin
+        if p.slot_owner(root,"u8") != "" { fail error_at(at,"expected contiguous array storage") }
+        p.check_backing(root,at)?
+        p.expect(",")?
+        let a = p.arg_code("#uint8x16_t")?
+        p.finish_args()?
+        return expr("({ let part = tt_take(${ptr.code},16u64); let data = std.simd.u8x16.to_array($a); for i in 0u64..16u64 { $root[part.start+i] = data[i] } })","()")
+    }
     if op == "vld1q_u8" {
         let ptr = p.expression(0,"")?
         p.finish_args()?
@@ -74,22 +120,73 @@ fn Parser.neon_call(mut p: Parser, op:str, at:lex.Token) -> Expr fails { Diagnos
         p.finish_args()?
         return expr("std.simd.u8x16.splat($byte)","#uint8x16_t")
     }
+    if op.starts_with("vmla") || op.starts_with("vqdmulh") {
+        let add = op.starts_with("vmla")
+        let bits = if op.ends_with("s16") { 16u64 } else { 32u64 }
+        let half = op == "vmla_n_s32" || op == "vqdmulh_n_s32"
+        let ty = if half { "#int32x2_t" } else if bits == 16 { "#int16x8_t" } else { "#int32x4_t" }
+        let acc = if add {
+            let a = p.arg_code(ty)?
+            p.expect(",")?
+            a.clone()
+        } else if half { "0u64" } else { "std.simd.u8x16.splat(0u8)" }
+        let x = p.arg_code(ty)?
+        p.expect(",")?
+        let n = p.arg_code(if bits == 16 { "i16" } else { "i32" })?
+        p.finish_args()?
+        let method = if half { "tt_neon_mul64" } else { "tt_neon_mul128" }
+        return expr("$method($acc,$x,($n).to_i64(),${bits}u64,$add)",ty)
+    }
+    if op == "vshll_n_u16" || op == "vshr_n_u32" {
+        let widen = op == "vshll_n_u16"
+        let a = p.arg_code(if widen { "#uint16x4_t" } else { "#uint32x2_t" })?
+        if !generic { p.expect(",")?; t = p.take()? }
+        let shift = std.num.parse_u64(t.text) ?? fail error_at(t,"expected constant shift")
+        p.finish_args()?
+        if widen {
+            if shift > 16 { fail error_at(t,"invalid widening shift") }
+            return expr("tt_neon_widen($a,${shift}u64)","#uint32x4_t")
+        }
+        if shift == 0 || shift > 32 { fail error_at(t,"invalid right shift") }
+        return expr("({ let x = $a; ((x & 4294967295u64) >> ${shift}u64) | (((x >> 32) >> ${shift}u64) << 32) })","#uint32x2_t")
+    }
+    if op == "vcombine_s32" || op == "vsetq_lane_u64" {
+        let set = op == "vsetq_lane_u64"
+        let a = p.arg_code(if set { "u64" } else { "#int32x2_t" })?
+        p.expect(",")?
+        let b = p.arg_code(if set { "#uint64x2_t" } else { "#int32x2_t" })?
+        if set {
+            if !generic { p.expect(",")?; t = p.take()? }
+            let i = std.num.parse_u64(t.text) ?? fail error_at(t,"expected constant lane")
+            if i >= 2 { fail error_at(t,"invalid lane") }
+            p.finish_args()?
+            let pair = if i == 0 { "x,tt_neon_pack(y,8u64,0u64)" } else { "tt_neon_pack(y,0u64,0u64),x" }
+            return expr("({ let x = $a; let y = $b; tt_neon_pair($pair) })","#uint64x2_t")
+        }
+        p.finish_args()?
+        return expr("tt_neon_pair($a,$b)","#int32x4_t")
+    }
+    if op == "vcreate_u64" || op == "vdup_n_s32" || op == "vdupq_n_s8" {
+        let a = p.arg_code(if op == "vcreate_u64" { "u64" } else if op == "vdup_n_s32" { "i32" } else { "i8" })?
+        p.finish_args()?
+        if op == "vcreate_u64" { return expr(a,"#uint64x1_t") }
+        if op == "vdup_n_s32" { return expr("({ let x = (($a).to_i64() & 4294967295i64).to_u64(); x | (x << 32) })","#int32x2_t") }
+        return expr("std.simd.u8x16.splat((($a).to_i64() & 255i64).to_u8())","#int8x16_t")
+    }
     let input = match op {
-        "vreinterpret_u64_u8" => "#uint8x8_t",
+        "vaddq_u16" => "#uint16x8_t",
+        "vcgtzq_s8" => "#int8x16_t",
         "vshrn_n_u16" => "#uint16x8_t",
         "vget_lane_u64" => "#uint64x1_t",
         "vgetq_lane_u64" => "#uint64x2_t",
         _ => "#uint8x16_t",
     }
     let a = p.arg_code(input)?
-    if op.starts_with("vreinterpret") {
+    if op == "vget_low_u8" || op == "vrev64q_u8" || op == "vcgtzq_s8" {
         p.finish_args()?
-        let output = match op {
-            "vreinterpret_u64_u8" => "#uint64x1_t",
-            "vreinterpretq_u64_u8" => "#uint64x2_t",
-            _ => "#uint16x8_t",
-        }
-        return expr(a,output)
+        if op == "vget_low_u8" { return expr("tt_neon_pack($a,0u64,0u64)","#uint8x8_t") }
+        if op == "vcgtzq_s8" { return expr("tt_neon_positive($a)","#uint8x16_t") }
+        return expr("std.simd.u8x16.swizzle($a,std.simd.u8x16.from_array([7u8,6,5,4,3,2,1,0,15,14,13,12,11,10,9,8]))","#uint8x16_t")
     }
     if immediate {
         if !generic { p.expect(",")?; t = p.take()? }
@@ -106,9 +203,11 @@ fn Parser.neon_call(mut p: Parser, op:str, at:lex.Token) -> Expr fails { Diagnos
         return expr("std.simd.u8x16.lane($a,${lane}u64)","u8")
     }
     p.expect(",")?
-    let b = p.arg_code("#uint8x16_t")?
+    let b = p.arg_code(input)?
     p.finish_args()?
+    if op == "vaddq_u16" { return expr("tt_neon_add16($a,$b)",input) }
     let code = match op {
+        "vqtbl1q_u8" => "std.simd.u8x16.swizzle($a,$b)",
         "vceqq_u8" => "std.simd.u8x16.select(($a) == ($b),std.simd.u8x16.splat(255u8),std.simd.u8x16.splat(0u8))",
         "vpmaxq_u8" => "tt_neon_pairmax($a,$b)",
         "vandq_u8" => "(($a) & ($b))",
@@ -119,6 +218,58 @@ fn Parser.neon_call(mut p: Parser, op:str, at:lex.Token) -> Expr fails { Diagnos
 }
 
 const NEON_SUPPORT: str = r#"
+fn tt_neon_widen(x:u64, shift:u64) -> simd<u8,16> {
+    let lo = ((x & 65535u64) | (((x >> 16) & 65535u64) << 32)) << shift
+    let hi = (((x >> 32) & 65535u64) | ((x >> 48) << 32)) << shift
+    tt_neon_pair(lo,hi)
+}
+// For a signed n-bit product, the high half after doubling is a
+// signed right shift by n-1. This avoids overflowing on MIN * MIN.
+fn tt_neon_mul64(acc:u64,x:u64,n:i64,bits:u64,add:bool) -> u64 {
+    let sign = 1u64 << (bits-1)
+    let mask = sign*2 - 1
+    let result = 0u64
+    for i in 0u64..(64u64 / bits) {
+        let offset = i*bits
+        let value = (((x >> offset) & mask) ^ sign).to_i64() - sign.to_i64()
+        let prod = value * n
+        let lane = if add { ((acc >> offset) & mask).to_i64()+prod }
+                   else if prod == sign.to_i64() * sign.to_i64() { sign.to_i64()-1 }
+                   else { prod >> (bits-1).to_i64() }
+        result = result | ((lane & mask.to_i64()).to_u64() << offset)
+    }
+    result
+}
+fn tt_neon_mul128(acc:simd<u8,16>,x:simd<u8,16>,n:i64,bits:u64,add:bool) -> simd<u8,16> {
+    let lo = tt_neon_mul64(tt_neon_pack(acc,0,0),tt_neon_pack(x,0,0),n,bits,add)
+    let hi = tt_neon_mul64(tt_neon_pack(acc,8,0),tt_neon_pack(x,8,0),n,bits,add)
+    tt_neon_pair(lo,hi)
+}
+fn tt_neon_pair(lo:u64,hi:u64) -> simd<u8,16> {
+    let buf = [0u8;16]
+    for i in 0u64..8u64 {
+        buf[i] = ((lo >> (8*i)) & 255u64).to_u8()
+        buf[i+8] = ((hi >> (8*i)) & 255u64).to_u8()
+    }
+    std.simd.u8x16.from_array(buf)
+}
+fn tt_neon_positive(x:simd<u8,16>) -> simd<u8,16> {
+    let a = std.simd.u8x16.to_array(x)
+    for i in 0u64..16u64 { a[i] = if a[i] > 0 && a[i] < 128 { 255u8 } else { 0u8 } }
+    std.simd.u8x16.from_array(a)
+}
+fn tt_neon_add16(x:simd<u8,16>,y:simd<u8,16>) -> simd<u8,16> {
+    let a = std.simd.u8x16.to_array(x)
+    let b = std.simd.u8x16.to_array(y)
+    for i in 0u64..8u64 {
+        let j = i*2
+        let lo = a[j].to_u64() + b[j].to_u64()
+        let hi = a[j+1].to_u64() + b[j+1].to_u64() + (lo >> 8)
+        a[j] = (lo & 255).to_u8()
+        a[j+1] = (hi & 255).to_u8()
+    }
+    std.simd.u8x16.from_array(a)
+}
 fn tt_neon_pack(x:simd<u8,16>, offset:u64, shift:u64) -> u64 {
     let bytes = std.simd.u8x16.to_array(x)
     let bits = 0u64

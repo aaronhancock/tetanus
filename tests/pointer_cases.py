@@ -985,6 +985,29 @@ fn main() {
     }
 }
 """
+    VALID["neon_table_store_and_saturating_multiply"] = """
+use core::arch::aarch64::*;
+
+fn main() {
+    let source = [0u8, 1, 127, 128, 255, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    let mut destination = [0u8; 17];
+    unsafe {
+        let values = vld1q_u8(source.as_ptr());
+        let table = vqtbl1q_u8(vrev64q_u8(values), values);
+        let signed = vreinterpretq_s8_u8(table);
+        vst1q_u8(destination.as_mut_ptr().add(1), vcgtzq_s8(signed));
+        println!("{:?}", destination);
+
+        let input = vdup_n_s32(i32::MIN);
+        let product = vqdmulh_n_s32(input, i32::MIN);
+        let widened = vshll_n_u16::<16>(vreinterpret_u16_s32(product));
+        let lanes = vreinterpretq_u64_u8(vreinterpretq_u8_s16(vreinterpretq_s16_s32(
+            vreinterpretq_s32_u32(widened),
+        )));
+        println!("{} {}", vgetq_lane_u64::<0>(lanes), vgetq_lane_u64::<1>(lanes));
+    }
+}
+"""
     INVALID["neon_load_requires_unsafe"] = """
 use core::arch::aarch64::vld1q_u8;
 fn main() { let bytes = [1u8; 16]; let _ = vld1q_u8(bytes.as_ptr()); }
