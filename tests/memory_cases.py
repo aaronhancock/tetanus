@@ -136,6 +136,21 @@ fn complete(frame: Frame<'_>) {
 """
 
 POSITIVE = {
+    "maybe_uninit_imports_in_sibling_modules": """
+mod first {
+    pub use std::mem::{self, MaybeUninit as Slot};
+    pub fn value() -> Slot<u32> { Slot::new(40) }
+}
+mod second {
+    use core::mem::MaybeUninit;
+    pub fn value() -> MaybeUninit<u32> { MaybeUninit::<u32>::new(2) }
+}
+mod third {
+    use std::mem::MaybeUninit as Slot;
+    pub fn read(value: Slot<u32>) -> u32 { unsafe { value.assume_init() } }
+}
+fn main() { println!("{}", third::read(first::value()) + third::read(second::value())); }
+""",
     "file_seek": """
 mod offsets { pub use std::io::SeekFrom as Offset; }
 use std::fs::{self, File};

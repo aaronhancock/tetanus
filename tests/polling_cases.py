@@ -255,6 +255,28 @@ fn main() {
 """
 
 PASS = {
+    "future_import_with_local_std_module": ("""
+mod local {
+    mod std {
+        pub mod future { pub trait Future { fn result(&self) -> u32; } }
+    }
+    use std::future::Future;
+    struct Value;
+    impl Future for Value { fn result(&self) -> u32 { 42 } }
+    pub fn value() -> u32 { Value.result() }
+}
+mod channel {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    struct Channel;
+    impl Future for Channel {
+        type Output = u32;
+        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<u32> { Poll::Ready(12) }
+    }
+}
+fn main() { println!("{}", local::value()); }
+""", "42\n"),
     "manual_poll_through_standard_reexports": ("""
 mod primitives {
     pub use core::future::{Future as AsyncValue, ready};

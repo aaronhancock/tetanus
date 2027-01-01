@@ -1098,7 +1098,11 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         tokens = expand_macros(tokens)?
         if cfg { tokens = resolve_cfg(tokens)? }
     }
-    if !asynchronous && future_name { asynchronous = uses_standard_future(tokens)? }
+    let resolve_future_scope = false
+    if !asynchronous && future_name && mentions_standard_future(tokens)? {
+        if !shadows_async_namespace(tokens) { asynchronous = true }
+        else { resolve_future_scope = modules }
+    }
     // Macro matchers and stringify! observe spelling. Region and label
     // lookup instead compare the names, including the special 'static.
     if raw_lifetimes {
@@ -1112,8 +1116,13 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     if deny && has_item_lints(tokens) { tokens = item_lints(mut tokens)? }
     // Resolve qualified free-function paths before classifying ordinary
     // calls as futures. Methods still use the receiver-based lowering.
-    let early_modules = modules && asynchronous && module_async_items(tokens)
-    if early_modules { tokens = resolve_modules(expand_groups(tokens)?, true)? }
+    let early_modules = modules && (resolve_future_scope || (asynchronous && module_async_items(tokens)))
+    if early_modules {
+        tokens = resolve_modules(expand_groups(tokens)?, true)?
+        // A local module named std or core only shadows that name in
+        // its own scope. Recheck the paths after lexical resolution.
+        if resolve_future_scope { asynchronous = mentions_standard_future(tokens)? }
+    }
     // Scope nested functions before classifying their calls as futures.
     if nested && asynchronous && (!modules || early_modules) { tokens = lift_items(tokens)?; nested = false }
     if asynchronous {

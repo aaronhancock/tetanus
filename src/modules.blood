@@ -181,6 +181,7 @@ priv fn standard_export(module: str, name: str) -> bool {
     if module == "result" { return name == "Result" }
     if module == "hint" { return name == "spin_loop" || name == "black_box" || name == "unreachable_unchecked" }
     if module == "io" { return name == "Error" || name == "Result" || name == "SeekFrom" || name == "IoSlice" }
+    if module == "mem" { return name == "MaybeUninit" }
     if module == "cell" { return name == "UnsafeCell" }
     if module == "panic" { return unwind_marker(name) }
     if module == "ops" { return name == "Drop" }
@@ -509,7 +510,8 @@ priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: 
         }
         if target.kind == "standard" && (target.target.starts_with("std::") || target.target.starts_with("core::")) {
             let module = target.target.split("::")[1]
-            if (standard_async_module(module) || module == "result" || module == "hint" || module == "marker" || module == "ops" || module == "panic") &&
+            if (standard_async_module(module) || module == "result" || module == "hint" || module == "marker" || module == "ops" ||
+                module == "mem" || module == "panic") &&
                 i+1 == path.len() && standard_export(module, path[i]) {
                 return ModuleName { owner: target.target.clone(), visible: "", kind: standard_kind(module, path[i]),
                                     target: "${target.target}::${path[i]}" }
@@ -1042,6 +1044,12 @@ fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.
             sequence_at(tokens, item.keyword+2, ["::", "io", "::"]) && standard_export("io", tokens[item.keyword+5].text) &&
             tokens[item.keyword+6].text != "::" {
             m.read_standard_use(tokens, item, "io")?
+            continue
+        }
+        if item.kind == "use" && standard_root &&
+            sequence_at(tokens, item.keyword+2, ["::", "mem", "::", "MaybeUninit"]) &&
+            tokens[item.keyword+6].text != "::" {
+            m.read_standard_use(tokens, item, "mem", root)?
             continue
         }
         if item.kind == "use" && (root == "std" || root == "core") &&

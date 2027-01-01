@@ -2734,15 +2734,14 @@ priv fn poll_imports(ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } 
 // qualified standard Future path the same treatment as an import alias.
 // Leave use declarations for import collection and custom namespaces
 // for the normal module resolver.
-priv fn shadows_async_namespace(ts: Vec<lex.Token>) -> bool {
+fn shadows_async_namespace(ts: Vec<lex.Token>) -> bool {
     for i in 1..ts.len()-1 {
         if (ts[i].text == "std" || ts[i].text == "core") &&
             (ts[i-1].text == "mod" || ts[i-1].text == "as") { break true }
     } else { false }
 }
 
-fn uses_standard_future(ts: Vec<lex.Token>) -> bool fails { Diagnostic } {
-    if shadows_async_namespace(ts) { return false }
+fn mentions_standard_future(ts: Vec<lex.Token>) -> bool fails { Diagnostic } {
     let paths = poll_imports(ts)?
     for i in 0..paths.len()-1 {
         if (paths[i].text == "std" || paths[i].text == "core") &&
