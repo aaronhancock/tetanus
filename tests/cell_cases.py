@@ -11,6 +11,46 @@ from textwrap import dedent
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAMS = {
+    "unsafe_cell_option_through_generic_pointer_callbacks": """
+        use std::cell::UnsafeCell;
+
+        struct Slot<T>(UnsafeCell<T>);
+        impl<T> Slot<T> {
+            fn new(value: T) -> Slot<T> { Slot(UnsafeCell::new(value)) }
+            fn with<R>(&self, f: impl FnOnce(*const T) -> R) -> R { f(self.0.get()) }
+            fn with_mut<R>(&self, f: impl FnOnce(*mut T) -> R) -> R { f(self.0.get()) }
+        }
+        struct State<T> { value: Slot<Option<T>> }
+        impl<T> State<T> {
+            fn set(&self, value: T) { self.value.with_mut(|p| unsafe { *p = Some(value); }); }
+            fn take(&self) -> Option<T> { self.value.with_mut(|p| unsafe { (*p).take() }) }
+            fn has_value(&self) -> bool { self.value.with(|p| unsafe { (*p).is_some() }) }
+        }
+        fn main() {
+            let a: State<String> = State { value: Slot::new(None) };
+            let b: State<String> = State { value: Slot::new(None) };
+            a.set(String::from("old"));
+            a.set(String::from("ab"));
+            b.set(String::from("cd"));
+            a.value.with_mut(|p| unsafe { *p = a.take(); });
+            let first = a.value.0.into_inner().unwrap();
+            let second = b.take().unwrap();
+            println!("{} {}", first + &second, b.has_value());
+        }
+    """,
+    "unsafe_cell_option_copy_and_scope_exit": """
+        use std::cell::UnsafeCell;
+        fn main() {
+            let initial = Some(3u32);
+            let a = UnsafeCell::new(initial);
+            let b = UnsafeCell::new(initial);
+            let p = a.get();
+            println!("{} {}", initial.unwrap(), unsafe { (*p).is_some() });
+            unsafe { *p = Some(4); }
+            println!("{}", b.into_inner().unwrap());
+            println!("{}", a.into_inner().unwrap());
+        }
+    """,
     "thread_local_qualified_macro_and_late_initializer": """
         use std::cell::Cell;
         use std::thread::{self, AccessError};
@@ -294,6 +334,21 @@ CONFLICT = """
 
 
 REJECTED = {
+    "unsafe_cell_option_write_through_const_pointer": """
+        let cell = std::cell::UnsafeCell::new(Some(3u32));
+        let ptr = cell.get().cast_const();
+        unsafe { *ptr = None; }
+    """,
+    "unsafe_cell_option_dereference_without_unsafe": """
+        let cell = std::cell::UnsafeCell::new(Some(3u32));
+        let ptr = cell.get();
+        let _ = (*ptr).take();
+    """,
+    "unsafe_cell_option_use_after_into_inner": """
+        let cell = std::cell::UnsafeCell::new(Some(3u32));
+        let _ = cell.into_inner();
+        let _ = cell.get();
+    """,
     "thread_local_reference_escape": "thread_local! { static KEY: Cell<u32> = const { Cell::new(1) }; } let _ = KEY.with(|value| value);",
     "thread_local_integer_overflow": "thread_local! { static KEY: u8 = const { 255u8 + 1 }; } KEY.with(|n| println!(\"{}\", n));",
     "non_copy_get": "let c=Cell::new(String::new()); let _x=c.get();",

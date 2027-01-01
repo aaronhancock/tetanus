@@ -468,6 +468,12 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
                 }
             }
         }
+        if unresolved && (p.at("None") || sequence_at(p.tokens, p.pos, ["std","::","mem","::","MaybeUninit","::","uninit"])) && hint != "" && hint != "()" {
+            let probe = types.clone()
+            infer(mut probe, f.result, hint, at)?
+            let candidate = substitute(pattern, probe)
+            if candidate.starts_with("Option<") || candidate.starts_with("#MaybeUninit<") { suggestion = candidate.clone() }
+        }
         let first = p.tokens[p.pos].clone()
         let value = if unresolved && (p.at("|") || p.at("||") || p.at("move") ||
             (p.closure_id(first.text).is_some() && (p.tokens[p.pos+1].text == ")" || p.tokens[p.pos+1].text == ","))) {

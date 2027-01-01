@@ -302,6 +302,11 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         let inferred = p.next_context(name)
         if integer.valid(inferred) { hint = inferred }
     }
+    if hint == "" && p.result.starts_with("(") && !by_ref && name != "_" &&
+        (sequence_at(p.tokens, p.pos, ["Arc", "::", "new", "("]) ||
+         sequence_at(p.tokens, p.pos, ["std", "::", "sync", "::", "Arc", "::", "new", "("])) {
+        hint = p.returned_field_hint(name)
+    }
     if hint == "" && p.at("Vec") {
         let field = p.owner_field(name)
         if field.starts_with("Vec<") && p.handle_record(element(field)) { hint = field }
@@ -819,6 +824,16 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
         require_type(op, lhs.ty, rhs.ty)?
         return "({ let next = ${rhs.code}; let i = ${lhs.code}; if next is .Some(byte) { ${backing.bytes}[i] = byte; ${backing.valid}[i] = true } else { ${backing.valid}[i] = false } })"
     }
+    if lhs.ty.starts_with("#OptionCellPlace<") {
+        if op.text != "=" { fail error_at(op,"expected option assignment") }
+        let ty = type_args(lhs.ty)[0]
+        let rhs = p.expression(0, ty)?
+        require_type(op, ty, rhs.ty)?
+        p.check_move(rhs, op)?
+        if rhs.named_place && !p.copy_capture(ty) { p.transfer_local(rhs.code) }
+        let stored = if rhs.named_place && p.copy_capture(ty) { "(${rhs.code}).clone()" } else { stored_value(rhs) }
+        return "({ let incoming: ${blood_type(ty)} = $stored; (${lhs.code}).with({ mut slot => std.mem.swap(mut slot, mut incoming) }) })"
+    }
     if lhs.ty == "#PinSliceSlot" { return p.advance_pinned_slice(lhs, op)? }
     if pinned_slice_binding(lhs.ty) { fail error_at(op, "replacing a pinned slice reference is unsupported") }
     if p.scalar_loan_cells && p.scalar_loan_record(lhs.ty) { fail error_at(op, "rebind the record carrying a mutable loan in a new local") }
@@ -1005,7 +1020,8 @@ priv fn Parser.finish_declarations(p: Parser, code: str, declarations: Vec<(u64,
         }
         let local = p.locals[index].clone()
         if local.ty == "#dropped" {
-            if !local.dropped_ty.starts_with("Option<Arc<") && !local.dropped_ty.starts_with("#BTreeMap<") { continue }
+            if !local.dropped_ty.starts_with("Option<Arc<") && !local.dropped_ty.starts_with("#BTreeMap<") &&
+                p.option_cell_cleanup(local.dropped_ty, local.code) == "" { continue }
             local.ty = local.dropped_ty.clone()
         }
         out.push(code[prev..pos])
@@ -1021,7 +1037,9 @@ priv fn Parser.finish_declarations(p: Parser, code: str, declarations: Vec<(u64,
         } else if local.ty.starts_with("#BTreeMap<") {
             out.push("<${std.text.join([blood_type(item) for item in type_args(local.ty)], ", ")}>")
         } else {
-            out.push("; defer ${p.release_handle(local)}")
+            let cleanup = p.option_cell_cleanup(local.ty, local.code)
+            if cleanup != "" { out.push("; defer { $cleanup }") }
+            else { out.push("; defer ${p.release_handle(local)}") }
         }
         prev = pos
     }
@@ -1151,7 +1169,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                 } else if p.locals[j].ty.starts_with("Option<Arc<") {
                     p.locals[j].deferred_drop = true
                     declarations.push((j, out.len()))
-                } else if p.locals[j].ty.starts_with("#closure") || oneshot(p.locals[j].ty) || p.locals[j].ty == "TcpStream" || p.locals[j].ty.starts_with("Sender<") || p.locals[j].ty.starts_with("Receiver<") || arc_owner(p.locals[j].ty) {
+                } else if p.locals[j].ty.starts_with("#closure") || oneshot(p.locals[j].ty) || p.locals[j].ty == "TcpStream" || p.locals[j].ty.starts_with("Sender<") || p.locals[j].ty.starts_with("Receiver<") || arc_owner(p.locals[j].ty) || p.option_cell_cleanup(p.locals[j].ty,p.locals[j].code) != "" {
                     declarations.push((j, out.len()))
                 }
             }
@@ -1758,4 +1776,53 @@ fn Parser.record_pattern(mut p: Parser, index: u64) -> str fails { Diagnostic } 
     }
     if rest { bindings.push("..") }
     "let Rs_${record.name} { ${std.text.join(bindings, ", ")} } = ${value.code}"
+}
+
+// Propagate the declared result of a tuple factory through straight-line
+// record initializers into a local stored directly in one of their fields.
+priv fn Parser.returned_field_hint(p: Parser, name: str) -> str {
+    let .Some(index) = p.defining_function else { return "" }
+    let f = p.functions[index]
+    let fields = type_args(p.result)
+    if fields.len() < 2 || f.end <= fields.len()*2+2 { return "" }
+    let tail = f.end-fields.len()*2-2
+    if tail <= p.pos || p.tokens[tail].text != "(" || p.tokens[f.end-2].text != ")" { return "" }
+    for j in 0..fields.len() {
+        if p.tokens[tail+1+j*2].kind != "id" ||
+            (j+1 < fields.len() && p.tokens[tail+2+j*2].text != ",") { return "" }
+    }
+    let i = p.outer_token(p.pos, tail, ";")
+    if i == tail { return "" }
+    i += 1
+    while i+5 < tail && p.tokens[i].text == "let" {
+        if p.tokens[i+1].text == name || p.tokens[i+1].kind != "id" || p.tokens[i+2].text != "=" { break }
+        let end = p.outer_token(i+3, tail, ";")
+        if end == tail { return "" }
+        for j in 0..fields.len() {
+            if p.tokens[tail+1+j*2].text != p.tokens[i+1].text || p.tokens[i+3].text != type_name(fields[j]) ||
+                p.tokens[i+4].text != "{" { continue }
+            let .Some(r) = p.record(fields[j]) else { continue }
+            let record = p.records[r]
+            let pos = i+5
+            while pos+3 < end {
+                if p.tokens[pos+1].text != ":" { break }
+                let field = for entry in record.fields {
+                    if entry.name == p.tokens[pos].text { break substitute(entry.ty,record.types_for(fields[j])) }
+                } else { "" }
+                if field == "" { break }
+                let first = pos+2
+                let stop = p.outer_token(first, end-1, ",")
+                let next = stop+1
+                if field.starts_with("Option<") && sequence_at(p.tokens,first,["Some","("]) && p.tokens[stop-1].text == ")" {
+                    field = type_args(field)[0].clone()
+                    first += 2
+                    stop -= 1
+                }
+                if stop == first+1 && p.tokens[first].text == name && field.starts_with("Arc<") { return field }
+                pos = next
+            }
+        }
+        i = end+1
+    }
+    ""
 }

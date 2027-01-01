@@ -187,7 +187,8 @@ fn Parser.concurrent_call(mut p: Parser, at: lex.Token, base: str, name: str, hi
         return expr("std.sync.Mutex.new(${value.code})", "Mutex<${value.ty}>")
     }
     if base == "Rc" || base == "Arc" {
-        let value = p.expression(0, "")?
+        let expected = if name == "new" && hint.starts_with("$base<") {type_args(hint)[0].clone()} else {""}
+        let value = p.expression(0, expected)?
         p.finish_args()?
         if name == "new" {
             if is_ref(value.ty) { fail error_at(at, "borrowed payload in shared value") }

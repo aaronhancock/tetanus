@@ -769,6 +769,17 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
             locals.push(move param)
             continue
         }
+        if unsafe_cell_pointer(v.ty) && cell_option(type_args(v.ty)[0]) {
+            let item = type_args(v.ty)[0]
+            let shared = param.ty == "#AddrConst<$item>"
+            if shared || (param.ty == "#AddrMut<$item>" && v.ty == "#CellMut<$item>") {
+                param.ty = if shared { "#CellConst<$item>" } else { v.ty.clone() }
+                param.roots = borrow_roots(v)
+                code.push("let ${param.code}: view std.sync.Mutex<${blood_type(item)}> = ${v.code}; ")
+                locals.push(move param)
+                continue
+            }
+        }
         let shared_slot = param.ty == "#AddrConst<#MaybeUninit<#Waker>>" &&
             (v.ty == "#CellMut<#MaybeUninit<#Waker>>" || v.ty == "#CellConst<#MaybeUninit<#Waker>>")
         let mutable_slot = param.ty == "#AddrMut<#MaybeUninit<#Waker>>" && v.ty == "#CellMut<#MaybeUninit<#Waker>>"
@@ -1027,6 +1038,12 @@ fn Parser.check_unused_closure(mut p: Parser, index: u64, mutable: bool) fails {
         if b.ty == "" { fail error_at(at, "cannot infer closure parameter type") }
         p.validate_type(b.ty)?
         let abstract = b.clone()
+        if b.ty.starts_with("#AddrConst<Option<") || b.ty.starts_with("#AddrMut<Option<") {
+            let item = type_args(b.ty)[0]
+            if cell_option(item) {
+                abstract.ty = if b.ty.starts_with("#AddrMut<") { "#CellMut<$item>" } else { "#CellConst<$item>" }
+            }
+        }
         if b.ty == "#AddrConst<#MaybeUninit<#Waker>>" { abstract.ty = "#CellConst<#MaybeUninit<#Waker>>" }
         if b.ty == "#AddrMut<#MaybeUninit<#Waker>>" { abstract.ty = "#CellMut<#MaybeUninit<#Waker>>" }
         locals.push(move abstract)

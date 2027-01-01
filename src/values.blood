@@ -392,6 +392,19 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     if ty == "#Waker" || ty == "#NoopWakerRef" { return p.waker_member(recv, at)? }
     if unsafe_cell(ty) { return p.unsafe_cell_member(recv, at)? }
     if unsafe_cell_pointer(ty) { return p.unsafe_cell_ptr_method(recv, at)? }
+    if ty.starts_with("#OptionCellPlace<") {
+        p.pos += 1
+        p.expect("(")?
+        p.expect(")")?
+        let slot = "(${recv.code})"
+        if at.text == "take" && recv.writable {
+            return expr("$slot.with({ mut value => value.take() })", type_args(ty)[0].clone())
+        }
+        if at.text == "is_some" || at.text == "is_none" {
+            return expr("$slot.with({ mut value => value.${at.text}() })", "bool")
+        }
+        fail error_at(at, "unsupported or non-writable UnsafeCell option operation")
+    }
     if ty == "#WakerCellPlace" || ty == "#WakerMutSlotPtr" || ty == "#WakerSlotPtr" {
         return p.waker_slot_member(recv, at)?
     }

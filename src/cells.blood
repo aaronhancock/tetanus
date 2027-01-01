@@ -6,6 +6,12 @@ fn unsafe_cell_scalar(ty: str) -> bool {
     (integer.valid(ty) && !integer.wide(ty)) || ty == "bool" || scalar_type(ty)
 }
 
+fn cell_option(ty: str) -> bool {
+    if !ty.starts_with("Option<") { return false }
+    let item = type_args(ty)[0]
+    item == "String" || unsafe_cell_scalar(item)
+}
+
 fn unsafe_cell_pointer(ty: str) -> bool {
     ty.starts_with("#CellMut<") || ty.starts_with("#CellConst<")
 }
@@ -37,11 +43,14 @@ fn Parser.unsafe_cell_constructor(mut p: Parser, at: lex.Token, hint: str) -> Op
     if item != "" { require_type(at, item, value.ty)? }
     p.finish_args()?
     let ty = value.ty
-    // An owned Waker needs storage that can hold a linear value.
-    if ty == "#MaybeUninit<#Waker>" {
+    // Mutex storage lets the generated code update owned payloads through
+    // a shared receiver. Each operation releases its guard before returning.
+    if ty == "#MaybeUninit<#Waker>" || cell_option(ty) {
         p.check_move(value, at)?
-        if value.named_place { p.transfer_local(value.code) }
-        return .Some(expr("std.sync.Mutex.new(move (${value.code}))", "#UnsafeCell<$ty>"))
+        let copy = cell_option(ty) && p.copy_capture(ty) && value.named_place
+        if value.named_place && !copy { p.transfer_local(value.code) }
+        let initial = if copy { "(${value.code}).clone()" } else { "move (${value.code})" }
+        return .Some(expr("std.sync.Mutex.new($initial)", "#UnsafeCell<$ty>"))
     }
     // An atomic already provides mutable storage through a shared view.
     // Scalar cells use Blood's inline, unsynchronized Cell.
@@ -57,13 +66,48 @@ fn Parser.unsafe_cell_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr f
     let item = type_args(pointee(recv.ty))[0]
     if at.text == "into_inner" && !is_ref(recv.ty) && !recv.borrowed_place {
         p.check_move(recv, at)?
+        if cell_option(item) && recv.named_place {
+            for i in 0..p.locals.len() {
+                let owner = p.locals[i]
+                if owner.code != recv.code || owner.scope_depth == std.u64.MAX { continue }
+                for b in p.locals {
+                    if unsafe_cell_pointer(b.ty) && b.code == recv.code && p.last_local_use(b.name) > p.pos {
+                        fail error_at(at, "UnsafeCell has a live pointer")
+                    }
+                }
+                // Keep the empty mutex available to the local's defer
+                // so an earlier fallible operation can also clean it up.
+                p.locals[i].dropped_ty = owner.ty.clone()
+                p.transfer_local(recv.code)
+                return expr("(${recv.code}).with({ mut slot => slot.take() })", item)
+            }
+        }
+        if cell_option(item) && recv.named_place && recv.code.contains(".f_") {
+            // A containing record owns the mutex until its scope cleanup.
+            // Take only its contents now and invalidate the Rust field.
+            for i in 0..p.locals.len() {
+                let owner = p.locals[i]
+                if !recv.code.starts_with("${owner.code}.f_") || is_ref(owner.ty) { continue }
+                if p.option_cell_cleanup(owner.ty, owner.code) == "" { continue }
+                if p.depth != owner.scope_depth { fail error_at(at, "conditional move of an UnsafeCell field") }
+                for b in p.locals {
+                    if unsafe_cell_pointer(b.ty) && b.code == recv.code && p.last_local_use(b.name) > p.pos {
+                        fail error_at(at, "UnsafeCell field has a live pointer")
+                    }
+                }
+                let path = recv.code[owner.code.len()..].clone()
+                p.locals[i].moved_fields.push(path)
+                return expr("(${recv.code}).with({ mut slot => slot.take() })", item)
+            }
+            fail error_at(at, "cannot consume an UnsafeCell field through a borrow")
+        }
         if recv.named_place { p.transfer_local(recv.code) }
-        if item == "#MaybeUninit<#Waker>" { return expr("std.sync.Mutex.into_inner(move (${recv.code}))", item) }
+        if item == "#MaybeUninit<#Waker>" || cell_option(item) { return expr("std.sync.Mutex.into_inner(move (${recv.code}))", item) }
         let code = if atomic_type(item) { recv.code.clone() } else { "(${recv.code}).into_inner()" }
         return expr(code, item)
     }
     if at.text != "get" { fail error_at(at, "unsupported UnsafeCell operation '${at.text}'") }
-    if item == "#MaybeUninit<#Waker>" && (recv.named_place || recv.borrowed_place || recv.field_owner != "") {
+    if (item == "#MaybeUninit<#Waker>" || cell_option(item)) && (recv.named_place || recv.borrowed_place || recv.field_owner != "") {
         return Expr { code: recv.code.clone(), ty: "#CellMut<$item>", roots: borrow_roots(recv) }
     }
     if !recv.named_place || (!atomic_type(item) && !unsafe_cell_scalar(item)) {
@@ -105,6 +149,10 @@ fn Parser.unsafe_cell_ptr_method(mut p: Parser, recv: Expr, at: lex.Token) -> Ex
 fn Parser.unsafe_cell_deref(p: Parser, value: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
     if p.unsafe_depth == 0 { fail error_at(at, "dereferencing a raw pointer requires unsafe") }
     let item = type_args(value.ty)[0]
+    if cell_option(item) {
+        return Expr { code: value.code.clone(), ty: "#OptionCellPlace<$item>", borrowed_place: true,
+            writable: value.ty.starts_with("#CellMut<"), roots: borrow_roots(value) }
+    }
     if item == "#MaybeUninit<#Waker>" {
         return Expr { code: value.code.clone(), ty: "#WakerCellPlace", borrowed_place: true,
             writable: value.ty.starts_with("#CellMut<"), roots: borrow_roots(value) }
@@ -577,4 +625,24 @@ fn Parser.move_handle(mut p: Parser, value: Expr) -> str fails { Diagnostic } {
         }
     }
     value.code.clone()
+}
+
+fn Parser.option_cell_cleanup(p: Parser, ty: str, code: str, depth: u64 = 0) -> str {
+    if unsafe_cell(ty) && cell_option(type_args(ty)[0]) {
+        return "let _ = std.sync.Mutex.into_inner(move $code); "
+    }
+    if is_ref(ty) || depth >= 16 || ty.len() > 4096 || p.destructors.contains(type_name(ty)) { return "" }
+    let .Some(id) = p.record(ty) else { return "" }
+    let r = p.records[id]
+    let fields: Vec<str> = []
+    let release = ""
+    for f in r.fields {
+        let inner = substitute(f.ty,r.types_for(ty))
+        let member = "owned_${depth}_${f.code}"
+        let cleanup = p.option_cell_cleanup(inner,member,depth+1)
+        if cleanup == "" { fields.push("${f.code}: _") }
+        else { fields.push("${f.code}: $member"); release.push(cleanup) }
+    }
+    if release == "" { return "" }
+    "let Rs_${r.name} { ${std.text.join(fields, ", ")} } = move $code; $release"
 }
