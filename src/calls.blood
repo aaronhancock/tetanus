@@ -45,7 +45,10 @@ fn infer(mut params: Vec<Binding>, pattern: str, actual: str, at: lex.Token) fai
             return
         }
     }
-    if is_ref(pattern) && is_ref(actual) {
+    if is_ref(pattern) && actual == "&str" && !pattern.starts_with("&mut ") {
+        // &str is stored as a native string, but &Q still infers Q = str.
+        infer(mut params, pointee(pattern), "str", at)?
+    } else if is_ref(pattern) && is_ref(actual) {
         infer(mut params, pointee(pattern), pointee(actual), at)?
     } else if pattern.starts_with("[") && actual.starts_with("[") {
         infer(mut params, element(pattern), element(actual), at)?

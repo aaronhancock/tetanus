@@ -346,7 +346,7 @@ fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, param
         }
         let collection = reference_collection(result) || p.result_slice_value(result)
         if collection || (result.starts_with("Option<&") && tracked_reference(type_args(result)[0])) {
-            if result == "#IoSlice" && (r.output_args.is_empty() || r.output_args[0] == "'_") {
+            if (result == "#IoSlice" || result.starts_with("#TreeCursor<")) && (r.output_args.is_empty() || r.output_args[0] == "'_") {
                 r.output = elided_output_region(params, r, p.tokens[arrow+1])?
                 r.output_args = [r.output.clone()]
             } else if collection && !r.output_args.is_empty() {
@@ -537,6 +537,7 @@ fn Parser.type_lifetimes(p: Parser, start: u64) -> Vec<str> {
         return ["'static"]
     }
     if p.tokens[i].text == "dyn" { i += 1 }
+    if p.tree_module(i) { i += if p.tokens[i].text == "std" || p.tokens[i].text == "alloc" { 6 } else { 2 } }
     if p.tokens[i].kind != "id" || p.tokens[i+1].text != "<" { return args }
     p.path_lifetimes(i+2)
 }

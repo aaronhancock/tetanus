@@ -546,7 +546,47 @@ fn main() {
 }
 """
 
-ACCEPT = [opaque_ordered_range, ordered_range_forward_return, ordered_map, ordered_map_borrow, ordered_map_lookup, nested_reborrow, disjoint_update, heap, temporary_conditions, mutable_callbacks, callback_context, nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
+typed_btree_iterators = """
+use std::collections::{btree_map as tree, BTreeMap};
+fn keys(map: &BTreeMap<i32, u64>) -> tree::Keys<'_, i32, u64> { map.keys() }
+fn values<'a>(map: &'a BTreeMap<i32, u64>) -> tree::Values<'a, i32, u64> { map.values() }
+fn pairs(map: &BTreeMap<i32, u64>) -> std::collections::btree_map::Iter<'_, i32, u64> {
+    map.iter()
+}
+fn main() {
+    let mut map = BTreeMap::new();
+    map.insert(7, 20u64);
+    map.insert(2, 9u64);
+    map.insert(5, 11u64);
+    for key in keys(&map) { println!("{}", key); }
+    for value in values(&map) { println!("{}", value); }
+    for (key, value) in pairs(&map) { println!("{} {}", key, value); }
+}
+"""
+
+btree_method_borrow_predicate = """
+use std::borrow::Borrow;
+use std::collections::BTreeMap;
+struct Table { map: BTreeMap<String, i32> }
+impl Table {
+    fn has<Q>(&self, key: &Q) -> bool
+    where
+        String: Borrow<Q>,
+        Q: ?Sized + Ord,
+    {
+        self.map.contains_key(key)
+    }
+}
+fn main() {
+    let mut map = BTreeMap::new();
+    map.insert(String::from("abc"), 42);
+    let table = Table { map };
+    let key = String::from("abc");
+    println!("{} {} {}", table.has("abc"), table.has(&key), table.has("z"));
+}
+"""
+
+ACCEPT = [typed_btree_iterators, btree_method_borrow_predicate, opaque_ordered_range, ordered_range_forward_return, ordered_map, ordered_map_borrow, ordered_map_lookup, nested_reborrow, disjoint_update, heap, temporary_conditions, mutable_callbacks, callback_context, nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
           reassign, wrappers, sharing, typed, array_keys, large_keys]
 
 REJECT = {
@@ -567,6 +607,26 @@ REJECT = {
 }
 
 REJECT = {name: "use std::collections::HashMap; fn main() { " + body + " }" for name, body in REJECT.items()}
+
+REJECT["btree_iterator_type_mismatch"] = """
+use std::collections::{btree_map, BTreeMap};
+fn main() {
+    let map: BTreeMap<i32, i32> = BTreeMap::new();
+    let _: btree_map::Keys<'_, i32, i32> = map.values();
+}
+"""
+
+REJECT["btree_iterator_outlives_map"] = """
+use std::collections::{btree_map, BTreeMap};
+fn values<'a, 'b>(map: &'b BTreeMap<i32, u64>) -> btree_map::Values<'a, i32, u64> {
+    map.values()
+}
+fn main() {}
+"""
+
+REJECT["unsatisfied_btree_method_borrow_predicate"] = btree_method_borrow_predicate.replace(
+    "table.has(\"abc\")", "table.has(&7)"
+)
 
 REJECT["ordered_map_live_cursor"] = """
 use std::collections::BTreeMap;

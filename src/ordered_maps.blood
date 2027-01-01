@@ -7,6 +7,18 @@ fn Parser.ordered_map_imported(p: Parser, scope: str) -> bool {
     false
 }
 
+fn Parser.tree_module(p: Parser, index: u64) -> bool {
+    if index+1 >= p.tokens.len() || p.tokens[index+1].text != "::" { return false }
+    let at = p.tokens[index]
+    if at.text == "std" || at.text == "alloc" {
+        return sequence_at(p.tokens, index+1, ["::", "collections", "::", "btree_map", "::"])
+    }
+    for b in p.imported {
+        if b.ty == "#BTreeModule" && b.private_scope == at.scope && b.name == at.text { return true }
+    }
+    false
+}
+
 fn unresolved_ordered_map(ty: str) -> bool {
     ty.starts_with("#BTreeMap<") && type_args(ty).contains("_")
 }
@@ -119,9 +131,12 @@ fn Parser.ordered_map_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr f
         if !inclusive { p.expect("..")? }
         let high = p.tree_bound(key, at, !inclusive && (p.at(")") || p.at(",")))?
         p.finish_args()?
-        return p.tree_cursor(recv, "tt_btree_range($code, $low, $high, $inclusive)")
+        return p.tree_cursor(recv, "tt_btree_range($code, $low, $high, $inclusive)", "#TreeRange")
     }
     p.finish_args()?
+    if name == "keys" || name == "values" {
+        return p.tree_cursor(recv, "tt_btree_all($code)", if name == "keys" { "#TreeKeys" } else { "#TreeValues" })
+    }
     if name == "len" { return expr("($code).entries.len()", "usize") }
     if name == "is_empty" { return expr("($code).entries.is_empty()", "bool") }
     if name == "clear" { return expr("($code).entries.clear()", "()") }
@@ -149,13 +164,18 @@ priv fn Parser.tree_bound(mut p: Parser, key: str, at: lex.Token, unbounded: boo
     "Option.Some<$ty>(${stored_value(value)})"
 }
 
-fn Parser.tree_cursor(p: Parser, recv: Expr, code: str) -> Expr {
-    Expr { code: code.clone(), ty: compound("#TreeCursor", type_args(pointee(recv.ty))), roots: borrow_roots(recv) }
+fn Parser.tree_cursor(p: Parser, recv: Expr, code: str, kind: str = "") -> Expr {
+    let args = type_args(pointee(recv.ty))
+    if kind != "" { args.push(kind.clone()) }
+    Expr { code: code.clone(), ty: compound("#TreeCursor", args), roots: borrow_roots(recv) }
 }
 
 fn tree_cursor_item(ty: str) -> str {
     let args = type_args(ty)
-    if args.len() == 3 { return "&${args[if args[2] == "#TreeKey" { 0u64 } else { 1u64 }]}" }
+    if args.len() == 3 && args[2] != "#TreeRange" {
+        let key = args[2] == "#TreeKey" || args[2] == "#TreeKeys"
+        return "&${args[if key { 0u64 } else { 1u64 }]}"
+    }
     "(&${args[0]}, &${args[1]})"
 }
 
@@ -174,6 +194,7 @@ fn Parser.tree_cursor_method(mut p: Parser, cursor: Expr) -> Expr fails { Diagno
         return expr("({ let (_, lo, hi) = move (${cursor.code}); hi - lo })", "usize")
     }
     let args = type_args(cursor.ty)
+    if args.len() == 3 && args[2] == "#TreeRange" { args.truncate(2) }
     if at.text != "map" || args.len() != 2 { fail error_at(at, "unsupported ordered map iterator method") }
     // A component projection is lazy and preserves the provenance of
     // the reference. Its selector is static; the cursor need not change.
@@ -202,7 +223,7 @@ fn Parser.tree_cursor_loop(mut p: Parser, bindings: Vec<IterPattern>, source: Ex
     p.check_move(source, at)?
     if source.named_place { p.transfer_local(source.code) }
     let args = type_args(source.ty)
-    let projected = args.len() == 3
+    let projected = args.len() == 3 && args[2] != "#TreeRange"
     if projected != (bindings.len() == 1) { fail error_at(at, "ordered iterator pattern has the wrong arity") }
     let base = p.locals.len()
     let map = "tree_${p.pos}"
@@ -213,7 +234,7 @@ fn Parser.tree_cursor_loop(mut p: Parser, bindings: Vec<IterPattern>, source: Ex
     for n in 0..bindings.len() {
         let binding = bindings[n]
         if binding.name == "_" { continue }
-        let field = if projected { if args[2] == "#TreeKey" { 0u64 } else { 1u64 } } else { n }
+        let field = if projected { if args[2] == "#TreeKey" || args[2] == "#TreeKeys" { 0u64 } else { 1u64 } } else { n }
         let ty = args[field]
         if binding.deref && !copy_scalar(ty) && ty != "&str" {
             fail error_at(at, "reference pattern requires a Copy value")

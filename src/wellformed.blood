@@ -671,6 +671,22 @@ fn Parser.check_projection_method(p: Parser, f: Function, site: u64) -> str fail
 }
 
 fn Parser.check_declarations(p: Parser) fails { Diagnostic } {
+    for f in p.functions {
+        if f.owner == "" || f.owner == "Self" { continue }
+        for param in f.generic {
+            for predicate in param.code.split("+") {
+                if !predicate.contains("=") { continue }
+                let (subject, bound) = constraint_parts(param, predicate, [])
+                let dependent_subject = for arg in f.generic {
+                    if mentions_parameter(subject, arg.name) { break true }
+                } else { false }
+                if dependent_subject { continue }
+                if p.trait_index(type_name(bound)) is .Some(id) && !p.traits[id].associated.is_empty() {
+                    fail error_at(p.tokens[f.start], "dependent predicate on a concrete receiver requires associated type checking")
+                }
+            }
+        }
+    }
     for import in p.imported {
         if import.ty != "#StringPrelude" || (import.private_scope != "" && import.private_scope != "crate") { continue }
         let name = import.name

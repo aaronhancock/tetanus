@@ -319,6 +319,22 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
         let _ = heap_item(ty, at)?
         return ty
     }
+    if p.tree_module(p.pos) {
+        if p.at("std") || p.at("alloc") { p.pos += 4 }
+        p.pos += 2
+        let kind = p.ident()?
+        p.open_type()?
+        if p.tokens[p.pos].kind == "lifetime" { p.pos += 1; p.expect(",")? }
+        let key = p.read_type()?
+        p.expect(",")?
+        let value = p.read_type()?
+        let _ = p.eat(",")
+        p.close_type()?
+        let args: Vec<str> = [key, value]
+        if kind == "Range" || kind == "Keys" || kind == "Values" { args.push("#Tree$kind") }
+        else if kind != "Iter" { fail p.error("unsupported btree_map type '$kind'") }
+        return compound("#TreeCursor", args)
+    }
     if (p.at("BTreeMap") && p.ordered_map_imported(p.tokens[p.pos].scope)) ||
         (p.at("std") && sequence_at(p.tokens, p.pos+1, ["::", "collections", "::", "BTreeMap"])) {
         p.pos += if p.at("std") { 5 } else { 1 }

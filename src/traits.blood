@@ -418,6 +418,15 @@ priv fn Parser.impl_associated(mut p: Parser, expected: Vec<str>, free: Vec<str>
             p.tokens[start+1].text.clone()
         } else { "" }
         let labels = p.type_lifetimes(start)
+        if p.tokens[start].text == "&" && lifetime == "" { fail p.error("associated reference needs a lifetime") }
+        if ty.starts_with("#TreeCursor<") {
+            if labels.len() != 1 || labels[0] == "'_" {
+                fail p.error("associated BTreeMap iterator needs an explicit lifetime")
+            }
+            if labels[0] != "'static" && !outer.contains(labels[0]) && !names.contains(labels[0]) {
+                fail p.error("undeclared associated iterator lifetime")
+            }
+        }
         if !names.is_empty() {
             if tracked_reference(ty) && lifetime == "" { fail p.error("associated reference needs a lifetime") }
             for i in start..p.pos {
@@ -484,7 +493,7 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
     let methods: Vec<u64> = []
     if base == "IntoIterator" && p.trait_index(base).is_none() {
         if p.record(pointee(owner)).is_none() { fail p.error("expected a local IntoIterator type, found $owner") }
-        p.impl_associated(["Item", "IntoIter"], free)?
+        p.impl_associated(["Item", "IntoIter"], free, [], regions.declared)?
         let iter = p.associated_types[0].ty.clone()
         if p.associated_types[0].name == "Self::Item" {
             iter = p.associated_types[1].ty.clone()
