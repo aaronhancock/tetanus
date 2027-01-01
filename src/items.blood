@@ -985,7 +985,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
         let name = p.ident()?
         if (part == "iter" && (name == "repeat" || name == "once")) || (part == "hint" && (name == "unreachable_unchecked" || name == "black_box")) ||
             (part == "cmp" && (name == "min" || name == "max")) ||
-            (part == "mem" && (name == "swap" || name == "drop" || name == "zeroed" || name == "transmute" || name == "size_of" ||
+            (part == "mem" && (name == "swap" || name == "replace" || name == "drop" || name == "zeroed" || name == "transmute" || name == "size_of" ||
                 name == "size_of_val" || name == "align_of" || name == "align_of_val")) {
             let local = if p.eat("as") { p.ident()? } else { name.clone() }
             p.imported.push(Binding { name: local, ty: "#StandardFn", code: name })
@@ -1151,6 +1151,66 @@ fn Parser.swap_call(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
     expr("std.mem.swap(mut ${a.code}, mut ${b.code})", "()")
 }
 
+priv fn Parser.replace_call(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let item = if hint != "()" && hint != "_" { hint.clone() } else { "" }
+    if p.eat("::") {
+        let args = p.type_list()?
+        if args.len() != 1 { fail error_at(at, "replace expects one type argument") }
+        if args[0] != "_" { item = args[0].clone() }
+    }
+    p.expect("(")?
+    let destination = p.expression(0, if item == "" { "" } else { "&mut $item" })?
+    if !destination.ty.starts_with("&mut ") || !sized_type(pointee(destination.ty)) {
+        fail error_at(at, "replace requires a mutable reference to a sized place")
+    }
+    require_type(at, item, pointee(destination.ty))?
+    item = pointee(destination.ty)
+    if !p.region_free_result(item) && !integer_pointer(item) {
+        fail error_at(at, "replace needs owned storage without borrowed contents")
+    }
+    p.expect(",")?
+    let base = p.locals.len()
+    let place = destination.code.clone()
+    let protected = place[..(place.find("[") ?? place.len())].clone()
+    // The destination is exclusively borrowed during evaluation of the
+    // replacement. Disjoint fields can still be read or moved.
+    if destination.temporary_storage == "" {
+        if destination.field_loans.is_empty() {
+            let path = if destination.scalar_loan != "" { destination.scalar_loan.clone() } else { move protected }
+            p.locals.push(Binding { name: "", code: "", ty: destination.ty.clone(), pattern_owner: path, loan_end: std.u64.MAX })
+        } else {
+            for loan in destination.field_loans {
+                p.locals.push(Binding { name: "", code: "", ty: destination.ty.clone(),
+                    pattern_owner: "${loan.owner}${loan.field}", loan_end: std.u64.MAX })
+            }
+        }
+    }
+    let value = p.expression(0, item)?
+    p.locals.truncate(base)
+    p.finish_args()?
+    require_type(at, item, value.ty)?
+    p.check_move(value, at)?
+    if destination.scalar_loan != "" {
+        let slot = destination.scalar_loan
+        return expr("({ let replacement = ${stored_value(value)}; let previous = $slot.get(); $slot.set(replacement); previous })", item)
+    }
+    let target = if destination.projected_slot == "" { place.clone() } else { destination.projected_slot.clone() }
+    let moved = p.take_deferred(value)
+    if moved != value.code {
+        p.move_deferred(value)
+        value.code = moved
+    }
+    let replacement = if p.copy_capture(item) { p.by_value(value) } else { stored_value(value) }
+    if destination.temporary_storage != "" {
+        let drop = p.drop_call(item, "place", at)?
+        let cleanup = if drop == "" { "" } else { "defer { $drop }; " }
+        return expr("({ let place = move $place; ${cleanup}std.mem.replace(mut place, $replacement) })", item)
+    }
+    let call = "std.mem.replace(mut $target, $replacement)"
+    if destination.box_setup != "" { return expr("({ ${destination.box_setup}$call })", item) }
+    expr(call, item)
+}
+
 fn Parser.memory_operation(mut p: Parser, at: lex.Token, hint: str, statement: bool) -> Expr fails { Diagnostic } {
     p.expect("::")?
     if at.text == "std" || at.text == "core" {
@@ -1277,6 +1337,7 @@ fn Parser.memory_function(mut p: Parser, at: lex.Token, name: str, hint: str = "
     }
     if name == "drop" { return p.drop_value()? }
     if name == "swap" { return p.swap_call(at)? }
+    if name == "replace" { return p.replace_call(at, hint)? }
     if name == "size_of" || name == "align_of" {
         let measure = p.layout_query(at, name)?
         return expr("${measure}u64", "usize")

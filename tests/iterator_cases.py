@@ -17,6 +17,51 @@ FACTORY = """
 """
 
 PROGRAMS = {
+    "stored_map_lazy": """
+        fn lo() -> i32 { println!("lo"); 1 }
+        fn hi() -> i32 { println!("hi"); 4 }
+        fn emit(x: i32) -> i32 { println!("map {}", x); x * 3 }
+        fn first<I: IntoIterator<Item = i32>>(it: I) {
+            for x in it { println!("first {}", x); break; }
+        }
+        fn ignore<I: IntoIterator<Item = i32>>(_: I) { println!("ignore"); }
+        fn main() {
+            let mut it = (lo()..hi()).map(|x| emit(x));
+            println!("made");
+            println!("{:?}", it.next());
+            println!("{:?}", it.next());
+            drop(it);
+            first((1..4).map(emit));
+            ignore((1..4).map(emit));
+            println!("done");
+        }
+    """,
+    "stored_map_moves_and_collects": """
+        struct Row { n: i32 }
+        fn collect<I: IntoIterator<Item = Row>>(it: I) {
+            let mut it = it.into_iter();
+            println!("{}", it.next().unwrap().n);
+            let rows = it.collect::<Vec<_>>();
+            println!("{} {}", rows.len(), rows[0].n);
+        }
+        fn main() {
+            let rows = (1..4).rev().map(|n| n * 2).map(|n| Row { n });
+            collect(rows);
+        }
+    """,
+    "stored_map_drop_order": """
+        struct Item(i32);
+        impl Drop for Item { fn drop(&mut self) { println!("drop {}", self.0); } }
+        fn main() {
+            let it = (0..4).map(|n| Item(n));
+            for value in it {
+                println!("{}", value.0);
+                if value.0 == 1 { break; }
+            }
+            let it = (4..6).map(|n| Item(n));
+            println!("{}", it.count());
+        }
+    """,
     "scan_tuple": """
         fn sequence(n: u32) -> impl Iterator<Item = u128> {
             (0..n).scan((2, 3), |pair, _| {
@@ -802,6 +847,19 @@ fn main() {
 }
 
 REJECTED = {
+    "stored_map_used_after_drop": """
+        fn main() { let mut it = (0..3).map(|n| n); drop(it); let _ = it.next(); }
+    """,
+    "stored_map_immutable_next": """
+        fn main() { let it = (0..3).map(|n| n); let _ = it.next(); }
+    """,
+    "stored_map_wrong_item": """
+        fn take<I: IntoIterator<Item = u64>>(_: I) {}
+        fn main() { take((0i32..3).map(|n| n)); }
+    """,
+    "stored_map_wrong_callback_type": """
+        fn main() { let it = (0..3).map(|_: bool| 1); drop(it); }
+    """,
     "scan_result": "fn main() { (1..3).scan(0, |s, x| *s + x).count(); }",
     "scan_parameter": "fn main() { (1..3).scan(0, |s: i32, x| Some(s + x)).count(); }",
     "scan_borrow": "fn main() { (1..3).scan(0, |s, _| Some(s)).count(); }",

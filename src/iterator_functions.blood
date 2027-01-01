@@ -540,10 +540,28 @@ fn Parser.stored_iter_loop(mut p: Parser, pattern: IterPattern, first: Expr, at:
     let var = p.bind(pattern.name, if borrowed && !deref { "&$item" } else { item.clone() }, pattern.writable)
     let state = "stored_${p.pos}"
     let _ = p.consume_sequence(first)
+    let mapped = first.ty.starts_with("#Mapped<")
+    let cleanup = ""
+    if mapped {
+        if first.named_place { p.transfer_local(first.code) }
+        if p.needs_drop(item)? {
+            let paths: Vec<str> = []
+            let action = p.field_cleanup(item, var, at, mut paths)?
+            p.locals[p.locals.len()-1].drop_fields = paths.clone()
+            p.locals[p.locals.len()-1].deferred_drop = true
+            cleanup.push("let live_$var = true; ")
+            for field in paths { cleanup.push("let live_${field.replace(".", "_")} = true; ") }
+            cleanup.push("defer { if live_$var { $action } }; ")
+        }
+    }
     let roots = if reference_collection(first.ty) { first.roots.clone() } else { [] }
     let body = p.iter_body(at, base, roots)?
     if adapted { return "${first.code}let $var = ${first.entry_slot}; $body ${first.entry_setup} }" }
     let code = "let $state = move ${first.code}\n${p.indent()}"
+    if mapped {
+        let next = p.mapped_next(first.ty, state, at)?
+        return "${code}while true { let .Some($var) = move $next else { break }; $cleanup$body }"
+    }
     if first.ty.starts_with("#Reverse<") {
         return "${code}while ${reverse_more(state)} { ${reverse_step(state)}; let $var = $state.1; $body }"
     }

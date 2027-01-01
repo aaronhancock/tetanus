@@ -136,6 +136,41 @@ fn complete(frame: Frame<'_>) {
 """
 
 POSITIVE = {
+    "replace_place": """
+use core::mem::replace as update;
+struct Pair { a: i32, b: i32 }
+fn idx() -> usize { println!("index"); 1 }
+fn value() -> i32 { println!("value"); 8 }
+fn main() {
+    let mut p = Pair { a: 2, b: 7 };
+    let mut v = vec![2, 3];
+    let old = update(&mut p.a, p.b);
+    let n = std::mem::replace(&mut v[idx()], value());
+    let rest = std::mem::replace(&mut v, vec![4, 5]);
+    println!("{} {} {} {:?} {:?}", old, p.a, n, rest, v);
+}
+""",
+    "replace_drop": """
+struct Item(u32);
+impl Drop for Item { fn drop(&mut self) { println!("drop {}", self.0); } }
+fn main() {
+    let mut destination = Item(1);
+    let source = Item(2);
+    let old = std::mem::replace(&mut destination, source);
+    println!("replaced");
+    drop(old);
+    println!("end");
+}
+""",
+    "replace_temporary_drop": """
+struct Item { n: u32 }
+impl Drop for Item { fn drop(&mut self) { println!("drop {}", self.n); } }
+fn main() {
+    let old = std::mem::replace(&mut Item { n: 1 }, Item { n: 2 });
+    println!("replaced");
+    drop(old);
+}
+""",
     "stored_scalar_loan": STORED_SCALAR_LOAN + """
 fn main() {
     let mut input = 40;
@@ -388,6 +423,27 @@ fn main() {
 }
 
 INVALID = {
+    "replace_shared_destination": "fn main(){let x=1;let _=std::mem::replace(&x,2);}",
+    "replace_conflicting_read": "fn main(){let mut x=1;let _=std::mem::replace(&mut x,x);}",
+    "replace_wrong_type": "fn main(){let mut x=1i32;let _=std::mem::replace(&mut x,2u32);}",
+    "replace_short_reference": """
+fn main() {
+    let mut dest: &'static i32 = &1;
+    let n = 2;
+    let _ = std::mem::replace(&mut dest, &n);
+}
+""",
+    "replace_nested_short_reference": """
+struct Holder<'a>(&'a i32);
+fn main() {
+    let mut dest: Holder<'static> = Holder(&1);
+    {
+        let n = 3;
+        let _old = std::mem::replace(&mut dest, Holder(&n));
+    }
+    println!("{}", dest.0);
+}
+""",
     "stored_scalar_loan_owner_conflict": STORED_SCALAR_LOAN + """
 fn main() {
     let mut input = 0;

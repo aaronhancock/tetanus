@@ -151,9 +151,14 @@ fn blood_type(ty: str) -> str {
     if ty.starts_with("#OneTx<") { return "std.sync.Sink<${blood_type(type_args(ty)[0])}>" }
     if ty.starts_with("#OneRx<") { return "std.sync.Channel<${blood_type(type_args(ty)[0])}>" }
     if ty == "!" || ty.starts_with("#FieldFn") || ty.starts_with("#FnItem") || ty.starts_with("#PhantomData<") { return "()" }
+    if ty.starts_with("#Mapped<") { return "TtMapped<${blood_type(type_args(ty)[1])}>" }
     if ty.starts_with("#Range<") {
         let item = blood_type(type_args(ty)[0])
         return "($item, $item)"
+    }
+    if ty.starts_with("#Reverse<") {
+        let item = blood_type(type_args(ty)[0])
+        return "($item, $item, bool)"
     }
     if ty.starts_with("#SliceIter<") { return "(Vec<${blood_type(pointee(type_args(ty)[0]))}>, u64)" }
     if ty.starts_with("#Iter<") {
@@ -605,6 +610,12 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
     }
     if ty.starts_with("#SliceIter<") || ty.starts_with("#Iter<") || ty.starts_with("#Range<") { return p.validate_type(type_args(ty)[0])? }
     if ty.starts_with("#Sequence<") { return p.validate_type(type_args(ty)[0])? }
+    if ty.starts_with("#Reverse<") { return p.validate_type(type_args(ty)[0])? }
+    if ty.starts_with("#Mapped<") {
+        let parts = type_args(ty)
+        p.validate_type(parts[0])?
+        return p.validate_type(parts[1])?
+    }
     if ty.starts_with("#Callable") {
         let n = std.num.parse_u64(ty[9..(ty.find("_") ?? ty.len())]) ?? std.u64.MAX
         if n >= p.boxes.len() { fail p.error("unregistered boxed signature") }

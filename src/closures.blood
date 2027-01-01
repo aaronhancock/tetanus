@@ -1371,7 +1371,7 @@ fn Parser.closure_item(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic 
     p.materialize_callback(id, at)?
 }
 
-fn Parser.materialize_callback(mut p: Parser, id: u64, at: lex.Token) -> Expr fails { Diagnostic } {
+fn Parser.materialize_callback(mut p: Parser, id: u64, at: lex.Token, infer_effects: bool = false) -> Expr fails { Diagnostic } {
     let c = p.closures[id].clone()
     if c.taken { fail error_at(at, "closure has already been consumed") }
     if c.factory is .Some(source) {
@@ -1388,8 +1388,16 @@ fn Parser.materialize_callback(mut p: Parser, id: u64, at: lex.Token) -> Expr fa
     let body = p.inline_closure(id, c.params.clone(), "({ ", at, "")?
     if is_ref(body.ty) || body.ty == "!" { fail error_at(at, "expected an owned closure result") }
     let index = p.functions.len()
+    let io = false
+    if infer_effects {
+        let tokens = lex.tokenize(body.code)
+        io = for i in 0..tokens.len() {
+            if tokens[i].text == "?" || tokens[i].text == "tt_panic" ||
+                sequence_at(tokens, i, ["std", ".", "sys", "."]) { break true }
+        } else { false }
+    }
     p.register(Function { name: "#lambda$index", params: c.params.clone(), start: c.start, end: c.end,
-        result: body.ty.clone(), calls: [], closure_body: body.code.clone() })
+        result: body.ty.clone(), calls: [], closure_body: body.code.clone(), io })
     p.closures[id].target = index
     expr("()", "#FnItem$index")
 }

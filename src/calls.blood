@@ -185,6 +185,7 @@ fn Parser.specialize(mut p: Parser, f: Function, args: Vec<Binding>, at: lex.Tok
     instance.generic.clear()
     instance.supplied = args.clone()
     instance.result = p.concrete_type(f.result, args, at)?
+    for arg in args { if p.iterator_effect(arg.ty) { instance.io = true; break } }
     if f.hidden != "" {
         instance.hidden = std.text.join([substitute(bound, args) for bound in f.hidden.split("+")], "+")
     }
@@ -641,7 +642,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         else if types.is_empty() { index } else { p.specialize(f, types, at)? }
     if p.defining_function != .Some(target) { p.resolve_nested_at(target)? }
     if item != std.u64.MAX { p.fix_function_item(item, target, at)? }
-    let suffix = if f.io { "?" } else { "" }
+    let suffix = if p.functions[target].io { "?" } else { "" }
     if p.functions[target].result.starts_with("&mut ") {
         let base = p.split_parameter(p.functions[target], at)?
         for i in 0..f.params.len() {

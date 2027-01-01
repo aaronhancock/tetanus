@@ -19,7 +19,97 @@ fn double_ended_sequence(ty: str) -> bool {
 
 fn iterator_type(ty: str) -> bool {
     ty.starts_with("#Iter<") || ty.starts_with("#Range<") || ty.starts_with("#Sequence<") ||
-        ty.starts_with("#Reverse<") || ty.starts_with("#Adapter<") || ty.starts_with("#AdaptedLoop<")
+        ty.starts_with("#Reverse<") || ty.starts_with("#Adapter<") || ty.starts_with("#AdaptedLoop<") ||
+        ty.starts_with("#Mapped<")
+}
+
+// A map owns its source and carries the selected callback in its Rust
+// type. The callback runs only after a successful pull from the source.
+fn Parser.mapped_next(p: Parser, ty: str, state: str, at: lex.Token) -> str fails { Diagnostic } {
+    let parts = type_args(ty)
+    let item = parts[0]
+    if ty.starts_with("#Range<") {
+        return "({ let next: Option<${p.storage_type(item)?}> = .None; if $state.0 < $state.1 { next = .Some($state.0); $state.0 += 1 }; next })"
+    }
+    if ty.starts_with("#Reverse<") {
+        return "({ let next: Option<${p.storage_type(item)?}> = .None; if ${reverse_more(state)} { ${reverse_step(state)}; next = .Some($state.1) }; next })"
+    }
+    if !ty.starts_with("#Mapped<") { fail error_at(at, "unsupported source for a stored map") }
+    let inner = p.mapped_next(parts[1], "$state.source", at)?
+    let index = std.num.parse_u64(parts[2][7..]) ?? std.u64.MAX
+    if index >= p.functions.len() { fail error_at(at, "unknown iterator callback") }
+    let f = p.functions[index]
+    let target = target_fn(f, index)
+    let mode = mode_for(f.params[0].ty)
+    let heap = if p.cell_mode { "heap, " } else { "" }
+    let suffix = if f.io { "?" } else { "" }
+    "({ let next: Option<${p.storage_type(item)?}> = .None; if (move $inner) is .Some(entry) { next = .Some($target($heap${mode}entry)$suffix) }; next })"
+}
+
+fn Parser.iterator_effect(p: Parser, ty: str) -> bool {
+    if !ty.contains("#Mapped<") { return false }
+    if ty.starts_with("#Mapped<") {
+        let parts = type_args(ty)
+        let index = std.num.parse_u64(parts[2][7..]) ?? std.u64.MAX
+        return (index < p.functions.len() && p.functions[index].io) || p.iterator_effect(parts[1])
+    }
+    for arg in type_args(ty) { if p.iterator_effect(arg) { return true } }
+    false
+}
+
+// Keep the existing fused lowering when a complete chain has an
+// immediate terminal. A map handed to its caller needs an owned cursor.
+priv fn Parser.stored_map_boundary(p: Parser, hint: str) -> bool {
+    if hint.starts_with("#Sequence<") || hint.starts_with("#FlatMap<") { return false }
+    let i = p.pos
+    while sequence_at(p.tokens, i, [".", "map", "("]) {
+        let close = p.outer_token(i+3, p.tokens.len(), ")")
+        if close+1 >= p.tokens.len() { return false }
+        i = close+1
+    }
+    if i == p.pos { return false }
+    let after = p.tokens[i].text
+    after == ";" || after == ")" || after == "," || after == "}" ||
+        sequence_at(p.tokens, i, [".", "next", "("]) ||
+        sequence_at(p.tokens, i, [".", "into_iter", "("])
+}
+
+priv fn Parser.stored_map(mut p: Parser, source: Expr) -> Expr fails { Diagnostic } {
+    let at = p.tokens[p.pos-1].clone()
+    let item = type_args(source.ty)[0]
+    p.check_move(source, at)?
+    if source.named_place { p.transfer_local(source.code) }
+    p.expect("(")?
+    let setup = ""
+    let call = p.callback_argument(false, "FnMut<$item, _>", ")", mut setup)?
+    p.finish_args()?
+    let callback = p.closures[call]
+    if setup != "" || !callback.captures.is_empty() || callback.params.len() != 1 {
+        fail error_at(at, "stored map requires a unary callback without captures")
+    }
+    if callback.target != std.u64.MAX && !p.functions[callback.target].generic.is_empty() {
+        fail error_at(at, "stored map requires a concrete callback")
+    }
+    require_type(at, callback.params[0].ty, item)?
+    p.closures[call].params[0].ty = item.clone()
+    let mapper = p.materialize_callback(call, at, true)?
+    let index = std.num.parse_u64(mapper.ty[7..]) ?? std.u64.MAX
+    if index >= p.functions.len() { fail error_at(at, "stored map needs a function body") }
+    let result = p.functions[index].result
+    if !p.region_free_result(result) {
+        fail error_at(at, "stored map requires an owned item")
+    }
+    let ty = "#Mapped<$result, ${source.ty}, ${mapper.ty}>"
+    expr("TtMapped { source: move ${source.code} }", ty)
+}
+
+priv fn Parser.try_stored_map(mut p: Parser, source: Expr, hint: str) -> Option<Expr> fails { Diagnostic } {
+    if !p.stored_map_boundary(hint) { return .None }
+    let probe = p.clone()
+    probe.pos += 2
+    if (try probe.stored_map(source)).is_err() { return .None }
+    p.pos += 2
+    .Some(p.stored_map(source)?)
 }
 
 // A returned impl Iterator can run a destructor that observes its loans.
@@ -46,6 +136,54 @@ fn iterator_binding(code: str, value: Expr) -> str {
 
 fn Parser.resume_iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
     if recv.ty.starts_with("#Adapter<") { fail p.error("chain a stored adapter directly to its consumer") }
+    if recv.ty.starts_with("#Mapped<") {
+        if p.eat("map") { return p.stored_map(recv)? }
+        if p.eat("into_iter") {
+            p.expect("(")?
+            p.finish_args()?
+            if recv.named_place { p.transfer_local(recv.code) }
+            return expr("(move ${recv.code})", recv.ty)
+        }
+        let at = p.take()?
+        if at.text == "count" || at.text == "collect" {
+            let collect = at.text == "collect"
+            let item = type_args(recv.ty)[0]
+            let result = if collect { "Vec<$item>" } else { "usize" }
+            if collect {
+                let expected = p.iter_target(at, hint)?
+                if expected != "Vec<_>" { require_type(at, expected, result)? }
+            }
+            p.expect("(")?
+            p.finish_args()?
+            if recv.named_place { p.transfer_local(recv.code) }
+            let state = "collect_${p.pos}"
+            let next = p.mapped_next(recv.ty, state, at)?
+            let init = if collect { "[]" } else { "0u64" }
+            let body = if collect { "collected.push(move entry)" }
+                else {
+                    let drop = p.drop_call(item, "entry", at)?
+                    if drop == "" { "collected += 1u64" } else { "$drop; collected += 1u64" }
+                }
+            let code = "({ let $state = move ${recv.code}; let collected: ${p.storage_type(result)?} = $init; while true { "
+            code.push("let .Some(entry) = move $next else { break }; $body }; collected })")
+            return expr(code, result)
+        }
+        if at.text != "next" || (recv.named_place && !recv.writable) {
+            fail error_at(at, "expected next() on a mutable map iterator")
+        }
+        p.expect("(")?
+        p.finish_args()?
+        let state = if recv.named_place { recv.code.clone() } else { "mapped_${p.pos}" }
+        let next = p.mapped_next(recv.ty, state, at)?
+        let code = if recv.named_place { next } else { "({ let $state = move ${recv.code}; $next })" }
+        return expr(code, "Option<${type_args(recv.ty)[0]}>")
+    }
+    let name = p.pos
+    if (recv.ty.starts_with("#Range<") || recv.ty.starts_with("#Reverse<")) && p.at("map") {
+        p.pos -= 1
+        if p.try_stored_map(recv, hint)? is .Some(mapped) { return mapped }
+        p.pos = name
+    }
     if recv.ty.starts_with("#Range<") && p.eat("rev") {
         p.expect("(")?
         p.expect(")")?
@@ -285,10 +423,14 @@ fn Parser.iterator_range(mut p: Parser, lower: Expr, first: lex.Token, hint: str
         return p.reverse_range("(${start.code}, ${end.code}, $inclusive)", start.ty, hint)?
     }
     let bounds = "(${start.code}, ${end.code})"
+    if op.text == ".." && p.try_stored_map(expr(bounds, "#Range<${start.ty}>"), hint)? is .Some(mapped) {
+        return mapped
+    }
     p.lower_chain("${start.code}${op.text}${end.code}", start.ty, hint, false, "", RangeInput { bounds, inclusive: op.text == "..=" })?
 }
 
 priv fn Parser.reverse_range(mut p: Parser, bounds: str, item: str, hint: str) -> Expr fails { Diagnostic } {
+    if p.try_stored_map(expr(bounds, "#Reverse<$item>"), hint)? is .Some(mapped) { return mapped }
     if p.at(".") { return p.lower_chain(bounds, item, hint, false, "", RangeInput { reverse: true })? }
     expr(bounds, "#Reverse<$item>")
 }

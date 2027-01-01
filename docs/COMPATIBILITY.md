@@ -13,13 +13,15 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 911/987 standalone programs that passed rustc metadata checks (+382 since 0.22), rejected 1,311/1,311 invalid ones and matched 554/572 valid run-pass programs (+211). The [reviewed list](../tests/upstream-runtime.csv) includes 491 nonempty and 63 empty entry points. All earlier compile agreements and runtime matches held. The remaining 76 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 912/987 standalone programs that passed rustc metadata checks (+383 since 0.22), rejected 1,311/1,311 invalid ones and matched 555/572 valid run-pass programs (+212). The [reviewed list](../tests/upstream-runtime.csv) includes 492 nonempty and 63 empty entry points. All earlier compile agreements and runtime matches held. The remaining 75 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
 Four remaining check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
 
+The upstream `traits/issue-38033` program now matches rustc. Stored maps over bounded integer ranges can carry a noncapturing callback and its result type through generic calls. The [iterator tests](../tests/iterator_cases.py) cover lazy construction, partial consumption, early exit, drop, collection and callback effects. The [memory tests](../tests/memory_cases.py) cover `std::mem::replace` on owned locals, fields and indexed places, including evaluation and destructor order. Stored maps with captured state and replacement of storage carrying borrows remain open.
+
 The upstream `traits/issue-43132` program builds and its empty entry point matches rustc. Generic enums can store owned associated-type payloads in tuple and named variants. Nested projections resolve through the selected impl, and a tuple returned by a callback-taking method can carry a noncapturing callback. The [trait tests](../tests/trait_cases.py) exercise matches, drop order, constructor inference, and callback execution. Borrowed associated enum payloads and recursive projected storage remain open.
 
-Trait selection can infer an impl type parameter from an associated-type equality or callback output in the caller's generic bounds. This inference currently needs a bound that does not depend on reference lifetimes. A trait requirement can use its own associated type as an equality when the projection names the same receiver and trait. The [trait tests](../tests/trait_cases.py) exercise these rules and reject mismatched callback inputs, a fixed lifetime where any lifetime is required, different projection sources and ambiguous projections. Upstream issue 38033 still needs iterator lowering.
+Trait selection can infer an impl type parameter from an associated-type equality or callback output in the caller's generic bounds. This inference currently needs a bound that does not depend on reference lifetimes. A trait requirement can use its own associated type as an equality when the projection names the same receiver and trait. The [trait tests](../tests/trait_cases.py) exercise these rules and reject mismatched callback inputs, a fixed lifetime where any lifetime is required, different projection sources and ambiguous projections.
 
 The upstream `pattern/move-ref-patterns/move-ref-patterns-closure-captures-pass` case now passes. A closure can repeatedly reborrow a captured mutable reference when a direct call expects `&mut T`, including explicitly typed `drop::<&mut T>`. The [differential tests](../tests/upstream_cases.py) verify repeated calls on a tuple field and reject an `Fn` bound on the reborrow, a move from a reusable closure, use after dropping an inferred mutable reference, and invalid types or lifetimes on typed drops.
 
@@ -862,9 +864,9 @@ These results cover the current compiler. The runtime denominator includes valid
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 59/60 | 133/133 | 31/32 | 1 |
 | regions | 83/88 | 104/104 | 61/63 | 5 |
-| traits | 196/210 | 189/189 | 135/140 | 14 |
+| traits | 197/210 | 189/189 | 136/140 | 13 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 911/987 | 1311/1311 | 554/572 | 76 |
+| Total | 912/987 | 1311/1311 | 555/572 | 75 |
 
 ## Language changes in 0.22
 
