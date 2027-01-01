@@ -1595,6 +1595,27 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
 fn Parser.cmp_call(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
     p.expect("::")?
     let op = p.ident()?
+    if op == "PartialEq" {
+        p.expect("::")?
+        let method = p.ident()?
+        if method != "eq" && method != "ne" { fail p.error("expected PartialEq::eq or PartialEq::ne") }
+        p.expect("(")?
+        let lhs = p.expression(0, "")?
+        let ty = pointee(lhs.ty)
+        if !lhs.ty.starts_with("&") || (!integer.valid(ty) && !scalar_type(ty) && ty != "bool") {
+            fail error_at(at, "expected a borrowed scalar for the comparison")
+        }
+        p.expect(",")?
+        let rhs = p.expression(0, "&$ty")?
+        if !rhs.ty.starts_with("&") { fail error_at(at, "expected a borrowed comparison argument") }
+        require_type(at, ty, pointee(rhs.ty))?
+        p.finish_args()?
+        let token = at.clone()
+        token.text = if method == "eq" { "==" } else { "!=" }
+        lhs.ty = ty.clone()
+        rhs.ty = ty.clone()
+        return p.overload(lhs, token, rhs)?
+    }
     if op != "min" && op != "max" { fail p.error("unsupported ordering function") }
     p.ordering_call(at, op)?
 }

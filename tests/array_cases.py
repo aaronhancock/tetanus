@@ -109,6 +109,9 @@ RUNTIME = {
             let output = owned(&input);
             input[1] = 9;
             println!("{} {}", output[1], input[1]);
+            let fixed: Box<[u8; 4]> = Box::from([0; 4]);
+            let empty: Box<[u8; 0]> = Box::from([]);
+            println!("{} {} {}", output.len(), fixed.len(), empty.is_empty());
         }
     """,
     "inferred_constant_table_and_box": """

@@ -1060,6 +1060,18 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
             return p.invoke(index, at, .Some(borrowed), hint)?
         }
     }
+    if p.at("(") && ty.starts_with("Box<") && (name == "len" || name == "is_empty") {
+        let inner = type_args(ty)[0]
+        if inner.starts_with("[") || inner.starts_with("Vec<") {
+            p.expect("(")?
+            p.expect(")")?
+            let len = if inner.starts_with("[") && !slice_type(inner) {
+                "({ let _ = (${recv.code}).view(); ${array_extent(inner)}u64 })"
+            } else { "(${recv.code}).view().len()" }
+            if name == "is_empty" { return expr("($len == 0u64)", "bool") }
+            return expr(len, "usize")
+        }
+    }
     // An explicit comparison method borrows its right operand. Resolve
     // inherent and user-defined methods first, then use operator dispatch
     // for derived implementations and the standard trait defaults.

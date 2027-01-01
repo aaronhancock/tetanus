@@ -14,6 +14,9 @@ fn main() {
     assert_eq!(std::f32::NEG_INFINITY as i32, i32::MIN);
     assert_eq!(std::f32::INFINITY as f64, std::f64::INFINITY);
     assert!((std::f64::NAN as f32).is_nan());
+    assert!(::std::cmp::PartialEq::eq(&1, &1));
+    assert!(core::cmp::PartialEq::ne(&1.0f64, &f64::NAN));
+    assert!(!std::cmp::PartialEq::eq(&true, &false));
     let crab = '\u{1F_980}';
     let letter = b'A' as char;
     println!("{crab} {crab:?} {} {} {} {}", crab as u32, crab.len_utf8(), letter.to_ascii_lowercase(), 'å'.is_alphabetic());
