@@ -1,7 +1,8 @@
 namespace tetanus
 
 // Optional source projection for a direct dependency of a Cargo-checked
-// target. This is an over-approximation by spelling, not a type resolver.
+// target. Names are conservative except where a declaration establishes
+// that an implementation belongs to its own module.
 // Never slice the application, indirect dependencies or shared imports.
 priv struct ReachItem {
     start: u64,
@@ -12,6 +13,13 @@ priv struct ReachItem {
     parent: u64 = std.u64.MAX,
     implementation: bool = false,
     textual_macro: bool = false,
+    declaration: str = "",
+    local_receiver: bool = false,
+    trait_path: Vec<str> = [],
+    generic_receiver: bool = false,
+    standard_root: str = "",
+    standard_group: u64 = 0,
+    shadows_standard: Vec<str> = [],
 }
 
 priv fn mention_names(mut names: Vec<str>, ts: Vec<lex.Token>, start: u64, end: u64) {
@@ -61,6 +69,7 @@ priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
             (ts[i].text == "const" && ts[i+1].text == "fn")) { i += 1 }
         if i+1 >= end { fail error_at(ts[begin], "incomplete item in dependency") }
         let keyword = i
+        let public = for j in begin..keyword { if ts[j].text == "pub" { break true } } else { false }
         let kind = ts[i].text
         let name = ts[i+1].text.clone()
         let block = end
@@ -106,7 +115,8 @@ priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
         if kind == "mod" && block < end && owner == "" {
             let id = items.len()
             let exports_macros = name == "*"
-            items.push(ReachItem { start: begin, end: block+1, name, owner: "", parent })
+            items.push(ReachItem { start: begin, end: block+1, name, owner: "", parent,
+                declaration: "mod", shadows_standard: standard_binding(ts[keyword+1].text) })
             reach_items(ts, mates, block+1, i-1, "", id, nesting+1, mut items, exports_macros) catch {
                 Diagnostic { .. } => {
                     // If we cannot split the module, leave its contents intact.
@@ -119,6 +129,9 @@ priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
             continue
         }
         let implementation = false
+        let local_receiver = false
+        let trait_path: Vec<str> = []
+        let generic_receiver = false
         if kind == "impl" {
             // Keep trait implementations as a unit when their type is live.
             let head = keyword+1
@@ -132,6 +145,9 @@ priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
                     head += 1
                 }
             }
+            let generics_end = head
+            let bare_head = ts[head].kind == "id" && ts[head+1].text != "::"
+            let trait_start = head
             while head+2 < block && ts[head+1].text == "::" { head += 2 }
             if head < block { name = ts[head].text.clone() }
             let inherent = true
@@ -143,6 +159,13 @@ priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
                     if ts[k].text == "&" { k += 1 }
                     if k < block && ts[k].text.starts_with("'") { k += 1 }
                     if k < block && ts[k].text == "mut" { k += 1 }
+                    if ts[trait_start].kind == "id" {
+                        let part = trait_start
+                        while part <= head { trait_path.push(ts[part].text.clone()); part += 2 }
+                    }
+                    local_receiver = k < block && ts[k].kind == "id" && ts[k+1].text != "::"
+                    generic_receiver = local_receiver && ts[keyword+1].text == "<" &&
+                        ts[keyword+2].text == ts[k].text && ts[k+1].text != "<"
                     while k+2 < block && ts[k+1].text == "::" { k += 2 }
                     if k < block { name = ts[k].text.clone() }
                     implementation = true
@@ -153,7 +176,8 @@ priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
             // trait impl must retain its complete set of required items.
             if inherent && block < end && head < block && owner == "" && ts[head].kind == "id" &&
                 (head+1 == block || ts[head+1].text == "<" || ts[head+1].text == "where") {
-                items.push(ReachItem { start: begin, end: block+1, name: name.clone(), owner: "", parent, implementation: true })
+                items.push(ReachItem { start: begin, end: block+1, name: name.clone(), owner: "", parent,
+                    implementation: true, local_receiver: bare_head })
                 reach_items(ts, mates, block+1, i-1, name, parent, nesting+1, mut items)?
                 items.push(ReachItem { start: i-1, end: i, name: name.clone(), owner: "", parent })
                 continue
@@ -170,16 +194,71 @@ priv fn reach_items(ts: Vec<lex.Token>, mates: Vec<u64>, start: u64, end: u64,
             // A reachable trait can still select impl<T> Trait for [T; N].
             if implementation && (name == "[" || name == "(") { name = ts[head].text.clone() }
             if name == "<" || name == "&" { name = "*" }
+            // A type parameter can have the same name as a declaration.
+            if local_receiver {
+                for j in keyword+1..generics_end {
+                    if ts[j].text == name { local_receiver = false; break }
+                }
+            }
         }
         if kind == "use" || (kind == "extern" && name == "crate") { name = ts[i-2].text.clone() }
+        let declaration = if kind == "struct" || kind == "enum" || kind == "union" { "type" }
+            else if kind == "trait" { if public { "public_trait" } else { "trait" } } else { "" }
+        let standard_group = if kind == "use" && name == "}" { standard_group_prefix(ts, keyword+1, i-2) } else { 0u64 }
+        let shadows_standard = standard_binding(name)
+        if kind == "use" && name == "*" { shadows_standard = ["std", "core"] }
+        if kind == "use" && name == "}" {
+            for j in keyword+1..i-2 {
+                if (ts[j+1].text == "," || ts[j+1].text == "}") && !standard_binding(ts[j].text).is_empty() {
+                    shadows_standard.push(ts[j].text.clone())
+                }
+                // A glob can import a crate alias under either name.
+                if ts[j].text == "*" { shadows_standard = ["std", "core"]; break }
+            }
+        }
+        let standard_root = if standard_group != 0 { ts[keyword+1].text.clone() } else { "" }
         items.push(ReachItem { start: begin, end: i, name, owner: owner.clone(), import: kind == "use", parent, implementation,
-            textual_macro: macro_scope && kind == "macro_rules" })
+            textual_macro: macro_scope && kind == "macro_rules", declaration, local_receiver, trait_path, generic_receiver,
+            standard_root, standard_group, shadows_standard })
     }
 }
 
-priv fn reachable_items(ts: Vec<lex.Token>, wanted: Vec<str>) -> Vec<lex.Token> fails { Diagnostic } {
+priv fn standard_binding(name: str) -> Vec<str> {
+    if name == "std" || name == "core" { [name.clone()] } else { [] }
+}
+
+// An unaliased group introduces its leaf names verbatim. Once one is
+// selected, the remaining leaves cannot refer to local declarations.
+priv fn standard_group_prefix(ts: Vec<lex.Token>, start: u64, end: u64) -> u64 {
+    if ts[start].text != "std" && ts[start].text != "core" { return 0 }
+    let i = start+1
+    while i+1 < end && ts[i].text == "::" && ts[i+1].kind == "id" { i += 2 }
+    if !sequence_at(ts, i, ["::", "{"]) { return 0 }
+    for j in i+2..end {
+        if ts[j].text != "," && (ts[j].kind != "id" || ts[j].text == "as" || ts[j].text == "self") { return 0 }
+    }
+    i+2
+}
+
+priv fn reachable_items(ts: Vec<lex.Token>, wanted: Vec<str>, expanded: bool = false,
+                       standard_groups: bool = false) -> Vec<lex.Token> fails { Diagnostic } {
     let items: Vec<ReachItem> = []
     reach_items(ts, local_delimiters(ts)?, 0, ts.len()-1, "", std.u64.MAX, 0, mut items)?
+    let declarations = Set.new<str>()
+    let modules = Map.new<str, u64>()
+    let shadowed = Set.new<str>()
+    if expanded {
+        for i in 0..items.len() {
+            let item = items[i]
+            if item.declaration != "" {
+                let _ = declarations.insert("${item.parent}:${item.declaration}:${item.name}")
+            }
+            if item.declaration == "mod" && item.name != "*" { let _ = modules.insert("${item.parent}:${item.name}", i) }
+            for name in item.shadows_standard {
+                let _ = shadowed.insert("${item.parent}:$name")
+            }
+        }
+    }
     let names = wanted.clone()
     let keep = Vec.filled<bool>(items.len(), false)
     loop {
@@ -187,7 +266,25 @@ priv fn reachable_items(ts: Vec<lex.Token>, wanted: Vec<str>) -> Vec<lex.Token> 
         for i in 0..items.len() {
             if keep[i] { continue }
             let item = items[i]
-            if item.parent != std.u64.MAX && !keep[item.parent] && !item.implementation { continue }
+            if item.parent != std.u64.MAX && !keep[item.parent] {
+                if !item.implementation { continue }
+                // A local receiver cannot escape its module without a
+                // path or import that will visit this module as well.
+                if item.local_receiver && declarations.contains("${item.parent}:type:${item.name}") { continue }
+                if !item.trait_path.is_empty() {
+                    let name = item.trait_path[item.trait_path.len()-1]
+                    if !names.contains(name) {
+                        let scope = item.parent
+                        let local = true
+                        for k in 0..item.trait_path.len()-1 {
+                            let .Some(next) = modules.lookup("$scope:${item.trait_path[k]}") else { local = false; break }
+                            scope = next
+                        }
+                        if local && (declarations.contains("$scope:trait:$name") ||
+                            (item.generic_receiver && declarations.contains("$scope:public_trait:$name"))) { continue }
+                    }
+                }
+            }
             if item.owner != "" && !names.contains(item.owner) { continue }
             if item.import && item.name == "}" {
                 let used = for j in item.start..item.end {
@@ -196,13 +293,17 @@ priv fn reachable_items(ts: Vec<lex.Token>, wanted: Vec<str>) -> Vec<lex.Token> 
                 } else { false }
                 if !used { continue }
             } else if item.name != "*" && !names.contains(item.name) { continue }
-            // Rust finds trait implementations even in a module the
-            // caller never names. Include all containing modules too.
+            // Rust can find implementations declared in a module the
+            // caller never names. Include their containing modules.
             let j = i
             while j != std.u64.MAX && !keep[j] {
                 changed = true
                 keep[j] = true
-                mention_names(mut names, ts, items[j].start, items[j].end)
+                let end = if standard_groups && items[j].standard_group != 0 &&
+                    !shadowed.contains("${items[j].parent}:${items[j].standard_root}") {
+                    items[j].standard_group
+                } else { items[j].end }
+                mention_names(mut names, ts, items[j].start, end)
                 j = items[j].parent
             }
         }

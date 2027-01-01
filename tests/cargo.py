@@ -307,14 +307,14 @@ def exercise(root, driver, env):
     passed = 0
 
     def compare(label, action, *flags, file=manifest, expected=None, reject=False, test_name=None,
-                diagnostic=None, absent=None):
+                diagnostic=None, absent=None, tetanus_flags=()):
         nonlocal passed
         cmd = [action, "--manifest-path", file, *flags]
         logging = [] if action == "test" else ["--quiet"]
         rust = invoke(["cargo", "--offline", *logging, *cmd], root, env, reject=reject)
         results = [rust]
         if driver:
-            results.append(invoke([driver, "cargo", *cmd], root, env, reject=reject))
+            results.append(invoke([driver, "cargo", *cmd, *tetanus_flags], root, env, reject=reject))
         for proc in results:
             log = proc.stdout + proc.stderr
             if expected is not None and proc.stdout != expected:
@@ -421,6 +421,41 @@ def exercise(root, driver, env):
                          "--manifest-path", generated_caller], root, env)
         if result.returncode or result.stdout != b"42\n":
             raise AssertionError(f"reachable generated module failed: {result.stderr!r}")
+
+    receiver_dep = root / "receiver-dep"
+    write(receiver_dep / "Cargo.toml", """
+        [package]
+        name = "receiver-dep"
+        version = "0.1.0"
+        edition = "2021"
+    """)
+    write(receiver_dep / "src/lib.rs", """
+        pub mod live {
+            pub struct Receiver;
+            pub fn channel() -> Receiver { Receiver }
+        }
+        mod methods {
+            impl super::live::Receiver {
+                pub fn value(&self) -> u32 { 42 }
+            }
+        }
+        mod unused {
+            use std::panic::resume_unwind;
+            struct Receiver;
+            impl Receiver {
+                fn value(&self) -> u32 { resume_unwind(Box::new(99u32)) }
+            }
+            trait Unused { fn unused(&self); }
+            impl Unused for super::live::Receiver {
+                fn unused(&self) { resume_unwind(Box::new(100u32)) }
+            }
+        }
+    """)
+    receiver_caller = package(root, "receiver-caller", """
+        fn main() { println!("{}", receiver_dep::live::channel().value()); }
+    """, '[dependencies]\nreceiver-dep = { path = "../receiver-dep" }')
+    compare("reachable implementation with a same-named private receiver", "run",
+            file=receiver_caller, expected=b"42\n", tetanus_flags=("--trusted", "--reachable", "--source-only"))
 
     compare("workspace check", "check", "--workspace")
     compare("multiple package names", "test", *select, "--package", "score-base", "--lib",
