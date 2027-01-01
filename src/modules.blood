@@ -22,6 +22,7 @@ priv struct ModuleName {
 }
 
 priv struct ModuleTable {
+    async_early: bool = false,
     alloc_roots: Vec<str> = [],
     prelude: Vec<str> = [],
     dependencies: Map<str, str> = Map.new<str, str>(),
@@ -100,6 +101,59 @@ priv fn ModuleTable.read_use(mut m: ModuleTable, ts: Vec<lex.Token>, scope: str,
         // without creating a name that can shadow another anonymous import.
         m.names.insert("$scope::#use$first", move entry)
     } else { m.register_name(ts[alias], move entry)? }
+}
+
+priv fn ModuleTable.read_standard_use(mut m: ModuleTable, ts: Vec<lex.Token>, item: ModuleItem, module: str) fails { Diagnostic } {
+    let i = item.keyword+5
+    let grouped = ts[i].text == "{"
+    if grouped { i += 1 }
+    while i < item.end-1 && ts[i].text != "}" {
+        let name = ts[i]
+        let module_alias = (grouped && name.text == "self") || (module == "sync" && name.text == "mpsc")
+        if !module_alias && !standard_export(module, name.text) {
+            fail error_at(name, "unsupported std::$module import '${name.text}'")
+        }
+        i += 1
+        let alias = if ts[i].text == "as" {
+            i += 2
+            ts[i-1].clone()
+        } else {
+            let token = name.clone()
+            if name.text == "self" { token.text = module.clone() }
+            token
+        }
+        if alias.text != "_" {
+            let kind = if module_alias { "standard" } else { "standard_item" }
+            let target = if name.text == "self" { "std::$module" } else { "std::$module::${name.text}" }
+            m.register_name(alias, ModuleName { owner: item.scope.clone(), visible: item.visible.clone(),
+                kind, target })?
+        }
+        if !grouped || ts[i].text != "," { break }
+        i += 1
+    }
+    if grouped {
+        if ts[i].text != "}" { fail error_at(ts[i], "expected end of std::$module import group") }
+        i += 1
+    }
+    if i != item.end-1 { fail error_at(ts[i], "expected ';' after std::$module import") }
+}
+
+priv fn standard_export(module: str, name: str) -> bool {
+    if module == "sync" {
+        match name {
+            "Arc" | "Weak" | "Barrier" | "BarrierWaitResult" | "Condvar" | "Mutex" | "MutexGuard" |
+            "RwLock" | "RwLockReadGuard" | "RwLockWriteGuard" | "WaitTimeoutResult" |
+            "LockResult" | "TryLockError" | "TryLockResult" | "PoisonError" | "Once" | "OnceLock" => true,
+            _ => false,
+        }
+    } else {
+        match name {
+            "current" | "panicking" | "park" | "park_timeout" | "sleep" | "spawn" |
+            "AccessError" | "Builder" | "JoinHandle" | "LocalKey" | "Result" |
+            "Thread" | "ThreadId" | "yield_now" => true,
+            _ => false,
+        }
+    }
 }
 
 priv fn module_visibility(ts: Vec<lex.Token>, scope: str, mut i: u64) -> str fails { Diagnostic } {
@@ -185,7 +239,7 @@ priv fn ModuleTable.scan(mut m: ModuleTable, ts: Vec<lex.Token>, mates: Vec<u64>
         let keyword = i
         let kind = ts[i].text
         i += 1
-        if (kind == "const" && ts[i].text == "fn") ||
+        if ((kind == "const" || kind == "async") && ts[i].text == "fn") ||
             (kind == "unsafe" && (ts[i].text == "fn" || ts[i].text == "impl" || ts[i].text == "trait")) {
             kind = ts[i].text
             i += 1
@@ -246,7 +300,8 @@ priv fn ModuleTable.scan(mut m: ModuleTable, ts: Vec<lex.Token>, mates: Vec<u64>
             m.items.push(ModuleItem { scope: scope.clone(), visible, start, keyword, identifier, end: i, kind: kind.clone() })
             continue
         }
-        let import = kind == "use" && ts[i].text != "std" && ts[i].text != "core" && ts[i].text != "alloc"
+        let import = kind == "use" && ts[i].text != "std" && ts[i].text != "core" && ts[i].text != "alloc" &&
+            !(m.async_early && executor_import(ts, keyword))
         if kind == "fn" || kind == "struct" || kind == "union" || kind == "enum" || kind == "type" ||
             kind == "const" || kind == "static" || kind == "trait" {
             if kind != "const" || ts[i].text != "_" {
@@ -280,6 +335,12 @@ priv fn ModuleTable.scan(mut m: ModuleTable, ts: Vec<lex.Token>, mates: Vec<u64>
         }
     }
     if depth != 0 { fail error_at(ts[last], "unclosed module") }
+}
+
+priv fn executor_import(ts: Vec<lex.Token>, at: u64) -> bool {
+    sequence_at(ts, at, ["use", "pollster", "::", "block_on"]) ||
+        sequence_at(ts, at, ["use", "futures", "::", "executor", "::", "block_on"]) ||
+        sequence_at(ts, at, ["use", "futures_lite", "::", "future", "::", "block_on"])
 }
 
 priv fn ModuleTable.dependency(m: ModuleTable, scope: str, name: str) -> str {
@@ -340,6 +401,11 @@ priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: 
             if !io_import(path[i]) { fail error_at(at, "unsupported std::io import") }
             // A private alias can still name public items for a reexport.
             return ModuleName { owner: "std::io", visible: "", kind: "io", target: path[i].clone() }
+        }
+        if target.kind == "standard" && (target.target == "std::thread" || target.target == "std::sync") &&
+            i+1 == path.len() && standard_export(target.target[5..], path[i]) {
+            return ModuleName { owner: target.target.clone(), visible: "", kind: "standard_item",
+                                target: "${target.target}::${path[i]}" }
         }
         if target.kind != "mod" { fail error_at(at, "'$key' is not a module") }
         current = target.target.clone()
@@ -417,6 +483,23 @@ priv fn callable_name(kind: str, target: str) -> bool {
     kind == "fn" || (kind == "api" && target != "smallvec::SmallVec")
 }
 
+// A bare function-valued argument cannot be selected by its module
+// spelling if an earlier pattern or parameter may bind that name.
+priv fn unshadowed_function_value(ts: Vec<lex.Token>, item: ModuleItem, i: u64) -> bool {
+    if i <= item.identifier { return false }
+    let name = ts[i].text
+    for j in item.identifier+1..i {
+        if ts[j].text != name { continue }
+        let before = ts[j-1].text
+        let after = ts[j+1].text
+        if before == "fn" { return false }
+        if before == "." || before == "::" || after == "::" || after == "(" { continue }
+        if before == "(" && j >= item.identifier+3 && ts[j-2].text == "poll_fn" && after == ")" { continue }
+        return false
+    }
+    true
+}
+
 // Stop as soon as a path reaches an item. The expression/type parser still
 // owns any suffix (an enum variant, associated function, or turbofish).
 priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: ModuleItem,
@@ -439,6 +522,9 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
         }
         let before = if i > item.keyword { ts[i-1].text.clone() } else { "" }
         let after = ts[i+1].text
+        let value_position = m.async_early &&
+            (before == "(" || before == "," || before == "=" || before == "return") &&
+            (after == ")" || after == "," || after == ";" || after == "}")
         // Standard alloc types re-exported by std use identical lowering.
         if item.kind == "use" && i == item.keyword+1 && word == "alloc" {
             if after != "::" || i+2 >= item.end { fail error_at(t, "expected alloc import path") }
@@ -467,6 +553,8 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
             bases.truncate(bases.len()-1)
         }
         if word == "use" && i != item.keyword && after != "std" &&
+            !(m.async_early && executor_import(ts, i) && !m.names.contains("$scope::$after") &&
+              m.dependency(scope, after) == "") &&
             (after != "core" || m.names.contains("$scope::core") || m.dependency(scope, "core") != "") {
             let path: Vec<str> = []
             i += 1
@@ -510,7 +598,9 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
             let found = false
             while n > 0 {
                 n -= 1
-                if locals[n].name == word && (!callable_name(locals[n].ty, locals[n].code) || after == "(" || after == "::") {
+                if locals[n].name == word &&
+                    (!callable_name(locals[n].ty, locals[n].code) || after == "(" || after == "::" ||
+                     (value_position && unshadowed_function_value(ts, item, i))) {
                     let token = t.clone()
                     token.text = locals[n].code.clone()
                     if locals[n].ty == "api" { token.kind = "api" }
@@ -560,16 +650,14 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
             i = j+1
             continue
         }
+        if target.kind == "standard_item" {
+            append_fragment(mut output, target.target)
+            i = j+1
+            continue
+        }
         if target.kind == "standard" {
             if ts[j+1].text == "::" {
-                let path = target.target.split("::")
-                let origin = ts[j].clone()
-                origin.text = path[0].clone()
-                output.push(move origin)
-                output.push(ts[j+1].clone())
-                let part = ts[j].clone()
-                part.text = path[1].clone()
-                output.push(move part)
+                append_fragment(mut output, target.target)
                 i = j+1
                 continue
             }
@@ -579,14 +667,16 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
             continue
         }
         let declaration = i == item.identifier && item.kind != "impl"
-        let function_use = after == "(" || after == "::"
+        let callable = callable_name(target.kind, target.target)
+        let unshadowed = !m.async_early || !callable || j != i || declaration || unshadowed_function_value(ts, item, i)
+        let function_use = unshadowed && (after == "(" || after == "::" || value_position)
         // A variable, parameter, method or field can share a function's spelling.
         // Only a call or a declaration belongs to the function namespace here.
         let lifetime_ref = i >= 3 && ts[i-2].kind == "lifetime" && ts[i-3].text == "&"
         let mut_binding = before == "mut" && !lifetime_ref && (i < 2 || (ts[i-2].text != "&" && ts[i-2].text != "raw"))
         let constructor_pattern = after == "::" || (target.kind == "struct" && (after == "(" || after == "{"))
         if j == i && !declaration && (target.kind == "mod" ||
-            (callable_name(target.kind, target.target) && !function_use) || after == ":" ||
+            (callable && !function_use) || after == ":" ||
             (before == "let" && !constructor_pattern) || mut_binding) {
             output.push(t.clone()); i += 1; continue
         }
@@ -665,13 +755,13 @@ priv fn lift_block_modules(mut ts: Vec<lex.Token>, mut mates: Vec<u64>) fails { 
     }
 }
 
-fn resolve_modules(input: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
+fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.Token> fails { Diagnostic } {
     let active = for t in input { if t.text == "mod" || t.text == "crate" || t.kind == "dependency" { break true } } else { false }
     if !active { return input.clone() }
     let mates = local_delimiters(input)?
     let tokens = input.clone()
     lift_block_modules(mut tokens, mut mates)?
-    let m = ModuleTable {}
+    let m = ModuleTable { async_early }
     // The generated prefix must be disjoint from all identifiers in the input.
     for t in tokens {
         if t.kind == "id" {
@@ -694,6 +784,21 @@ fn resolve_modules(input: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic }
     m.items = []
     for item in move pending {
         let root = tokens[item.keyword+1].text
+        let standard_module = if item.kind == "use" && item.keyword+3 < item.end {
+            tokens[item.keyword+3].text.clone()
+        } else { "" }
+        if m.async_early && item.kind == "use" && executor_import(tokens, item.keyword) &&
+            (m.names.contains("${item.scope}::$root") || m.dependency(item.scope, root) != "") {
+            m.read_use(tokens, item.scope, item.visible, item.keyword+1, item.end-1)?
+            continue
+        }
+        if item.kind == "use" && root == "std" && (standard_module == "thread" || standard_module == "sync") &&
+            sequence_at(tokens, item.keyword+2, ["::", standard_module.clone(), "::"]) &&
+            tokens[item.keyword+6].text != "::" && tokens[item.keyword+5].text != "atomic" &&
+            !m.names.contains("${item.scope}::std") && m.dependency(item.scope, root) == "" {
+            m.read_standard_use(tokens, item, standard_module)?
+            continue
+        }
         if item.kind == "use" && (root == "std" || root == "core") &&
             sequence_at(tokens, item.keyword+2, ["::", "default", "::", "Default", ";"]) {
             if m.names.lookup("${item.scope}::Default") is .Some(target) &&

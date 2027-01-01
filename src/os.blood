@@ -225,7 +225,12 @@ fn Parser.os_expression(mut p: Parser, at: lex.Token, hint: str) -> Expr fails {
     else {
         p.expect("::")?
         name = p.ident()?
-        if (os_type(name) || name == "BufReader" || (base == "rc" && (name == "Rc" || name == "Weak")) || (base == "cell" && (name == "Cell" || name == "RefCell"))) && p.eat("::") { base = name.clone(); name = p.ident()? }
+        if (os_type(name) || name == "BufReader" || (base == "rc" && (name == "Rc" || name == "Weak")) ||
+            (base == "cell" && (name == "Cell" || name == "RefCell")) ||
+            (base == "sync" && (name == "Arc" || name == "Mutex" || name == "mpsc"))) && p.eat("::") {
+            base = name.clone()
+            name = p.ident()?
+        }
     }
     p.expect("(")?
     if p.cell_mode && (base == "Rc" || base == "Cell" || base == "RefCell" || base == "Weak") {

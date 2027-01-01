@@ -435,6 +435,13 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     }
     if t.kind == "api" { return p.library_call(t, hint)? }
     let name = t.text
+    if t.poll_fn_item {
+        let .Some(index) = p.function(name) else { fail error_at(t, "poll_fn needs a function item or an inline closure") }
+        if (for b in p.locals { if b.name == name { break true } } else { false }) {
+            fail error_at(t, "poll_fn needs a function item or an inline closure")
+        }
+        if p.functions[index].unsafe_fn { fail error_at(t, "poll_fn requires a safe function item") }
+    }
     if name == "break" && (p.at(")") || p.at(",") || p.at("]")) {
         if p.loops == 0 || p.breaks.is_empty() { fail error_at(t, "break outside a loop") }
         if p.block_target(p.breaks.len()-1).is_some() { fail error_at(t, "unlabeled break in a labeled block") }

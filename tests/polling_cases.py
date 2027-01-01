@@ -255,6 +255,20 @@ fn main() {
 """
 
 PASS = {
+    "named_poll_callback": ("""
+mod step {
+    use std::cell::Cell;
+    use std::task::{Context, Poll};
+    thread_local! { static COUNT: Cell<u32> = const { Cell::new(0) }; }
+    fn advance(cx: &mut Context<'_>) -> Poll<u32> {
+        let n = COUNT.with(|slot| { slot.set(slot.get() + 1); slot.get() });
+        print!("poll{n} ");
+        if n == 1 { cx.waker().wake_by_ref(); Poll::Pending } else { Poll::Ready(42) }
+    }
+    pub async fn drive() -> u32 { std::future::poll_fn(advance,).await }
+}
+fn main() { println!("{}", pollster::block_on(step::drive())); }
+""", "poll1 poll2 42\n"),
     "delegated_child_poll": (CHILD_POLL, "parent1 parent2 child1 parent3 child2 42\n"),
     "delegated_child_ready_pattern": (
         CHILD_POLL.replace(

@@ -49,6 +49,55 @@ fn main() { accept(work); }
 """
 
 PASS = {
+    "qualified_async_functions": ("""
+mod outer {
+    pub mod first {
+        pub async fn read(value: i32) -> i32 { value + 1 }
+    }
+    pub mod second {
+        pub async fn read(value: i32) -> i32 { value + 20 }
+    }
+    use self::first::read as one;
+    pub async fn both() -> i32 {
+        let future = one(1);
+        future.await + self::second::read(20).await
+    }
+}
+use outer::both as answer;
+fn main() { println!("{}", pollster::block_on(answer())); }
+""", "42\n"),
+    "scoped_async_imports": ("""
+mod first {
+    use std::future::ready as make;
+    pub async fn read() -> i32 { make(20).await }
+}
+mod second {
+    use std::future::poll_fn as make;
+    pub async fn read() -> i32 {
+        make(|_cx| std::task::Poll::Ready(22)).await
+    }
+}
+use pollster::block_on as sync_wait;
+async fn both() -> i32 { crate::first::read().await + second::read().await }
+fn main() { println!("{}", sync_wait(both())); }
+""", "42\n"),
+    "standard_reexports_with_module_async": ("""
+mod shim {
+    pub use std::sync::{self, mpsc, Arc};
+    pub use std::thread::{self, AccessError};
+}
+mod task {
+    use crate::shim::{mpsc, Arc, AccessError};
+    std::thread_local! { static KEY: u32 = const { 42 }; }
+    fn ready() -> Result<u32, AccessError> { KEY.try_with(|value| *value) }
+    pub async fn value() -> u32 {
+        let (tx, rx): (mpsc::Sender<u32>, mpsc::Receiver<u32>) = mpsc::channel();
+        tx.send(*Arc::new(ready().unwrap())).unwrap();
+        rx.recv().unwrap()
+    }
+}
+fn main() { println!("{}", pollster::block_on(task::value())); }
+""", "42\n"),
     "qualified_standard_call_before_async_lookup": ("""
 use std::ptr::{self};
 struct Reader;
@@ -852,6 +901,30 @@ fn main() { println!("{}", futures::executor::block_on(count())); }
 }
 
 REJECT = {
+    "unsafe_named_poller": ("""
+mod tasks {
+    use std::task::{Context, Poll};
+    unsafe fn find(_: &mut Context<'_>) -> Poll<u32> { Poll::Ready(42) }
+    pub async fn value() -> u32 { unsafe { std::future::poll_fn(find).await } }
+}
+fn main() { println!("{}", pollster::block_on(tasks::value())); }
+""", "poll_fn requires a safe function item"),
+    "private_module_async": ("""
+mod private { async fn read() -> i32 { 42 } }
+fn main() { println!("{}", pollster::block_on(private::read())); }
+""", "private item"),
+    "named_poller_shadow": ("""
+mod step {
+    fn different(_: &mut std::task::Context<'_>) -> std::task::Poll<i32> {
+        std::task::Poll::Ready(10)
+    }
+    pub async fn drive() -> i32 {
+        let different = || 42;
+        std::future::poll_fn(different).await
+    }
+}
+fn main() { println!("{}", pollster::block_on(step::drive())); }
+""", "poll_fn needs a function item"),
     "shadowed_inline_capture_mutability": ("""
 use std::future::Future;
 fn wrap<F: Future>(task: F) -> F { task }
