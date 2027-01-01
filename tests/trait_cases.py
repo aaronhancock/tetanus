@@ -284,7 +284,29 @@ fn output<T: std::error::Error>(value: T) { println!("{}", value); }
 fn main() { output(Closed); output(Empty::Channel); }
 """
 
+TUPLE_FACTORY = """
+struct Writer<X> { item: Option<X> }
+struct Reader<Y> { item: Option<Y> }
+impl<X> Writer<X> {
+    fn write(self, value: X) -> X { value }
+}
+impl<Y> Reader<Y> {
+    fn read(self, value: Y) -> Y { value }
+}
+fn endpoints<T>() -> (Writer<T>, Reader<T>) {
+    (Writer { item: None }, Reader { item: None })
+}
+"""
+
 VALID = {
+    "tuple_factory_method_argument": TUPLE_FACTORY + """
+fn main() {
+    let (writer, reader) = endpoints();
+    let a = writer.write(40u32);
+    let b = reader.read(2);
+    println!("{}", a + b);
+}
+""",
     "items_in_nested_const_block": """
 struct Outer { value: u32 }
 const BASE: u32 = { pub(crate) struct Unused; 40 };
@@ -1346,6 +1368,13 @@ fn main() {
 }
 
 INVALID = {
+    "tuple_factory_conflicting_arguments": TUPLE_FACTORY + """
+fn main() {
+    let (writer, reader) = endpoints();
+    writer.write(40u32);
+    reader.read(2i64);
+}
+""",
     "const_local_type_does_not_escape": """
 const _: () = { struct Private; };
 fn main() { let _ = Private; }
