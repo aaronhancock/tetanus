@@ -59,7 +59,7 @@ priv fn Parser.drop_parts(p: Parser, ty: str) -> Vec<Binding> fails { Diagnostic
     } else if p.enum_index(type_name(ty)) is .Some(i) {
         let e = p.enums[i]
         let params = e.arguments(ty)
-        for v in e.variants { parts.push(Binding { name: "variant", code: v.code.clone(), ty: substitute(v.ty, params) }) }
+        for v in e.variants { parts.push(Binding { name: "variant", code: v.code.clone(), ty: p.concrete_type(v.ty, params, p.tokens[p.pos])? }) }
     }
     parts
 }
@@ -482,7 +482,7 @@ fn Parser.variant_fields(mut p: Parser, variant: Binding, mut loans: Vec<Variant
     }
     if owner == "" { fail error_at(at, "expected a field binding") }
     let .Some(index) = p.enum_index(at.text) else { fail error_at(at, "expected an enum") }
-    let ty = substitute(variant.ty, p.enums[index].arguments(actual))
+    let ty = p.concrete_type(variant.ty, p.enums[index].arguments(actual), at)?
     let fields = type_args(ty)
     if parts.len() != fields.len() { fail error_at(at, "wrong variant field count") }
     let setup = "let $slot: ${blood_type(ty)} = match $owner { .${variant.code}(v) => v }"

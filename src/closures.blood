@@ -178,7 +178,8 @@ priv fn Parser.pattern_captures(mut p: Parser, b: Binding, start: u64, j: u64, e
         // A direct assignment through a field loan constrains an untyped
         // callback argument before an integer literal defaults to i32.
         if variant is .Some(member) && p.enum_index(type_name(b.ty)) is .Some(index) && after == "=" {
-            let types = type_args(substitute(member.ty, p.enums[index].arguments(b.ty)))
+            let .Ok(payload) = try p.concrete_type(member.ty, p.enums[index].arguments(b.ty), p.tokens[pattern]) else { return .None }
+            let types = type_args(payload)
             if parts.len() != types.len() { return .None }
             for i in 0..parts.len() {
                 if parts[i].ty != "&" || !parts[i].writable || !copy_scalar(types[i]) { continue }
@@ -1897,6 +1898,23 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
     if call == std.u64.MAX { fail error_at(at, "missing callback argument") }
     for cb in callbacks {
         p.prepare_callback(cb, f, at, mut types, mut params, first, pointer, borrowed, exclusive)?
+    }
+    if !pointer && f.result.starts_with("(") {
+        // A tuple can carry the actual callback type. A noncapturing
+        // callback has no environment to transfer out of this wrapper.
+        for cb in callbacks {
+            if !mentions_parameter(f.result, types[cb.slot].name) { continue }
+            let value = p.materialize_callback(cb.id, at)?
+            types[cb.slot].ty = value.ty.clone()
+            for i in first..params.len() {
+                if params[i].ty != "#closure${cb.id}" { continue }
+                params[i].ty = value.ty.clone()
+                params[i].code = value.code.clone()
+            }
+        }
+    }
+    if (for arg in types { if arg.code.contains("#Projection") { break true } } else { false }) {
+        p.resolve_bounds(mut types, at)?
     }
     for i in 0..types.len() {
         if !(for cb in callbacks { if cb.slot == i { break true } } else { false }) { p.check_bounds(types[i], at)? }

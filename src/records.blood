@@ -1,44 +1,65 @@
 namespace tetanus
 
 // Keep Rust's generic arguments for nominal identity. Blood also needs
-// the actual storage type of each field that depends on an associated type.
+// the actual storage type of each field or variant that depends on an associated type.
 fn Parser.storage_field(p: Parser, ty: str) -> bool {
     if !ty.contains("<") || ty.starts_with("#PhantomData<") || ty.starts_with("#NonNull<") { return false }
     if ty.contains("#Projection") { return true }
-    if p.projected_records.is_empty() { return false }
+    if p.projected_storage.is_empty() { return false }
     if is_ref(ty) { return p.storage_field(pointee(ty)) }
     if ty.starts_with("[") { return p.storage_field(element(ty)) }
-    if p.projected_records.contains(type_name(ty)) { return true }
+    if p.projected_storage.contains(type_name(ty)) { return true }
     for part in type_args(ty) { if p.storage_field(part) { return true } }
     false
 }
 
 // A wrapper can be declared before its projected payload. Propagate that
 // dependency outward until declaration order no longer matters.
-fn Parser.prepare_record_storage(mut p: Parser) fails { Diagnostic } {
+fn Parser.prepare_projected_storage(mut p: Parser) fails { Diagnostic } {
     for i in 0..p.records.len() {
         if !p.records[i].generic.is_empty() { continue }
         for j in 0..p.records[i].fields.len() {
             let ty = p.records[i].fields[j].ty
             if ty.contains("#Projection") {
-                p.records[i].fields[j].ty = p.concrete_type(ty, [], p.tokens[0])?
+                let resolved = p.concrete_type(ty, [], p.tokens[0])?
+                if p.records[i].variant_name != "" && resolved.contains("&") {
+                    fail p.error("associated enum payloads need owned storage")
+                }
+                p.records[i].fields[j].ty = move resolved
+            }
+        }
+    }
+    for i in 0..p.enums.len() {
+        if !p.enums[i].generic.is_empty() { continue }
+        for j in 0..p.enums[i].variants.len() {
+            let ty = p.enums[i].variants[j].ty
+            if ty.contains("#Projection") {
+                let resolved = p.concrete_type(ty, [], p.tokens[0])?
+                if resolved.contains("&") { fail p.error("associated enum payloads need owned storage") }
+                p.enums[i].variants[j].ty = move resolved
             }
         }
     }
     while true {
-        let before = p.projected_records.len()
+        let before = p.projected_storage.len()
         for r in p.records {
-            if r.generic.is_empty() || p.projected_records.contains(r.name) { continue }
+            if r.generic.is_empty() || p.projected_storage.contains(r.name) { continue }
             for field in r.fields {
-                if p.storage_field(field.ty) { p.projected_records.push(r.name.clone()); break }
+                if p.storage_field(field.ty) { p.projected_storage.push(r.name.clone()); break }
             }
         }
-        if before == p.projected_records.len() { break }
+        for e in p.enums {
+            if e.generic.is_empty() || p.projected_storage.contains(e.name) { continue }
+            for payload in e.variants {
+                if p.storage_field(payload.ty) { p.projected_storage.push(e.name.clone()); break }
+            }
+        }
+        if before == p.projected_storage.len() { break }
     }
 }
 
 fn Parser.storage_type(p: Parser, ty: str) -> str fails { Diagnostic } {
-    if p.projected_records.is_empty() || !ty.contains("<") { return blood_type(ty) }
+    if p.projected_storage.is_empty() || !ty.contains("<") { return blood_type(ty) }
     blood_type(p.storage_args(ty, 0)?)
 }
 
@@ -63,14 +84,21 @@ priv fn Parser.storage_args(p: Parser, ty: str, depth: u64) -> str fails { Diagn
     }
     let args: Vec<str> = []
     for part in type_args(ty) { args.push(p.storage_args(part, depth+1)?) }
-    if p.projected_records.contains(type_name(ty)) && p.record(ty) is .Some(i) {
-        let record = p.records[i]
-        let mapping = record.types_for(ty)
-        for field in record.fields {
-            if !p.storage_field(field.ty) { continue }
-            let resolved = p.concrete_type(field.ty, mapping, p.tokens[p.pos])?
-            p.validate_type(resolved)?
-            args.push(p.storage_args(resolved, depth+1)?)
+    if p.projected_storage.contains(type_name(ty)) {
+        let (fields, mapping, variant) = if p.record(ty) is .Some(i) {
+            (p.records[i].fields.clone(), p.records[i].types_for(ty), p.records[i].variant_name != "")
+        } else if p.enum_index(type_name(ty)) is .Some(i) {
+            (p.enums[i].variants.clone(), p.enums[i].arguments(ty), true)
+        } else { fail p.error("expected an aggregate with associated storage") }
+        for field in fields {
+            if p.storage_field(field.ty) {
+                let resolved = p.concrete_type(field.ty, mapping, p.tokens[p.pos])?
+                if variant && field.ty.contains("#Projection") && resolved.contains("&") {
+                    fail p.error("associated enum payloads need owned storage")
+                }
+                p.validate_type(resolved)?
+                args.push(p.storage_args(resolved, depth+1)?)
+            }
         }
     }
     compound(type_name(ty), args)

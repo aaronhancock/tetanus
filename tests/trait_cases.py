@@ -183,10 +183,60 @@ fn qualified<T: Source + Separate>(_: Wrapped<T, <T as Source>::Item>) {}
 fn main() {}
 """
 
+PROJECTED_ENUM = """
+trait Source { type Item; }
+struct A;
+struct B;
+impl Source for A { type Item = u16; }
+impl Source for B { type Item = String; }
+impl<S: Source> Source for Box<S> { type Item = S::Item; }
+enum State<T: Source> { Ready(T::Item), Pair(T::Item, T), Named { value: T::Item }, Empty }
+struct Wrap<T: Source> { state: State<T> }
+fn text(s: State<Box<B>>) -> String {
+    match s { State::Ready(n) => n, _ => String::new() }
+}
+fn number(s: State<A>) -> u16 {
+    match s { State::Named { value } => value, State::Pair(n, _) => n, _ => 0 }
+}
+fn main() {
+    let state = Wrap { state: State::<Box<B>>::Ready(String::from("ready")) };
+    let pair = State::Pair(21, A);
+    println!("{} {} {} {}", text(state.state), number(pair),
+        number(State::Named { value: 2 }), number(State::Empty));
+}
+"""
+
 VALID = {
     "assumed_callback_output": CALLBACK_OUTPUT,
     "assumed_associated_equality": ASSOCIATED_WITNESS,
     "reflexive_projection": REFLEXIVE_PROJECTION,
+    "projected_enum_storage": PROJECTED_ENUM,
+    "projected_enum_drop": """
+trait Source { type Item; }
+struct A;
+struct Item(u32);
+impl Drop for Item { fn drop(&mut self) { println!("{}", self.0); } }
+impl Source for A { type Item = Item; }
+enum State<T: Source> { Ready(T::Item), Empty }
+fn main() {
+    let value = State::<A>::Ready(Item(1));
+    let _empty = State::<A>::Empty;
+    drop(value);
+    println!("done");
+}
+""",
+    "tuple_callback_output": """
+trait Stage {
+    type Item;
+    fn pair<F, U>(self, f: F) -> (Self, F)
+    where F: FnOnce(Self::Item) -> U, Self: Sized { (self, f) }
+}
+impl<T> Stage for (T,) { type Item = T; }
+fn main() {
+    let ((n,), f) = (8u16,).pair(|x| x + 4);
+    println!("{}", f(n));
+}
+""",
     "comparison_methods": """
 fn same<T: Eq>(a:T, b:T) -> bool { a.eq(&b) }
 fn less<T: PartialOrd>(a:T, b:T) -> bool { a.lt(&b) }
@@ -1042,6 +1092,24 @@ fn main() {
 }
 
 INVALID = {
+    "projected_enum_wrong_payload": PROJECTED_ENUM.replace("Pair(21, A)", "Pair(21u32, A)"),
+    "projected_enum_missing_bound": PROJECTED_ENUM.replace("number(State::Empty)", "number(State::<u8>::Empty)"),
+    "projected_enum_distinct_owners": PROJECTED_ENUM.replace(
+        "let pair = State::Pair(21, A);", "let pair = State::<Box<A>>::Ready(21);"),
+    "projected_enum_noninjective": PROJECTED_ENUM.replace(
+        "let pair = State::Pair(21, A);", "let _ = State::Ready(21u16); let pair = State::Pair(21, A);"),
+    "projected_enum_missing_member": PROJECTED_ENUM.replace("Ready(T::Item)", "Ready(T::Other)"),
+    "projected_enum_escaping_reference": """
+trait Source { type Item; }
+struct A<'a>(&'a i32);
+impl<'a> Source for A<'a> { type Item = &'a i32; }
+enum State<T: Source> { Ready(T::Item) }
+fn escape<'a>() -> State<A<'a>> {
+    let n = 9;
+    State::Ready(&n)
+}
+fn main() {}
+""",
     "assumed_callback_wrong_input": CALLBACK_OUTPUT.replace("FnMut(u8)", "FnMut(u16)"),
     "assumed_callback_fixed_lifetime": (
         CALLBACK_OUTPUT.replace("FnOnce(u8) -> O", "FnOnce(&u8) -> O")

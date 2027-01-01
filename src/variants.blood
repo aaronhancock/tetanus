@@ -159,18 +159,21 @@ fn Parser.enum_code(p: Parser) -> str fails { Diagnostic } {
         if item.derives.contains("Copy") { traits.push("Copy") }
         if item.derives.contains("PartialEq") { traits.push("Eq") }
         if !traits.is_empty() { out.push("\n@derive(${std.text.join(traits, ", ")})") }
-        let suffix = if item.generic.is_empty() { "" } else {
-            let names = ["Rs_${arg.name}" for arg in item.generic]
-            "<${std.text.join(names, ", ")}>"
+        let names = ["Rs_${arg.name}" for arg in item.generic]
+        for member in item.variants {
+            if !item.generic.is_empty() && p.storage_field(member.ty) { names.push("Storage_${member.code}") }
         }
+        let suffix = if names.is_empty() { "" } else { "<${std.text.join(names, ", ")}>" }
         let check = item.generic.clone()
         for i in 0..check.len() { check[i].ty = "()" }
         out.push("\nenum Rs_${item.name}$suffix {\n")
         for member in item.variants {
             out.push("    ${member.code}")
             if member.ty != "" {
-                p.validate_type(substitute(member.ty, check))?
-                out.push("(${blood_type(member.ty)})")
+                p.validate_field(member.ty, item.generic, check)?
+                let storage = if !item.generic.is_empty() && p.storage_field(member.ty) { "Storage_${member.code}" }
+                    else { p.storage_type(member.ty)? }
+                out.push("($storage)")
             }
             out.push(",\n")
         }
@@ -269,6 +272,27 @@ fn Parser.imported_constructor(mut p: Parser, at: lex.Token, move owner: str, hi
     p.construct_variant(e, move member, target, hint, selected)?
 }
 
+// A projected field cannot identify its enum parameter. Learn the
+// parameters from other fields before typing it, then lower the original
+// arguments once in source order.
+priv fn Parser.infer_variant_fields(mut p: Parser, fields: Vec<str>, params: Vec<Binding>,
+                                    at: lex.Token) -> Vec<Binding> fails { Diagnostic } {
+    let inferred = params.clone()
+    for i in 0..fields.len() {
+        if i > 0 { p.expect(",")? }
+        let field = fields[i]
+        let unresolved = field.contains("#Projection") && (for b in inferred {
+            if b.ty == "" && mentions_parameter(field, b.name) { break true }
+        } else { false })
+        let hint = if unresolved { "" } else { p.concrete_type(field, inferred, at)? }
+        let value = p.expression(0, hint)?
+        infer(mut inferred, field, value.ty, at)?
+    }
+    let _ = p.eat(",")
+    p.expect(")")?
+    inferred
+}
+
 priv fn Parser.construct_variant(mut p: Parser, e: Enumeration, move member: Binding, at: lex.Token,
                                  hint: str, move selected: (str, Vec<str>)) -> Expr fails { Diagnostic } {
     let (actual, args) = move selected
@@ -296,10 +320,16 @@ priv fn Parser.construct_variant(mut p: Parser, e: Enumeration, move member: Bin
         let multi = e.multi.contains(member.name)
         let fields: Vec<str> = [member.ty.clone()]
         if multi { fields = type_args(member.ty) }
+        if multi && member.ty.contains("#Projection") && (for b in params {
+            if b.ty == "" { break true }
+        } else { false }) {
+            let probe = p.clone()
+            if (try probe.infer_variant_fields(fields, params, at)) is .Ok(inferred) { params = move inferred }
+        }
         let values: Vec<str> = []
         for field in fields {
             if !values.is_empty() { p.expect(",")? }
-            let expected = substitute(field, params)
+            let expected = p.concrete_type(field, params, at)?
             if expected.starts_with("#Return<") {
                 for i in 0..params.len() {
                     if params[i].name == field { params[i].ty = "" }
@@ -307,8 +337,9 @@ priv fn Parser.construct_variant(mut p: Parser, e: Enumeration, move member: Bin
             }
             let value = p.expression(0, if expected.starts_with("#Return<") { "" } else { expected })?
             infer(mut params, field, value.ty, at)?
-            require_type(at, substitute(field, params), value.ty)?
+            require_type(at, p.concrete_type(field, params, at)?, value.ty)?
             p.variant_loan(member, values.len(), value, at)?
+            if field.contains("#Projection") { p.check_move(value, at)? }
             if scalar_reference(value.ty) { add_roots(mut roots, value) }
             values.push(stored_value(value))
         }
@@ -321,8 +352,11 @@ priv fn Parser.construct_variant(mut p: Parser, e: Enumeration, move member: Bin
         if param.ty == "" { fail error_at(at, "cannot infer enum parameter '${param.name}'") }
     }
     let ty = compound(e.name, [param.ty.clone() for param in params])
-    if !ty.contains("#Return<") { p.validate_type(ty)? }
-    Expr { code: "({ let variant: ${blood_type(ty)} = .${member.code}$payload; variant })", ty, roots }
+    if !ty.contains("#Return<") {
+        p.validate_type(ty)?
+        p.application_bounds(e.name, type_args(ty), e.generic, p.substitutions)?
+    }
+    Expr { code: "({ let variant: ${p.storage_type(ty)?} = .${member.code}$payload; variant })", ty, roots }
 }
 
 priv fn Parser.variant_loan(p: Parser, member: Binding, i: u64, value: Expr, at: lex.Token) fails { Diagnostic } {

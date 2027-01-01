@@ -125,7 +125,7 @@ priv fn Parser.infer_bound_pass(p: Parser, mut params: Vec<Binding>, at: lex.Tok
                 let entry = p.trait_impls[j]
                 if type_name(entry.name) != type_name(bound) { continue }
                 let .Some(args) = p.match_impl(j, params[i].ty, "", assumptions, obligations) else { continue }
-                let path = p.candidate_path(entry, args, bound)
+                let path = p.candidate_path(entry, args, bound, obligations)
                 if path == "" { continue }
                 let probe = params.clone()
                 if (try infer(mut probe, bound, path, at)).is_err() { continue }
@@ -284,6 +284,14 @@ fn Parser.match_impl(p: Parser, impl_index: u64, owner: str, bound: str,
             } else {
                 if alias.ty.contains("#Opaque<") && !b.type_lifetimes.is_empty() { continue }
                 if p.matches_associated(alias.ty, value, assumptions, path) { found = true }
+                else if b.ty.contains("#Projection") {
+                    let key = "#associated$impl_index<$owner, ${alias.name}>"
+                    if path.contains(key) { return .None }
+                    let next = path.clone()
+                    next.push(key)
+                    if (try p.concrete_type(b.ty, types, at, false, next)) is .Ok(actual) &&
+                        p.matches_associated(alias.ty, actual, assumptions, next) { found = true }
+                }
             }
         }
         // An inherited equality belongs to the parent implementation.
@@ -1018,7 +1026,7 @@ fn Parser.associated_bound(mut p: Parser, binders: Vec<str> = []) -> str fails {
 
 // Include requested associated values in a candidate so constraints such
 // as U: Source<Item = T> can infer T from the selected implementation.
-fn Parser.candidate_path(p: Parser, entry: TraitImpl, args: Vec<Binding>, bound: str) -> str {
+fn Parser.candidate_path(p: Parser, entry: TraitImpl, args: Vec<Binding>, bound: str, proof: Vec<str>) -> str {
     let head = substitute(p.trait_path(entry.owner, entry.name), args)
     if !bound.contains("#Assoc") { return head }
     let (_, aliases) = trait_parts(bound)
@@ -1026,10 +1034,13 @@ fn Parser.candidate_path(p: Parser, entry: TraitImpl, args: Vec<Binding>, bound:
     for alias in aliases {
         let field = ""
         for t in entry.associated {
-            if t.name == alias.name { field = t.ty.clone() }
+            if t.name == alias.name {
+                field = p.concrete_type(t.ty, args, p.tokens[0], false, proof) catch { Diagnostic { .. } => return "" }
+                break
+            }
         }
         if field == "" { return "" }
-        values.push("#Assoc${alias.name[6..]}<${substitute(field, args)}>")
+        values.push("#Assoc${alias.name[6..]}<$field>")
     }
     compound(type_name(head), values)
 }
@@ -1040,6 +1051,10 @@ priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, ar
                               at: lex.Token, require_static: bool, proof: Vec<str> = []) -> str fails { Diagnostic } {
     let ty = substitute(owner, args)
     let wanted = substitute(qualified, args)
+    let obligation = "#project<$ty, $wanted, $key>"
+    if proof.len() >= 48 || proof.contains(obligation) { fail error_at(at, "recursive associated type '$key' for $ty") }
+    let next = proof.clone()
+    next.push(obligation)
     if key == "Output" && (integer.valid(ty) || is_float(ty)) {
         let bound = wanted.clone()
         if bound == "" {
@@ -1084,7 +1099,7 @@ priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, ar
         if bound.starts_with("SliceIndex<") && p.builtin_bound(ty, bound) {
             let item = element(type_args(bound)[0])
             if item.contains("#ProjectionOutput<") { fail error_at(at, "recursive SliceIndex projection") }
-            return p.concrete_type(item, args, at)?
+            return p.concrete_type(item, args, at, require_static, next)?
         }
     }
     if key == "Target" && wanted == "Deref" && p.trait_index("Deref").is_none() {
@@ -1128,7 +1143,7 @@ priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, ar
         for field in entry.associated {
             if field.name != "Self::$key" { continue }
             // Unrelated blanket impls may depend on this projection.
-            let .Some(map) = p.match_impl(i, ty, wanted, [], proof) else { continue }
+            let .Some(map) = p.match_impl(i, ty, wanted, [], next) else { continue }
             let visible = wanted != ""
             if !visible {
                 let path = substitute(entry.name, map)
@@ -1141,9 +1156,11 @@ priv fn Parser.project_trait(p: Parser, key: str, owner: str, qualified: str, ar
             }
             if !visible { continue }
             if value != "" { fail error_at(at, "ambiguous associated type '$key'") }
-            value = substitute(field.ty, map)
+            value = p.concrete_type(field.ty, map, at, require_static, next)?
             if require_static {
-                if value.contains("&") && field.lifetime != "'static" { fail error_at(at, "associated type does not outlive 'static") }
+                if value.contains("&") && field.lifetime != "'static" {
+                    fail error_at(at, "associated type does not outlive 'static")
+                }
                 for label in field.type_lifetimes {
                     if label != "'static" { fail error_at(at, "associated type does not outlive 'static") }
                 }
@@ -1173,24 +1190,25 @@ fn Parser.check_ranked_projection(p: Parser, owner: str, path: str, lifetimes: V
     fail error_at(at, "cannot prove associated type for every callback lifetime")
 }
 
-fn Parser.concrete_type(p: Parser, ty: str, args: Vec<Binding>, at: lex.Token, require_static: bool = false) -> str fails { Diagnostic } {
+fn Parser.concrete_type(p: Parser, ty: str, args: Vec<Binding>, at: lex.Token,
+                        require_static: bool = false, proof: Vec<str> = []) -> str fails { Diagnostic } {
     if !ty.contains("#Projection") { return substitute(ty, args) }
     if is_ref(ty) {
         let prefix = if ty.starts_with("&mut ") { "&mut " } else { "&" }
-        return "$prefix${p.concrete_type(pointee(ty), args, at)?}"
+        return "$prefix${p.concrete_type(pointee(ty), args, at, require_static, proof)?}"
     }
     if ty.starts_with("[") {
         let inner = element(ty)
-        return "[${p.concrete_type(inner, args, at)?}${ty[inner.len()+1..]}"
+        return "[${p.concrete_type(inner, args, at, require_static, proof)?}${ty[inner.len()+1..]}"
     }
     if ty.starts_with("#Projection") {
         let parts = type_args(ty)
         let trait_name = if parts.len() > 1 { parts[1].clone() } else { "" }
-        let owner = if parts[0].contains("#Projection") { p.concrete_type(parts[0], args, at)? }
+        let owner = if parts[0].contains("#Projection") { p.concrete_type(parts[0], args, at, false, proof)? }
             else { parts[0].clone() }
-        return p.project_trait(type_name(ty)[11..].clone(), owner, trait_name, args, at, require_static)?
+        return p.project_trait(type_name(ty)[11..].clone(), owner, trait_name, args, at, require_static, proof)?
     }
     let concrete: Vec<str> = []
-    for item in type_args(ty) { concrete.push(p.concrete_type(item, args, at)?) }
+    for item in type_args(ty) { concrete.push(p.concrete_type(item, args, at, require_static, proof)?) }
     compound(type_name(ty), concrete)
 }
