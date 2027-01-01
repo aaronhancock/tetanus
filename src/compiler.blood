@@ -87,6 +87,7 @@ struct Function {
     hidden: str = "",
     opaque_view_return: bool = false,
     nested_return: str = "",
+    tree_return_checked: bool = false,
     unsafe_fn: bool = false,
     const_fn: bool = false,
     regions: Regions = Regions {},
@@ -117,6 +118,7 @@ struct Record {
 }
 
 struct Parser {
+    ordered_maps: bool = false,
     scalar_loan_cells: bool = false,
     local_box: str = "",
     edition2024: bool = false,
@@ -935,7 +937,8 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     }
     else if projection { out.push(" -> view ${p.storage_type(pointee(sig.result))?}") }
     else if sig.result != "()" { out.push(" -> ${p.storage_type(sig.result)?}") }
-    if projection || sig.opaque_view_return || native_option_view(sig.result) || (shared_slice(sig.result) && !promoted) {
+    if projection || sig.opaque_view_return || native_option_view(sig.result) ||
+        sig.result.starts_with("#TreeCursor<") || (shared_slice(sig.result) && !promoted) {
         let origins: Vec<str> = []
         for input in sig.regions.inputs {
             if sig.regions.outlives(input.1, sig.regions.output) { origins.push(input.0.clone()) }
@@ -1086,7 +1089,8 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         }
     }
     let borrow_aliases = identity_borrow_aliases(tokens)
-    let p = Parser { local_box, cell_mode, services, panic_tests, indirect, tokens, borrow_aliases, functions: [], records: [], enums: [], locals: [] }
+    let p = Parser { local_box, cell_mode, services, panic_tests, indirect, tokens, borrow_aliases, ordered_maps,
+                     functions: [], records: [], enums: [], locals: [] }
     if ordering { p.install_ordering() }
     if release { p.features.push("#release") }
     p.collect()?

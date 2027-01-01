@@ -464,33 +464,15 @@ fn Parser.enumerated_loop(mut p: Parser, start: lex.Token) -> str fails { Diagno
         p.reservations.truncate(p.reservations.len()-1)
         return "for $pair in ${source.code} { $unpack$body }"
     }
+    if hidden_iterator(source.ty) { source.ty = type_args(source.ty)[0].clone() }
     if source.ty.starts_with("&#BTreeMap<") {
         source = p.tree_cursor(source, "tt_btree_all(${source.code})")
     }
     if source.ty.starts_with("#TreeCursor<") {
-        p.check_move(source, start)?
-        if source.named_place { p.transfer_local(source.code) }
-        let args = type_args(source.ty)
-        let names = [index.clone(), name.clone()]
-        let unwrap = [key_ref, deref]
-        let base = p.locals.len()
-        let map = "tree_${p.pos}"
-        let lo = "lo_${p.pos}"
-        let hi = "hi_${p.pos}"
-        let i = "slot_${p.pos}"
-        let setup = "let ($map, $lo, $hi) = move (${source.code})\n${p.indent()}for $i in $lo..$hi { "
-        for slot in 0..2 {
-            if names[slot] == "_" { continue }
-            if unwrap[slot] && !p.copy_capture(args[slot]) {
-                fail error_at(start, "reference pattern requires a Copy value")
-            }
-            let item = if unwrap[slot] { args[slot].clone() } else { "&${args[slot]}" }
-            let local = p.bind(names[slot], item, false)
-            if !unwrap[slot] { p.locals[p.locals.len()-1].roots = source.roots.clone() }
-            setup.push("let $local = $map.entries[$i].$slot; ")
-        }
-        let body = p.iter_body(start, base, source.roots)?
-        return "$setup$body }"
+        return p.tree_cursor_loop([
+            IterPattern { name: index.clone(), deref: key_ref, writable: false },
+            IterPattern { name: name.clone(), deref, writable: false },
+        ], source, start)?
     }
     let stored = source.ty.starts_with("#MapCursor<")
     if stored || source.ty.starts_with("#MapEntries<") || source.ty.starts_with("&HashMap<") {

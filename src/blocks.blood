@@ -658,7 +658,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         p.locals[i].loan_end = end
         return "let $code = ${value.code}"
     }
-    if value.ty.starts_with("#TreeCursor<") {
+    if tree_cursor_type(value.ty) {
         if value.named_place { p.transfer_local(value.code) }
         return "let $code = move ${value.code}"
     }
@@ -1304,6 +1304,9 @@ fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {
         }
         let first = p.expression(0, range_hint)?
         if hidden_iterator(first.ty) { first.ty = type_args(first.ty)[0].clone() }
+        if first.ty.starts_with("#TreeCursor<") {
+            return p.tree_cursor_loop([IterPattern { name, writable, deref }], first, start)?
+        }
         if p.at("..") && p.tokens[p.pos+1].text == "{" { return p.open_range_loop(name, first, first_token)? }
         if first.ty == "#TcpIncoming" { return p.incoming_loop(IterPattern { name, writable, deref }, first, start)? }
         if first.ty.starts_with("Receiver<") {

@@ -153,6 +153,80 @@ fn Parser.tree_cursor(p: Parser, recv: Expr, code: str) -> Expr {
     Expr { code: code.clone(), ty: compound("#TreeCursor", type_args(pointee(recv.ty))), roots: borrow_roots(recv) }
 }
 
+fn tree_cursor_item(ty: str) -> str {
+    let args = type_args(ty)
+    if args.len() == 3 { return "&${args[if args[2] == "#TreeKey" { 0u64 } else { 1u64 }]}" }
+    "(&${args[0]}, &${args[1]})"
+}
+
+fn tree_cursor_type(ty: str) -> bool {
+    ty.starts_with("#TreeCursor<") ||
+        (ty.starts_with("#Hidden") && type_args(ty)[0].starts_with("#TreeCursor<"))
+}
+
+fn Parser.tree_cursor_method(mut p: Parser, cursor: Expr) -> Expr fails { Diagnostic } {
+    let at = p.take()?
+    p.expect("(")?
+    p.check_move(cursor, at)?
+    if cursor.named_place { p.transfer_local(cursor.code) }
+    if at.text == "count" {
+        p.finish_args()?
+        return expr("({ let (_, lo, hi) = move (${cursor.code}); hi - lo })", "usize")
+    }
+    let args = type_args(cursor.ty)
+    if at.text != "map" || args.len() != 2 { fail error_at(at, "unsupported ordered map iterator method") }
+    // A component projection is lazy and preserves the provenance of
+    // the reference. Its selector is static; the cursor need not change.
+    let _ = p.eat("move")
+    p.expect("|")?
+    p.expect("(")?
+    let key = p.ident()?
+    p.expect(",")?
+    let value = p.ident()?
+    let _ = p.eat(",")
+    p.expect(")")?
+    p.expect("|")?
+    if key == value && key != "_" { fail error_at(at, "duplicate iterator callback binding") }
+    let block = p.eat("{")
+    let selected = p.ident()?
+    if block { p.expect("}")? }
+    p.finish_args()?
+    if selected == "_" || (selected != key && selected != value) {
+        fail error_at(at, "ordered iterator map needs a key or value projection")
+    }
+    args.push(if selected == key { "#TreeKey" } else { "#TreeValue" })
+    Expr { code: "(move ${cursor.code})", ty: compound("#TreeCursor", args), roots: cursor.roots.clone() }
+}
+
+fn Parser.tree_cursor_loop(mut p: Parser, bindings: Vec<IterPattern>, source: Expr, at: lex.Token) -> str fails { Diagnostic } {
+    p.check_move(source, at)?
+    if source.named_place { p.transfer_local(source.code) }
+    let args = type_args(source.ty)
+    let projected = args.len() == 3
+    if projected != (bindings.len() == 1) { fail error_at(at, "ordered iterator pattern has the wrong arity") }
+    let base = p.locals.len()
+    let map = "tree_${p.pos}"
+    let lo = "lo_${p.pos}"
+    let hi = "hi_${p.pos}"
+    let i = "slot_${p.pos}"
+    let setup = "let ($map, $lo, $hi) = move (${source.code})\n${p.indent()}for $i in $lo..$hi { "
+    for n in 0..bindings.len() {
+        let binding = bindings[n]
+        if binding.name == "_" { continue }
+        let field = if projected { if args[2] == "#TreeKey" { 0u64 } else { 1u64 } } else { n }
+        let ty = args[field]
+        if binding.deref && !copy_scalar(ty) && ty != "&str" {
+            fail error_at(at, "reference pattern requires a Copy value")
+        }
+        let item = if binding.deref { ty.clone() } else { "&$ty" }
+        let local = p.bind(binding.name, item, binding.writable)
+        if !binding.deref { p.locals[p.locals.len()-1].roots = source.roots.clone() }
+        setup.push("let $local = $map.entries[$i].$field; ")
+    }
+    let body = p.iter_body(at, base, source.roots)?
+    "$setup$body }"
+}
+
 fn ordered_map_code() -> str {
     r#"
 struct TtBTreeMap<K, V> { entries: Vec<(K, V)> }

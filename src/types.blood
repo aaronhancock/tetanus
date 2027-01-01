@@ -194,7 +194,7 @@ fn blood_type(ty: str) -> str {
         let base = type_name(ty)
         if base == "#Heap" { return compound("std.BinaryHeap", args) }
         if base == "#BTreeMap" { return compound("TtBTreeMap", args) }
-        if base == "#TreeCursor" { return "(view ${compound("TtBTreeMap", args)}, u64, u64)" }
+        if base == "#TreeCursor" { return "(view TtBTreeMap<${args[0]}, ${args[1]}>, u64, u64)" }
         if hash_name(base) { return compound(hash_target(base), args) }
         if base == "" || base == "Option" || base == "Vec" || base == "Box" || base == "Result" {
             return compound(base, args)
@@ -619,6 +619,10 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
     }
     if ty.starts_with("#SliceIter<") || ty.starts_with("#Iter<") || ty.starts_with("#Range<") { return p.validate_type(type_args(ty)[0])? }
     if ty.starts_with("#Sequence<") { return p.validate_type(type_args(ty)[0])? }
+    if ty.starts_with("#TreeCursor<") {
+        let args = type_args(ty)
+        return p.validate_ordered_map("#BTreeMap<${args[0]}, ${args[1]}>")?
+    }
     if ty.starts_with("#Reverse<") { return p.validate_type(type_args(ty)[0])? }
     if ty.starts_with("#Mapped<") {
         let parts = type_args(ty)

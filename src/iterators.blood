@@ -20,7 +20,7 @@ fn double_ended_sequence(ty: str) -> bool {
 fn iterator_type(ty: str) -> bool {
     ty.starts_with("#Iter<") || ty.starts_with("#Range<") || ty.starts_with("#Sequence<") ||
         ty.starts_with("#Reverse<") || ty.starts_with("#Adapter<") || ty.starts_with("#AdaptedLoop<") ||
-        ty.starts_with("#Mapped<")
+        ty.starts_with("#Mapped<") || ty.starts_with("#TreeCursor<")
 }
 
 // A map owns its source and carries the selected callback in its Rust
@@ -135,6 +135,7 @@ fn iterator_binding(code: str, value: Expr) -> str {
 }
 
 fn Parser.resume_iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
+    if recv.ty.starts_with("#TreeCursor<") { return p.tree_cursor_method(recv)? }
     if recv.ty.starts_with("#Adapter<") { fail p.error("chain a stored adapter directly to its consumer") }
     if recv.ty.starts_with("#Mapped<") {
         if p.eat("map") { return p.stored_map(recv)? }

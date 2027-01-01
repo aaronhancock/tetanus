@@ -498,7 +498,55 @@ fn main() {
 }
 """
 
-ACCEPT = [ordered_map, ordered_map_borrow, ordered_map_lookup, nested_reborrow, disjoint_update, heap, temporary_conditions, mutable_callbacks, callback_context, nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
+opaque_ordered_range = """
+use std::collections::BTreeMap;
+
+struct Entries { map: BTreeMap<i32, Box<String>> }
+
+impl Entries {
+    fn pairs<'a>(&'a self) -> impl Iterator<Item = (&'a i32, &'a Box<String>)> + 'a {
+        self.map.range(2..=3)
+    }
+    fn values<'a>(&'a self) -> impl Iterator<Item = &'a Box<String>> + 'a {
+        self.pairs().map(|(_, data)| data)
+    }
+}
+
+fn main() {
+    let mut map = BTreeMap::new();
+    map.insert(3, Box::new(String::from("three")));
+    map.insert(1, Box::new(String::from("one")));
+    map.insert(2, Box::new(String::from("two")));
+    let mut entries = Entries { map };
+    let values = entries.values();
+    for value in values {
+        println!("{}", **value);
+    }
+    for (key, value) in entries.pairs() {
+        println!("{} {}", key, **value);
+    }
+    entries.map.remove(&2);
+    println!("{}", entries.values().count());
+}
+"""
+
+ordered_range_forward_return = """
+use std::collections::BTreeMap;
+fn values(table: &BTreeMap<i32, i32>) -> impl Iterator<Item = &i32> + '_ {
+    return pairs(table).map(|(_key, value)| { value });
+}
+fn pairs(table: &BTreeMap<i32, i32>) -> impl Iterator<Item = (&i32, &i32)> + '_ {
+    table.iter()
+}
+fn main() {
+    let mut t = BTreeMap::new();
+    t.insert(3, 60);
+    t.insert(1, 40);
+    for v in values(&t) { println!("{}", *v); }
+}
+"""
+
+ACCEPT = [opaque_ordered_range, ordered_range_forward_return, ordered_map, ordered_map_borrow, ordered_map_lookup, nested_reborrow, disjoint_update, heap, temporary_conditions, mutable_callbacks, callback_context, nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
           reassign, wrappers, sharing, typed, array_keys, large_keys]
 
 REJECT = {
@@ -552,6 +600,24 @@ fn bad() -> BTreeMap<i32, &'static String> {
 }
 fn main() {}
 """
+
+REJECT["opaque_ordered_range_escape"] = """
+use std::collections::BTreeMap;
+fn bad() -> impl Iterator<Item = (&'static i32, &'static i32)> {
+    let mut table = BTreeMap::new();
+    table.insert(1, 2);
+    table.iter()
+}
+fn main() { let _ = bad(); }
+"""
+REJECT["opaque_ordered_range_outlives"] = """
+use std::collections::BTreeMap;
+fn bad<'a>(table: &'a BTreeMap<i32, i32>) -> impl Iterator<Item = (&'a i32, &'a i32)> + 'static {
+    table.iter()
+}
+fn main() {}
+"""
+REJECT["opaque_ordered_range_live_loan"] = opaque_ordered_range.replace("let values = entries.values();", "let values = entries.values(); entries.map.clear();")
 
 DEREF = """
 use std::ops::Deref;
