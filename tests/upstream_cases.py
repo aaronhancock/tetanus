@@ -795,6 +795,33 @@ fn main() {
 
 def run(driver, work):
     runtime = {"drop_order": DROP, "inference": INFERENCE, "boxed": BOXED}
+    runtime["recursive_enum_forward_borrow_alias"] = """
+enum Node<'a> { Link(Link<'a>), End(i32) }
+type Link<'a> = NodeRef<'a>;
+type NodeRef<'a> = &'a Node<'a>;
+fn relay<'a>(node: Link<'a>) -> Link<'a> { node }
+fn score(node: Link) -> i32 {
+    match *node {
+        Node::Link(next) => score(next),
+        Node::End(value) => value,
+    }
+}
+struct Context<'a> { bias: &'a i32 }
+impl<'a> Context<'a> {
+    fn score(&mut self, node: Link) -> i32 { score(node) + *self.bias }
+    fn short(&mut self, node: Link) -> i32 {
+        let local = Node::Link(node);
+        self.score(&local)
+    }
+}
+fn main() {
+    let leaf = Node::End(40);
+    let chain = Node::Link(relay(&leaf));
+    let bias = 2;
+    let mut context = Context { bias: &bias };
+    println!("{}", context.short(&chain));
+}
+"""
     runtime["explicit_generic_patterns"] = """
 use std::default::Default;
 #[derive(Default)]

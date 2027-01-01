@@ -299,8 +299,29 @@ fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, param
             }
         }
     }
-    if result.starts_with("&") && arrow+2 < p.pos {
-        if explicit_lifetime(p.tokens[arrow+2]) { r.output = p.tokens[arrow+2].text.clone() }
+    if result.starts_with("&") && arrow+1 < p.pos {
+        if p.borrow_alias_region(arrow+1) is .Some(label) {
+            r.output = label.clone()
+            if r.output == "" {
+                if !params.is_empty() && params[0].name == "self" && is_ref(params[0].ty) {
+                    r.output = r.inputs[0].1.clone()
+                } else {
+                    let candidates: Vec<str> = []
+                    for i in 0..r.inputs.len() {
+                        let input = r.inputs[i].1
+                        if input != "" && !candidates.contains(input) { candidates.push(input.clone()) }
+                        for lifetime in params[i].type_lifetimes {
+                            if lifetime != "'_" && !lifetime.starts_with("#late") && !candidates.contains(lifetime) {
+                                candidates.push(lifetime.clone())
+                            }
+                        }
+                    }
+                    if candidates.len() != 1 { fail error_at(p.tokens[arrow+1], "cannot elide the borrow alias result lifetime") }
+                    r.output = candidates[0].clone()
+                }
+            }
+            r.output_args = [r.output.clone()]
+        } else if arrow+2 < p.pos && explicit_lifetime(p.tokens[arrow+2]) { r.output = p.tokens[arrow+2].text.clone() }
         else {
             for input in r.inputs { if input.1 != "" { r.output = input.1.clone(); break } }
         }
@@ -682,7 +703,7 @@ fn borrow_roots(v: Expr) -> Vec<str> {
 
 fn Regions.require(r: Regions, v: Expr, lifetime: str, at: lex.Token) fails { Diagnostic } {
     if lifetime == "" || lifetime == "'_" || v.ty == "!" { return }
-    if lifetime != "'static" && !lifetime.starts_with("#") && !r.declared.contains(lifetime) {
+    if lifetime != "'static" && !lifetime.starts_with("#") && !r.declared.contains(lifetime) && !r.owner_args.contains(lifetime) {
         fail error_at(at, "undeclared lifetime $lifetime")
     }
     for field in r.fields {
@@ -821,6 +842,7 @@ fn Parser.borrow_argument(p: Parser, f: Function, index: u64, v: Expr, at: lex.T
 }
 
 fn Parser.field_lifetime(p: Parser) -> str {
+    if p.borrow_alias_region(p.pos) is .Some(label) { return label.clone() }
     if sequence_at(p.tokens, p.pos, ["Box", "<", "dyn"]) &&
         (p.tokens[p.pos+3].text == "Fn" || p.tokens[p.pos+3].text == "FnMut" || p.tokens[p.pos+3].text == "FnOnce") {
         let labels = p.type_lifetimes(p.pos)

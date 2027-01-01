@@ -9,6 +9,12 @@ fn explicit_lifetime(t: lex.Token) -> bool {
 fn Parser.field_type(mut p: Parser, declared: Vec<str>, variant: bool) -> str fails { Diagnostic } {
     let begin = p.pos
     let ty = p.read_type()?
+    if p.borrow_alias_region(begin) is .Some(label) {
+        if label == "" { fail error_at(p.tokens[begin], "borrowed field needs an explicit lifetime") }
+        if !variant && label != "'static" && !declared.contains(label) {
+            fail error_at(p.tokens[begin], "undeclared lifetime $label")
+        }
+    }
     for i in begin..p.pos {
         let token = p.tokens[i]
         if boxed_signature(ty).is_some() && token.kind == "lifetime" && token.late == 0 &&

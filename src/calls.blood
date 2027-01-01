@@ -336,6 +336,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     let restore = ""
     let loan_input = pointer_source(pointer_contract)
     let exclusive_root = ""
+    let region_receiver = receiver.clone()
     if receiver is .Some(original) {
         let v = original.clone()
         if f.params.is_empty() || f.params[0].name != "self" { fail error_at(at, "expected a method with self") }
@@ -597,6 +598,11 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             add_roots(mut roots, value)
         }
         p.borrow_argument(f, i, value, at, mut roots)?
+        if region_receiver is .Some(owner) {
+            p.check_recursive_receiver_loan(f, owner, value, i, at)?
+        } else if i == 0 && f.params[0].name == "self" {
+            region_receiver = .Some(value.clone())
+        }
         if !is_ref(ty) { p.consume_opaque_view(value) }
         // A pointer can shorten a static return to an argument loan.
         // Callers see the pointer's promise, even for a known target.

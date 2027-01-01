@@ -503,6 +503,9 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         return "// raw borrow of a scalar place"
     }
     let code = p.bind(name, value.ty, writable)
+    if !p.borrow_aliases.is_empty() && p.tokens[type_start-1].text == ":" && p.record(value.ty).is_some() {
+        p.locals[p.locals.len()-1].type_lifetimes = p.type_lifetimes(type_start)
+    }
     if writable && !by_ref && p.scalar_loan_local(name, value.ty) {
         p.locals[p.locals.len()-1].scalar_loan = code.clone()
         return "let $code = std.cell.Cell.new(${value.code})"

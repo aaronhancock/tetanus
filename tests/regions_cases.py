@@ -11,7 +11,57 @@ WRITER = REF + "impl<'x> View<'x>{fn touch(&'x mut self){}}"
 
 # Each row changes the constraint that makes the first program legal.
 TREE = "enum Tree<'a>{Leaf(i32),Pair(&'a Tree<'a>,&'a Tree<'a>)}"
+ALIASED_TREE = """
+enum Node<'a> { Link(Link<'a>), End(i32) }
+type Link<'a> = NodeRef<'a>;
+type NodeRef<'a>=&'a Node<'a>;
+"""
+ALIAS_RECEIVER = """
+struct Context<'a> { data: &'a i32 }
+impl<'a> Context<'a> {
+    fn take(&mut self, _: Link) {}
+    fn shorter(&mut self, node: Link) {
+        let local = Node::Link(node);
+        self.take(&local);
+    }
+}
+"""
+ALIAS_CONTEXT = "struct Context<'a>{data:&'a i32} impl<'a> Context<'a>{fn take(&mut self, _: Link<'a>){}}"
 CASES = {
+    "forward_borrow_alias_return": (
+        ALIASED_TREE + "fn f<'a>(node: Link<'a>) -> Link<'a> { node }",
+        ALIASED_TREE + "fn f<'a>(node: Link<'a>) -> Link<'static> { node }",
+    ),
+    "forward_borrow_alias_static_argument": (
+        ALIASED_TREE + "fn accept(_: Link<'static>) {} fn f(x: Link<'static>) { accept(x); }",
+        ALIASED_TREE + "fn accept(_: Link<'static>) {} fn f(x: Link) { accept(x); }",
+    ),
+    "forward_borrow_alias_outlives": (
+        ALIASED_TREE + "fn f<'a: 'b, 'b>(node: Link<'a>, _: Link<'b>) -> Link<'b> { node }",
+        ALIASED_TREE + "fn f<'a, 'b>(node: Link<'a>, _: Link<'b>) -> Link<'b> { node }",
+    ),
+    "forward_borrow_alias_elision": (
+        ALIASED_TREE + "fn f(node: Link) -> Link { node }",
+        ALIASED_TREE + "fn f(node: Link, _: Link) -> Link { node }",
+    ),
+    "forward_borrow_alias_mutable_receiver": (
+        ALIASED_TREE + ALIAS_RECEIVER,
+        ALIASED_TREE + ALIAS_RECEIVER.replace("self, _: Link)", "self, _: Link<'a>)"),
+    ),
+    "forward_borrow_alias_local_receiver": (
+        ALIASED_TREE + ALIAS_CONTEXT
+        + "fn f(){let bias=1;let mut ctx=Context{data:&bias};let outer=Node::End(0);ctx.take(&outer);}",
+        ALIASED_TREE + ALIAS_CONTEXT
+        + "fn f(){let bias=1;let mut ctx=Context{data:&bias};let outer=Node::End(0);"
+        "{let inner=Node::End(1);ctx.take(&inner);}ctx.take(&outer);}",
+    ),
+    "forward_borrow_alias_returned_receiver": (
+        ALIASED_TREE + ALIAS_CONTEXT
+        + "fn f<'a>(bias:&'a i32,node:Link<'a>)->Context<'a>{let mut ctx=Context{data:bias};ctx.take(node);ctx}",
+        ALIASED_TREE + ALIAS_CONTEXT
+        + "fn f<'a>(bias:&'a i32)->Context<'a>{let mut ctx=Context{data:bias};"
+        "let node=Node::End(0);ctx.take(&node);ctx}",
+    ),
     "trait_object_outlives": (
         "trait A<'a>:'a{} struct Wrap<'a,'b:'a>{x:Box<dyn A<'a>+'b>}",
         "trait A<'a>:'a{} struct Wrap<'a,'b>{x:Box<dyn A<'a>+'b>}",

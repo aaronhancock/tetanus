@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 905/987 standalone programs that passed rustc metadata checks (+376 since 0.22), rejected 1,311/1,311 invalid ones and matched 552/572 valid run-pass programs (+209). The [reviewed list](../tests/upstream-runtime.csv) includes 491 nonempty and 61 empty entry points. All earlier compile agreements and runtime matches held. The remaining 82 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 906/987 standalone programs that passed rustc metadata checks (+377 since 0.22), rejected 1,311/1,311 invalid ones and matched 553/572 valid run-pass programs (+210). The [reviewed list](../tests/upstream-runtime.csv) includes 491 nonempty and 62 empty entry points. All earlier compile agreements and runtime matches held. The remaining 81 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
 Four remaining check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The upstream `regions/regions-scope-chain-example` program now builds and runs. A forward type alias or chain of aliases can carry the same lifetime on a shared reference and its recursive enum referent. The [region tests](../tests/regions_cases.py) verify elision and outlives bounds, and reject borrows that would escape through a returned reference or a mutable receiver. This path covers aliases that forward one lifetime. General alias substitution and non-lexical lifetime inference remain open.
 
 The upstream `pattern/issue-22546` program matches Rust at runtime. Explicit type arguments on tuple and named record patterns can constrain the initializer, including a generic `Default::default()` call. Qualified associated-type projections are resolved in record patterns, and brace patterns can ignore all fields of a standard `Option` or `Result` variant. A record pattern can move a field while leaving its siblings available. The [differential tests](../tests/upstream_cases.py) check partial moves and reject incorrect type arguments and access to the moved field.
 
@@ -843,10 +845,10 @@ These results cover the current compiler. The runtime denominator includes valid
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 56/60 | 133/133 | 31/32 | 4 |
-| regions | 82/88 | 104/104 | 60/63 | 6 |
+| regions | 83/88 | 104/104 | 61/63 | 5 |
 | traits | 195/210 | 189/189 | 134/140 | 15 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 905/987 | 1311/1311 | 552/572 | 82 |
+| Total | 906/987 | 1311/1311 | 553/572 | 81 |
 
 ## Language changes in 0.22
 

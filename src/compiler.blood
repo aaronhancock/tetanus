@@ -7,6 +7,7 @@ pub struct Diagnostic {
 }
 
 struct Binding {
+    scope_depth: u64 = std.u64.MAX,
     scalar_loan: str = "",
     callback_field: str = "",
     subpattern: str = "",
@@ -142,6 +143,7 @@ struct Parser {
     conversion_error: str = "",
     iterator_item: str = "",
     aliases: Vec<Binding> = [],
+    borrow_aliases: Map<str, str> = Map.new<str, str>(),
     imported: Vec<Binding> = [],
     path_imports: Vec<str> = [],
     delayed_impls: Vec<(u64, bool)> = [],
@@ -416,7 +418,7 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
 
 fn Parser.bind(mut p: Parser, name: str, ty: str, writable: bool) -> str {
     let code = "v${p.locals.len()}_$name"
-    p.locals.push(Binding { name: name.clone(), code: code.clone(), ty: ty.clone(), writable })
+    p.locals.push(Binding { name: name.clone(), code: code.clone(), ty: ty.clone(), writable, scope_depth: p.depth })
     code
 }
 
@@ -1049,7 +1051,8 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
             if !services.contains(capability) { services.push(", $capability") }
         }
     }
-    let p = Parser { local_box, cell_mode, services, panic_tests, indirect, tokens, functions: [], records: [], enums: [], locals: [] }
+    let borrow_aliases = identity_borrow_aliases(tokens)
+    let p = Parser { local_box, cell_mode, services, panic_tests, indirect, tokens, borrow_aliases, functions: [], records: [], enums: [], locals: [] }
     if ordering { p.install_ordering() }
     if release { p.features.push("#release") }
     p.collect()?
