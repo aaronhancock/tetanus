@@ -46,6 +46,10 @@ fn Parser.hash_import(mut p: Parser) fails { Diagnostic } {
     if p.eat("*") {
         p.imported.push(Binding { name: "btree_map", ty: "#BTreeModule", code: "", private_scope: p.tokens[p.pos-1].scope.clone() })
         p.imported.push(Binding { name: "BinaryHeap", ty: "#Heap", code: "" })
+        for name in ["LinkedList","VecDeque"] {
+            let scope = p.tokens[p.pos-1].scope.clone()
+            p.imported.push(Binding {name:name.clone(),ty:"#Deque",code:name.clone(),private_scope:scope})
+        }
         p.imported.push(Binding { name: "BTreeSet", ty: "#BTreeSet", code:"", private_scope:p.tokens[p.pos-1].scope.clone() })
         p.imported.push(Binding { name: "BTreeMap", ty: "#BTreeMap", code: "", private_scope: p.tokens[p.pos-1].scope.clone() })
         p.expect(";")?
@@ -66,7 +70,11 @@ fn Parser.hash_import(mut p: Parser) fails { Diagnostic } {
             let kind = if direct { "#BTreeEntry" } else { "#BTreeModule" }
             p.imported.push(Binding { name: label, ty: kind, code: "", private_scope: at.scope.clone() })
         }
-        if (!hash_name(name) && name != "BinaryHeap" && name != "BTreeMap" && name != "BTreeSet" && name != "btree_map") || names.contains(name) {
+        if name == "LinkedList" || name == "VecDeque" {
+            let label = if p.eat("as") { p.ident()? } else { name.clone() }
+            if label != "_" { p.imported.push(Binding {name:label,ty:"#Deque",code:name.clone(),private_scope:at.scope.clone()}) }
+        }
+        if (!hash_name(name) && name != "LinkedList" && name != "VecDeque" && name != "BinaryHeap" && name != "BTreeMap" && name != "BTreeSet" && name != "btree_map") || names.contains(name) {
             fail p.error("unknown or duplicate collection '$name'")
         }
         names.push(name)
@@ -74,6 +82,107 @@ fn Parser.hash_import(mut p: Parser) fails { Diagnostic } {
     }
     if grouped { p.expect("}")? }
     p.expect(";")?
+}
+
+fn Parser.deque_path(p: Parser, at: lex.Token, start: u64) -> (str,u64) {
+    if at.text == "std" && start+3 < p.tokens.len() && sequence_at(p.tokens,start,["::","collections","::"]) {
+        let name = p.tokens[start+3].text
+        if name == "LinkedList" || name == "VecDeque" { return ("#$name",4) }
+    }
+    for b in p.imported {
+        if b.ty == "#Deque" && b.name == at.text && b.private_scope == at.scope { return ("#${b.code}",0) }
+    }
+    ("",0)
+}
+
+fn deque_type(ty: str) -> bool {
+    ty.starts_with("#LinkedList<") || ty.starts_with("#VecDeque<")
+}
+
+fn deque_payload(kind: str, item: str) -> str {
+    // Keep LinkedList elements in stable, separately owned allocations even
+    // when growing the index of nodes. VecDeque uses Blood's ring directly.
+    if kind == "#LinkedList" { "Box<${blood_type(item)}>" } else { blood_type(item) }
+}
+
+fn deque_element(item: str, at: lex.Token) fails { Diagnostic } {
+    if item != "_" && item != "String" && item != "bool" && item != "char" && !integer.valid(item) {
+        fail error_at(at,"unsupported deque element '$item'")
+    }
+}
+
+fn Parser.deque_new(mut p: Parser, kind: str, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let item = if p.at("<") {
+        let args = p.type_list()?
+        if args.len() != 1 { fail error_at(at,"expected one element type") }
+        p.expect("::")?
+        args[0].clone()
+    } else if type_name(hint) == kind { type_args(hint)[0].clone() } else { "_" }
+    deque_element(item,at)?
+    let name = p.ident()?
+    p.expect("(")?
+    let method = "new"
+    let size = ""
+    if name == "with_capacity" && kind == "#VecDeque" {
+        method = name.clone()
+        size = p.arg_code("usize")?
+        p.finish_args()?
+    } else {
+        if name != "new" && name != "default" { fail error_at(at,"unsupported constructor on '$kind'") }
+        p.expect(")")?
+    }
+    let generics = if item == "_" { "" } else { "<${deque_payload(kind,item)}>" }
+    expr("std.VecDeque.$method$generics($size)","$kind<$item>")
+}
+
+fn Parser.deque_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let ty = pointee(recv.ty)
+    let kind = type_name(ty)
+    let item = type_args(ty)[0]
+    let name = at.text
+    let code = recv.code
+    let list = kind == "#LinkedList"
+    let push = name == "push_front" || name == "push_back"
+    let pop = name == "pop_front" || name == "pop_back"
+    if !push && !pop && name != "clear" && name != "len" && name != "is_empty" && name != "front" &&
+        name != "back" && p.has_trait_method(ty,name) { return p.trait_method(recv,at,hint)? }
+    if push || pop || name == "clear" {
+        let writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable || !recv.named_place }
+        if !writable { fail error_at(at,"'$name' requires a mutable collection") }
+    }
+    p.expect("(")?
+    if push {
+        let v = p.expression(0,item)?
+        p.finish_args()?
+        require_type(at,item,v.ty)?
+        deque_element(v.ty,at)?
+        if item == "_" {
+            let index = for i in 0..p.locals.len() { if p.locals[i].code == code && p.locals[i].ty == ty { break i } }
+                else { fail error_at(at,"expected element type annotation") }
+            p.locals[index].ty = "$kind<${v.ty}>"
+        }
+        p.check_move(v,at)?
+        if v.named_place && !p.copy_capture(v.ty) { p.transfer_local(v.code) }
+        let arg = if list { "Box.new(${stored_value(v)})" } else { stored_value(v) }
+        return expr("$code.$name($arg)","()")
+    }
+    p.expect(")")?
+    if item == "_" { fail error_at(at,"cannot infer collection element") }
+    let call = "$code.$name()"
+    if name == "len" { return expr(call,"usize") }
+    if name == "is_empty" { return expr(call,"bool") }
+    if name == "clear" { return expr(call,"()") }
+    if pop {
+        let target = blood_type(item)
+        if list { return expr("({ let value: Option<$target> = match move $call { .Some(node) => .Some(node.into_inner()), .None => .None }; value })","Option<$item>") }
+        return expr(call,"Option<$item>")
+    }
+    if (name == "front" || name == "back") && copy_scalar(item) {
+        let read = if list { "node.view().clone()" } else { "node.clone()" }
+        let roots: Vec<str> = if recv.named_place || is_ref(recv.ty) { borrow_roots(recv) } else { ["#temporary"] }
+        return Expr {code:"({ let value: Option<${blood_type(item)}> = match $call { .Some(node) => .Some($read), .None => .None }; value })",ty:"Option<&$item>",roots}
+    }
+    fail error_at(at,"unsupported method '$name' on '$ty'")
 }
 
 fn Parser.heap_imported(p: Parser) -> bool {

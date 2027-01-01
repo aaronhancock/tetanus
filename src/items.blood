@@ -193,7 +193,7 @@ fn Parser.constant(mut p: Parser, scope: str, interface: str) fails { Diagnostic
         if immutable_static { fail p.error("raw pointers do not implement Sync") }
         p.validate_type(ty)?
     }
-    let borrowed = shared_slice(ty) && p.constant_data(element(pointee(ty)), !immutable_static)
+    let borrowed = ty == "&[&str]" || (shared_slice(ty) && p.constant_data(element(pointee(ty)), !immutable_static))
     let atomic_static = immutable_static && atomic_type(ty)
     if !atomic_static && !borrowed && !integer_pointer(ty) && !p.constant_data(ty, !immutable_static) && ty != "&str" &&
         (immutable_static || !p.constant_variant(ty, p.owner, p.pos+1)) {

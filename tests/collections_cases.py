@@ -777,6 +777,16 @@ use std::collections::BTreeSet;
 struct Key { value: i32 }
 fn main() { let mut set = BTreeSet::new(); set.insert(Key { value: 7 }); }
 """
+REJECT["linked_list_live_front_loan"] = """
+use std::collections::LinkedList;
+fn main() {
+    let mut list = LinkedList::new();
+    list.push_back(String::from("front"));
+    let front = list.front().unwrap();
+    list.pop_front();
+    println!("{}", front);
+}
+"""
 REJECT["ordered_map_escaping_value"] = """
 use std::collections::BTreeMap;
 fn bad() -> BTreeMap<i32, &'static String> {

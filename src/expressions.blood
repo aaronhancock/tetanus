@@ -498,6 +498,11 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     if t.kind == "api" { return p.library_call(t, hint)? }
     let name = t.text
     if t.kind == "id" {
+        let (deque,extra_parts) = p.deque_path(t,p.pos)
+        if deque != "" && sequence_at(p.tokens,p.pos+extra_parts,["::"]) {
+            p.pos += extra_parts+1
+            return p.deque_new(deque,t,hint)?
+        }
         let (ct,words) = p.c_string_path(t,p.pos)
         if ct == "#CString" && sequence_at(p.tokens,p.pos+words,["::","new","("]) {
             p.pos += words+3

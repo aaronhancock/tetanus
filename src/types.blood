@@ -130,6 +130,7 @@ fn view_tuple_type(ty: str) -> str {
 }
 
 fn blood_type(ty: str) -> str {
+    if deque_type(ty) { return "std.VecDeque<${deque_payload(type_name(ty),type_args(ty)[0])}>" }
     if ty == "#CString" || ty == "#CStr" { return "Vec<u8>" }
     if ty == "#NulError" { return "(u64, Vec<u8>)" }
     if wrapping_type(ty) || ty.starts_with("#NonZero<") || ty.starts_with("#CmpReverse<") { return blood_type(type_args(ty)[0]) }
@@ -321,6 +322,13 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
     if p.tokens[p.pos].kind == "async_output" {
         let token = p.take()?
         return "#AsyncOutput${token.async_output}"
+    }
+    let (deque,words) = p.deque_path(p.tokens[p.pos],p.pos+1)
+    if deque != "" {
+        p.pos += words+1
+        let args = p.type_list()?
+        if args.len() != 1 { fail p.error("expected one collection element type") }
+        return compound(deque,args)
     }
     let (c_type,c_words) = p.c_string_path(p.tokens[p.pos],p.pos+1)
     if c_type != "" { p.pos += c_words+1; return c_type }
@@ -818,6 +826,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
         p.object_context(path, [], false)?
         return
     }
+    if deque_type(ty) { return deque_element(type_args(ty)[0],p.tokens[0])? }
     if ty.starts_with("#Heap<") { let _ = heap_item(ty, p.tokens[0])?; return }
     if hash_name(type_name(ty)) { return p.validate_hash(ty)? }
     if ty.starts_with("#BTreeSet<") { return p.validate_type(type_args(ty)[0])? }

@@ -1098,6 +1098,8 @@ Eligibility for API lowering requires `--trusted --reachable`, the crates.io ide
 
 The [standard-library comparison](../tests/pass/serde_std_support.rs) exercises qualified hash collection types with the default hasher, integer `NonZero` aliases, wrapping and saturating arithmetic, and integer `Reverse` keys. It also checks `CString` termination and the original bytes returned by an interior-NUL error. Supported C string borrows require a named backing place.
 
+`VecDeque` uses Blood's double-ended queue. `LinkedList` keeps elements in individual boxes and supports insertion, removal and borrowing at either end. The comparison also covers constant string slice arrays. Linked-list iterators and elements with custom Rust destructors remain unsupported.
+
 For scalar vectors with tracked capacity, `Vec::into_raw_parts` transfers the allocation and `Vec::from_raw_parts` consumes that transfer once. The [memory comparisons](../tests/memory_cases.py) cover multiple outstanding allocations, unchanged pointer identity after recovery, growth, aligned pointers for empty vectors and a trap on double recovery.
 
 For native integers up to 64 bits, `alloc`, `alloc_zeroed`, `realloc` and `dealloc` use a checked byte arena with logical addresses and byte-level initialization tracking. Bounded pointers can switch from inline storage to an allocation, and copies between those two kinds of storage preserve initialization for entire elements. A detached integer vector and a direct allocation can both be recovered through `Vec::from_raw_parts` with the matching layout. Allocation failure as a null pointer, exposed provenance, partial element initialization on the inline side, and general raw slices over allocations remain open.

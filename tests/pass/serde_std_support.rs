@@ -1,5 +1,5 @@
 use core::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, LinkedList, VecDeque};
 use std::ffi::CString;
 use std::hash::{BuildHasher, RandomState};
 use std::num::{NonZeroI32, Saturating, Wrapping};
@@ -8,7 +8,24 @@ fn map_len<S: BuildHasher>(map: &std::collections::HashMap<u32, i32, S>) -> usiz
     map.len()
 }
 
+const LABELS: &[&str] = &["list", "deque"];
+
+fn collections() {
+    let mut list = LinkedList::new();
+    list.push_back(String::from("back"));
+    list.push_front(String::from("front"));
+    println!("{} {} {}", LABELS[0], list.pop_front().unwrap(), list.pop_back().unwrap());
+
+    let mut deque = VecDeque::<u16>::with_capacity(3);
+    deque.push_front(9);
+    deque.push_back(4);
+    deque.push_front(7);
+    println!("{} {} {} {}", LABELS[1], deque.pop_front().unwrap(),
+        deque.pop_back().unwrap(), deque.pop_front().unwrap());
+}
+
 fn main() {
+    collections();
     let mut map: HashMap<u32, i32, RandomState> = HashMap::new();
     map.insert(4, 9);
     println!("{}", map_len(&map));
