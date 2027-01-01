@@ -393,6 +393,14 @@ priv fn Parser.closure_method(mut p: Parser, recv: Expr, at: lex.Token, types: V
     else { "Option<$ty>" }
     let param = if cb.arg.is_empty() { "" } else { "move ${cb.arg}" }
     let mapped = expr("(${recv.code}).$name({ $param => ${cb.body.code} })", output)
+    if name == "map" && !result && ty == "&str" {
+        for root in borrow_roots(cb.body) {
+            if root == cb.arg {
+                if !tracked_reference(parameter) { fail error_at(at, "callback result borrows its owned argument") }
+                add_roots(mut mapped.roots, recv)
+            } else { mapped.roots.push(root.clone()) }
+        }
+    }
     if is_ref(ty) && tracked_reference(ty) {
         if name != "map" || (!tracked_reference(parameter) && !parameter.starts_with("#FnPtrBound")) { fail error_at(at, "unsupported borrowed callback result") }
         mapped.roots = borrow_roots(recv)

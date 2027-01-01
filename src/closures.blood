@@ -1109,7 +1109,7 @@ priv fn Parser.plain_bound(mut p: Parser, names: Vec<str>) -> str fails { Diagno
     signature
 }
 
-fn Parser.callback_signature(mut p: Parser, name: str, boxed: bool = false) -> str fails { Diagnostic } {
+fn Parser.callback_signature(mut p: Parser, name: str, boxed: bool = false, binders: Vec<str> = []) -> str fails { Diagnostic } {
     p.expect("(")?
     let nested: Vec<Vec<str>> = []
     let types: Vec<str> = []
@@ -1135,6 +1135,39 @@ fn Parser.callback_signature(mut p: Parser, name: str, boxed: bool = false) -> s
     // Preserve input restrictions even for callbacks returning unit.
     let static_inputs = ""
     for i in 0..inputs.len() { if inputs[i] == "'static" { static_inputs.push("_s${i}_") } }
+    if !boxed && p.record(result) is .Some(index) && !p.records[index].lifetimes.is_empty() {
+        let record = p.records[index]
+        if record.lifetimes.len() != 1 || !record.generic.is_empty() ||
+            (for field in record.fields {
+                if field.ty != "&str" && !plain_pointer_part(field.ty) { break true }
+            } else { false }) {
+            fail p.error("unsupported borrowed record in function pointer result")
+        }
+        let labels = p.type_lifetimes(start)
+        let output = if labels.is_empty() { "'_" } else { labels[0].clone() }
+        let source = std.u64.MAX
+        for i in 0..inputs.len() {
+            if inputs[i] == "" {
+                if !plain_pointer_part(types[i]) { fail p.error("unsupported input for borrowed record result") }
+                continue
+            }
+            if types[i] != "&String" && types[i] != "&str" {
+                fail p.error("unsupported input for borrowed record result")
+            }
+            if inputs[i] != "'static" && !inputs[i].starts_with("#input") && !binders.contains(inputs[i]) {
+                fail p.error("unbound function pointer lifetime")
+            }
+            if source != std.u64.MAX { fail p.error("expected one borrowed pointer parameter") }
+            source = i
+        }
+        if output == "'static" || (output == "'_" && source != std.u64.MAX && inputs[source] == "'static") {
+            return compound("#FnPtrStatic_record$static_inputs", types)
+        }
+        if source == std.u64.MAX || (output != "'_" && output != inputs[source]) {
+            fail p.error("function pointer result lifetime does not match its input")
+        }
+        return compound("#FnPtrFrom${source}_record$static_inputs", types)
+    }
     if !result.contains("&") { return compound("$name$static_inputs", types) }
     // A boxed callback can also return the loan in an Option or Result.
     let payload = boxed && option_type(result) && sequence_at(p.tokens, start+1, ["<", "&"])
@@ -1172,8 +1205,8 @@ fn Parser.callback_signature(mut p: Parser, name: str, boxed: bool = false) -> s
     compound("#FnPtrFixed$static_inputs", types)
 }
 
-fn Parser.pointer_type(mut p: Parser) -> str fails { Diagnostic } {
-    let signature = p.callback_signature("#FnPtr")?
+fn Parser.pointer_type(mut p: Parser, binders: Vec<str> = []) -> str fails { Diagnostic } {
+    let signature = p.callback_signature("#FnPtr", false, binders)?
     let args = type_args(signature)
     for arg in args {
         if arg.contains("#FnPtr") || arg.contains("&mut ") { fail p.error("unsupported function pointer signature") }
@@ -1185,6 +1218,10 @@ fn pointer_source(signature: str) -> u64 {
     if !signature.starts_with("#FnPtrFrom") { return std.u64.MAX }
     let name = type_name(signature)
     std.num.parse_u64(name["#FnPtrFrom".len()..].clone().split("_")[0]) ?? std.u64.MAX
+}
+
+fn record_pointer(signature: str) -> bool {
+    signature.starts_with("#FnPtr") && type_name(signature).contains("_record")
 }
 
 fn pointer_static_input(signature: str, index: u64) -> bool {
@@ -1532,6 +1569,11 @@ priv fn Parser.check_pointer_regions(mut p: Parser, call: u64, signature: str, a
         return
     }
     let f = p.functions[target]
+    if record_pointer(signature) {
+        p.check_record_pointer_item(f, signature, at)?
+        p.closures[call].pointer_contract = signature.clone()
+        return
+    }
     let r = f.regions
     for i in 0..r.inputs.len() {
         if pointer_static_input(signature, i) { continue }
@@ -1544,6 +1586,26 @@ priv fn Parser.check_pointer_regions(mut p: Parser, call: u64, signature: str, a
         fail error_at(at, "unsupported constrained pointer lifetime")
     }
     p.closures[call].pointer_contract = signature.clone()
+}
+
+priv fn Parser.check_record_pointer_item(p: Parser, f: Function, signature: str, at: lex.Token) fails { Diagnostic } {
+    let r = f.regions
+    let output = if r.output_args.is_empty() { "'_" } else { r.output_args[0].clone() }
+    let source = std.u64.MAX
+    for i in 0..r.inputs.len() {
+        let label = r.inputs[i].1
+        if label == "" { continue }
+        if r.outlives(label, "'static") && !pointer_static_input(signature, i) {
+            fail error_at(at, "function requires a static input")
+        }
+        if source != std.u64.MAX { fail error_at(at, "unsupported pointer result lifetime") }
+        source = i
+    }
+    if output == "'static" || (output == "'_" && source < r.inputs.len() && r.inputs[source].1 == "'static") { return }
+    if source >= r.inputs.len() || !r.edges.is_empty() || source != pointer_source(signature) ||
+        (output != "'_" && output != r.inputs[source].1) {
+        fail error_at(at, "function pointer result lifetime mismatch")
+    }
 }
 
 fn Parser.pointer_binding(mut p: Parser, name: str, signature: str, writable: bool) -> str fails { Diagnostic } {
@@ -1569,12 +1631,14 @@ fn Parser.pointer_binding(mut p: Parser, name: str, signature: str, writable: bo
     }
     // A pointer with a trait implementation needs a first-class value
     // and its declared fn type when passed through generic receivers.
-    if signature.starts_with("#FnPtr<") && (p.pointer_cast() || p.operator_item(p.pos).0 != "" || for rule in p.trait_impls {
+    if ((record_pointer(signature) && p.pointer_cast()) ||
+        (signature.starts_with("#FnPtr<") && (p.pointer_cast() || p.operator_item(p.pos).0 != "" || for rule in p.trait_impls {
         if rule.owner.starts_with("#FnPtr<") && rule.accepts(signature) { break true }
-    } else { false }) && p.storable_signature(signature)? {
+    } else { false }))) && p.storable_signature(signature)? {
         if p.choice_value(signature, ";")? is .Some(value) {
             p.expect(";")?
             let local = p.bind(name, signature, writable)
+            if record_pointer(signature) { return "let $local: ${blood_type(signature)} = ${value.code}" }
             return "let $local = ${value.code}"
         }
     }
@@ -2393,7 +2457,11 @@ fn stored_fn(ty: str) -> bool {
 }
 
 fn indirect_callable(ty: str) -> bool {
-    stored_fn(ty) || ty.starts_with("#FnPtr<") || ty.starts_with("#FnPtrBound")
+    stored_fn(ty) || ty.starts_with("#FnPtr<") || ty.starts_with("#FnPtrBound") || record_pointer(ty)
+}
+
+priv fn plain_pointer_part(ty: str) -> bool {
+    ty == "()" || ty == "bool" || ty == "String" || integer.valid(ty) || scalar_type(ty)
 }
 
 // A stored callable and its Rust pointer type share identity only
@@ -2401,20 +2469,24 @@ fn indirect_callable(ty: str) -> bool {
 fn plain_function_pointer(ty: str) -> bool {
     if !ty.starts_with("#FnPtr<") && !ty.starts_with("#StoredFn<") { return false }
     for part in type_args(ty) {
-        if part != "()" && part != "bool" && part != "String" && !integer.valid(part) && !scalar_type(part) {
-            return false
-        }
+        if !plain_pointer_part(part) { return false }
     }
     true
 }
 
 fn boxed_pointer(ty: str) -> bool {
-    ty.starts_with("Box<") && plain_function_pointer(type_args(ty)[0])
+    if !ty.starts_with("Box<") { return false }
+    let item = type_args(ty)[0]
+    plain_function_pointer(item) || record_pointer(item)
 }
 
 fn Parser.storable_signature(p: Parser, signature: str) -> bool fails { Diagnostic } {
     let parts = type_args(signature)
     if parts.is_empty() { return false }
+    if record_pointer(signature) {
+        let result = parts[parts.len()-1]
+        return !p.needs_drop(result)? && !p.owns_files(result)
+    }
     for i in 0..parts.len() {
         if copy_scalar(parts[i]) { continue }
         if i+1 == parts.len() {
@@ -2603,13 +2675,21 @@ fn Parser.choice_value(mut p: Parser, hint: str, stop: str) -> Option<Expr> fail
         } else { return .None }
         p.pos += 1
     }
-    let declared = hint.starts_with("#FnPtr<") || stored_fn(hint)
-    let signature = if declared { compound("#FnPtr", type_args(hint)) } else { "" }
+    let declared = hint.starts_with("#FnPtr<") || stored_fn(hint) || record_pointer(hint)
+    let signature = if record_pointer(hint) { hint.clone() }
+        else if declared { compound("#FnPtr", type_args(hint)) } else { "" }
     let cast = p.eat("as")
     if cast {
         let ty = p.read_type()?
-        if !ty.starts_with("#FnPtr<") { fail error_at(at, "expected a function pointer cast") }
-        require_type(at, signature, ty)?
+        if !ty.starts_with("#FnPtr<") && !record_pointer(ty) { fail error_at(at, "expected a function pointer cast") }
+        if record_pointer(signature) && record_pointer(ty) && ty.starts_with("#FnPtrStatic") &&
+            !signature.starts_with("#FnPtrStatic") && type_args(signature) == type_args(ty) {
+            for i in 0..type_args(signature).len()-1 {
+                if pointer_static_input(ty, i) && !pointer_static_input(signature, i) {
+                    fail error_at(at, "function pointer requires a static input")
+                }
+            }
+        } else { require_type(at, signature, ty)? }
         signature = ty
     }
     let code = ""
@@ -2621,6 +2701,7 @@ fn Parser.choice_value(mut p: Parser, hint: str, stop: str) -> Option<Expr> fail
         let c = p.closures[id].clone()
         target = c.target
         if target == std.u64.MAX {
+            if record_pointer(signature) { fail error_at(at, "expected a named borrowed-record function") }
             let names: Vec<str> = []
             let types: Vec<str> = []
             for arg in c.params {
@@ -2655,7 +2736,17 @@ fn Parser.choice_value(mut p: Parser, hint: str, stop: str) -> Option<Expr> fail
             !at.scope.starts_with("${f.private_scope}::") { fail error_at(at, "private function") }
         if !f.generic.is_empty() || f.io || f.name == "main" || p.cell_mode { fail error_at(at, "expected a concrete pure function") }
         if f.unsafe_fn && (cast || !hint.starts_with("#UnsafeFn<")) { fail error_at(at, "unsafe function requires an unsafe pointer") }
-        require_type(at, signature, pointer_signature(f))?
+        let item = pointer_signature(f)
+        if record_pointer(signature) {
+            require_type(at, compound("#FnPtr", type_args(signature)), item)?
+            p.check_record_pointer_item(f, signature, at)?
+            if for param in f.params { if mode_for(param.ty) != "" { break true } } else { false } {
+                fail error_at(at, "stored borrowed-record function needs shared parameters")
+            }
+            if !p.storable_signature(signature)? { fail error_at(at, "unsupported stored function signature") }
+            return .Some(expr(target_fn(f, target), if declared { hint.clone() } else { signature.clone() }))
+        }
+        require_type(at, signature, item)?
         for i in 0..f.regions.inputs.len() {
             if f.regions.outlives(f.regions.inputs[i].1, "'static") && !pointer_static_input(signature, i) {
                 fail error_at(at, "function requires a static input")
@@ -2685,6 +2776,7 @@ fn Parser.call_stored(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
     if p.const_context { fail p.error("function pointer call in const function") }
     let signature = type_args(ty)
     let args: Vec<str> = []
+    let roots: Vec<str> = []
     p.expect("(")?
     for i in 0..signature.len()-1 {
         if i > 0 { p.expect(",")? }
@@ -2695,6 +2787,13 @@ fn Parser.call_stored(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
                 if !is_ref(arg.ty) { fail error_at(at, "expected a borrowed trait object") }
                 arg = p.borrow_object(arg, signature[i], at)?
             }
+            args.push(arg.code.clone())
+        } else if record_pointer(ty) && (signature[i] == "&String" || signature[i] == "&str") {
+            let at = p.tokens[p.pos].clone()
+            let arg = p.expression(0, signature[i])?
+            require_type(at, signature[i], arg.ty)?
+            p.check_pointer_input(ty, i, arg, at)?
+            if i == pointer_source(ty) { add_roots(mut roots, arg) }
             args.push(arg.code.clone())
         } else if signature[i] == "String" {
             // Stored Blood functions read arguments. Transfer the Rust
@@ -2713,5 +2812,8 @@ fn Parser.call_stored(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
         else if value.box_place != "" { "(${value.code}).to_owned()" } else { value.code.clone() }
     let result = expr("({ let invoke = $callee; invoke(${std.text.join(args, ", ")}) })", signature[signature.len()-1])
     if ty.starts_with("#FnPtrBound") { result.roots = borrow_roots(value) }
+    if record_pointer(ty) {
+        result.roots = if ty.starts_with("#FnPtrStatic") { ["#static"] } else { roots.clone() }
+    }
     result
 }

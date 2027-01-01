@@ -848,7 +848,12 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         }
         return expr("($code).clone()", ty)
     }
-    if name == "as_str" && ty == "String" { return expr(code, "&str") }
+    if name == "as_str" && ty == "String" {
+        let roots: Vec<str> = if recv.named_place || recv.borrowed_place || recv.indexed || is_ref(recv.ty) {
+            borrow_roots(recv)
+        } else { ["#temporary"] }
+        return Expr { code: code.clone(), ty: "&str", roots }
+    }
     if name == "to_string" && p.implements.contains("$ty:Display") {
         return expr(p.display_value(code, ty, at)?, "String")
     }

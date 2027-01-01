@@ -254,6 +254,44 @@ fn main() {
 """
 
 VALID = {
+    "optional_record_pointer_result_keeps_borrow": """
+struct Foo<'a>(&'a str);
+fn good(s: &String) -> Foo<'_> { Foo(s) }
+fn fixed(_: &String) -> Foo<'static> { Foo("fixed") }
+fn tied(s: &String) -> Option<&str> {
+    let f = good as fn(&String) -> Foo;
+    Some(f(s).0)
+}
+fn static_map(s: String) -> Option<&'static str> {
+    let f = fixed as fn(&String) -> Foo<'static>;
+    Some(&s).map(|v| f(v).0)
+}
+fn main() {
+    let s = String::from("loan");
+    println!("{} {}", tied(&s).unwrap(), static_map(String::new()).unwrap());
+}
+""",
+    "any_higher_ranked_record_function_identity": """
+use std::any::Any;
+struct Foo<'a>(&'a str);
+fn good(s: &String) -> Foo<'_> { Foo(s) }
+fn fixed(_: &String) -> Foo<'static> { Foo("fixed") }
+fn main() {
+    let s = String::from("loan");
+    let direct = good as fn(&String) -> Foo;
+    println!("{}", direct(&s).0);
+    let weakened: fn(&String) -> Foo = fixed;
+    println!("{}", weakened(&s).0);
+    let cast: fn(&String) -> Foo = fixed as fn(&String) -> Foo<'static>;
+    println!("{}", cast(&s).0);
+    let erased: Box<dyn Any> = Box::new(good as fn(&String) -> Foo);
+    println!("{} {}", erased.is::<for<'x> fn(&'x String) -> Foo<'x>>(), erased.is::<fn(&String) -> Foo<'static>>());
+    match erased.downcast::<fn(&String) -> Foo>() {
+        Ok(p) => println!("{}", p(&s).0),
+        _ => panic!("missing callback"),
+    }
+}
+""",
     "ranked_object_static_result": """
 trait AsStr<'a, 'b> {
     fn get(&'a self) -> &'b str;
@@ -1171,6 +1209,51 @@ fn main() {
 }
 
 INVALID = {
+    "option_map_cannot_extend_string_borrow": """
+fn bad(s:String)->Option<&'static str>{ let x=Some(&s); x.map(|v| v.as_str()) }
+fn main(){println!("{}", bad(String::from("hi")).unwrap());}
+""",
+    "optional_record_pointer_result_cannot_extend_borrow": """
+struct Foo<'a>(&'a str);
+fn good(s: &String) -> Foo<'_> { Foo(s) }
+fn bad(s: String) -> Option<&'static str> {
+    let f = good as fn(&String) -> Foo;
+    Some(f(&s).0)
+}
+fn main() { let _ = bad(String::new()); }
+""",
+    "stored_record_pointer_cannot_extend_borrow": """
+struct Foo<'a>(&'a str);
+fn good(s: &String) -> Foo<'_> { Foo(s) }
+fn bad(s: String) -> &'static str { let f = good as fn(&String)->Foo; f(&s).0 }
+fn main() { println!("{}", bad(String::from("hi"))); }
+""",
+    "elided_record_result_cannot_borrow_local": """
+struct Foo<'a>(&'a str);
+fn bad(_: &String) -> Foo<'_> {
+    let local = String::from("local");
+    Foo(&local)
+}
+fn main() {}
+""",
+    "record_pointer_static_result_can_be_shortened": """
+struct Foo<'a>(&'a str);
+fn good(s: &String) -> Foo<'static> { Foo("ok") }
+fn bad(s: String) -> &'static str { let f: fn(&String)->Foo = good; f(&s).0 }
+fn main() { println!("{}", bad(String::from("hi"))); }
+""",
+    "record_pointer_cannot_extend_borrow": """
+struct Foo<'a>(&'a str);
+fn good(s: &String) -> Foo<'_> { Foo(s) }
+fn bad(s: String) -> &'static str { let f: fn(&String)->Foo = good; f(&s).0 }
+fn main() { println!("{}", bad(String::from("hi"))); }
+""",
+    "record_pointer_coercion_cannot_strengthen_result": """
+struct Foo<'a>(&'a str);
+fn good(s: &String) -> Foo<'_> { Foo(s) }
+fn bad(s: String) -> &'static str { let f: fn(&String)->Foo<'static> = good; "test" }
+fn main() { println!("{}", bad(String::from("hi"))); }
+""",
     "ranked_object_static_argument_rejects_local": """
 trait Need<'a, 'b> { fn len(&'a self, s: &'b str) -> usize; }
 impl<'a> Need<'a, 'static> for String {
