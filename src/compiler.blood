@@ -864,9 +864,18 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
         }
         if arg.name.starts_with("#pattern:") {
             let resume = p.pos
-            for binding in p.parameter_bindings(arg)? {
+            let bindings = p.parameter_bindings(arg)?
+            p.pos = resume+1
+            if p.owned_shared_pattern(arg) && p.needs_drop(arg.ty)? {
+                let call = p.drop_call(arg.ty, arg.code, p.tokens[resume])?
+                prelude.push("defer { $call }; ")
+            }
+            let roots: Vec<str> = [arg.code.clone()]
+            for binding in move bindings {
                 for b in p.locals { if b.name == binding.name { fail p.error("duplicate parameter binding") } }
-                p.locals.push(binding.clone())
+                if binding.pattern_owner != "" && is_ref(arg.ty) && binding.ty == "&${arg.ty}" && binding.code == arg.code {
+                    prelude.push(p.install_place_binding(move binding, roots, arg.code)?)
+                } else { prelude.push(p.install_place_binding(move binding, roots)?) }
             }
             p.pos = resume
         }

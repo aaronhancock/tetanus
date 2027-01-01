@@ -86,6 +86,10 @@ fn Parser.needs_drop(p: Parser, ty: str) -> bool fails { Diagnostic } {
 priv fn Parser.scalar_storage(p: Parser, ty: str, depth: u64 = 0) -> bool {
     if copy_scalar(ty) { return true }
     if depth >= 32 || ty.len() > 4096 { return false }
+    if ty.starts_with("(") {
+        for field in type_args(ty) { if !p.scalar_storage(field, depth+1) { return false } }
+        return true
+    }
     let .Some(i) = p.record(ty) else { return false }
     let r = p.records[i]
     let args = r.types_for(ty)

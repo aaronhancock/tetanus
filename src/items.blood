@@ -585,9 +585,14 @@ fn Parser.parameter_bindings(mut p: Parser, arg: Binding) -> Vec<Binding> fails 
     p.pos = arg.pattern_index
     let borrowed = p.tokens[p.pos-1].text == "&"
     let ty = if borrowed { pointee(arg.ty) } else { arg.ty.clone() }
-    p.parameter_pattern(ty, arg.code, borrowed, mut bindings, 0)?
+    p.place_pattern(ty, arg.code, if borrowed { .Explicit } else { .Owned }, mut bindings, 0)?
     if !p.at(":") { fail p.error("unexpected token in parameter pattern") }
     bindings
+}
+
+fn Parser.owned_shared_pattern(p: Parser, arg: Binding) -> bool {
+    arg.name.starts_with("#pattern:") && !is_ref(arg.ty) &&
+        p.tokens[arg.pattern_index].text == "ref" && p.tokens[arg.pattern_index+2].text == "@"
 }
 
 priv fn Parser.record_parameter(p: Parser) -> bool {
@@ -596,9 +601,53 @@ priv fn Parser.record_parameter(p: Parser) -> bool {
     next == "{" || next == "(" || next == "::"
 }
 
-priv fn Parser.parameter_pattern(mut p: Parser, ty: str, code: str, borrowed: bool,
-                                  mut bindings: Vec<Binding>, depth: u64, field_loan: bool = false) fails { Diagnostic } {
+@derive(Copy)
+enum PlacePattern { Owned, Explicit, Protected, Implicit }
+
+fn Parser.place_pattern(mut p: Parser, ty: str, code: str, mode: PlacePattern,
+                        mut bindings: Vec<Binding>, depth: u64, field_loan: bool = false) fails { Diagnostic } {
     if depth >= 96 { fail p.error("parameter pattern nesting limit reached") }
+    let projected = mode is .Protected || mode is .Implicit
+    if p.whole_binding() {
+        let shared = p.eat("ref")
+        let name = p.ident()?
+        if !p.fresh_pattern_name(p.tokens[p.pos-1]) { fail p.error("invalid whole pattern binding") }
+        if !(shared || mode is .Implicit || (is_ref(ty) && !ty.starts_with("&mut "))) ||
+            (mode is .Implicit && p.edition2024 && shared) {
+            fail p.error("expected a shared whole pattern binding")
+        }
+        for b in bindings { if b.name == name { fail p.error("duplicate pattern binding '$name'") } }
+        p.expect("@")?
+        let inner: PlacePattern = if mode is .Implicit { .Implicit } else { .Protected }
+        let ref_ty = if shared || mode is .Implicit { "&$ty" } else { ty.clone() }
+        bindings.push(Binding { name, code: code.clone(), ty: ref_ty, ref_pattern: true, pattern_owner: code.clone() })
+        p.place_pattern(ty, code, inner, mut bindings, depth+1, field_loan)?
+        return
+    }
+    if projected && p.eat("&") {
+        if !is_ref(ty) || ty.starts_with("&mut ") || (mode is .Implicit && p.edition2024) || p.at("mut") {
+            fail p.error("reference pattern does not match $ty")
+        }
+        return p.place_pattern(pointee(ty), code, .Protected, mut bindings, depth+1)?
+    }
+    if projected && is_ref(ty) && (p.at("(") || p.at("[") || p.record_parameter()) {
+        if ty.starts_with("&mut ") { fail p.error("expected a shared pattern subject") }
+        return p.place_pattern(pointee(ty), code, .Implicit, mut bindings, depth+1)?
+    }
+    if projected && p.at("[") {
+        let base = p.locals.len()
+        let source = if mode is .Implicit { "&$ty" } else { ty.clone() }
+        let subject = Expr { code: code.clone(), ty: source, named_place: true, borrowed_place: true }
+        let array = p.array_pattern(subject, code, .Projection)?
+        if array.condition != "" { fail p.error("refutable array projection pattern") }
+        for i in base..p.locals.len() {
+            let binding = p.locals[i]
+            for prior in bindings { if prior.name == binding.name { fail p.error("duplicate pattern binding") } }
+            bindings.push(binding.clone())
+        }
+        p.locals.truncate(base)
+        return
+    }
     if p.eat("(") {
         if !ty.starts_with("(") { fail p.error("mismatched tuple argument pattern") }
         let fields = type_args(ty)
@@ -606,7 +655,7 @@ priv fn Parser.parameter_pattern(mut p: Parser, ty: str, code: str, borrowed: bo
         let comma = false
         while !p.eat(")") {
             if i >= fields.len() { fail p.error("mismatched tuple argument pattern") }
-            p.parameter_pattern(fields[i], "$code.$i", borrowed, mut bindings, depth+1)?
+            p.place_pattern(fields[i], "$code.$i", mode, mut bindings, depth+1)?
             i += 1
             comma = p.eat(",")
             if !comma { p.expect(")")?; break }
@@ -643,11 +692,11 @@ priv fn Parser.parameter_pattern(mut p: Parser, ty: str, code: str, borrowed: bo
             f.visible(at)?
             if record.tuple || by_ref || writable || !p.eat(":") { p.pos = start }
             let actual = p.concrete_type(f.ty, subst, at)?
-            if !p.at("_") && !p.at("ref") && !p.copy_capture(actual) &&
+            if !(mode is .Implicit) && !p.at("_") && !p.at("ref") && !p.copy_capture(actual) &&
                 (p.destructors.contains(record.name) || p.needs_drop(actual)?) {
                 fail error_at(at, "cannot move a field protected by Drop in an argument pattern")
             }
-            p.parameter_pattern(actual, "$code.${f.code}", borrowed, mut bindings, depth+1, f.lifetime != "")?
+            p.place_pattern(actual, "$code.${f.code}", mode, mut bindings, depth+1, f.lifetime != "")?
             if !p.eat(",") { p.expect(close)?; break }
         }
         if seen.len() != record.fields.len() { fail error_at(at, "incomplete struct pattern") }
@@ -661,7 +710,19 @@ priv fn Parser.parameter_pattern(mut p: Parser, ty: str, code: str, borrowed: bo
         return
     }
     for b in bindings { if b.name == name { fail p.error("duplicate tuple argument") } }
-    if borrowed && (writable || (!reference && !copy_scalar(ty))) { fail p.error("cannot move or mutate a borrowed tuple field") }
+    if mode is .Explicit && (writable || (!reference && !copy_scalar(ty))) { fail p.error("cannot move or mutate a borrowed tuple field") }
+    if projected {
+        if !p.fresh_pattern_name(p.tokens[p.pos-1]) { fail p.error("expected an irrefutable place binding") }
+        if (reference && writable) || (mode is .Implicit && (reference || writable) && p.edition2024) {
+            fail p.error("invalid binding mode for a shared projection")
+        }
+        let by_ref = reference || (mode is .Implicit && !writable)
+        if !by_ref && !p.copy_capture(ty) { fail p.error("cannot move a borrowed pattern field") }
+        let actual = if by_ref { "&$ty" } else { ty.clone() }
+        let shared = by_ref || is_ref(ty)
+        bindings.push(Binding { name, code: code.clone(), ty: actual, writable, ref_pattern: shared, pattern_owner: code.clone() })
+        return
+    }
     // record_regions tracks each declared field lifetime by its projected
     // place. Tuple elements do not yet have independent region entries.
     let shared_field = field_loan && is_ref(ty) && !ty.starts_with("&mut ") && !reference

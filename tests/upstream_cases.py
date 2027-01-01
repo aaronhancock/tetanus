@@ -103,6 +103,28 @@ SLICE_FIELD = ("struct Window<'a>{data:&'a mut [i32]} "
                "fn bad(){let mut a=[1,2];let w=Window{data:&mut a};")
 
 INVALID = {
+    "shared_whole_alias_stays_live": (
+        "struct V(i32); fn f(){let mut v=V(1);let ref a @ ref b=v;"
+        "drop(a);v.0=7;println!(\"{}\",b.0);}",
+        "assignment requires a mutable binding",
+    ),
+    "shared_whole_temporary_escape": (
+        "struct V(i32); fn make()->V{V(1)}"
+        "fn f(){let r={let ref a @ ref b=make();b};println!(\"{}\",r.0);}",
+        "borrow escapes a local binding",
+    ),
+    "shared_whole_reference_slot_escape": (
+        "fn f<'a>(input:&'a i32)->&'a &'a i32 {let ref a @ &ref b = input; a}",
+        "does not live long enough",
+    ),
+    "shared_whole_nested_move": (
+        "struct V(i32); fn f(ref all @ (first, _): (V,[V;2])) {}",
+        "cannot move a borrowed pattern field",
+    ),
+    "shared_whole_mutable_rest": (
+        "struct V(i32); fn f(ref all @ (ref first,[ref mut rest @ ..]): (V,[V;2])) {}",
+        "ref mut requires a writable array or slice place",
+    ),
     "unconstrained_imported_variant": (
         "enum E<A,B>{L(A),R(B)} use self::E::*; fn f(){match L(3){L(_)|R(_)=>()}}",
         "cannot infer enum parameter",
@@ -816,6 +838,36 @@ fn main() {
 
 def run(driver, work):
     runtime = {"drop_order": DROP, "inference": INFERENCE, "boxed": BOXED}
+    runtime["nested_shared_whole_patterns"] = """
+struct Value(i32);
+fn total(ref all @ (ref first,[ref head,ref middle @ ..,ref last]):(Value,[Value;4])) -> i32 {
+    all.0.0 + first.0 + head.0 + middle[0].0 + last.0
+}
+fn read_slice(xs: &[Value]) -> i32 { xs[0].0 }
+fn main() {
+    let mut value = Value(4);
+    let ref a @ ref b = value;
+    println!("{} {}", a.0, b.0);
+    value.0 = 7;
+    let input = (Value(5), [Value(1),Value(2),Value(3),Value(4)]);
+    let whole @ (first, [head,middle @ ..,last]) = &input;
+    println!("{} {} {} {} {}", whole.0.0,first.0,head.0,read_slice(middle),last.0);
+    println!("{} {}", value.0, total(input));
+}
+"""
+    runtime["shared_whole_drop_order"] = """
+struct Value(i32);
+impl Drop for Value { fn drop(&mut self) { println!("drop {}", self.0); } }
+fn read(ref all @ (ref first, _): (Value,Value)) { println!("{} {}", all.0.0,first.0); }
+fn main() {
+    let ref a @ ref b = Value(1);
+    println!("{} {}", a.0,b.0);
+    let data = (Value(2), Value(3));
+    read(data);
+    let ref pointer @ &ref referent = &Value(4);
+    println!("{} {}", pointer.0, referent.0);
+}
+"""
     runtime["infer_imported_enum_alternatives"] = """
 use self::Either::{Left, Right};
 enum Either<A, B> { Left(A), Right(B) }

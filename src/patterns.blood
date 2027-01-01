@@ -480,7 +480,7 @@ fn Parser.whole_binding(p: Parser) -> bool {
     start+1 < p.tokens.len() && p.tokens[start].kind == "id" && p.tokens[start+1].text == "@"
 }
 
-priv fn Parser.fresh_pattern_name(p: Parser, at: lex.Token) -> bool {
+fn Parser.fresh_pattern_name(p: Parser, at: lex.Token) -> bool {
     if at.kind != "id" || at.text == "_" || reserved(at.text) || option_variant(at.text) { return false }
     for b in p.imported { if b.name == at.text { return false } }
     for b in p.constants { if b.name == at.text { return false } }
@@ -1013,6 +1013,74 @@ priv fn Parser.record_pattern_move_type(p: Parser, owner: str, path: str, at: le
     ty
 }
 
+fn Parser.install_place_binding(mut p: Parser, move binding: Binding, roots: Vec<str>,
+                                loan_slot: str = "") -> str fails { Diagnostic } {
+    if binding.pattern_owner == "" {
+        p.locals.push(move binding)
+        return ""
+    }
+    let projection = binding.code.clone()
+    let name = "projected_${p.pos}_${p.locals.len()}"
+    let code = ""
+    if binding.ref_pattern {
+        let ty = if binding.array_loan is .Some(loan) && loan.spread {
+            "[${blood_type(element(pointee(binding.ty)))}]"
+        } else { p.storage_type(binding.ty)? }
+        code = "let $name: view $ty = $projection; "
+        binding.roots = roots.clone()
+        if loan_slot != "" { binding.roots.push("#binding:$loan_slot") }
+        binding.loan_end = p.last_local_use(binding.name)
+        binding.ref_pattern = false
+    } else {
+        code = "let $name = (${projection}).clone(); "
+        binding.pattern_owner = ""
+    }
+    binding.code = name
+    binding.scope_depth = p.depth
+    p.locals.push(move binding)
+    code
+}
+
+priv fn Parser.let_place_pattern(mut p: Parser, value: Expr, stop: u64, resume: u64, initializer: u64) -> str fails { Diagnostic } {
+    let bindings: Vec<Binding> = []
+    let at = p.tokens[p.pos].clone()
+    let initial = ""
+    let source = value.code.clone()
+    let roots = borrow_roots(value)
+    let place = value.named_place || (for b in p.locals {
+        if b.code == value.code { break true }
+    } else { false })
+    if !place {
+        source = "pattern_subject_${p.pos}"
+        initial = "let $source = ${value.code}; "
+        let backed = is_ref(value.ty) && (for root in roots {
+            if root == "#static" || root.starts_with("C_promoted_") { break true }
+            if for b in p.locals { if b.code == root { break true } } else { false } { break true }
+        } else { false })
+        if !backed {
+            roots = [source.clone()]
+            p.locals.push(Binding { name: "", code: source.clone(), ty: value.ty.clone(), scope_depth: p.depth })
+        }
+        let temporary_borrow = !backed && p.tokens[initializer].text == "&" && p.tokens[initializer+1].text != "*" &&
+            value.field_loans.is_empty()
+        let owned = if temporary_borrow { pointee(value.ty) } else { value.ty.clone() }
+        if p.needs_drop(owned)? {
+            let call = p.drop_call(owned, source, at)?
+            initial.push("defer { $call }; ")
+        }
+    }
+    p.place_pattern(value.ty, source, .Owned, mut bindings, 0)?
+    if p.pos != stop { fail p.error("expected an irrefutable place pattern") }
+    p.pos = resume
+    for binding in move bindings {
+        if is_ref(value.ty) && binding.ty == "&${value.ty}" && binding.code == source &&
+            (place || !roots.contains("#static")) {
+            initial.push(p.install_place_binding(move binding, roots, source)?)
+        } else { initial.push(p.install_place_binding(move binding, roots)?) }
+    }
+    initial
+}
+
 fn Parser.let_pattern(mut p: Parser, eq: u64, unreachable: bool) -> str fails { Diagnostic } {
     let start = p.pos
     let stop = p.outer_token(start, eq, ":")
@@ -1034,6 +1102,10 @@ fn Parser.let_pattern(mut p: Parser, eq: u64, unreachable: bool) -> str fails { 
     p.expect(";")?
     let resume = p.pos
     p.pos = start
+    if fallback == "" && p.whole_binding() &&
+        (p.at("ref") || (is_ref(value.ty) && sequence_at(p.tokens, start+1, ["@", "("]))) {
+        return p.let_place_pattern(value, stop, resume, eq+1)?
+    }
     if copy_scalar(value.ty) && p.whole_binding() && !p.at("ref") {
         let writable = p.eat("mut") && p.pos != p.immutable_let
         let outer = p.ident()?

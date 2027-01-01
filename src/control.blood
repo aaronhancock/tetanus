@@ -195,11 +195,17 @@ fn Parser.starts_array_pattern(p: Parser) -> bool {
 }
 
 priv fn Parser.array_bind(mut p: Parser, base: u64, subject: Expr,
-                           field: Binding, ty: str, value: str, nested: bool = false) -> str fails { Diagnostic } {
+                           field: Binding, ty: str, value: str, context: ArrayContext = .Local) -> str fails { Diagnostic } {
     for j in base..p.locals.len() {
         if p.locals[j].name == field.name { fail p.error("duplicate array binding") }
     }
-    if nested {
+    if context is .Projection {
+        if field.writable || !p.copy_capture(ty) { fail p.error("cannot move or mutate a borrowed array element") }
+        p.locals.push(Binding { name: field.name.clone(), ty: ty.clone(), code: value.clone(),
+                               ref_pattern: is_ref(ty), pattern_owner: value.clone() })
+        return ""
+    }
+    if context is .Nested {
         // Guards and arms share the array bound by the enclosing pattern.
         let subarray = is_ref(ty) && pointee(ty).starts_with("[") && copy_scalar(element(pointee(ty)))
         if field.writable || (!subarray && !scalar_reference(ty) && !copy_scalar(ty)) {
@@ -287,11 +293,12 @@ fn Parser.array_constant(p: Parser) -> Option<Binding> {
 }
 
 @derive(Copy)
-enum ArrayContext { Local, Parameter, Nested }
+enum ArrayContext { Local, Parameter, Nested, Projection }
 
 fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayContext = .Local) -> ArrayPattern fails { Diagnostic } {
     let parameter = context is .Parameter
     let nested = context is .Nested
+    let projected = context is .Projection
     if p.eat("_") { return ArrayPattern {} }
     // Byte strings coerce to slices in patterns. Named constants must
     // match the scrutinee type exactly, including a fixed array length.
@@ -352,7 +359,7 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
         let name = p.ident()?
         p.expect("@")?
         if dynamic && !is_ref(subject.ty) { fail p.error("cannot bind an unsized slice by value") }
-        binds = p.array_bind(base, subject, Binding { name, ty: "", code: "" }, subject.ty, tmp)?
+        binds = p.array_bind(base, subject, Binding { name, ty: "", code: "" }, subject.ty, tmp, context)?
         if takes_whole {
             bound = p.locals[p.locals.len()-1].code.clone()
             binds = ""
@@ -559,7 +566,7 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
                         if !b.ref_pattern && !p.copy_capture(b.ty) { fail p.error("cannot move a field from an array element") }
                         p.array_access(subject, first, first+1, std.u64.MAX, false)?
                         let part = if b.ref_pattern { "&${b.ty}" } else { b.ty.clone() }
-                        binds.push(p.array_bind(base, subject, b, part, "$value.${b.code}", nested)?)
+                        binds.push(p.array_bind(base, subject, b, part, "$value.${b.code}", context)?)
                         if b.ref_pattern { p.locals[p.locals.len()-1].array_loan = .Some(loan.clone()) }
                         continue
                     }
@@ -573,7 +580,7 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
                     p.array_access(subject, first, first+1, j, taking)?
                     let part = if b.ref_pattern { "&${b.ty}" } else { b.ty.clone() }
                     let code = if taking { "$value.$j.clone()" } else { "$value.$j" }
-                    binds.push(p.array_bind(base, subject, b, part, code, nested)?)
+                    binds.push(p.array_bind(base, subject, b, part, code, context)?)
                 }
             }
             continue
@@ -595,7 +602,8 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
                 let count = n-width
                 field_ty = "[$item; $count]"
                 // Copy fixed-size subarrays without generating a literal per element.
-                if count == 0 { value = "({ let empty: ${blood_type(field_ty)} = []; empty })" }
+                if projected && f.ref_pattern { value = "$tmp[${first}u64..${first+count}u64]" }
+                else if count == 0 { value = "({ let empty: ${blood_type(field_ty)} = []; empty })" }
                 else if owned || item == "&str" {
                     let items = ["$tmp[${first+j}u64].clone()" for j in 0..count]
                     value = "[${std.text.join(items, ", ")}]"
@@ -612,7 +620,7 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
                 if group.0 != i { continue }
                 for b in group.1 {
                     let code = "(match $value { ${f.code} => ${b.code}, _ => tt_uninhabited<${blood_type(b.ty)}>() })"
-                    binds.push(p.array_bind(base, subject, b, "&${b.ty}", code, nested)?)
+                    binds.push(p.array_bind(base, subject, b, "&${b.ty}", code, context)?)
                     p.locals[p.locals.len()-1].array_loan = .Some(loan.clone())
                 }
             }
@@ -641,7 +649,7 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
             p.locals.push(move binding)
         } else {
             if f.ref_pattern { field_ty = "&$field_ty" }
-            binds.push(p.array_bind(base, subject, f, field_ty, value, nested)?)
+            binds.push(p.array_bind(base, subject, f, field_ty, value, context)?)
             if cleanup {
                 let j = p.locals.len()-1
                 let code = p.locals[j].code.clone()
