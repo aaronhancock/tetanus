@@ -853,7 +853,11 @@ fn Parser.params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
                     fail error_at(p.tokens[i], "nested anonymous arguments are unsupported")
                 }
             }
-            let bound = if anonymous && !ty.starts_with("#Sequence<") { ty.clone() } else { p.nested_bound.clone() }
+            let item = if anonymous && ty.starts_with("#Sequence<") && !double_ended_sequence(ty) { type_args(ty)[0].clone() } else { "" }
+            let records = tracked_reference(item) && p.record(pointee(item)).is_some()
+            let bound = if records { "Iterator<#AssocItem<$item>>" }
+                else if anonymous && !ty.starts_with("#Sequence<") { ty.clone() } else { p.nested_bound.clone() }
+            if (records || shared_slice_cursor(ty)) && type_lifetimes.len() == 1 { lifetime = type_lifetimes[0].clone() }
             p.nested_bound = ""
             let static_bound = bound != "" && p.opaque_static(head, p.pos)
             params.push(Binding { name: arg.clone(), type_lifetimes, lifetime, code: "v${params.len()}_$arg", ty, writable, anonymous: bound, static_bound })
@@ -1423,6 +1427,10 @@ fn Parser.drop_value(mut p: Parser) -> Expr fails { Diagnostic } {
         p.regions.require(loan, lifetime, at)?
     }
     if !labels.is_empty() { p.check_fields(v, labels, at)? }
+    if slice_cursor_type(v.ty) && v.named_place {
+        p.transfer_local(v.code)
+        return expr("()", "()")
+    }
     if !p.copy_capture(v.ty) {
         for owner in p.locals {
             if owner.loan_end >= p.pos && owner.roots.contains(v.code) {

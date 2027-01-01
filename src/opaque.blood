@@ -742,8 +742,8 @@ priv fn Parser.check_overcaptures(p: Parser, f: Function) fails { Diagnostic } {
 }
 
 fn Parser.resolve_nested_at(mut p: Parser, index: u64) fails { Diagnostic } {
-    if p.ordered_maps && p.functions[index].result.starts_with("#Sequence<") {
-        p.resolve_tree_return(index)?
+    if p.functions[index].result.starts_with("#Sequence<") {
+        p.resolve_borrowed_iterator_return(index)?
     }
     if !p.functions[index].result.contains("#Return<") || p.functions[index].result.starts_with("#Return<") { return }
     let f = p.functions[index].clone()
@@ -755,15 +755,17 @@ fn Parser.resolve_nested_at(mut p: Parser, index: u64) fails { Diagnostic } {
     p.functions[index].result = ty
 }
 
-priv fn Parser.resolve_tree_return(mut p: Parser, index: u64) fails { Diagnostic } {
+priv fn Parser.resolve_borrowed_iterator_return(mut p: Parser, index: u64) fails { Diagnostic } {
     let f = p.functions[index].clone()
     if f.tree_return_checked || !f.opaque_result || !f.generic.is_empty() || !reference_collection(f.result) { return }
+    let item = type_args(f.result)[0]
+    if !p.ordered_maps && !(tracked_reference(item) && p.record(pointee(item)).is_some()) { return }
     p.functions[index].tree_return_checked = true
     let probe = p.clone()
     probe.pos = f.start
     probe.locals = f.params.clone()
     probe.regions = f.regions.clone()
-    let bound = p.tree_return_bound(f)
+    let bound = p.opaque_outlives_bound(f)
     if bound != "" && !probe.regions.output_args.contains(bound) {
         probe.regions.output_args.push(bound.clone())
     }
@@ -774,10 +776,11 @@ priv fn Parser.resolve_tree_return(mut p: Parser, index: u64) fails { Diagnostic
     probe.unsafe_depth = if f.unsafe_fn { 1 } else { 0 }
     let .Ok(body) = try probe.block("") else { return }
     let actual = if body.ty == "!" { probe.result.clone() } else { body.ty.clone() }
-    if !actual.starts_with("#TreeCursor<") { return }
-    require_type(p.tokens[f.start], type_args(f.result)[0], tree_cursor_item(actual))?
+    let yielded = if actual.starts_with("#TreeCursor<") { tree_cursor_item(actual) }
+        else if shared_slice_cursor(actual) { type_args(actual)[0].clone() } else { return }
+    require_type(p.tokens[f.start], item, yielded)?
     if f.regions.output == "" || (body.ty != "!" && body.roots.is_empty()) {
-        fail error_at(p.tokens[f.start], "ordered iterator result needs a borrowed input")
+        fail error_at(p.tokens[f.start], "iterator result needs a borrowed input")
     }
     probe.regions.require(body, f.regions.output, p.tokens[f.end-1])?
     p.functions[index].hidden = f.result.clone()
@@ -787,11 +790,11 @@ priv fn Parser.resolve_tree_return(mut p: Parser, index: u64) fails { Diagnostic
 
 // Check the iterator's own explicit outlives bound in addition to the
 // lifetimes of its items. Trait arguments can themselves contain bounds.
-priv fn Parser.tree_return_bound(p: Parser, f: Function) -> str {
+priv fn Parser.opaque_outlives_bound(p: Parser, f: Function) -> str {
     let arrow = p.outer_token(f.regions.signature_start, f.start, "->")
-    if arrow+3 >= f.start || p.tokens[arrow+1].text != "impl" || p.tokens[arrow+3].text != "<" { return "" }
+    if arrow+2 >= f.start || p.tokens[arrow+1].text != "impl" { return "" }
     let depth = 0u64
-    for i in arrow+3..f.start {
+    for i in arrow+2..f.start {
         let word = p.tokens[i].text
         if depth == 0 && word == "where" { break }
         if depth == 0 && word == "+" && i+1 < f.start && explicit_lifetime(p.tokens[i+1]) {
@@ -848,9 +851,34 @@ priv fn Parser.infer_nested_return(p: Parser, f: Function, index: u64) -> str fa
     ty
 }
 
+// Iterator::next and Option::unwrap determine the result from the item
+// equality alone, even before a concrete iterator has been chosen.
+priv fn Parser.iterator_opaque_candidate(p: Parser, f: Function) -> Option<(str, str)> fails { Diagnostic } {
+    let lifetime = p.opaque_outlives_bound(f)
+    if lifetime == "" { return .None }
+    let start = f.start+1
+    if f.end != start+10 || !sequence_at(p.tokens, start+1, [".", "next", "(", ")", ".", "unwrap", "(", ")", "}"]) {
+        return .None
+    }
+    for i in 0..f.params.len() {
+        let arg = f.params[i]
+        if arg.name != p.tokens[start].text { continue }
+        let bound = arg.anonymous
+        if !bound.starts_with("Iterator<#AssocItem<&") { continue }
+        let item = type_args(type_args(bound)[0])[0].clone()
+        if !tracked_reference(item) || p.record(pointee(item)).is_none() { continue }
+        if !arg.writable { fail error_at(p.tokens[start], "expected a mutable iterator") }
+        if !f.regions.outlives(f.regions.inputs[i].1, lifetime) {
+            fail error_at(p.tokens[start], "iterator item does not live long enough for the opaque result")
+        }
+        return .Some((item, lifetime))
+    }
+    .None
+}
+
 fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
     for i in 0..p.functions.len() {
-        if p.ordered_maps && p.functions[i].result.starts_with("#Sequence<") { p.resolve_tree_return(i)? }
+        if p.functions[i].result.starts_with("#Sequence<") { p.resolve_borrowed_iterator_return(i)? }
         let f = p.functions[i]
         for arg in f.params {
             if arg.anonymous != "" { p.check_anonymous(f, arg)? }
@@ -879,7 +907,7 @@ fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
         if p.tokens[f.start].deny_overcaptures { p.check_overcaptures(f)? }
         let constrained = p.opaque_constraints(f)?
         if callable_type(f.result) || (f.result.starts_with("#Sequence<") && !f.result.contains("#Opaque<")) ||
-            f.result.starts_with("#TreeCursor<") || is_ref(f.result) { continue }
+            f.result.starts_with("#TreeCursor<") || shared_slice_cursor(f.result) || is_ref(f.result) { continue }
         // A function pointer returned as an opaque value must survive
         // the call. Keep a real callable instead of inlining a wrapper.
         let candidate = f.clone()
@@ -893,6 +921,10 @@ fn Parser.resolve_opaque(mut p: Parser) fails { Diagnostic } {
         }
         let ty = p.hidden_candidate(candidate)?
         let out_region = f.regions.output.clone()
+        if ty == "" && !f.generic.is_empty() && p.iterator_opaque_candidate(f)? is .Some(inferred) {
+            ty = inferred.0.clone()
+            out_region = inferred.1.clone()
+        }
         if ty == "" && constrained != "" {
             ty = constrained.clone()
             // A recursive shared result without input loans may be

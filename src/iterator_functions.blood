@@ -542,7 +542,7 @@ fn Parser.stored_iter_loop(mut p: Parser, pattern: IterPattern, first: Expr, at:
     let deref = pattern.deref
     let source = type_args(first.ty)[0]
     let adapted = first.ty.starts_with("#AdaptedLoop<")
-    let borrowed = (first.ty.starts_with("#Iter<") || first.ty.starts_with("#Sequence<") || adapted) && is_ref(source)
+    let borrowed = (first.ty.starts_with("#Iter<") || first.ty.starts_with("#Sequence<") || shared_slice_cursor(first.ty) || adapted) && is_ref(source)
     let item = if first.ty.starts_with("#Iter<") { element(pointee(source)) }
         else if borrowed { pointee(source) } else { source.clone() }
     if deref && !borrowed { fail error_at(at, "reference pattern requires borrowed iterator items") }
@@ -550,6 +550,11 @@ fn Parser.stored_iter_loop(mut p: Parser, pattern: IterPattern, first: Expr, at:
     let var = p.bind(pattern.name, if borrowed && !deref { "&$item" } else { item.clone() }, pattern.writable)
     let state = "stored_${p.pos}"
     let _ = p.consume_sequence(first)
+    if shared_slice_cursor(first.ty) {
+        p.check_move(first, at)?
+        if first.named_place { p.transfer_local(first.code) }
+        if !deref { p.locals[p.locals.len()-1].roots = first.roots.clone() }
+    }
     let mapped = first.ty.starts_with("#Mapped<")
     let cleanup = ""
     if mapped {
@@ -567,7 +572,8 @@ fn Parser.stored_iter_loop(mut p: Parser, pattern: IterPattern, first: Expr, at:
     let roots = if reference_collection(first.ty) { first.roots.clone() } else { [] }
     let body = p.iter_body(at, base, roots)?
     if adapted { return "${first.code}let $var = ${first.entry_slot}; $body ${first.entry_setup} }" }
-    let code = "let $state = move ${first.code}\n${p.indent()}"
+    let initial = if shared_slice_cursor(first.ty) { slice_cursor_value(first) } else { "move ${first.code}" }
+    let code = "let $state = $initial\n${p.indent()}"
     if mapped {
         let next = p.mapped_next(first.ty, state, at)?
         return "${code}while true { let .Some($var) = move $next else { break }; $cleanup$body }"
@@ -580,7 +586,7 @@ fn Parser.stored_iter_loop(mut p: Parser, pattern: IterPattern, first: Expr, at:
         if !p.copy_capture(item) { fail error_at(at, "stored sequences need Copy items") }
         code.push("while !$state.0.is_empty() && ($state.2 || $state.1 < $state.0.len()) { ")
         code.push("if $state.1 == $state.0.len() { $state.1 = 0 }; ")
-    } else if first.ty.starts_with("#Iter<") {
+    } else if first.ty.starts_with("#Iter<") || shared_slice_cursor(first.ty) {
         if source.starts_with("Vec<") {
             code.push("let skip_$state = $state.1; for $var in move $state.0 { ")
             code.push("if skip_$state != 0 { skip_$state -= 1; continue }; $body }")

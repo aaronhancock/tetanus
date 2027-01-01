@@ -522,7 +522,9 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         p.locals.push(Binding { name, code: value.code.clone(), ty: value.ty.clone(), address_place: value.address_place.clone(), static_slot: value.static_slot.clone() })
         return "// raw borrow of a scalar place"
     }
+    if slice_cursor_type(value.ty) && value.named_place { p.transfer_local(value.code) }
     let code = p.bind(name, value.ty, writable)
+    p.locals[p.locals.len()-1].native_record_option = value.native_record_option
     if !p.borrow_aliases.is_empty() && p.tokens[type_start-1].text == ":" && p.record(value.ty).is_some() {
         p.locals[p.locals.len()-1].type_lifetimes = p.type_lifetimes(type_start)
     }
@@ -556,7 +558,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     }
     if tracked_reference(value.ty) || value.ty == "BufReader<&TcpStream>" || (!value.roots.is_empty() &&
         (p.record(value.ty).is_some() || p.enum_index(value.ty).is_some() || option_type(value.ty) || reference_collection(value.ty) || value.ty.starts_with("#Iter<Vec<&") || value.ty.starts_with("#Iter<&") || value.ty.starts_with("Box<") ||
-        value.ty.starts_with("#HiddenView") || value.ty.starts_with("#TreeCursor<"))) {
+        value.ty.starts_with("#HiddenView") || hidden_borrow_payload(value.ty) || value.ty.starts_with("#TreeCursor<"))) {
         // Blood may store a copy of a slice. Keep the Rust owner read-only
         // while a named shared result is still used in this block.
         let owner = if value.shared_owner == "" { value.code.clone() } else { value.shared_owner.clone() }
@@ -666,6 +668,11 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         if value.named_place { p.transfer_local(value.code) }
         return "let $code = move ${value.code}"
     }
+    if slice_cursor_type(value.ty) { return "let $code = ${slice_cursor_value(value)}" }
+    if value.native_record_option {
+        return "let $code: Option<view ${p.storage_type(pointee(type_args(value.ty)[0]))?}> = move ${value.code}"
+    }
+    if value.ty.starts_with("#HiddenBorrow") { return "let $code: view ${p.storage_type(value.ty)?} = ${value.code}" }
     if iterator_type(value.ty) { return iterator_binding(code, value) }
     if value.ty == "Vec<_>" && value.code == "Vec.new()" && p.services.contains("Threads") {
         return "let $code = Vec.new_linear()"

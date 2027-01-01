@@ -128,7 +128,7 @@ fn Parser.check_bounds(p: Parser, arg: Binding, at: lex.Token) fails { Diagnosti
     if !arg.relaxed_size && !sized_type(arg.ty) {
         fail error_at(at, "type argument '${arg.ty}' must be Sized")
     }
-    if arg.static_bound && arg.ty.starts_with("#Iter<&") {
+    if arg.static_bound && (arg.ty.starts_with("#Iter<&") || slice_cursor_type(arg.ty)) {
         fail error_at(at, "borrowed iterator does not satisfy a static bound")
     }
     if arg.code == "" { return }
@@ -607,7 +607,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         }
         // An associated Item can carry the iterator's loan even though
         // the generic signature has no written lifetime on its result.
-        if (value.ty.starts_with("#Iter<&") || value.ty.starts_with("#Iter<Vec<&")) &&
+        if (value.ty.starts_with("#Iter<&") || value.ty.starts_with("#Iter<Vec<&") || slice_cursor_type(value.ty)) &&
             (f.result.contains("#ProjectionItem<$pattern>") || f.result.contains("#ProjectionItem<$pattern, ")) {
             add_roots(mut roots, value)
         }
@@ -623,6 +623,10 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if pointer_contract != "" { p.check_pointer_input(pointer_contract, i, value, at)? }
         if i == loan_input { add_roots(mut roots, value) }
         if cell_type(ty) { value.code = p.move_handle(value)? }
+        if slice_cursor_type(value.ty) && value.named_place {
+            p.transfer_local(value.code)
+            value.code = slice_cursor_value(value)
+        }
         if value.scalar_loan != "" && ty.starts_with("&mut ") {
             for root in borrow_roots(value) { p.reservations.push("#exclusive:$root") }
         }
@@ -689,7 +693,12 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     if hidden != "" {
         // The caller sees the declaration identity and promised bound.
         // Only Blood emission unwraps the representation.
-        let tag = if p.functions[target].opaque_view_return { "#HiddenView" } else { "#Hidden" }
+        let body = p.functions[target]
+        let tag = if body.opaque_view_return { "#HiddenView" }
+            else if p.projection_return(body) &&
+                (for arg in body.params { if slice_cursor_type(arg.ty) { break true } } else { false }) {
+                "#HiddenBorrow"
+            } else { "#Hidden" }
         result = "$tag$target<$result, $hidden>"
     }
     let live_thread = if f.io && p.box_io {

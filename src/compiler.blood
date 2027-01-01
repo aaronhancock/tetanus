@@ -7,6 +7,7 @@ pub struct Diagnostic {
 }
 
 struct Binding {
+    native_record_option: bool = false,
     address_place: str = "",
     match_slot: str = "",
     guard_frozen: bool = false,
@@ -212,6 +213,7 @@ struct Parser {
 }
 
 struct Expr {
+    native_record_option: bool = false,
     address_place: str = "",
     match_slot: str = "",
     guard_frozen: bool = false,
@@ -415,7 +417,7 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
                 }
             }
             let code = if b.scalar_loan == "" { b.code.clone() } else { "${b.scalar_loan}.get()" }
-            return Expr { code, ty: access, address_place: b.address_place.clone(), match_slot: b.match_slot.clone(), guard_frozen: b.guard_frozen, scalar_loan: b.scalar_loan.clone(), box_setup: b.box_setup.clone(), projected_slot: b.projected_slot.clone(), dynamic_case: b.dynamic_case, writable, named_place: true, borrowed_place: borrowed || b.guard_frozen, shared_owner: b.shared_owner.clone(), roots: b.roots.clone(),
+            return Expr { code, ty: access, native_record_option: b.native_record_option, address_place: b.address_place.clone(), match_slot: b.match_slot.clone(), guard_frozen: b.guard_frozen, scalar_loan: b.scalar_loan.clone(), box_setup: b.box_setup.clone(), projected_slot: b.projected_slot.clone(), dynamic_case: b.dynamic_case, writable, named_place: true, borrowed_place: borrowed || b.guard_frozen, shared_owner: b.shared_owner.clone(), roots: b.roots.clone(),
                           array_loan: b.array_loan.clone(), field_borrows: b.field_borrows.clone(), static_slot: b.static_slot.clone(), slice_origin: b.slice_origin.clone(), slice_span: b.slice_span.clone() }
         }
     }
@@ -922,6 +924,8 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
         let ty = pointee(b.ty)
         if p.locals[i].scalar_loan != "" {
             args.push("${b.code}: ${scalar_loan_type(b.ty)}")
+        } else if hidden_borrow_payload(b.ty) {
+            args.push("${b.code}: view ${p.parameter_storage(b.ty)?}")
         } else {
             args.push("$mode${b.code}: ${p.parameter_storage(b.ty)?}")
             if is_ref(b.ty) && ty.starts_with("[") && !slice_type(ty) {
@@ -946,13 +950,16 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     }
     else if projection { out.push(" -> view ${p.storage_type(pointee(sig.result))?}") }
     else if sig.result != "()" { out.push(" -> ${p.storage_type(sig.result)?}") }
-    if projection || sig.opaque_view_return || native_option_view(sig.result) ||
-        sig.result.starts_with("#TreeCursor<") || (shared_slice(sig.result) && !promoted) {
+    if projection || sig.opaque_view_return || native_option_view(sig.result) || p.record_option_view(sig.result) ||
+        sig.result.starts_with("#TreeCursor<") || shared_slice_cursor(sig.result) || (shared_slice(sig.result) && !promoted) {
         let origins: Vec<str> = []
         for input in sig.regions.inputs {
             if sig.regions.outlives(input.1, sig.regions.output) { origins.push(input.0.clone()) }
         }
         out.push(" from { ${std.text.join(origins, ", ")} }")
+    } else if !p.region_free_result(sig.result) {
+        let origins = [b.code.clone() for b in sig.params if hidden_borrow_payload(b.ty)]
+        if !origins.is_empty() { out.push(" from { ${std.text.join(origins, ", ")} }") }
     }
     if p.scalar_loan_record(sig.result) {
         let origins: Vec<str> = []

@@ -73,7 +73,7 @@ fn option_slice(ty: str) -> bool { option_slice_element(ty) != "" }
 
 fn reference_collection(ty: str) -> bool {
     if option_slice(ty) { return true }
-    if tree_cursor_type(ty) { return true }
+    if tree_cursor_type(ty) || slice_cursor_type(ty) { return true }
     if ty.starts_with("#Sequence<(") || ty.starts_with("Vec<(") { return borrowed_tuple(type_args(ty)[0]) }
     if ty.starts_with("#Sequence<&") { return tracked_reference(type_args(ty)[0]) }
     (ty.starts_with("Vec<&") || ty.starts_with("[&")) && tracked_reference(element(ty))
@@ -83,12 +83,17 @@ fn tracked_reference(ty: str) -> bool {
     ty.starts_with("&") && !ty.starts_with("&mut ")
 }
 
+fn hidden_borrow_payload(ty: str) -> bool {
+    (if tracked_reference(ty) { pointee(ty) } else { ty.clone() }).starts_with("#HiddenBorrow")
+}
+
 fn Parser.projection_return(p: Parser, f: Function) -> bool {
     if !tracked_reference(f.result) || f.regions.output == "" || f.regions.output == "'static" ||
         f.impl_trait != "" || f.name.contains("::trait#") { return false }
     let ty = pointee(f.result)
     if copy_scalar(ty) { return false }
-    if p.record(ty) is .Some(i) && p.records[i].fields.is_empty() { return false }
+    if p.record(ty) is .Some(i) && p.records[i].fields.is_empty() &&
+        !(for arg in f.params { if slice_cursor_type(arg.ty) { break true } } else { false }) { return false }
     if !(ty.starts_with("(") || (ty.starts_with("[") && !slice_type(ty)) || p.record(ty).is_some()) {
         return false
     }
@@ -690,7 +695,7 @@ fn Parser.require_record(p: Parser, value: Expr, at: lex.Token) fails { Diagnost
         r.require(value, target, at)?
     }
     if reference_collection(value.ty) && !value.roots.is_empty() {
-        if tree_cursor_type(value.ty) {
+        if tree_cursor_type(value.ty) || shared_slice_cursor(value.ty) {
             for label in r.output_args { r.require(value, label, at)? }
         }
         // Moving the input vector preserves the ordering of the tuple

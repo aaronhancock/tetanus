@@ -64,21 +64,22 @@ priv fn Parser.drop_parts(p: Parser, ty: str) -> Vec<Binding> fails { Diagnostic
     parts
 }
 
-priv fn Parser.has_destructor(p: Parser, ty: str, mut seen: Vec<str>) -> bool fails { Diagnostic } {
+priv fn Parser.has_destructor(p: Parser, ty: str, mut seen: Vec<str>, include_trait_objects: bool) -> bool fails { Diagnostic } {
     if ty == "" || is_ref(ty) || seen.contains(ty) { return false }
     if p.destructors.contains(type_name(ty)) { return true }
+    if include_trait_objects && ty.starts_with("dyn ") { return true }
     if seen.len() >= 128 || ty.len() > 4096 { return true }
     seen.push(ty.clone())
     for part in p.drop_parts(ty)? {
-        if p.has_destructor(part.ty, mut seen)? { return true }
+        if p.has_destructor(part.ty, mut seen, include_trait_objects)? { return true }
     }
     false
 }
 
-fn Parser.needs_drop(p: Parser, ty: str) -> bool fails { Diagnostic } {
+fn Parser.needs_drop(p: Parser, ty: str, include_trait_objects: bool = false) -> bool fails { Diagnostic } {
     if p.destructors.is_empty() { return false }
     let seen: Vec<str> = []
-    p.has_destructor(ty, mut seen)?
+    p.has_destructor(ty, mut seen, include_trait_objects)?
 }
 
 // A structural copy transfers the drop flag without duplicating an

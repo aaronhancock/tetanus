@@ -134,6 +134,7 @@ fn blood_type(ty: str) -> str {
         return "fn(${std.text.join(args, ", ")}) -> $result"
     }
     if native_option_view(ty) { return "Option<view ${blood_type(pointee(type_args(ty)[0]))}>" }
+    if ty.starts_with("#RecordOptionView<") { return "Option<view ${blood_type(type_args(ty)[0])}>" }
     if ty.starts_with("#EnumLink<") { return "Box<${blood_type(type_args(ty)[0])}>" }
     if ty.starts_with("#Hidden") { return blood_type(type_args(ty)[0]) }
     if ty.starts_with("Box<[") && !ty.contains(";") {
@@ -161,6 +162,7 @@ fn blood_type(ty: str) -> str {
         let item = blood_type(type_args(ty)[0])
         return "($item, $item, bool)"
     }
+    if shared_slice_cursor(ty) { return "([${blood_type(pointee(type_args(ty)[0]))}], u64)" }
     if ty.starts_with("#SliceIter<") { return "(Vec<${blood_type(pointee(type_args(ty)[0]))}>, u64)" }
     if ty.starts_with("#Iter<") {
         let source = type_args(ty)[0]

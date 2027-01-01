@@ -17,6 +17,64 @@ FACTORY = """
 """
 
 PROGRAMS = {
+    "borrowed_records_outlive_cursor": """
+        struct Row { name: String }
+        struct Rows { data: Vec<Row> }
+        impl Rows {
+            fn iter(&self) -> impl Iterator<Item = &Row> { self.data.iter() }
+        }
+        fn main() {
+            let rows = Rows { data: vec![
+                Row { name: String::from("first") },
+                Row { name: String::from("second") },
+                Row { name: String::from("third") },
+            ] };
+            let mut iter = rows.iter();
+            let first = iter.next().unwrap();
+            let second = iter.next().unwrap();
+            for row in iter { println!("{}", row.name); }
+            println!("{} {}", first.name, second.name);
+        }
+    """,
+    "borrowed_iterator_argument": """
+        struct Row { name: String }
+        fn first<'a>(mut cursor: impl Iterator<Item = &'a Row>) -> &'a Row {
+            cursor.next().unwrap()
+        }
+        fn main() {
+            let rows = vec![Row { name: String::from("loan") }];
+            let mut cursor = rows.iter();
+            let a = cursor.next().unwrap();
+            drop(cursor);
+            println!("{} {}", a.name, first(rows.iter()).name);
+        }
+    """,
+    "borrowed_opaque_item_in_mapped_record": """
+        struct Row { n: i32 }
+        trait Marker {}
+        impl Marker for Row {}
+        impl<R: Marker> Marker for &R {}
+        fn first<'a>(mut cursor: impl Iterator<Item = &'a Row>) -> impl Marker + 'a {
+            cursor.next().unwrap()
+        }
+        struct Label<'a> { text: String, marker: Box<dyn Marker + 'a> }
+        impl<'a> Label<'a> {
+            fn new<R: Marker + 'a>(text: &str, item: R) -> Label<'a> {
+                println!("creating {}", text);
+                Label { text: text.to_owned(), marker: Box::new(item) }
+            }
+        }
+        fn main() {
+            let rows = vec![Row { n: 11 }];
+            let item = first(rows.iter());
+            let names = ["one", "two"]
+                .iter()
+                .map(|&text| Label::new(text, &item))
+                .map(|label| label.text)
+                .collect::<Vec<_>>();
+            println!("{:?}", names);
+        }
+    """,
     "stored_map_lazy": """
         fn lo() -> i32 { println!("lo"); 1 }
         fn hi() -> i32 { println!("hi"); 4 }
@@ -847,6 +905,35 @@ fn main() {
 }
 
 REJECTED = {
+    "borrowed_cursor_escapes": """
+        struct Row { n: i32 }
+        fn bad() -> impl Iterator<Item = &'static Row> {
+            let rows = vec![Row { n: 1 }];
+            rows.iter()
+        }
+        fn main() {}
+    """,
+    "borrowed_record_prevents_mutation": """
+        struct Row { n: i32 }
+        fn main() {
+            let mut rows = vec![Row { n: 1 }];
+            let mut iter = rows.iter();
+            let row = iter.next().unwrap();
+            drop(iter);
+            rows.push(Row { n: 2 });
+            println!("{}", row.n);
+        }
+    """,
+    "borrowed_cursor_use_after_move": """
+        struct Row { n: i32 }
+        fn main() {
+            let rows = vec![Row { n: 1 }];
+            let mut iter = rows.iter();
+            let moved = iter;
+            println!("{}", moved.count());
+            let _ = iter.next();
+        }
+    """,
     "stored_map_used_after_drop": """
         fn main() { let mut it = (0..3).map(|n| n); drop(it); let _ = it.next(); }
     """,

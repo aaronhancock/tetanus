@@ -59,7 +59,7 @@ fn Parser.prepare_projected_storage(mut p: Parser) fails { Diagnostic } {
 }
 
 fn Parser.storage_type(p: Parser, ty: str) -> str fails { Diagnostic } {
-    if p.projected_storage.is_empty() || !ty.contains("<") { return blood_type(ty) }
+    if (p.projected_storage.is_empty() && !ty.contains("Option<&")) || !ty.contains("<") { return blood_type(ty) }
     blood_type(p.storage_args(ty, 0)?)
 }
 
@@ -84,6 +84,7 @@ priv fn Parser.storage_args(p: Parser, ty: str, depth: u64) -> str fails { Diagn
     }
     let args: Vec<str> = []
     for part in type_args(ty) { args.push(p.storage_args(part, depth+1)?) }
+    if p.record_option_view(ty) { return "#RecordOptionView<${pointee(args[0])}>" }
     if p.projected_storage.contains(type_name(ty)) {
         let (fields, mapping, variant) = if p.record(ty) is .Some(i) {
             (p.records[i].fields.clone(), p.records[i].types_for(ty), p.records[i].variant_name != "")
