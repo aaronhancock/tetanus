@@ -19,6 +19,7 @@ fn Parser.error_impl(mut p: Parser) fails { Diagnostic } {
     p.expect("Error")?
     p.expect("for")?
     let owner = p.ident()?
+    p.error_impls.push(p.implements.len())
     p.implements.push("$owner:Error")
     p.expect("{")?
     if !p.eat("}") {
@@ -32,6 +33,23 @@ fn Parser.error_impl(mut p: Parser) fails { Diagnostic } {
             fail p.error("expected source(&self) returning an optional error reference")
         }
         p.expect("}")?
+    }
+}
+
+fn Parser.validate_errors(mut p: Parser) fails { Diagnostic } {
+    let owners = Set.new<str>()
+    for i in p.error_impls {
+        let item = p.implements[i]
+        let owner = item[..item.len()-6].clone()
+        for alias in p.aliases {
+            if alias.name == owner && alias.code == "" { owner = alias.ty.clone(); break }
+        }
+        if p.record(owner).is_none() && p.enum_index(owner).is_none() { fail p.error("Error requires a local type") }
+        if !owners.insert(owner.clone()) { fail p.error("duplicate Error implementation") }
+        if !p.supports_bound(owner, "Debug") || !p.supports_bound(owner, "Display") {
+            fail p.error("Error requires Debug and Display")
+        }
+        p.implements[i] = "$owner:Error"
     }
 }
 

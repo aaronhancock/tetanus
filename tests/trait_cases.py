@@ -265,7 +265,33 @@ mod caller {
 fn main() { println!("{}", caller::compute().unwrap() + caller::read().unwrap()); }
 """
 
+QUALIFIED_ERRORS = """
+use std::fmt;
+#[derive(Debug)]
+struct Closed;
+impl std::error::Error for ClosedAlias {}
+type ClosedAlias = Closed;
+impl fmt::Display for Closed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "closed") }
+}
+#[derive(Debug)]
+enum Empty { Channel }
+impl core::error::Error for Empty {}
+impl fmt::Display for Empty {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "empty") }
+}
+fn output<T: std::error::Error>(value: T) { println!("{}", value); }
+fn main() { output(Closed); output(Empty::Channel); }
+"""
+
 VALID = {
+    "qualified_error_impls": QUALIFIED_ERRORS,
+    "local_error_trait": """
+struct Local;
+impl Error for Local { fn number(&self) -> u32 { 42 } }
+trait Error { fn number(&self) -> u32; }
+fn main() { println!("{}", Local.number()); }
+""",
     "io_result_alias_scope": IO_RESULT_SCOPE,
     "qualified_unwind_markers": """
 mod state {
@@ -1291,6 +1317,10 @@ fn main() {
 }
 
 INVALID = {
+    "qualified_error_duplicate": QUALIFIED_ERRORS.replace(
+        "type ClosedAlias = Closed;", "type ClosedAlias = Closed; impl core::error::Error for Closed {}"),
+    "qualified_error_missing_debug": QUALIFIED_ERRORS.replace("#[derive(Debug)]\nstruct Closed;", "struct Closed;"),
+    "qualified_error_foreign": "impl std::error::Error for u32 {} fn main() {}",
     "io_result_alias_arity": IO_RESULT_SCOPE.replace("file_api::Result<u32>", "file_api::Result<u32, ()>"),
     "unsafe_unwind_impl": """
 struct Local;

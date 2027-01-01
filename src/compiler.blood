@@ -168,6 +168,7 @@ struct Parser {
     instances: u64 = 0,
     impl_types: Vec<Binding> = [],
     implements: Vec<str> = [],
+    error_impls: Vec<u64> = [],
     trait_impls: Vec<TraitImpl> = [],
     concrete_bounds: Vec<(str, str)> = [],
     object_cases: Vec<(str, str)> = [],
@@ -765,7 +766,11 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
             else { p.expect("impl")?; p.impl_block(true)? }
         }
         else if p.eat("impl") {
-            if p.at("error") || p.at("Error") { p.error_impl()? }
+            if (p.at("std") || p.at("core")) &&
+                sequence_at(p.tokens, p.pos+1, ["::", "error", "::", "Error", "for"]) { p.pos += 2 }
+            if p.at("error") || (p.at("Error") && p.trait_index("Error").is_none() && p.later_interface("Error") == 0) {
+                p.error_impl()?
+            }
             else { p.impl_block(false)? }
         }
         else if p.tokens[p.pos].thread_local { p.thread_local_item()? }
