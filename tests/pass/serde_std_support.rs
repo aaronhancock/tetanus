@@ -460,8 +460,45 @@ fn check_boolean_assignments() {
     assert!(!ready);
 }
 
+struct BorrowedText<'a> { data: &'a mut [u8], offset: usize }
+
+impl<'a> BorrowedText<'a> {
+    fn new(data: &'a mut [u8]) -> Self { BorrowedText { data, offset: 0 } }
+    fn text(&self) -> &str {
+        let bytes = &self.data[..self.offset];
+        unsafe { std::str::from_utf8_unchecked(bytes) }
+    }
+}
+
+impl<'a> Write for BorrowedText<'a> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let end = self.offset + text.len();
+        if end > self.data.len() { return Err(fmt::Error); }
+        self.data[self.offset..end].copy_from_slice(text.as_bytes());
+        self.offset = end;
+        Ok(())
+    }
+}
+
+fn check_borrowed_text() {
+    let mut bytes = [0u8; 8];
+    {
+        let mut writer = BorrowedText::new(&mut bytes);
+        assert!(writer.write_str("é!").is_ok());
+        let number = 0.25f64;
+        assert!(write!(writer, "{}", number).is_ok());
+        assert_eq!(writer.text(), "é!0.25");
+        assert!(writer.write_str("too long").is_err());
+    }
+    let mut copy = [2u8; 4];
+    copy[1..3].copy_from_slice(&bytes[..2]);
+    assert_eq!(copy, [2u8, 195, 169, 2]);
+    assert_eq!(bytes, [195u8, 169, 33, 48, 46, 50, 53, 0]);
+}
+
 fn formatting() {
     check_boolean_assignments();
+    check_borrowed_text();
     assert_eq!(format!("{:?}", DebugPair(7, true)), "DebugPair(7, true)");
     assert_eq!(format!("{:#?}", DebugRecord { value: 7 }), "DebugRecord {\n    value: 7,\n}");
     assert_eq!(format!("{:?}", RecoverDebug), "prefix partial recovered");

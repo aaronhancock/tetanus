@@ -36,6 +36,10 @@ INVALID = {
 }
 
 PATTERN_ERRORS = {
+    "copy_from_slice_overlapping_source": (
+        "let mut bytes = [1u8, 2]; bytes[..1].copy_from_slice(&bytes[1..]);",
+        "copy_from_slice borrows overlapping storage",
+    ),
     "chunks_hold_shared_borrow": (
         "let mut data = [1u8, 2, 3]; let rest = &data[..]; "
         'for chunk in rest.chunks_exact(2) { data[0] = 9; println!("{}", chunk.len()); }',

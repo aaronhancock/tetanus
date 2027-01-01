@@ -450,6 +450,33 @@ fn Parser.shared_backing(p: Parser, root: str, item: str, roots: Vec<str>) -> bo
     false
 }
 
+fn Parser.copy_from_slice(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let item = element(pointee(recv.ty))
+    let writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
+    if !writable || !copy_scalar(item) || recv.guard_frozen || recv.projected_slot != "" ||
+        recv.field_owner != "" || recv.entry_slot != "" {
+        fail error_at(at, "copy_from_slice requires a mutable slice of scalar values")
+    }
+    let root = slice_root(recv)
+    if recv.byte_backing.is_none() { p.check_backing(root, at)? }
+    if p.slot_owner(root, item) != "" { fail error_at(at, "copy_from_slice requires contiguous initialized storage") }
+    p.expect("(")?
+    let mark = p.reservations.len()
+    let roots = borrow_roots(recv)
+    for place in roots { p.reservations.push(place.clone()) }
+    let source = p.expression(0, "&[$item]")?
+    p.reservations.truncate(mark)
+    if !is_ref(source.ty) || element(pointee(source.ty)) != item { fail error_at(at, "expected a matching slice reference") }
+    for place in borrow_roots(source) {
+        if roots.contains(place) || overlapping_fields(place, root) {
+            fail error_at(at, "copy_from_slice borrows overlapping storage")
+        }
+    }
+    p.finish_args()?
+    let span = slice_bounds(recv)
+    expr("({ let span = $span; let source = ${source.code}; assert span.end - span.start == source.len(); for i in 0u64..source.len() { $root[span.start+i] = source[i] } })", "()")
+}
+
 fn Parser.slice_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
     let ty = pointee(recv.ty)
     let item = element(ty)
@@ -631,7 +658,7 @@ fn Parser.byte_record_field(p: Parser, ty: str) -> str {
         record.derives.contains("repr(C)") || p.destructors.contains(record.name) { return "" }
     let field = ""
     for b in record.fields {
-        if b.ty == "&mut [#MaybeUninit<u8>]" {
+        if b.ty == "&mut [#MaybeUninit<u8>]" || (record.fields.len() > 1 && b.ty == "&mut [u8]") {
             if field != "" || b.lifetime != record.lifetimes[0] { return "" }
             field = b.code.clone()
         } else if !copy_scalar(b.ty) { return "" }
@@ -685,6 +712,17 @@ fn Parser.byte_record_argument(p: Parser, value: Expr, ty: str, result: str, at:
 fn Parser.byte_record_slice(p: Parser, recv: Expr, span: str, at: lex.Token) -> Expr fails { Diagnostic } {
     let backing = p.byte_record_backing(recv, at)?
     let writable = recv.ty.starts_with("&mut ") || (!is_ref(recv.ty) && recv.writable)
+    if p.record(pointee(recv.ty)) is .Some(index) {
+        for field in p.records[index].fields {
+            if field.ty == "&mut [u8]" && span == "${recv.code}.${field.code}" {
+                let root = backing.bytes.clone()
+                if root == "" { fail error_at(at, "expected initialized byte backing") }
+                return Expr { code: "tt_view($root, $span)", ty: if writable { "&mut [u8]" } else { "&[u8]" },
+                    writable, slice_origin: root, slice_span: span.clone(), slice_parent: recv.code.clone(),
+                    byte_backing: .Some(move backing), roots: borrow_roots(recv) }
+            }
+        }
+    }
     let ty = if writable { "&mut [#MaybeUninit<u8>]" } else { "&[#MaybeUninit<u8>]" }
     Expr { code: span.clone(), ty, writable, slice_span: span.clone(), slice_parent: recv.code.clone(),
         byte_backing: .Some(move backing), roots: borrow_roots(recv) }

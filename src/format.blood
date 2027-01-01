@@ -688,7 +688,11 @@ priv fn Parser.write_float(mut p: Parser, at: lex.Token, writer: Expr, index: u6
     p.finish_args()?
     let f = p.functions[index]
     let heap = if p.cell_mode { "heap, " } else { "" }
-    let call = "${target_fn(f,index)}(${heap}mut ${writer.code}, fragment)"
+    let setup = ""
+    let dest = if p.byte_record_field(f.params[0].ty) != "" {
+        p.byte_record_argument(writer, f.params[0].ty, f.result, at, mut setup)?
+    } else { "mut ${writer.code}" }
+    let call = "${target_fn(f,index)}($heap$dest, fragment)"
     // Explicit fmt::Error is a value. An I/O failure cannot unwind past
     // a live linear handle, as in ordinary method calls.
     if f.io {
@@ -697,7 +701,7 @@ priv fn Parser.write_float(mut p: Parser, at: lex.Token, writer: Expr, index: u6
         else { call.push("?") }
     }
     let text = scalar_show(number.code,number.ty,false)
-    formatter_attempt("let fragments = tt_float_parts($text); for fragment in fragments { if ($call) is .Err(()) { tt_failed = true; break } }")
+    formatter_attempt("${setup}let fragments = tt_float_parts($text); for fragment in fragments { if ($call) is .Err(()) { tt_failed = true; break } }")
 }
 
 fn Parser.format_macro(mut p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic } {

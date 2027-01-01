@@ -873,6 +873,9 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
             (name == "as_mut_slice" && ty.starts_with("Vec<"))))) {
         return p.slice_method(recv, at)?
     }
+    if name == "copy_from_slice" && p.at("(") && (ty.starts_with("[") || ty.starts_with("Vec<")) {
+        return p.copy_from_slice(recv, at)?
+    }
     if name == "split_at" && shared_slice(recv.ty) && p.at("(") { return p.split_shared_slice(recv, at)? }
     if name == "as_ref" && p.at("(") && (((ty == "String" || recv.ty == "&str") && hint == "&str") ||
         (ty.starts_with("Vec<") && hint == "&[${element(ty)}]")) {
@@ -1359,11 +1362,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         return tracked_vec_growth(recv, value.ty, "$code.push(${value.code})", "$code.len()")
     }
     if string && (name == "contains" || name == "starts_with" || name == "ends_with") {
-        let value = p.expression(0, "&str")?
-        let pattern = if value.ty == "char" { scalar_show(value.code, "char", false) } else {
-            require_type(at, "&str", value.ty)?
-            value.code.clone()
-        }
+        let pattern = p.needle()?
         p.finish_args()?
         return expr("($code).$name($pattern)", "bool")
     }
