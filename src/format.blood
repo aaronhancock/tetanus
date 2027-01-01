@@ -470,6 +470,18 @@ fn Parser.debug_tuple(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { 
     fail error_at(at, "expected debug tuple finish")
 }
 
+fn Parser.format_message(mut p: Parser, newline: bool) -> str fails { Diagnostic } {
+    let t = p.take()?
+    if t.kind != "str" { fail error_at(t, "expected a format string literal") }
+    let parts = try { literal.format(literal.decode(t.text)?)? } catch {
+        literal.Invalid { message } => fail error_at(t, message)
+    }
+    p.depth += 1
+    let args = p.format_args()?
+    p.depth -= 1
+    p.format_value(parts, move args, newline, t)?
+}
+
 fn Parser.format_macro(mut p: Parser, name: str, at: lex.Token) -> Expr fails { Diagnostic } {
     p.expect("(")?
     let dest = ""
@@ -483,15 +495,7 @@ fn Parser.format_macro(mut p: Parser, name: str, at: lex.Token) -> Expr fails { 
     let value = if newline && p.eat(")") {
         literal.quote("\n")
     } else {
-        let t = p.take()?
-        if t.kind != "str" { fail error_at(t, "expected a format string literal") }
-        let parts = try { literal.format(literal.decode(t.text)?)? } catch {
-            literal.Invalid { message } => fail error_at(t, message)
-        }
-        p.depth += 1
-        let args = p.format_args()?
-        p.depth -= 1
-        p.format_value(parts, move args, newline, t)?
+        p.format_message(newline)?
     }
     if dest != "" {
         let propagate = p.eat("?")

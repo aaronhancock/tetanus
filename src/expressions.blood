@@ -1155,7 +1155,8 @@ fn Parser.assertion(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
     // A leading Result constructor needs the other operand to infer
     // the missing variant type. Probe privately to preserve evaluation order.
     let hint = ""
-    if (p.at("Ok") || p.at("Err") || p.at("None")) && at.text != "assert" && at.text != "debug_assert" {
+    let boolean = at.text == "assert" || at.text == "debug_assert"
+    if (p.at("Ok") || p.at("Err") || p.at("None")) && !boolean {
         let comma = p.outer_token(p.pos, p.tokens.len(), ",")
         if comma+1 < p.tokens.len() {
             let probe = p.clone()
@@ -1165,7 +1166,7 @@ fn Parser.assertion(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
     }
     let x = p.expression(0, hint)?
     let condition = x.code.clone()
-    if at.text == "assert" || at.text == "debug_assert" {
+    if boolean {
         require_type(at, "bool", x.ty)?
     } else {
         p.expect(",")?
@@ -1207,12 +1208,20 @@ fn Parser.assertion(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
         } else { condition = "(${x.code} $op ${y.code})" }
     }
     if p.eat(",") && !p.at(")") {
-        let message = p.take()?
-        if message.kind != "str" { fail error_at(message, "expected an assertion message") }
-        let text = literal.decode(message.text) catch { literal.Invalid { message } => fail error_at(at, message) }
-        let _ = p.eat(",")
-        p.expect(")")?
-        return expr("if !($condition) { tt_panic<()>(${literal.quote(text)}) }", "()")
+        let single = sequence_at(p.tokens, p.pos+1, [")"]) || sequence_at(p.tokens, p.pos+1, [",", ")"])
+        if at.pre2021 && boolean && single {
+            let message = p.take()?
+            if message.kind != "str" { fail error_at(message, "expected an assertion message") }
+            let text = literal.decode(message.text) catch { literal.Invalid { message } => fail error_at(at, message) }
+            let _ = p.eat(",")
+            p.expect(")")?
+            return expr("if !($condition) { tt_panic<()>(${literal.quote(text)}) }", "()")
+        }
+        // Argument evaluation belongs to the failing branch, which never returns.
+        let locals = p.locals.clone()
+        let text = p.format_message(false)?
+        p.locals = move locals
+        return expr("if !($condition) { tt_panic<()>($text) }", "()")
     }
     p.expect(")")?
     if p.panic_tests { return expr("if !($condition) { tt_panic<()>(\"assertion failed\") }", "()") }

@@ -513,6 +513,11 @@ def exercise(root, driver, env):
             #[test] #[ignore="slow"] fn delayed() { assert!(true); }
             #[test] #[should_panic(expected="bad number")]
             fn where_failed() { panic!("bad number {}", 42); }
+            #[test] #[should_panic(expected="size 04 exceeds 2")]
+            fn formatted_assertion() {
+                let limit = 2;
+                assert!(4 <= limit, "size {size:02} exceeds {limit}", size = 4);
+            }
             #[test] #[should_panic] fn assert_failed() { assert_eq!(4, 7); }
             #[test] #[should_panic(expected="not implemented: case 3")]
             fn missing_case() { unimplemented!("case {}", 3); }
