@@ -49,6 +49,20 @@ fn main() { accept(work); }
 """
 
 PASS = {
+    "qualified_standard_call_before_async_lookup": ("""
+use std::ptr::{self};
+struct Reader;
+impl Reader { async fn read(&self) -> i32 { 2 } }
+struct Other;
+impl Other { fn read() -> i32 { 0 } }
+fn main() {
+    let value = 40;
+    let ptr = &value as *const i32;
+    let n = unsafe { ptr::read(ptr) };
+    let other = unsafe { core::ptr::read(ptr) };
+    println!("{} {other}", n);
+}
+""", "40 40\n"),
     "field_named_like_async_method": ("""
 struct Sender { closed: bool }
 impl Sender { async fn closed(&self) -> bool { self.closed } }

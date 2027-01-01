@@ -362,6 +362,9 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     let at = p.tokens[p.pos].clone()
     if at.kind == "poll_value" { return p.poll_value(recv.clone(), at, hint)? }
     let ty = pointee(recv.ty)
+    if at.text == "waker" && (p.record(ty) is .Some(i) && p.records[i].poll_context) {
+        return p.wake_poll_context(recv, p.records[i].fields[0].code, at)?
+    }
     if recv.named_place {
         for b in p.locals {
             if b.captured_fields.is_empty() || b.code != recv.code || b.ty != recv.ty { continue }

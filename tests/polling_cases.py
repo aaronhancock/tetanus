@@ -133,6 +133,36 @@ use std::future::poll_fn;
 use std::task::Poll;
 """
 
+HELPER_CONTEXT = """
+use std::future::{Future, ready};
+use std::pin::Pin;
+use std::task::{Context, Poll, ready};
+fn helper(cx: &mut Context<'_>, count: &mut u32) -> Poll<u32> {
+    *count += 1;
+    print!("helper{} ", *count);
+    if *count == 1 {
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    } else {
+        Poll::Ready(*count)
+    }
+}
+struct Task(u32);
+impl Future for Task {
+    type Output = u32;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u32> {
+        let first = ready!(helper(cx, &mut self.0));
+        let next = std::task::ready!(helper(cx, &mut self.0));
+        print!("suffix ");
+        Poll::Ready(37 + first + next)
+    }
+}
+async fn immediate() -> u32 { ready(4u32).await }
+fn main() {
+    println!("{} {}", pollster::block_on(Task(0)), pollster::block_on(immediate()));
+}
+"""
+
 DISPATCH = """
 use std::future::Future;
 use std::pin::pin;
@@ -187,6 +217,19 @@ fn main(){
 """
 
 PASS = {
+    "forward_poll_context": (HELPER_CONTEXT, "helper1 helper2 helper3 suffix 42 4\n"),
+    "forward_poll_fn_context": (HELPER_CONTEXT.split("struct Task", 1)[0] + """
+fn main() {
+    let mut count = 0u32;
+    let task = std::future::poll_fn(|cx| {
+        let value = ready!(helper(cx, &mut count));
+        print!("suffix ");
+        if value == 2 { return Poll::Ready(40 + value); }
+        Poll::Ready(0u32)
+    });
+    println!("{} {count}", pollster::block_on(task));
+}
+""", "helper1 helper2 suffix 42 2\n"),
     "trait_override": (DISPATCH, "28\n"),
     "refined_clone": (REFINED, "2 1 9\n"),
     "refined_concrete": (REFINED.replace("impl Future<Output=i32>+Clone", "Task"), "2 1 9\n"),
@@ -281,6 +324,8 @@ fn main() {
 # Some of these are valid Rust that requires an external wake or ownership
 # rules outside the supported subset. They must never become a busy loop.
 REJECT = {
+    "context_fields_are_private": (
+        HELPER_CONTEXT.replace("*count += 1;", "cx.woken = false; *count += 1;"), "no field 'woken'"),
     "poll_consumes_noncopy_record": (
         MANUAL_VALUE.split("fn pair(", 1)[0].replace("#[derive(Clone, Copy)]\n", "") +
         """fn main() {
