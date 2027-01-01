@@ -49,6 +49,26 @@ fn main() { accept(work); }
 """
 
 PASS = {
+    "poll_local_drop": ("""
+struct Guard<T>(T);
+impl<T> Drop for Guard<T> { fn drop(&mut self) { print!("drop "); } }
+async fn run() {
+    let mut value = Guard(String::from("first"));
+    println!("{}", value.0);
+    value = Guard(String::from("second"));
+    println!("{}", value.0);
+    drop(value);
+    let _last = Guard(3u32);
+    async {}.await;
+    print!("awaited ");
+}
+fn main() {
+    drop(run());
+    println!("built");
+    pollster::block_on(run());
+    println!("done");
+}
+""", "built\nfirst\ndrop second\ndrop awaited drop done\n"),
     "qualified_future_arguments": ("""
 async fn leaf(n: i32) -> i32 { print!("leaf "); n + 1 }
 async fn next(input: impl core::future::Future<Output = i32>) -> i32 {
@@ -839,8 +859,26 @@ fn main() { apply(async || 3); }
     "loop": ("async fn f() {} fn main() { let p = f(); loop { pollster::block_on(p); } }", "repeating"),
     "capture": ("fn main() { let a = async { 2 }; let b = async move { a.await }; }", "moving"),
     "shadow": ("use pollster::block_on; fn main() { let block_on = |x| 0; block_on(async {}); }", "ambiguous"),
-    "generic_drop": ("struct S<T>(T); impl<T> Drop for S<T> { fn drop(&mut self) {} } async fn f() {} fn main() {}", "destructors"),
-    "custom_drop": ("struct S; impl Drop for S { fn drop(&mut self) {} } async fn f() {} fn main() {}", "destructors"),
+    "drop_owned_input": ("struct S<T>(T); impl<T> Drop for S<T> { fn drop(&mut self) {} } "
+                         "async fn f(_: S<i32>) {} fn main() { drop(f(S(1))); }", "requires cancellation"),
+    "drop_at_suspension": ("struct S; impl Drop for S { fn drop(&mut self) {} } "
+                           "async fn f() { let value = S; let mut seen = false; "
+                           "std::future::poll_fn(|cx| if seen { std::task::Poll::Ready(()) } "
+                           "else { seen = true; cx.waker().wake_by_ref(); std::task::Poll::Pending }).await; "
+                           "drop(value); } "
+                           "fn main() { drop(f()); }", "requires cancellation"),
+    "drop_owned_block": ("struct S; impl Drop for S { fn drop(&mut self) {} } "
+                         "fn main() { let value = S; drop(async move { drop(value); }); }",
+                         "requires cancellation"),
+    "drop_ready": ("struct S; impl Drop for S { fn drop(&mut self) {} } "
+                   "fn main() { let f = std::future::ready(Some(S)); drop(f); drop(async {}); }",
+                   "requires cancellation"),
+    "drop_implicit_capture": ("struct S; impl Drop for S { fn drop(&mut self) {} } "
+                              "fn main() { let value = S; drop(async { drop(value); }); }",
+                              "requires cancellation"),
+    "drop_implicit_option": ("struct S; impl Drop for S { fn drop(&mut self) {} } "
+                             "async fn f() { let _value = Some(S); } fn main() { drop(f()); }",
+                             "unsupported in async code"),
     "outside": ("async fn f() {} fn main() { f().await; }", "outside"),
     "escaping": ("async fn f() {} fn main() { let x = f(); unknown(x); }", "future must"),
     "twice": ("async fn f() {} fn main() { let x = f(); pollster::block_on(x); pollster::block_on(x); }", "consumed"),

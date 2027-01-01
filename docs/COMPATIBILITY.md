@@ -13,13 +13,15 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 924/987 standalone programs that passed rustc metadata checks (+395 since 0.22), rejected 1,311/1,311 invalid ones and matched 559/572 valid run-pass programs (+216). The [reviewed list](../tests/upstream-runtime.csv) includes 496 nonempty and 63 empty entry points. All earlier compile agreements and runtime matches held. The remaining 63 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 925/987 standalone programs that passed rustc metadata checks (+396 since 0.22), rejected 1,311/1,311 invalid ones and matched 559/572 valid run-pass programs (+216). The [reviewed list](../tests/upstream-runtime.csv) includes 496 nonempty and 63 empty entry points. All earlier compile agreements and runtime matches held. The remaining 62 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
 Four remaining check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
 
 Module resolution preserves associated type equality names when a module item has the same spelling. The pinned `traits/issue-104322.rs` now passes. Async functions and synchronous consumers accept qualified `std::future::Future` and `core::future::Future` bounds in supported calls.
 
 Nested calls preserve eager argument evaluation and defer polling. Size and alignment queries on temporary futures support nonsuspending calls and wrappers whose sole parameter is awaited directly. Layout includes the coroutine state byte and the child slot needed for suspension. The pinned `async-await/future-sizes/future-as-arg.rs` now compiles and matches Rust at runtime. Layout of arbitrary suspended frames and cancellation with custom destructors remain open.
+
+Poll-local values with custom destructors support reassignment, explicit drop, and scope-exit cleanup, including across awaits known to complete on the first poll. The pinned `async-await/drop-and-assign.rs` now builds. Futures that would own custom-drop inputs or captures, or keep those values live across possible suspension, still require cancellation support.
 
 Dynamic dispatch supports owning `self: Box<Self>` receivers with a concrete return type. Higher-ranked object casts check repeated lifetime arguments and impl outlives constraints before dispatch. The [trait tests](../tests/trait_cases.py) exercise destructor order, alpha-renamed binders, and rejection of calls through a borrow or after a move. References tied to the receiver retain its loan. The higher-ranked check covers lifetime arguments of the principal trait. Method calls use the instantiated lifetime arguments to check static inputs and results.
 
@@ -874,7 +876,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | Rust UI topic | Valid accepted | Invalid rejected | Runtime matched | Valid blocked |
 | --- | ---: | ---: | ---: | ---: |
 | array-slice-vec | 46/46 | 17/17 | 43/43 | 0 |
-| async-await | 86/94 | 132/132 | 10/12 | 8 |
+| async-await | 87/94 | 132/132 | 10/12 | 7 |
 | borrowck | 67/73 | 261/261 | 43/45 | 6 |
 | closures | 83/91 | 80/80 | 55/57 | 8 |
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
@@ -888,7 +890,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 84/88 | 104/104 | 61/63 | 4 |
 | traits | 199/210 | 189/189 | 137/140 | 11 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 924/987 | 1311/1311 | 559/572 | 63 |
+| Total | 925/987 | 1311/1311 | 559/572 | 62 |
 
 ## Language changes in 0.22
 
@@ -1060,7 +1062,7 @@ The trusted path uses Cargo for resolution and validation. The executable in eac
 | memchr 2.8.4 | Forward, reverse and substring byte searches, missing and empty matches | Scalar search. Direct translation stops at the `core::arch` import for AArch64 NEON vector operations. |
 | smallvec 1.16.7 | Typed creation, append, indexing, reversal, pop and conversion | Uses a Blood vector with reserved capacity. Inline storage layout is unsupported. Direct translation stops at `Vec::from_raw_parts`, which transfers ownership of the allocation. |
 | serde_json 1.0.157 | Decode typed integers, booleans and integer vectors, encode a vector, reject malformed input | Uses Blood JSON and its error type. Custom Serde implementations and exact error details are unverified. Source translation gets through the exported `forward_to_deserialize_any` macro and I/O reexports. It resolves the cell imports and stops at `self::core::cmp::Reverse` in `serde_core`. |
-| tokio 1.55.0 with `sync` | Send, try to receive, close, handle a failed send and drop endpoints | A bounded Blood channel implements the tested one-shot operations. Async scheduling and the Tokio executor are outside this support. Source translation stops at the custom destructor for `NotifyWaitersList`, which needs cancellation handling. |
+| tokio 1.55.0 with `sync` | Send, try to receive, close, handle a failed send and drop endpoints | A bounded Blood channel implements the tested one-shot operations. Async scheduling and the Tokio executor are outside this support. The source-only probe now reaches an unsupported generic `Future` implementation. |
 
 Eligibility for API lowering requires `--trusted --reachable`, the crates.io identity, a pinned version, the local Cargo registry source directory, and matching fingerprints for the manifest, build script if present and every file under `src`. The emitter labels these operations. Local modules and imports take precedence over dependency aliases. [Guard tests](../tests/registry_guards.py) cover changed vendor sources, patches, local names, Cargo rejection and opt-out behavior. Configuration queries for target CPU features and supported atomic widths can invoke `rustc --print cfg`. Projecting items from a dependency using `#![no_std]` does not establish bare-metal support.
 

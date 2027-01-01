@@ -89,6 +89,7 @@ fn binary(lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
 
 fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = false) -> Expr fails { Diagnostic } {
     if p.nesting >= 96 { fail p.error("expression nesting limit reached") }
+    let start = p.pos
     p.nesting += 1
     // A cast gives its own signature even without a typed binding.
     let left = if min_prec <= 10 && p.shared_callback_cast()? is .Some(value) { value.clone() }
@@ -336,6 +337,9 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
         } else { left = p.overload(left, op, right)? }
     }
     p.nesting -= 1
+    if p.tokens[start].async_body && p.needs_drop(left.ty, true)? && !p.needs_drop(left.ty)? {
+        fail error_at(p.tokens[start], "drop of '${left.ty}' is unsupported in async code")
+    }
     if shared_slice(hint) && (left.ty.starts_with("&Vec<") || left.ty.starts_with("&mut Vec<")) { return left.vector_slice() }
     if hint != left.ty && hint.starts_with("&") && hint.contains("#Callable") &&
         shared_fn_subtype(left.ty, hint) { left.ty = hint.clone() }
@@ -417,6 +421,14 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     let t = p.take()?
     if t.text == "::" && (p.at("std") || p.at("core")) { t = p.take()? }
     if p.ordering_path(t.text) { t.text = "TtOrdering" }
+    if t.kind == "async_drop" {
+        for b in p.locals {
+            if b.ty == "#dropped" || b.ty == "#consumed_receiver" || b.ty == "#uninitialized" { continue }
+            p.check_async_storage(b.ty, t)?
+        }
+        if t.text == "#await" { return p.prefix(hint)? }
+        return expr("()", "()")
+    }
     if t.kind == "async_send" {
         p.check_async_send(t)?
         if t.text == "#await" { return p.prefix(hint)? }

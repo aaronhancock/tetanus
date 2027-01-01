@@ -96,6 +96,8 @@ priv struct AsyncPass {
     discarded_callbacks: Vec<str> = [],
     unused_args: Vec<str> = [],
     send_args: Vec<str> = [],
+    drop_methods: Vec<u64> = [],
+    custom_drop: bool = false,
     constructors: Vec<u64> = [],
     layout_functions: Vec<u64> = [],
     layout_await: bool = false,
@@ -134,7 +136,12 @@ priv fn AsyncPass.emit(mut a: AsyncPass, at: u64, code: str) {
 }
 
 priv fn AsyncPass.forward(mut a: AsyncPass, start: u64, end: u64) {
-    for i in start..end { a.output.push(a.ts[i].clone()) }
+    let body = a.custom_drop && (a.current != std.u64.MAX || a.blocks != 0)
+    for i in start..end {
+        let token = a.ts[i].clone()
+        token.async_body = body
+        a.output.push(move token)
+    }
 }
 
 priv fn async_builtin(path: str) -> str {
@@ -534,6 +541,13 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
             header = t.text.clone()
             if t.text == "trait" { trait_name = a.ts[i+1].text.clone() }
             if t.text == "impl" && i+2 < last && a.ts[i+2].text == "for" { impl_trait = a.ts[i+1].text.clone() }
+            if t.text == "impl" {
+                let head = a.after_generics(i+1, last)
+                if head+1 < last && sequence_at(a.ts, head, ["Drop", "for"]) {
+                    impl_trait = "Drop"
+                    a.custom_drop = true
+                }
+            }
         }
         if t.text == "{" {
             if header == "trait" { trait_scope = i }
@@ -604,8 +618,8 @@ priv fn AsyncPass.collect(mut a: AsyncPass) -> bool fails { Diagnostic } {
             if container == "trait" { a.sync_methods.push("$trait_name::$method") }
             if container == "impl" && impl_trait != "" { a.sync_methods.push("$impl_trait::$method") }
         }
-        if t.text == "impl" && a.ts[a.after_generics(i+1, last)].text == "Drop" {
-            fail error_at(t, "custom destructors in async programs require explicit cancellation handling")
+        if ordinary && container == "impl" && impl_trait == "Drop" && a.ts[i+1].text == "drop" {
+            a.drop_methods.push(i)
         }
         // Reuse the task-parameter lowering for synchronous consumers.
         // Ignore ordinary signatures that cannot declare a direct future bound.
@@ -1223,10 +1237,21 @@ fn Parser.resolve_async_outputs(mut p: Parser) fails { Diagnostic } {
     }
 }
 
-priv fn AsyncPass.send_check(mut a: AsyncPass, at: u64, mode: str) {
+priv fn AsyncPass.send_check(mut a: AsyncPass, at: u64, mode: str, check_drop: bool = true) {
+    if a.custom_drop && check_drop && mode != "#shared" {
+        a.output.push(lex.Token { kind: "async_drop", text: mode.clone(),
+            line: a.ts[at].line, col: a.ts[at].col })
+        if mode != "#await" { a.emit(at, ";") }
+    }
     if a.send_owner == std.u64.MAX || (a.send_roots.is_empty() && a.send_args.is_empty()) { return }
     a.output.push(lex.Token { kind: "async_send", text: mode.clone(), late: a.send_owner,
                               line: a.ts[at].line, col: a.ts[at].col })
+}
+
+fn Parser.check_async_storage(p: Parser, ty: str, at: lex.Token) fails { Diagnostic } {
+    if p.needs_drop(ty, true)? {
+        fail error_at(at, "a future that stores '$ty' with a custom destructor requires cancellation handling")
+    }
 }
 
 // These markers exist only in compiler-generated tokens. Type-check the
@@ -1371,7 +1396,9 @@ priv fn AsyncPass.store_call(mut a: AsyncPass, item: AsyncValue) -> str fails { 
             }
             if !infer_type { annotation = ": $ty" }
         }
+        let binding = a.output.len()+1
         a.emit(start, "let $name$annotation =")
+        a.output[binding].async_storage = a.custom_drop
         a.span(start, i)?
         a.emit(start, ";")
         names.push(name)
@@ -1453,7 +1480,9 @@ priv fn AsyncPass.task_argument(mut a: AsyncPass, source: AsyncValue) -> str fai
 priv fn AsyncPass.store_block(mut a: AsyncPass, item: AsyncValue) -> str fails { Diagnostic } {
     let name = "${a.prefix}block_${item.start}"
     let ownership = if item.open == item.start+2 { "move " } else { "" }
+    let closure = a.output.len()+4
     a.emit(item.start, "let mut $name = ${ownership}|| {")
+    a.output[closure].async_storage = a.custom_drop
     let prior = a.move_floor
     if ownership != "" { a.move_floor = a.locals.len() }
     let owner = a.send_owner
@@ -1527,13 +1556,25 @@ priv fn AsyncPass.require_future(a: AsyncPass, item: AsyncValue) fails { Diagnos
     }
 }
 
+// There is no cancellation boundary inside an await that completes on
+// the first poll. Other futures retain the ordinary suspension check.
+priv fn AsyncPass.can_suspend(a: AsyncPass, item: AsyncValue) -> bool {
+    if item.kind == "ready" { return false }
+    let (begin, end) = if item.kind == "block" { (item.open+1, item.end-1) } else {
+        if item.kind != "call" && item.kind != "method" { return true }
+        let f = a.functions[item.index]
+        if a.ts[f.body].text != "{" || f.refinement != std.u64.MAX || f.trait_scope != 0 { return true }
+        (f.body+1, a.mates[f.body])
+    }
+    for i in begin..end { if a.ts[i].text == "await" { return true } } else { false }
+}
+
 priv fn AsyncPass.consume(mut a: AsyncPass, source: AsyncValue, discard: bool) fails { Diagnostic } {
     let item = a.unpin(source)?
     if !discard { a.require_future(item)? }
-    if !discard && a.send_owner != std.u64.MAX {
-        let child = a.send_id(item)
-        a.send_edges.push((a.send_owner, child))
-        a.send_check(item.start, "#await")
+    if !discard && (a.send_owner != std.u64.MAX || a.blocks != 0) {
+        if a.send_owner != std.u64.MAX { a.send_edges.push((a.send_owner, a.send_id(item))) }
+        a.send_check(item.start, "#await", a.custom_drop && a.can_suspend(item))
     }
     let index = item.index
     if item.kind == "local" {
@@ -1673,7 +1714,9 @@ priv fn AsyncPass.closure_item(mut a: AsyncPass, start: u64, end: u64, binding: 
     let name = "${a.prefix}closure_$start"
     let mutable = if writable { "mut " } else { "" }
     a.emit(start, "let $mutable$name =")
+    let closure = a.output.len()
     a.forward(start+1, body)
+    a.output[closure].async_storage = a.custom_drop
     let prior = a.repeat_floor
     a.repeat_floor = a.locals.len()
     a.blocks += 1
@@ -1975,7 +2018,8 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
             fail error_at(t, "future must be awaited, stored in a simple let or passed to a supported block_on")
         }
         if name == "await" { fail error_at(t, "await requires a known future (non-suspending or locally self-waking)") }
-        if name == "fn" && (inside || a.aliases.contains(a.ts[i+1].text) || a.ts[i+1].text == "drop") {
+        if name == "fn" && (inside || a.aliases.contains(a.ts[i+1].text) ||
+            (a.ts[i+1].text == "drop" && !a.drop_methods.contains(i))) {
             fail error_at(t, "nested or ambiguous function in async code")
         }
         if name == "mod" && (a.ts[i+1].text == "futures" || a.ts[i+1].text == "pollster" ||
@@ -2310,7 +2354,9 @@ priv fn AsyncPass.store_poller(mut a: AsyncPass, item: AsyncValue) -> str fails 
     let name = "${a.prefix}resume_${item.start}"
     let wake = "${a.prefix}wake_${item.start}"
     let mode = if owned { "move " } else { "" }
+    let closure = a.output.len()+4
     a.emit(item.start, "let mut $name = ${mode}|| (")
+    a.output[closure].async_storage = a.custom_drop
     a.begin_polls(item.start, wake)
     a.poll_body(i, end, context, wake)?
     a.emit(item.start, "});")
@@ -2410,7 +2456,9 @@ priv fn AsyncPass.emit_poll_impl(mut a: AsyncPass, f: PollImpl) fails { Diagnost
     let end = a.mates[f.body]
     let project = a.has_path(i, end, ["let"]) && a.has_path(i+2, end, ["=", "self", ".", "get_mut", "(", ")", ";"])
     let mutable = if f.writable || project { "mut " } else { "" }
-    a.emit(f.begin, "fn ${f.poll}(${mutable}$state: ${f.name}) -> ${f.output} { (")
+    a.emit(f.begin, "fn ${f.poll}(${mutable}$state: ${f.name}) -> ${f.output} {")
+    a.send_check(f.begin, "#owned")
+    a.emit(f.begin, "(")
     a.begin_polls(f.body, wake)
     if project {
         a.emit(i, "let ${a.ts[i+1].text} = &mut $state;")

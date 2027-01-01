@@ -70,6 +70,9 @@ priv fn Parser.has_destructor(p: Parser, ty: str, mut seen: Vec<str>, include_tr
     if include_trait_objects && ty.starts_with("dyn ") { return true }
     if seen.len() >= 128 || ty.len() > 4096 { return true }
     seen.push(ty.clone())
+    if include_trait_objects && (option_type(ty) || ty.starts_with("Result<") || ty.starts_with("#Hidden")) {
+        for arg in type_args(ty) { if p.has_destructor(arg, mut seen, true)? { return true } }
+    }
     for part in p.drop_parts(ty)? {
         if p.has_destructor(part.ty, mut seen, include_trait_objects)? { return true }
     }
