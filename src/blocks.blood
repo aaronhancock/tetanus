@@ -419,7 +419,10 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         if shared_slice(inferred) { inferred } else { "" }
     } else if hint == "" && p.at("[") && p.tokens[p.pos+1].kind == "num" {
         let inferred = p.next_context(name)
-        if inferred.starts_with("[") { inferred } else { "" }
+        if inferred.starts_with("[") { inferred }
+        else if p.depth == 1 && !by_ref && name != "_" && p.tokens[p.pos+2].text == ";" {
+            p.returned_repeat_hint(name)
+        } else { "" }
     } else { hint.clone() }
     let value = if delayed { p.first_write(name, hint, 0)? }
         else if hint.starts_with("#UnsafeFn<") && p.choice_value(hint, ";")? is .Some(callback) { callback.clone() }
@@ -799,7 +802,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         p.check_backing(value.slice_origin, at)?
     }
     if value.ty == "Option<#BoundConst<u8>>" || value.ty.starts_with("#SelectedConst<") || value.ty.starts_with("#BoundNonNull<") || value.ty.starts_with("Option<#BoundNonNull<") || value.ty.starts_with("#SlotMut<") || value.ty.starts_with("#SlotConst<") || backed_ptr(value.ty) || wide_ptr(value.ty) || value.ty.starts_with("#ArrayPtr<") || byte_slot_pointer(value.ty) {
-        if writable && value.ty != "#BoundConst<u8>" { fail error_at(at, "reassigning collection pointers is unsupported") }
+        if writable && !value.ty.starts_with("#BoundConst<") { fail error_at(at, "reassigning this collection pointer is unsupported") }
         let i = p.locals.len()-1
         let last = p.last_local_use(name)
         p.locals[i].slice_origin = value.slice_origin.clone()
@@ -1017,7 +1020,7 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
         require_type(op, lhs.ty, rhs.ty)?
         return "({ let _ = ${rhs.code}; assert false })"
     }
-    if lhs.ty == "#BoundConst<u8>" {
+    if lhs.ty.starts_with("#BoundConst<") {
         if op.text != "=" { fail error_at(op,"expected a byte pointer assignment") }
         let next = p.expression(0,lhs.ty)?
         if next.ty != lhs.ty || next.slice_origin != lhs.slice_origin || lhs.slice_origin == "" {
@@ -2217,6 +2220,47 @@ fn Parser.record_pattern(mut p: Parser, index: u64) -> str fails { Diagnostic } 
     }
     if rest { bindings.push("..") }
     "let Rs_${record.name} { ${std.text.join(bindings, ", ")} } = ${value.code}"
+}
+
+// A repeated integer literal can get its element type from the record
+// field that receives this local, even when mutations intervene.
+priv fn Parser.returned_repeat_hint(p: Parser, name: str) -> str {
+    let .Some(index) = p.defining_function else { return "" }
+    let .Some(r) = p.record(p.result) else { return "" }
+    let record = p.records[r]
+    if record.tuple || !record.generic.is_empty() || !record.union_members.is_empty() { return "" }
+    let end = p.functions[index].end-1
+    let after = p.outer_token(p.pos, end, ";")
+    if after >= end { return "" }
+    let tail = for i in after+1..end {
+        if p.tokens[i+1].text == "{" && (p.tokens[i].text == record.name || p.tokens[i].text == "Self") &&
+            p.outer_token(i+2,end,"}") == end-1 { break i }
+    } else { return "" }
+    for i in after+1..tail {
+        if p.tokens[i].text != "let" { continue }
+        let boundary = p.outer_token(i+1,tail,"=")
+        for j in i+1..boundary { if p.tokens[j].text == name { return "" } }
+    }
+    let pos = tail+2
+    let hint = ""
+    while pos < end-1 {
+        let next = p.outer_token(pos,end-1,",")
+        let label = p.tokens[pos].text
+        if (next == pos+1 && label == name) ||
+            (next == pos+3 && sequence_at(p.tokens,pos+1,[":",name.clone()])) {
+            for field in record.fields {
+                if field.name != label { continue }
+                if !field.ty.starts_with("[") || slice_type(field.ty) || !integer.valid(element(field.ty)) {
+                    return ""
+                }
+                if hint != "" && hint != field.ty { return "" }
+                hint = field.ty.clone()
+                break
+            }
+        }
+        pos = next+1
+    }
+    hint
 }
 
 // Propagate the declared result of a tuple factory through straight-line

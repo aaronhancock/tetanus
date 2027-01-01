@@ -71,6 +71,22 @@ PATTERN_ERRORS = {
 }
 
 RUNTIME = {
+    "array_element_inferred_from_return_field": """
+        struct Lookup { values: [u64; 3] }
+        impl Lookup {
+            const fn build(start: u64) -> Self {
+                let mut values = [0; 3];
+                let mut index = 0;
+                while index < values.len() {
+                    values[index] = start + index as u64;
+                    index += 1;
+                }
+                Self { values }
+            }
+        }
+        const LOOKUP: Lookup = Lookup::build(42);
+        fn main() { println!("{:?}", LOOKUP.values); }
+    """,
     "array_and_slice_as_ref": """
         fn from_slice(bytes: &[u8]) -> &[u8] {
             let view = bytes.as_ref();

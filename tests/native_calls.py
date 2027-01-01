@@ -104,7 +104,9 @@ struct LookupWord { hi: u64, lo: u64 }
 const LOOKUP_WORDS: [LookupWord; 2] = [LookupWord { hi: 3, lo: 5 }, LookupWord { hi: 7, lo: 11 }];
 
 fn lookup_word(index: usize) -> u64 {
-    let word = unsafe { *LOOKUP_WORDS.as_ptr().add(index) };
+    let mut cursor = LOOKUP_WORDS.as_ptr();
+    cursor = unsafe { cursor.add(index) };
+    let word = unsafe { *cursor };
     word.hi + word.lo
 }
 
