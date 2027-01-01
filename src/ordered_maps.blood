@@ -264,6 +264,22 @@ fn Parser.ordered_map_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr f
         return Expr { code: "$code.entries[$slot].1", ty: p.result.clone(), slice_origin:code.clone(),
                       element_index:slot, roots:borrow_roots(recv) }
     }
+    if name == "get_mut" {
+        if !writable || !recv.named_place || recv.projected_slot != "" ||
+            !p.native_ordered_key(args[0]) || p.needs_drop(args[1])? || p.owns_files(args[1]) {
+            fail error_at(at, "get_mut needs a stable mutable map with supported values")
+        }
+        let mark = p.reservations.len()
+        p.reservations.push("#compare:$code")
+        let key = p.hash_key_value(at, args[0])?
+        p.reservations.truncate(mark)
+        for root in borrow_roots(key) {
+            if overlapping_fields(code, root) { fail error_at(at, "map key borrows the mutable receiver") }
+        }
+        p.finish_args()?
+        return Expr { code: "tt_btree_slot($code, ${key.code})", ty: "Option<&mut ${args[1]}>",
+                      tree_index: true, exclusive_root: code.clone(), roots: borrow_roots(recv) }
+    }
     if name == "index" || name == "contains_key" || name == "remove" || name == "get" {
         if !p.native_ordered_key(args[0]) { fail error_at(at, "BTreeMap key requires supported Ord") }
         let key = p.hash_key(at, args[0])?

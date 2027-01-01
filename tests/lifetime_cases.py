@@ -109,6 +109,20 @@ fn main() {
 }
 """
 CASES = {
+    "ordered_map_get_mut_preserves_entry_identity": """
+        use std::collections::BTreeMap;
+        fn main() {
+            let mut data = BTreeMap::new();
+            data.insert(7, 12);
+            let optional = data.get_mut(&7);
+            assert!(optional.is_some());
+            let value = optional.unwrap();
+            *value = 41;
+            *value += 1;
+            println!("{}", data[&7]);
+            assert!(data.get_mut(&8).is_none());
+        }
+    """,
     "returned_enum_view_in_format_wrapper": STORED_ENUM_VIEW,
     "shared_and_mutable_arguments_borrow_different_enum_fields": """
         enum Data { Empty, Numbers(Vec<i32>) }
@@ -511,6 +525,26 @@ BAD_DECL = {
 }
 INVALID = {name: code+" fn main(){}" for name, code in BAD_DECL.items()}
 INVALID.update({
+    "ordered_map_get_mut_reserves_owner_during_assignment": """
+        use std::collections::BTreeMap;
+        fn main() {
+            let mut data = BTreeMap::new();
+            data.insert(7, 12);
+            let value = data.get_mut(&7).unwrap();
+            *value = { data.insert(6, 4); 42 };
+        }
+    """,
+    "optional_ordered_map_entry_keeps_owner_borrowed": """
+        use std::collections::BTreeMap;
+        fn main() {
+            let mut data = BTreeMap::new();
+            data.insert(7, 12);
+            let optional = data.get_mut(&7);
+            data.insert(6, 4);
+            let value = optional.unwrap();
+            *value = 42;
+        }
+    """,
     "stored_enum_view_blocks_owner_mutation": STORED_ENUM_VIEW.replace(
         'println!("{}", label(data));\n    *data = Data::Empty;',
         'let held = label(data);\n    *data = Data::Empty;\n    println!("{}", held);',

@@ -373,11 +373,15 @@ fn Parser.hash_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fail
 }
 
 fn Parser.hash_key(mut p: Parser, at: lex.Token, key: str) -> str fails { Diagnostic } {
+    p.hash_key_value(at, key)?.code
+}
+
+fn Parser.hash_key_value(mut p: Parser, at: lex.Token, key: str) -> Expr fails { Diagnostic } {
     let text = key == "&str" || key == "String"
     let expected = if text { "&str" } else { "&$key" }
-    let v = p.expression(0, expected)?
-    if !(text && v.ty == "&$key") { require_type(at, expected, v.ty)? }
-    v.code.clone()
+    let value = p.expression(0, expected)?
+    if !(text && value.ty == "&$key") { require_type(at, expected, value.ty)? }
+    value
 }
 
 fn Parser.hash_index(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
