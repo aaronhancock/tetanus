@@ -9,6 +9,7 @@ struct CargoRequest {
     groups: Vec<str> = [],
     name: str = "",
     output: str = "",
+    package_output: str = "",
     workspace: bool = false,
     defaults: bool = true,
     all_features: bool = false,
@@ -77,6 +78,7 @@ priv fn cargo_cli(args: Vec<str>) -> CargoRequest fails { Diagnostic } {
         else if k == "-p" || k == "--package" { c.packages.push(v.clone()) }
         else if k == "--exclude" { c.excluded.push(v.clone()) }
         else if k == "-o" { c.output = v.clone() }
+        else if k == "--emit-package" { c.package_output = v.clone() }
         else if k == "--features" || k == "-F" {
             for f in v.replace(",", " ").split(" ") { if f != "" { c.features.push(f.clone()) } }
         } else if k == "--bin" || k == "--example" || k == "--test" || k == "--bench" {
@@ -89,6 +91,9 @@ priv fn cargo_cli(args: Vec<str>) -> CargoRequest fails { Diagnostic } {
     if c.reachable && !c.trusted { fail cargo_error("--reachable requires --trusted") }
     if c.expanded && !c.trusted { fail cargo_error("--expand requires --trusted") }
     if c.output != "" && (c.verb != "build" || c.output == "-") { fail cargo_error("-o requires build and a file path") }
+    if c.package_output != "" && (c.verb != "emit" || c.package_output == "-") {
+        fail cargo_error("--emit-package requires emit and a new directory path")
+    }
     if c.kind == "bench" && c.verb != "check" && c.verb != "test" { fail cargo_error("--bench requires check or test") }
     if !c.excluded.is_empty() && !c.workspace { fail cargo_error("--exclude requires --workspace") }
     if c.packages.len() > 1 && c.verb != "check" && c.verb != "test" {
@@ -291,7 +296,7 @@ fn cargo_driver(args: Vec<str>) -> u8
             _ => ?,
         }
         let output = request.output.clone()
-        if action == .Convert { output = "-" }
+        if action == .Convert { output = if request.package_output == "" { "-" } else { request.package_output.clone() } }
         if action == .Build && output == "" {
             let root = std.path.parent(j.root.pkg.manifest) ?? "."
             let dest = std.path.join(root, "target")
@@ -311,7 +316,7 @@ fn cargo_driver(args: Vec<str>) -> u8
             }
         }
         let compile_only = request.no_run || (request.verb == "test" && !testing)
-        let job = Invocation { action, output, inputs, panics, input: target.path.clone(),
+        let job = Invocation { action, output, inputs, panics, input: target.path.clone(), package_output: request.package_output != "",
                                compile_only, nocapture: request.filters.nocapture,
                                args: request.args.clone(), optimized: request.release }
         let status = finish(job, code)?

@@ -30,6 +30,7 @@ make
 | `./tetanus file.rs` | Write `file.blood` beside the input |
 | `./tetanus compile file.rs -o output.blood` | Choose an explicit destination |
 | `./tetanus emit file.rs` | Write the checked Blood source to standard output |
+| `./tetanus emit file.rs --emit-package output` | Write a standalone Blood package into a new directory |
 | `./tetanus check file.rs` | Check without writing a destination file |
 | `./tetanus build file.rs -o program` | Compile an optimized native executable with Blood |
 | `./tetanus run file.rs -- arg` | Build a temporary development executable with inherited standard streams and optional arguments |
@@ -37,6 +38,8 @@ make
 | `./tetanus --edition=2024 check file.rs` | Select Rust 2015, 2018, 2021 (default) or 2024 |
 
 Cargo uses the edition of each target. Standalone commands accept `--edition` together with `--strict`. Use `--strict` before any standalone command to add rustc's type and borrow checks. This requires rustc on PATH or in `RUSTC`. A successful check still requires a valid Blood translation. Tetanus uses Blood for every executable it builds.
+
+Use `--emit-package output` with either `emit` or `cargo emit` to build independently with Blood. Run `blood build --offline` from the new directory. The package includes the generated Blood, its manifest and any native support sources. Code that calls `std::hint::spin_loop` also needs a C compiler to build the processor hint.
 
 ### Cargo projects
 

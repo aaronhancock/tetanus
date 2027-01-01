@@ -381,7 +381,7 @@ priv fn Parser.spawn_thread(mut p: Parser, at: lex.Token) -> Expr fails { Diagno
         let helper = "tt_atomic_thread_${p.definitions.len()}"
         let needs = p.services.clone()
         if p.defining_function is .Some(i) && p.functions[i].io { needs.push(", std.sys.Stdio") }
-        if !p.foreign.is_empty() { needs.push(", TtLibm") }
+        for provider in p.native_providers() { needs.push(", $provider") }
         let effects = if needs == "" { "" } else { " needs { ${needs[2..]} }" }
         p.definitions.push("\nfn $helper(move captured: ${compound("", types)}) -> ${blood_type(body.ty)}$effects { $bind provide { TtStorage(${std.text.join(storage_args, ", ")}) } { $heap$cleanup$value } }\n")
         enter = "{ move captured => $helper(move captured) }"

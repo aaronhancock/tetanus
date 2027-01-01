@@ -346,6 +346,8 @@ def exercise(root, driver, env):
             #[macro_export]
             macro_rules! define { ($id:ident) => { pub fn $id() -> i32 { $crate::add!(3) } } }
             #[macro_export]
+            macro_rules! relay { ($helper:ident, $n:expr) => { $crate::$helper!($n) } }
+            #[macro_export]
             macro_rules! function {
                 ($v:vis fn $id:ident) => { $v fn $id() -> i32 { 7 } }
             }
@@ -361,7 +363,7 @@ def exercise(root, driver, env):
         renamed = { package = "rules", path = "../rules" }
     """)
     write(root / "facade/src/lib.rs", """
-        pub use renamed::{define, twice as scale, add};
+        pub use renamed::{define, twice as scale, add, relay};
         mod inner { renamed::function!(pub(crate) fn seven); }
         pub fn get() -> i32 { inner::seven() }
     """)
@@ -375,20 +377,20 @@ def exercise(root, driver, env):
         }
         define!(value);
         fn main() {
-            println!("{} {} {} {} {} {}", calc!(1+2), facade::add!(7), value(), add!(5), offset(2), via_glob::get() + facade::get());
+            println!("{} {} {} {} {} {} {}", calc!(1+2), facade::add!(7), value(), add!(5), offset(2), via_glob::get() + facade::get(), facade::relay!(add, 10));
         }
     """, '[dependencies]\nfacade = { path = "../facade" }')
-    compare("exported macro paths and helpers", "run", file=caller, expected=b"16 12 8 1 1 25\n")
+    compare("exported macro paths and helpers", "run", file=caller, expected=b"16 12 8 1 1 25 15\n")
     write(caller.parent / "Cargo.toml", caller.read_text().replace('facade = { path = "../facade" }',
                                                                 'rules = { path = "../rules" }'))
     write(caller.parent / "src/main.rs", """
-        use rules::twice;
-        fn main() { println!("{}", twice!(9)); }
+        use rules::{twice, relay};
+        fn main() { println!("{} {}", twice!(9), relay!(add, 10)); }
     """)
-    compare("direct macro from private module", "run", file=caller, expected=b"28\n")
+    compare("direct macro from private module", "run", file=caller, expected=b"28 15\n")
     if driver:
         direct = invoke([driver, "cargo", "run", "--trusted", "--reachable", "--manifest-path", caller], root, env)
-        if direct.stdout != b"28\n":
+        if direct.stdout != b"28 15\n":
             raise AssertionError("reachable macro output differs")
     write(caller.parent / "src/main.rs", "use rules::private_rule; fn main() { private_rule!(); }")
     compare("private macro stays private", "check", file=caller, reject=True)

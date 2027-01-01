@@ -125,6 +125,7 @@ struct Record {
 }
 
 struct Parser {
+    spin_hint: bool = false,
     ordered_maps: bool = false,
     scalar_loan_cells: bool = false,
     local_box: str = "",
@@ -989,9 +990,11 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
         }
         if !origins.is_empty() { out.push(" from { ${std.text.join(origins, ", ")} }") }
     }
-    let native = !p.foreign.is_empty()
+    let providers = p.native_providers()
+    let native = !providers.is_empty()
+    let wiring = std.text.join(providers, ", ")
     let entry = !fallible && sig.name == "main"
-    let services = if native && !entry { "${p.services}, TtLibm" } else { p.services.clone() }
+    let services = if native && !entry { "${p.services}, $wiring" } else { p.services.clone() }
     let storage = p.has_statics()
     if storage && sig.name != "main" { services.push(", TtStatics") }
     if sig.io { out.push(" needs { std.sys.Stdio$services } fails { std.sys.IoError }") }
@@ -1027,12 +1030,12 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     require_type(p.tokens[sig.end - 1], sig.result, body.ty)?
     p.regions.require(body, p.regions.output, p.tokens[sig.end-1])?
     if storage && sig.name == "main" { body.code = p.provide_statics(body.code) }
-    if native && entry { out.push(" { provide { TtLibm } ${body.code} }\n") }
+    if native && entry { out.push(" { provide { $wiring } ${body.code} }\n") }
     else { out.push(" ${body.code}\n") }
     if fallible {
         let call = if sig.io { "program_main()?" } else { "program_main()" }
         out.push("\npub fn main() -> u8 needs { std.sys.Stdio${p.services} } fails { std.sys.IoError } {\n")
-        if native { out.push("    provide { TtLibm } {\n") }
+        if native { out.push("    provide { $wiring } {\n") }
         out.push("    match $call { .Ok(_) => 0, .Err(_) => { std.sys.Stdio.eprintln(\"Error\"); 1 } }\n")
         if native { out.push("    }\n") }
         out.push("}\n")
@@ -1136,7 +1139,8 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         }
     }
     let borrow_aliases = identity_borrow_aliases(tokens)
-    let p = Parser { local_box, cell_mode, services, panic_tests, indirect, tokens, borrow_aliases, ordered_maps,
+    let spin_hint = uses_spin_import(tokens)
+    let p = Parser { local_box, cell_mode, services, panic_tests, indirect, tokens, borrow_aliases, ordered_maps, spin_hint,
                      functions: [], records: [], enums: [], locals: [] }
     if ordering { p.install_ordering() }
     if release { p.features.push("#release") }
@@ -1274,6 +1278,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     if modules { let apis = library_runtime(out); out.push(apis) }
     let system = os_support(out)
     out.push(system)
+    if p.spin_hint { out.push(SPIN_SERVICE) }
     let memory = memory_support(out)
     out.push(memory)
     let helpers = method_support(out)

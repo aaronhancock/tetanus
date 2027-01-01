@@ -179,6 +179,11 @@ priv fn standard_export(module: str, name: str) -> bool {
         }
     }
     if module == "result" { return name == "Result" }
+    if module == "hint" { return name == "spin_loop" || name == "black_box" || name == "unreachable_unchecked" }
+    if module == "ops" { return name == "Drop" }
+    if module == "marker" {
+        return name == "PhantomData" || name == "Unpin" || name == "Sized" || name == "Send" || name == "Sync"
+    }
     if module == "sync" {
         match name {
             "Arc" | "Weak" | "Barrier" | "BarrierWaitResult" | "Condvar" | "Mutex" | "MutexGuard" |
@@ -494,7 +499,7 @@ priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: 
         }
         if target.kind == "standard" && (target.target.starts_with("std::") || target.target.starts_with("core::")) {
             let module = target.target.split("::")[1]
-            if (standard_async_module(module) || module == "result") &&
+            if (standard_async_module(module) || module == "result" || module == "hint" || module == "marker" || module == "ops") &&
                 i+1 == path.len() && standard_export(module, path[i]) {
                 return ModuleName { owner: target.target.clone(), visible: "", kind: standard_kind(module, path[i]),
                                     target: "${target.target}::${path[i]}" }
@@ -797,7 +802,9 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
         if target.kind == "standard_item" || target.kind == "standard_macro" {
             let local_fence = target.target.ends_with("::atomic::fence") && j == i &&
                 (after != "(" || !unshadowed_function_value(ts, item, i))
-            if local_fence { output.push(t.clone()) }
+            let local_spin = target.target.ends_with("::hint::spin_loop") && j == i &&
+                (after != "(" || !unshadowed_function_value(ts, item, i))
+            if local_fence || local_spin { output.push(t.clone()) }
             else { append_item_path(mut output, t, target.target) }
             i = j+1
             continue
@@ -842,7 +849,12 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
 }
 
 priv fn append_item_path(mut output: Vec<lex.Token>, at: lex.Token, path: str) {
-    let spelling = if path == "std::result::Result" || path == "core::result::Result" { "Result" } else { path.clone() }
+    let spelling = if path == "std::result::Result" || path == "core::result::Result" { "Result" }
+        else if path == "std::ops::Drop" || path == "core::ops::Drop" { "Drop" }
+        else if path.starts_with("core::marker::") || path.starts_with("std::marker::") {
+            let name = path.split("::")[2]
+            if name == "PhantomData" { path.clone() } else { name.clone() }
+        } else { path.clone() }
     for part in move lex.tokenize(spelling) {
         if part.kind == "eof" { continue }
         let token = at.clone()
@@ -980,8 +992,8 @@ fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.
             m.read_standard_use(tokens, item, standard_module)?
             continue
         }
-        if item.kind == "use" && standard_root && m.async_early &&
-            (standard_async_module(standard_module) || standard_module == "result") {
+        if item.kind == "use" && standard_root && (standard_module == "hint" ||
+            (m.async_early && (standard_async_module(standard_module) || standard_module == "result"))) {
             if sequence_at(tokens, item.keyword+2, ["::", standard_module.clone(), "::"]) &&
                tokens[item.keyword+6].text != "::" && tokens[item.keyword+5].text != "*" {
                 m.read_standard_use(tokens, item, standard_module, root)?
@@ -997,6 +1009,19 @@ fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.
                     visible: item.visible.clone(), kind: "standard", target: "$root::$standard_module" })?
                 continue
             }
+        }
+        if item.kind == "use" && standard_root && standard_module == "marker" &&
+            sequence_at(tokens, item.keyword+2, ["::", "marker", "::"]) &&
+            standard_export("marker", tokens[item.keyword+5].text) &&
+            tokens[item.keyword+6].text != "::" {
+            m.read_standard_use(tokens, item, "marker", root)?
+            continue
+        }
+        if item.kind == "use" && standard_root &&
+            sequence_at(tokens, item.keyword+2, ["::", "ops", "::", "Drop"]) &&
+            tokens[item.keyword+6].text != "::" {
+            m.read_standard_use(tokens, item, "ops", root)?
+            continue
         }
         if item.kind == "use" && (root == "std" || root == "core") &&
             sequence_at(tokens, item.keyword+2, ["::", "default", "::", "Default", ";"]) {

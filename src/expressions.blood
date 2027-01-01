@@ -366,6 +366,13 @@ fn number(t: lex.Token, hint: str, negative: bool) -> Expr fails { Diagnostic } 
            literal_num: if negative { "" } else { t.text.clone() } }
 }
 
+priv fn Parser.spin_loop_hint(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
+    if p.const_context { fail error_at(at, "spin_loop is not a const function") }
+    p.expect("(")?
+    p.expect(")")?
+    expr("TtSpinHint.spin()", "()")
+}
+
 priv fn Parser.black_box_hint(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
     let expected = hint.clone()
     let explicit = p.eat("::")
@@ -894,9 +901,18 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         if b.name == name {
             if b.ty == "#Heap" || b.ty == "#BorrowTrait" || b.ty == "#HashTrait" || b.ty == "#MarkerTrait" { continue }
             if b.ty == "#StandardModule" {
-                if name == "hint" && sequence_at(p.tokens, p.pos, ["::", "black_box"]) {
+                let hint_module = name == "hint" || b.code == "hint"
+                if hint_module && sequence_at(p.tokens, p.pos, ["::", "spin_loop"]) {
+                    p.pos += 2
+                    return p.spin_loop_hint(t)?
+                }
+                if hint_module && sequence_at(p.tokens, p.pos, ["::", "black_box"]) {
                     p.pos += 2
                     return p.black_box_hint(t, hint)?
+                }
+                if hint_module && sequence_at(p.tokens, p.pos, ["::", "unreachable_unchecked"]) {
+                    p.pos += 2
+                    return p.unreachable_hint(t, hint)?
                 }
                 if name == "ptr" && p.at("::") { return p.ptr_free_call(hint)? }
                 if name == "cmp" && p.at("::") { return p.cmp_call(t)? }
@@ -908,6 +924,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
                 if b.code == "once" { return p.once_item(t, hint)? }
                 if b.code == "repeat" { return p.repeat_items(t, hint)? }
                 if b.code == "black_box" { return p.black_box_hint(t, hint)? }
+                if b.code == "spin_loop" { return p.spin_loop_hint(t)? }
                 if b.code == "unreachable_unchecked" { return p.unreachable_hint(t, hint)? }
                 return p.memory_function(t, b.code.clone(), hint, statement)?
             }
@@ -976,6 +993,10 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         if (name == "std" || name == "core") && sequence_at(p.tokens, p.pos, ["::", "hint", "::", "black_box"]) {
             p.pos += 4
             return p.black_box_hint(t, hint)?
+        }
+        if (name == "std" || name == "core") && sequence_at(p.tokens, p.pos, ["::", "hint", "::", "spin_loop"]) {
+            p.pos += 4
+            return p.spin_loop_hint(t)?
         }
         if name == "hint" && sequence_at(p.tokens, p.pos, ["::", "unreachable_unchecked"]) {
             p.pos += 2

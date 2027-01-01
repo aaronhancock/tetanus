@@ -972,12 +972,18 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
     if standard && sequence_at(p.tokens, p.pos, ["sync", "::", "atomic", "::", "{"]) { return p.standard_group()? }
     if standard && sequence_at(p.tokens, p.pos, ["sync", "::", "atomic"]) { return p.atomic_import()? }
     if standard && sequence_at(p.tokens, p.pos, ["sync", "::", "{"]) { return p.standard_group()? }
-    if standard && (p.at("{") || ((p.at("io") || p.at("hash") || p.at("ptr") || p.at("cmp") || p.at("mem") || p.at("ops") || p.at("borrow")) && p.pos+2 < p.tokens.len() &&
+    if standard && (p.at("{") || ((p.at("io") || p.at("hash") || p.at("ptr") || p.at("cmp") || p.at("mem") || p.at("ops") || p.at("borrow") || p.at("hint")) && p.pos+2 < p.tokens.len() &&
         p.tokens[p.pos+2].text == "{")) { return p.standard_group()? }
     if origin == "core" && p.at("cell") { return p.os_import()? }
     if origin == "std" && os_module(p.peek()) { return p.os_import()? }
     if p.enum_index(origin) is .Some(i) { return p.import_variants(i)? }
     let part = p.ident()?
+    if standard && part == "hint" && p.eat("as") {
+        let name = p.ident()?
+        p.expect(";")?
+        if name != "_" { p.imported.push(Binding { name, code: part.clone(), ty: "#StandardModule" }) }
+        return
+    }
     if standard && (part == "ptr" || part == "cmp" || part == "marker" || part == "hint") && p.eat(";") {
         p.imported.push(Binding { name: part, code: "", ty: "#StandardModule" })
         return
@@ -1014,7 +1020,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             p.expect(";")?
             return
         }
-        if (part == "iter" && (name == "repeat" || name == "once")) || (part == "hint" && (name == "unreachable_unchecked" || name == "black_box")) ||
+        if (part == "iter" && (name == "repeat" || name == "once")) || (part == "hint" && (name == "unreachable_unchecked" || name == "black_box" || name == "spin_loop")) ||
             (part == "cmp" && (name == "min" || name == "max")) ||
             (part == "mem" && (name == "swap" || name == "replace" || name == "drop" || name == "zeroed" || name == "transmute" || name == "size_of" ||
                 name == "size_of_val" || name == "align_of" || name == "align_of_val")) {

@@ -5,6 +5,7 @@ priv const HELP: str = r#"Tetanus 0.22.0 — translate a Rust program into Blood
 Usage
   tetanus [compile] FILE.rs [-o FILE.blood]   Write Blood next to the input by default
   tetanus emit FILE.rs                        Print Blood to stdout (also -o -)
+  tetanus emit FILE.rs --emit-package DIR     Write a standalone Blood package to a new directory
   tetanus check FILE.rs                       Validate the translation without saving it
   tetanus build FILE.rs -o EXE                Build a native executable with Blood
   tetanus run FILE.rs [-- ARGS...]            Build and run without saving an executable
@@ -25,6 +26,7 @@ Cargo options
   --reachable  Translate referenced direct library items (requires --trusted)
   --source-only  Disable registry API lowering under --reachable
   --expand     Use cargo-expand for the selected target (requires --trusted)
+  --emit-package DIR (emit)  Write a standalone Blood package to a new directory
   test [--no-run] [FILTER] -- [FILTERS...] [--exact] [--skip NAME] [--ignored | --include-ignored] [--list]
   -o EXE (build)    -- ARGS... (run)
 
@@ -44,6 +46,7 @@ struct Invocation {
     input: str,
     inputs: Vec<str> = [],
     output: str = "",
+    package_output: bool = false,
     implicit: bool = false,
     args: Vec<str> = [],
     optimized: bool = false,
@@ -84,6 +87,10 @@ priv fn parse_cli(args: Vec<str>) -> Invocation fails { UsageError } {
         for i in index+2..args.len() { rest.push(args[i].clone()) }
         return Invocation { action, input, args: rest }
     }
+    if verb == "emit" && args.len() == index+3 && args[index+1] == "--emit-package" &&
+        args[index+2] != "" && args[index+2] != "-" {
+        return Invocation { action, input, output: args[index+2].clone(), package_output: true }
+    }
     if verb == "emit" || action is .Check | .Run {
         fail UsageError { reason: "$verb expects only one input file" }
     }
@@ -112,6 +119,10 @@ priv fn can_write(job: Invocation, driver: str, compiler: str) -> bool
     if path == "" || path == "-" { return true }
     let target = std.path.resolve(path)?
     if !std.sys.Fs.exists(path)? && !std.sys.Fs.exists(target)? { return true }
+    if job.package_output {
+        std.sys.Stdio.eprintln("tetanus: $path already exists. Choose a new package directory.")
+        return false
+    }
     let dest = std.sys.Fs.stat(path)?
     if dest.kind != .File {
         std.sys.Stdio.eprintln("tetanus: $path: output must be a regular file")
@@ -152,6 +163,12 @@ fn write_build_input(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys
     std.sys.Fs.write_all(fd, data)?
 }
 
+priv fn write_package_inputs(dir: str, code: str, manifest: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_build_input(std.path.join(dir, "main.blood"), code)?
+    if needs_spin_source(code) { write_build_input(std.path.join(dir, "spin_hint.c"), SPIN_SOURCE)? }
+    write_build_input(std.path.join(dir, "package.blood"), manifest)?
+}
+
 priv fn execute(job: Invocation, code: str, compiler: str) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     // Always isolate source discovery. Native cache hits can skip a rebuild.
@@ -168,8 +185,7 @@ priv fn execute(job: Invocation, code: str, compiler: str) -> u8
     let hit = restore_artifact(cached, program)
     if !hit {
         let manifest = converted_package(code)
-        write_build_input(tmp.join("package.blood")?, manifest)?
-        write_build_input(tmp.join("main.blood")?, code)?
+        write_package_inputs(tmp.path(), code, manifest)?
         let cmd = std.sys.command(compiler)
         std.sys.in_dir(mut cmd, tmp.path())
         if native {
@@ -227,7 +243,10 @@ priv fn execute(job: Invocation, code: str, compiler: str) -> u8
         return exit_code(child.wait()?)
     }
     if job.action == .Convert {
-        if job.output == "-" { std.sys.Stdio.write_out(code)? }
+        if job.package_output {
+            std.sys.Fs.create_dir(job.output)?
+            write_package_inputs(job.output, code, converted_package(code))?
+        } else if job.output == "-" { std.sys.Stdio.write_out(code)? }
         else { std.sys.write_text(job.output, code)? }
     }
     0

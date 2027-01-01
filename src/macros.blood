@@ -969,8 +969,24 @@ priv fn Parser.scan_macros(mut p: Parser, depth: u64, mut definitions: Vec<Macro
             } else { p.pos = start }
         }
         let token = p.take()?
-        // Textual macro bindings only resolve unqualified invocations.
-        if token.kind == "id" && p.at("!") && (p.pos < 2 || p.tokens[p.pos-2].text != "::") {
+        // An exported template can supply the helper name via an ident
+        // metavariable. The crate marker survives substitution; only the
+        // defining crate's exported namespace can supply the target.
+        let exported_call = token.exported_macro_crate && p.pos+4 < p.tokens.len() &&
+            p.tokens[p.pos].text == "::" && p.tokens[p.pos+1].text.starts_with("__tetanus_crate_") &&
+            p.tokens[p.pos+2].text == "::" && p.tokens[p.pos+3].kind == "id" && p.tokens[p.pos+4].text == "!"
+        if exported_call {
+            let owner = p.tokens[p.pos+1].text
+            let member = p.tokens[p.pos+3]
+            let name = "${owner}_macro_${member.text}"
+            if macro_lookup(definitions, name).is_some() {
+                token.text = name
+                p.pos += 4
+            }
+        }
+        // Other textual macro bindings only resolve unqualified calls.
+        if token.kind == "id" && p.at("!") &&
+            (exported_call || p.pos < 2 || p.tokens[p.pos-2].text != "::") {
             if token.text == "macro_rules" {
                 let start = p.pos-1
                 p.expect("!")?

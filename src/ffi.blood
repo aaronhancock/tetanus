@@ -128,28 +128,81 @@ fn Parser.foreign_call(mut p: Parser, index: u64, at: lex.Token) -> Expr fails {
     expr("TtLibm.${f.name}(${std.text.join(args, ", ")})", f.result)
 }
 
-// Grant the temporary package only the exact symbols in the validated
-// service declaration. Quoted strings cannot contain raw newlines.
+const SPIN_SERVICE: str = r#"
+shareable extern service TtSpinHint {
+    fn spin() = "tt_spin_loop_hint"
+}
+"#
+
+fn uses_spin_import(tokens: Vec<lex.Token>) -> bool {
+    let hint = for i in 0..tokens.len()-1 {
+        if tokens[i].kind != "id" || tokens[i].text != "hint" { continue }
+        if i >= 2 && tokens[i-1].text == "::" && (tokens[i-2].text == "std" || tokens[i-2].text == "core") { break true }
+        // std::{hint, ...} and std::{hint::spin_loop, ...}.
+        if i > 0 && (tokens[i-1].text == "{" || tokens[i-1].text == ",") &&
+            (tokens[i+1].text == "::" || tokens[i+1].text == "as" || tokens[i+1].text == "," || tokens[i+1].text == "}") {
+            let j = i
+            let grouped = false
+            while j > 0 && tokens[j-1].text != ";" {
+                j -= 1
+                if sequence_at(tokens, j, ["use", "std", "::", "{"]) ||
+                    sequence_at(tokens, j, ["use", "core", "::", "{"]) { grouped = true; break }
+            }
+            if grouped { break true }
+        }
+    } else { false }
+    hint && (for t in tokens { if t.kind == "id" && t.text == "spin_loop" { break true } } else { false })
+}
+
+fn Parser.native_providers(p: Parser) -> Vec<str> {
+    let providers: Vec<str> = []
+    if !p.foreign.is_empty() { providers.push("TtLibm") }
+    if p.spin_hint { providers.push("TtSpinHint") }
+    providers
+}
+
+const SPIN_SOURCE: str = r#"
+void tt_spin_loop_hint(void) {
+#if defined(__aarch64__) || defined(__arm64__)
+    __asm__ volatile("isb" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__arm__) && defined(__ARM_ARCH) && (__ARM_ARCH >= 7)
+    __asm__ volatile("yield" ::: "memory");
+#endif
+}
+"#
+
+fn needs_spin_source(code: str) -> bool { code.contains(SPIN_SERVICE) }
+
+// Grant only the symbols in validated service declarations. Quoted
+// strings cannot contain raw newlines and mimic these declarations.
 fn converted_package(code: str) -> str {
     let manifest = "Package { name: \"converted\", entry: \"converted.main\""
+    let symbols: Vec<str> = []
+    let math = false
+    let spin = needs_spin_source(code)
+    let libc = code.contains("std.os.Libc") && (for line in code.split("\n") {
+        if line.starts_with("pub fn main()") && line.contains("std.os.Libc") { break true }
+    } else { false })
     if code.contains("\nextern service TtLibm {\n") {
-        let symbols: Vec<str> = []
         for name in MATH_SYMBOLS.split(" ") {
             if code.contains("\n    fn $name(") { symbols.push(literal.quote(name)) }
         }
-        let math = !symbols.is_empty()
+        math = !symbols.is_empty()
         if code.contains("\n$ABS_DECL") { symbols.push(literal.quote("abs")) }
-        manifest.push(", ffi: Ffi { symbols: [${std.text.join(symbols, ", ")}]")
-        if math { manifest.push(", common: Link { libs: [\"m\"] }") }
-        manifest.push(" }")
-    } else if code.contains("std.os.Libc") {
-        for line in code.split("\n") {
-            if line.starts_with("pub fn main()") && line.contains("std.os.Libc") {
-                manifest.push(", ffi: Ffi {}")
-                break
-            }
-        }
     }
+    if spin { symbols.push(literal.quote("tt_spin_loop_hint")) }
+    if !symbols.is_empty() {
+        manifest.push(", ffi: Ffi { symbols: [${std.text.join(symbols, ", ")}]")
+        if math || spin {
+            let link: Vec<str> = []
+            if math { link.push("libs: [\"m\"]") }
+            if spin { link.push("c_sources: [\"spin_hint.c\"]") }
+            manifest.push(", common: Link { ${std.text.join(link, ", ")} }")
+        }
+        manifest.push(" }")
+    } else if libc { manifest.push(", ffi: Ffi {}") }
     manifest.push(" }\n")
     manifest
 }
@@ -174,4 +227,7 @@ test "manifest grants only actual imports" {
     assert !native.contains("libs:")
     assert !converted_package("let text = \"needs { std.os.Libc }\"").contains("Ffi")
     assert converted_package("\npub fn main() needs { std.os.Libc } { }").contains("Ffi {}")
+    let combined = converted_package("\nextern service TtLibm {\n    fn sin(x0: f64) -> f64 = \"sin\"\n}\n$SPIN_SERVICE")
+    assert combined.contains("symbols: [\"sin\", \"tt_spin_loop_hint\"]")
+    assert combined.contains("libs: [\"m\"], c_sources: [\"spin_hint.c\"]")
 }

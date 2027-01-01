@@ -214,11 +214,11 @@ def exercise(name, driver, root, env, source_only, extra):
     assert (b"// Blood API lowering:" in emitted) == api
     if api:
         assert f"// Blood API lowering: {name}::".encode() in emitted
-    # A clean package receives exactly the emitted file, with no Cargo graph.
+    # Build an emitted package in isolation from Cargo and its dependencies.
     direct = root / ("variant-" if extra else "standalone-") / name
-    direct.mkdir(parents=True)
-    (direct / "package.blood").write_text('Package { name: "converted", entry: "converted.main" }\n')
-    (direct / "main.blood").write_bytes(emitted)
+    direct.parent.mkdir(parents=True, exist_ok=True)
+    run([driver, "cargo", "emit", *options, "--emit-package", direct], work, env)
+    assert (direct / "main.blood").read_bytes() == emitted
     binary = direct / "converted"
     run([env["BLOOD"], "build", "--offline", "-o", binary], direct, env)
     outputs = [run([binary], direct, env, data) for data in inputs]

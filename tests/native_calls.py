@@ -13,6 +13,7 @@ SAFE = 'unsafe extern "C" { safe fn abs(input: i32) -> i32; }'
 UNGUARDED = 'fn main() { let n = abs(-2); }'
 
 REJECT = {
+    "const_spin_hint": ("const fn wait() { std::hint::spin_loop(); } fn main() {}", "not a const function"),
     "missing_unsafe": (UNSAFE + UNGUARDED, "requires an unsafe block"),
     "explicit_unsafe": (UNSAFE.replace("fn abs", "unsafe fn abs") + UNGUARDED, "requires an unsafe block"),
     "scoped_unsafe": (UNSAFE + "fn main() { unsafe { abs(1); } abs(2); }", "requires an unsafe block"),
@@ -32,6 +33,31 @@ REJECT = {
         "requires an unsafe block",
     ),
 }
+
+SPIN_PACKAGE = """
+mod exported {
+    pub use core::hint as hints;
+    pub use core::marker::{PhantomData, Unpin};
+    pub use core::ops::Drop as OnDrop;
+    pub use std::hint::spin_loop as pause;
+}
+struct State;
+impl exported::OnDrop for State {
+    fn drop(&mut self) { exported::pause(); }
+}
+fn spin<T: exported::Unpin>(_: exported::PhantomData<T>) {
+    let _state = State;
+    use exported::hints::spin_loop as wait;
+    wait();
+    exported::pause();
+}
+fn main() {
+    let worker = std::thread::spawn(|| spin(exported::PhantomData::<u8>));
+    std::hint::spin_loop();
+    worker.join().unwrap();
+    println!("42");
+}
+"""
 
 
 def main():
@@ -64,7 +90,28 @@ def main():
         result = subprocess.run([driver, "run", path], capture_output=True, text=True, timeout=30)
         if result.returncode == 0 or "assertion_failed" not in result.stderr:
             raise AssertionError(f"missing native input guard, got {result.stderr!r}")
-    print(f"native calls passed 2 Rust comparisons, {len(REJECT)} diagnostics and the minimum-input guard")
+        if blood.is_file() or "BLOOD" in os.environ:
+            path = Path(tmp) / "spin.rs"
+            path.write_text(SPIN_PACKAGE)
+            package = Path(tmp) / "emitted"
+            args = [driver, "emit", path, "--emit-package", package]
+            subprocess.run(args, timeout=30, check=True)
+            manifest = (package / "package.blood").read_text()
+            sidecar = (package / "spin_hint.c").read_bytes()
+            if 'symbols: ["tt_spin_loop_hint"]' not in manifest or 'c_sources: ["spin_hint.c"]' not in manifest:
+                raise AssertionError(f"unexpected spin package grants {manifest}")
+            result = subprocess.run(args, capture_output=True, text=True, timeout=30)
+            if result.returncode != 1 or (package / "spin_hint.c").read_bytes() != sidecar:
+                raise AssertionError(f"existing package was not protected: {result}")
+            translated = Path(tmp) / "spin-blood"
+            subprocess.run([os.environ["BLOOD"], "build", "--offline", "-o", translated],
+                           cwd=package, timeout=60, check=True)
+            reference = Path(tmp) / "spin-rust"
+            subprocess.run([os.environ.get("RUSTC", "rustc"), "--edition=2024", path, "-o", reference],
+                           timeout=30, check=True)
+            if subprocess.check_output([translated], timeout=10) != subprocess.check_output([reference], timeout=10):
+                raise AssertionError("standalone spin package differs from Rust")
+    print(f"native calls passed Rust comparisons, {len(REJECT)} diagnostics and the minimum-input guard")
 
 
 if __name__ == "__main__":
