@@ -221,7 +221,46 @@ struct Buffer<'a>""",
     '    println!("{} {}", view[0], view.len());',
 )
 
+BORROWED_BYTE_COPY = BORROWED_BYTE_MUTABLE.replace(
+    "    fn remaining", """    fn put_slice(&mut self, input: &[u8]) {
+        let end = self.filled + input.len();
+        let target = self.data[self.filled..end].as_mut_ptr().cast::<u8>();
+        unsafe { target.copy_from_nonoverlapping(input.as_ptr(), input.len()); }
+        self.filled = end;
+        if end > self.initialized { self.initialized = end; }
+    }
+    fn remaining""",
+).replace(
+    "    append(&mut raw, 42);\n    raw.push(22);",
+    "    let input = [42u8, 22];\n    raw.put_slice(&input);",
+).replace(
+    "    append(&mut fresh, 55);",
+    "    let input = [55u8];\n    fresh.put_slice(&input);",
+).replace(
+    "    next.push(18);",
+    "    let input = [18u8];\n    next.put_slice(&input);",
+)
+
+SLOT_COPY = """
+use std::mem::MaybeUninit;
+let source = [17u8, 22, 91, 40];
+let mut slots = [MaybeUninit::<u8>::uninit(); 4];
+slots[0].write(8);
+slots[3].write(9);
+let target: *mut u8 = slots[1..3].as_mut_ptr().cast::<u8>();
+unsafe { std::ptr::copy_nonoverlapping(source[1..3].as_ptr(), target, 2); }
+println!("{} {} {} {}", unsafe { slots[0].assume_init() },
+    unsafe { slots[1].assume_init() }, unsafe { slots[2].assume_init() },
+    unsafe { slots[3].assume_init() });
+"""
+
 VALID = {
+    "byte_copy_updates_initialized_ranges": BORROWED_BYTE_COPY,
+    "byte_copy_updates_option_backed_ranges": SLOT_COPY.replace(
+        "[MaybeUninit::<u8>::uninit(); 4]",
+        "[MaybeUninit::new(0u8), MaybeUninit::uninit(), MaybeUninit::uninit(), MaybeUninit::new(0)]",
+    ),
+    "byte_copy_updates_standalone_slot_range": SLOT_COPY,
     "mutable_byte_ranges_write_through": BORROWED_BYTE_MUTABLE,
     "checked_byte_prefix_borrows_original_storage": BORROWED_BYTE_PREFIX,
     "borrowed_byte_record_writes_through": BORROWED_BYTE_RECORD,
@@ -627,6 +666,10 @@ fn main() {
 """,
 }
 INVALID = {
+    "byte_copy_requires_unsafe": SLOT_COPY.replace(
+        "unsafe { std::ptr::copy_nonoverlapping(source[1..3].as_ptr(), target, 2); }",
+        "std::ptr::copy_nonoverlapping(source[1..3].as_ptr(), target, 2);",
+    ),
     "nested_byte_range_blocks_receiver_mutation": BORROWED_BYTE_MUTABLE.replace(
         "    nested[0] = 66;", "    raw.push(9);\n    nested[0] = 66;",
     ),
@@ -797,6 +840,15 @@ fn main() { let state = State(UnsafeCell::new(AtomicUsize::new(1))); state.into_
 # The following would violate Rust pointer preconditions. Never run those
 # Rust programs. Invoke only the bounded translations with no native pointers.
 GUARDS = {
+    "byte_copy_checks_destination_range": SLOT_COPY.replace(
+        "slots[1..3].as_mut_ptr()", "slots[1..2].as_mut_ptr()",
+    ),
+    "byte_copy_checks_source_range": SLOT_COPY.replace(
+        "source[1..3].as_ptr()", "source[1..2].as_ptr()",
+    ),
+    "byte_copy_leaves_unwritten_slots_uninitialized": SLOT_COPY.replace(
+        "source[1..3].as_ptr(), target, 2", "source[1..3].as_ptr(), target, 1",
+    ),
     "past_window": "let a=[1u8,2,3];let p=&a[1..2] as *const [u8];unsafe { let _v=p.cast::<u8>().add(1).read(); }",
     "window_past_end": "let mut a = [1u8; 3]; let p = a.as_mut_ptr().cast::<[u8;4]>(); unsafe { let _ = &mut *p; }",
     "bad_utf8": "unsafe { let _ = std::str::from_utf8_unchecked(&[255u8]); }",

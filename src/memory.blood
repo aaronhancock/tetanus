@@ -224,6 +224,13 @@ fn Parser.slice_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails {
         if mutable && !(if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }) {
             fail error_at(at, "as_mut_ptr requires a mutable collection")
         }
+        if mutable && item == "#MaybeUninit<u8>" && (try p.byte_record_backing(recv, at)) is .Ok(backing) {
+            let storage = byte_backing_root(backing)
+            p.check_backing(storage, at)?
+            p.expect(")")?
+            return Expr { code: "tt_cursor(${slice_bounds(recv)})", ty: "#ByteSlotsPtr",
+                slice_origin: storage, byte_backing: .Some(move backing), roots: borrow_roots(recv) }
+        }
         p.check_backing(root, at)?
         p.expect(")")?
         let tag = if mutable { "#BoundMut" } else { "#BoundConst" }

@@ -402,6 +402,11 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         value.ty = pointer_hint(hint, value, at)?
         hint = value.ty.clone()
     }
+    if byte_slot_pointer(value.ty) && hint.starts_with("#AddrMut<") {
+        let item = if value.ty == "#ByteSlotWritePtr" { "u8" } else { "#MaybeUninit<u8>" }
+        require_type(at, type_args(hint)[0], item)?
+        hint = value.ty.clone()
+    }
     if hint.starts_with("#Const<") && value.ty.starts_with("#AddrConst<") {
         hint = "#AddrConst<${type_args(hint)[0]}>"
     }
@@ -640,12 +645,12 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         if writable { fail error_at(at, "mutable IoSlice storage is unsupported") }
         return "let $code = ${value.code}"
     }
-    if backed_ptr(value.ty) || wide_ptr(value.ty) || value.ty.starts_with("#ArrayPtr<") {
+    if backed_ptr(value.ty) || wide_ptr(value.ty) || value.ty.starts_with("#ArrayPtr<") || byte_slot_pointer(value.ty) {
         if writable { fail error_at(at, "reassigning collection pointers is unsupported") }
         let i = p.locals.len()-1
         let last = p.last_local_use(name)
         p.locals[i].slice_origin = value.slice_origin.clone()
-        if wide_ptr(value.ty) { p.locals[i].byte_backing = value.byte_backing.clone() }
+        if wide_ptr(value.ty) || byte_slot_pointer(value.ty) { p.locals[i].byte_backing = value.byte_backing.clone() }
         p.locals[i].shared_owner = value.slice_origin.split(".")[0].clone()
         p.locals[i].loan_end = last
         return "let $code = ${value.code}"

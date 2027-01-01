@@ -11,6 +11,12 @@ fn wide_ptr(ty: str) -> bool {
     ty.starts_with("#WideMut<") || ty.starts_with("#WideConst<")
 }
 
+// Retain the initialization state even after a byte-layout cast. The cast
+// permits writes through the cursor but does not initialize the destination.
+fn byte_slot_pointer(ty: str) -> bool {
+    ty == "#ByteSlotsPtr" || ty == "#ByteSlotWritePtr"
+}
+
 // Keep the slice metadata until an explicit conversion to a thin pointer.
 // Only same-element casts can reuse the checked cursor without rescaling.
 fn Parser.slice_pointer(p: Parser, source: Expr, target: str, at: lex.Token) -> Expr fails { Diagnostic } {
@@ -276,6 +282,44 @@ priv fn Parser.ptr_access(mut p: Parser, ptr: Expr, at: lex.Token) -> Expr fails
     expr(sequence, if name == "replace" { item.clone() } else { "()" })
 }
 
+fn Parser.byte_slot_pointer_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    let name = at.text
+    let out = recv.clone()
+    if name == "cast" && p.eat("::") {
+        let args = p.type_list()?
+        if args.len() != 1 { fail error_at(at, "expected one pointer target type") }
+        p.expect("(")?
+        p.expect(")")?
+        let target = args[0]
+        if target == "u8" {
+            out.ty = "#ByteSlotWritePtr"
+            return out
+        }
+        if recv.ty == "#ByteSlotsPtr" && recv.byte_backing is .Some(backing) &&
+            backing.bytes == "" && target.starts_with("[") && !slice_type(target) && element(target) == "#MaybeUninit<u8>" {
+            return Expr { code: recv.code.clone(), ty: "#ArrayPtr<$target>", slice_origin: recv.slice_origin.clone() }
+        }
+        fail error_at(at, "unsupported byte-slot pointer cast to '$target'")
+    }
+    p.expect("(")?
+    if recv.ty == "#ByteSlotWritePtr" && (name == "copy_from" || name == "copy_from_nonoverlapping") {
+        return p.ptr_copy(recv, at, true)?
+    }
+    if name == "is_null" {
+        p.expect(")")?
+        return expr("({ let _ = ${recv.code}; false })", "bool")
+    }
+    if name == "add" || name == "sub" || name == "offset" {
+        if p.unsafe_depth == 0 { fail error_at(at, "pointer arithmetic requires unsafe") }
+        let amount = p.arg_code(if name == "offset" { "isize" } else { "usize" })?
+        p.finish_args()?
+        let helper = if name == "add" { "tt_advance" } else if name == "sub" { "tt_retreat" } else { "tt_offset" }
+        out.code = "$helper(${recv.code}, $amount)"
+        return out
+    }
+    fail error_at(at, "unsupported byte-slot pointer operation '$name'")
+}
+
 priv fn Parser.ptr_copy(mut p: Parser, first: Expr, at: lex.Token, from_other: bool) -> Expr fails { Diagnostic } {
     if p.unsafe_depth == 0 { fail error_at(at, "pointer copy requires unsafe") }
     let second = p.expression(0, "")?
@@ -284,11 +328,12 @@ priv fn Parser.ptr_copy(mut p: Parser, first: Expr, at: lex.Token, from_other: b
     p.finish_args()?
     let src = if from_other { second.clone() } else { first.clone() }
     let dst = if from_other { first.clone() } else { second.clone() }
-    if !backed_ptr(src.ty) || !dst.ty.starts_with("#BoundMut<") {
+    let slot_copy = dst.ty == "#ByteSlotWritePtr"
+    if !backed_ptr(src.ty) || !(slot_copy || dst.ty.starts_with("#BoundMut<")) {
         fail error_at(at, "pointer copy requires a bounded source and mutable destination")
     }
     let item = type_args(src.ty)[0]
-    require_type(at, item, type_args(dst.ty)[0])?
+    require_type(at, item, if slot_copy { "u8" } else { type_args(dst.ty)[0].clone() })?
     if !copy_scalar(item) || item == "()" { fail error_at(at, "expected scalar pointers") }
     // Preserve evaluation order even for dst.copy_from(src, len).
     let a = if from_other { "to" } else { "source" }
@@ -296,6 +341,20 @@ priv fn Parser.ptr_copy(mut p: Parser, first: Expr, at: lex.Token, from_other: b
     let setup = "let $a = ${first.code}; let $b = ${second.code}; let count = $count"
     let single = src.slice_origin == dst.slice_origin
     let strict = at.text.ends_with("nonoverlapping")
+    if slot_copy {
+        let .Some(backing) = dst.byte_backing else { fail error_at(at, "missing byte slot backing") }
+        let copy = if single { "tt_ptr_within(mut ${backing.bytes}, source, to, count, $strict)" }
+            else { "tt_ptr_between(${src.slice_origin}, source, mut ${backing.bytes}, to, count)" }
+        if backing.valid != "" {
+            copy.push("; if !${backing.initialized} { for i in 0..count { ${backing.valid}[to.start+i] = true } }")
+        }
+        if backing.slots != "" {
+            let slots_copy = "tt_ptr_to_slots(${src.slice_origin}, source, mut ${backing.slots}, to, count)"
+            if backing.bytes == "" { copy = slots_copy.clone() }
+            else { copy = "if ${backing.legacy} { $slots_copy } else { $copy }" }
+        }
+        return expr("({ $setup; $copy })", "()")
+    }
     if single {
         return expr("({ $setup; tt_ptr_within(mut ${src.slice_origin}, source, to, count, $strict) })", "()")
     }
@@ -344,6 +403,16 @@ fn tt_ptr_between<T: std.Copy>(xs: [T], src: TtSpan, mut ys: [T], dst: TtSpan, n
     let b = tt_take(dst, n)
     assert a.end <= xs.len() && b.end <= ys.len()
     for i in 0..n { ys[b.start + i] = xs[a.start + i] }
+}
+"#)
+    }
+    if code.contains("tt_ptr_to_slots(") {
+        out.push(r#"
+fn tt_ptr_to_slots(xs: [u8], src: TtSpan, mut slots: [Option<u8>], dst: TtSpan, n: u64) {
+    let a = tt_take(src, n)
+    let b = tt_take(dst, n)
+    assert a.end <= xs.len() && b.end <= slots.len()
+    for i in 0..n { slots[b.start + i] = .Some(xs[a.start + i]) }
 }
 "#)
     }
