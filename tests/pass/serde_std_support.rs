@@ -1,8 +1,9 @@
 use core::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, LinkedList, VecDeque};
-use std::ffi::CString;
+use std::ffi::{CString, OsString};
 use std::hash::{BuildHasher, RandomState};
 use std::num::{NonZeroI32, Saturating, Wrapping};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 fn map_len<S: BuildHasher>(map: &std::collections::HashMap<u32, i32, S>) -> usize {
     map.len()
@@ -56,4 +57,9 @@ fn main() {
     println!("{:?}", terminated);
     let error = CString::new(vec![255u8, 0, 65]).unwrap_err();
     println!("{} {:?}", error.nul_position(), error.into_vec());
+
+    let filename = OsString::from_vec(vec![255u8, 0, 128, 88]);
+    let view = filename.as_os_str();
+    println!("{:?}", view.as_bytes());
+    println!("{:?}", filename.into_vec());
 }

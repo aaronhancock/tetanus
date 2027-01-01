@@ -131,7 +131,7 @@ fn view_tuple_type(ty: str) -> str {
 
 fn blood_type(ty: str) -> str {
     if deque_type(ty) { return "std.VecDeque<${deque_payload(type_name(ty),type_args(ty)[0])}>" }
-    if ty == "#CString" || ty == "#CStr" { return "Vec<u8>" }
+    if ty == "#OsString" || ty == "#OsStr" || ty == "#CString" || ty == "#CStr" { return "Vec<u8>" }
     if ty == "#NulError" { return "(u64, Vec<u8>)" }
     if wrapping_type(ty) || ty.starts_with("#NonZero<") || ty.starts_with("#CmpReverse<") { return blood_type(type_args(ty)[0]) }
     if ty.starts_with("#uint") && neon_type(ty[1..]) {
@@ -766,6 +766,7 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
 fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
     if (wrapping_type(ty) || ty.starts_with("#NonZero<")) && integer.valid(type_args(ty)[0]) { return }
     if ty.starts_with("#uint") && neon_type(ty[1..]) { return }
+    if ty == "#OsString" || ty == "&#OsStr" || ty == "Box<#OsStr>" { return }
     if ty == "#CString" || ty == "#NulError" || ty == "&#CStr" || ty == "Box<#CStr>" { return }
     if ty.starts_with("#CmpReverse<") && integer.valid(type_args(ty)[0]) && !integer.wide(type_args(ty)[0]) { return }
     if ty == "#RangeFull" || ty == "#BoundConst<u8>" { return }

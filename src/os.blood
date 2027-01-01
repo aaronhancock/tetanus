@@ -4,12 +4,77 @@ fn Parser.c_string_path(p: Parser, at: lex.Token, start: u64) -> (str,u64) {
     if (at.text == "std" || at.text == "core") && start+3 < p.tokens.len() &&
         sequence_at(p.tokens,start,["::","ffi","::"]) {
         let name = p.tokens[start+3].text
+        if at.text == "std" && unix_string(name) { return ("#$name",4) }
         if (at.text == "std" && (name == "CString" || name == "NulError")) || name == "CStr" { return ("#$name",4) }
     }
     for b in p.imported {
         if b.ty == "#FfiString" && b.name == at.text && b.private_scope == at.scope { return (b.code.clone(),0) }
     }
     ("",0)
+}
+
+fn unix_string(name: str) -> bool {
+    (name == "OsString" || name == "OsStr") && (std.os.target() is .Linux | .MacOs)
+}
+
+fn Parser.unix_ext(p: Parser, name: str, at: lex.Token) -> bool {
+    for b in p.imported { if b.ty == "#UnixFfi" && b.code == name && b.private_scope == at.scope { return true } }
+    false
+}
+
+// Unix OsString is an arbitrary byte sequence, including NUL. Do not
+// normalize it to UTF-8 or attach a C string terminator.
+fn Parser.unix_string_new(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
+    p.expect("::")?
+    let method = p.ident()?
+    p.expect("(")?
+    if method == "new" {
+        p.expect(")")?
+        return expr("std.Vec.new<u8>()","#OsString")
+    }
+    if method == "from_vec" && p.unix_ext("OsStringExt",at) {
+        let v = p.expression(0,"Vec<u8>")?
+        require_type(at,"Vec<u8>",v.ty)?
+        p.finish_args()?
+        p.check_move(v,at)?
+        if v.named_place { p.transfer_local(v.code) }
+        return expr("({ let bytes = move (${v.code}); bytes })","#OsString")
+    }
+    if method == "from" {
+        let s = p.expression(0,"")?
+        p.finish_args()?
+        if s.ty == "&str" { return expr("tt_vec(std.bytes.of_str(${s.code}))","#OsString") }
+        if s.ty == "String" {
+            p.check_move(s,at)?
+            if s.named_place { p.transfer_local(s.code) }
+            return expr("({ let text = move (${s.code}); tt_vec(std.bytes.of_str(text)) })","#OsString")
+        }
+    }
+    fail error_at(at,"unsupported OsString constructor or missing OsStringExt import")
+}
+
+fn Parser.unix_string_method(mut p: Parser, recv: Expr, ty: str, name: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    p.expect("(")?
+    p.expect(")")?
+    let code = recv.code
+    let base = if ty == "Box<#OsStr>" { "($code).view()" } else { code.clone() }
+    if name == "len" { return expr("($base).len()","usize") }
+    if name == "is_empty" { return expr("($base).is_empty()","bool") }
+    if name == "as_encoded_bytes" || (name == "as_bytes" && p.unix_ext("OsStrExt",at)) ||
+        (name == "as_os_str" && ty == "#OsString") {
+        if !recv.named_place { fail error_at(at,"OsStr borrow requires a stable backing place") }
+        let roots = borrow_roots(recv)
+        if name == "as_os_str" { return Expr {code:base,ty:"&#OsStr",roots} }
+        return Expr {code:"($base).view_of()",ty:"&[u8]",roots}
+    }
+    if recv.ty != "#OsString" { fail error_at(at,"expected an owned OsString") }
+    p.check_move(recv,at)?
+    if recv.named_place { p.transfer_local(code) }
+    if name == "into_encoded_bytes" || (name == "into_vec" && p.unix_ext("OsStringExt",at)) {
+        return expr("({ let bytes = move ($code); bytes })","Vec<u8>")
+    }
+    if name == "into_boxed_os_str" { return expr("Box.new(move ($code))","Box<#OsStr>") }
+    fail error_at(at,"unsupported OsString method or missing Unix extension trait")
 }
 
 // A successful owner includes the final NUL. On failure Rust gives the
@@ -143,6 +208,10 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
         p.pos += 2
         module = "mpsc"
     }
+    if module == "os" && sequence_at(p.tokens,p.pos,["unix","::","ffi","::"]) && (std.os.target() is .MacOs | .Linux) {
+        p.pos += 4
+        module = "unix_ffi"
+    }
     let group = p.eat("{")
     while true {
         let t = p.take()?
@@ -151,6 +220,7 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
             "path" => ["Path", "PathBuf"],
             "process" => ["Command", "Stdio", "Child", "Output", "ExitStatus"],
             "os" => ["unix"],
+            "unix_ffi" => ["OsStringExt","OsStrExt"],
             "rc" => ["Rc", "Weak"],
             "cell" => ["Cell", "RefCell", "UnsafeCell"],
             "thread" => ["AccessError"],
@@ -194,6 +264,10 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
             } else {
                 p.aliases.push(Binding { name: local, code: "T", ty: "Result<T, IoError>" })
             }
+        }
+        if module == "unix_ffi" {
+            let label = if p.eat("as") { p.ident()? } else { t.text.clone() }
+            p.imported.push(Binding {name:label,ty:"#UnixFfi",code:t.text.clone(),private_scope:t.scope.clone()})
         }
         if module == "path" { p.path_imports.push(t.text.clone()) }
         if network_alias {

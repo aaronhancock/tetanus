@@ -504,6 +504,10 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             return p.deque_new(deque,t,hint)?
         }
         let (ct,words) = p.c_string_path(t,p.pos)
+        if ct == "#OsString" && sequence_at(p.tokens,p.pos+words,["::"]) {
+            p.pos += words
+            return p.unix_string_new(t)?
+        }
         if ct == "#CString" && sequence_at(p.tokens,p.pos+words,["::","new","("]) {
             p.pos += words+3
             return p.c_string_new(t)?
