@@ -97,6 +97,9 @@ priv struct AsyncPass {
     unused_args: Vec<str> = [],
     send_args: Vec<str> = [],
     constructors: Vec<u64> = [],
+    layout_functions: Vec<u64> = [],
+    layout_await: bool = false,
+    observe_layout: bool = false,
     send_roots: Vec<u64> = [],
     send_edges: Vec<(u64, u64)> = [],
     send_owner: u64 = std.u64.MAX,
@@ -1072,6 +1075,68 @@ priv fn AsyncPass.emit_frame_record(mut a: AsyncPass, f: AsyncFunction, record: 
     a.output[token].async_send_checked = f.eager_start != 0 && f.send
 }
 
+// Measure temporary coroutine values without polling them. Nonsuspending
+// functions store their arguments and a state byte. A direct await of the
+// only argument also has a suspension slot of that argument's type.
+priv fn AsyncPass.future_layout(mut a: AsyncPass, item: AsyncValue, depth: u64) -> str fails { Diagnostic } {
+    if item.kind != "call" || depth >= 96 { fail error_at(a.ts[item.start], "unsupported future layout") }
+    let f = a.functions[item.index].clone()
+    if f.factory_end != 0 || f.diverges || f.opaque_output || item.open != item.start+1 {
+        fail error_at(a.ts[item.start], "unsupported future layout")
+    }
+    if f.task_slot == 0 && f.params.len() == 1 &&
+        a.has_path(f.body+1, a.mates[f.body], [f.params[0].name.clone(), ".", "await"]) &&
+        (a.mates[f.body] == f.body+4 || (a.mates[f.body] == f.body+5 && a.ts[f.body+4].text == ";")) {
+        let .Some(child) = a.operand(item.open+1, item.end-1)? else {
+            fail error_at(a.ts[item.start], "expected a known awaited future")
+        }
+        let ty = a.future_layout(child, depth+1)?
+        a.layout_await = true
+        return "${a.prefix}layout_await<$ty>"
+    }
+    if !f.generic.is_empty() || f.callback != std.u64.MAX ||
+        (for j in f.body+1..a.mates[f.body] { if a.ts[j].text == "await" { break true } } else { false }) ||
+        (for param in f.params { if param.ty.contains("#") { break true } } else { false }) {
+        fail error_at(a.ts[item.start], "unsupported suspended or generic future layout")
+    }
+    if !a.layout_functions.contains(item.index) { a.layout_functions.push(item.index) }
+    "${a.prefix}layout_${item.index}"
+}
+
+priv fn AsyncPass.layout_query(mut a: AsyncPass, start: u64, end: u64) -> u64 fails { Diagnostic } {
+    if !a.observe_layout || start+7 >= end || (a.ts[start].text != "std" && a.ts[start].text != "core") ||
+        (start > 0 && (a.ts[start-1].text == "::" || a.ts[start-1].text == ".")) ||
+        !sequence_at(a.ts, start+1, ["::", "mem", "::"]) ||
+        !sequence_at(a.ts, start+5, ["(", "&"]) { return start }
+    let name = a.ts[start+4].text
+    if name != "size_of_val" && name != "align_of_val" { return start }
+    let close = a.mates[start+5]
+    let .Some(item) = a.operand(start+7, close)? else { return start }
+    if item.kind != "call" { return start }
+    let ty = a.future_layout(item, 0)?
+    let measure = if name == "size_of_val" { "size_of" } else { "align_of" }
+    a.emit(start, "({")
+    a.consume(item, true)?
+    a.emit(close, "; std::mem::$measure::<$ty>() })")
+    close+1
+}
+
+priv fn AsyncPass.emit_layout_records(mut a: AsyncPass) {
+    if a.layout_await {
+        let token = a.output.len()+1
+        a.emit(0, "struct ${a.prefix}layout_await<T>(T, T);")
+        a.output[token].async_frame = true
+    }
+    for index in a.layout_functions {
+        let f = a.functions[index].clone()
+        let name = "${a.prefix}layout_$index"
+        let fields = ["f_$i: ${f.params[i].ty}" for i in 0..f.params.len()]
+        let record = if fields.is_empty() { "struct $name;" }
+            else { "struct $name { ${std.text.join(fields, ", ")} }" }
+        a.emit_frame_record(f, record)
+    }
+}
+
 priv fn AsyncPass.emit_frame_impl(mut a: AsyncPass, index: u64, frame: str, regions: str, arguments: Vec<str>) {
     let f = a.functions[index].clone()
     let trait_name = "${a.prefix}future"
@@ -1380,9 +1445,9 @@ priv fn AsyncPass.task_argument(mut a: AsyncPass, source: AsyncValue) -> str fai
     else if block { poll = a.store_block(item)? }
     else { poll = a.store_call(item)? }
     if block { return poll[0..poll.len()-2].clone() }
-    let name = "${a.prefix}task_${item.start}"
-    a.emit(item.start, "let $name = move || { $poll };")
-    name
+    // The inputs are already staged. Build the callback at the call
+    // site so an enclosing thunk captures those inputs directly.
+    "move || { $poll }"
 }
 
 priv fn AsyncPass.store_block(mut a: AsyncPass, item: AsyncValue) -> str fails { Diagnostic } {
@@ -1801,6 +1866,10 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
             i = a.sync_task_call(i, end, index)?
             continue
         }
+        if name == "std" || name == "core" {
+            let after = a.layout_query(i, end)?
+            if after != i { i = after; continue }
+        }
         let (kind, open) = a.builtin(i, end)
         let discard = name == "drop" || kind == "discard"
         if name == "drop" { open = i+1 }
@@ -2049,12 +2118,15 @@ priv fn poll_imports(ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } 
 // qualified standard Future path the same treatment as an import alias.
 // Leave use declarations for import collection and custom namespaces
 // for the normal module resolver.
-priv fn qualified_future_paths(ts: Vec<lex.Token>, name: str) -> Vec<lex.Token> {
-    let shadows = for i in 1..ts.len()-1 {
+priv fn shadows_async_namespace(ts: Vec<lex.Token>) -> bool {
+    for i in 1..ts.len()-1 {
         if (ts[i].text == "std" || ts[i].text == "core") &&
             (ts[i-1].text == "mod" || ts[i-1].text == "as") { break true }
     } else { false }
-    if shadows { return ts.clone() }
+}
+
+priv fn qualified_future_paths(ts: Vec<lex.Token>, name: str) -> Vec<lex.Token> {
+    if shadows_async_namespace(ts) { return ts.clone() }
     let out: Vec<lex.Token> = []
     let i = 0u64
     while i < ts.len() {
@@ -2088,6 +2160,7 @@ fn lower_async(ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
         if !a.collect()? { fail error_at(a.ts[0], "cannot resolve nested async function") }
     }
     a.find_constructors()
+    a.observe_layout = !shadows_async_namespace(a.ts)
     if !a.constructors.is_empty() {
         let future = "${a.prefix}future"
         let poll_frame = "${a.prefix}poll_frame"
@@ -2095,6 +2168,7 @@ fn lower_async(ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
             fn ${a.prefix}drive_frame<F: $future>(value: F) -> F::Output { value.$poll_frame() }")
     }
     a.span(0, a.ts.len()-1)?
+    a.emit_layout_records()
     let marks = Vec.filled<u8>(a.functions.len(), 0)
     for i in 0..a.functions.len() { a.check_cycles(i, mut marks, 0)? }
     // Type check even unpolled futures, without executing their bodies.

@@ -186,6 +186,23 @@ fn Parser.next_context(mut p: Parser, name: str) -> str {
                 let peer = ""
                 if prev == "=" && p.tokens[i+1].text == ";" && i >= 3 &&
                     (p.tokens[i-3].text == ";" || p.tokens[i-3].text == "{") { peer = p.tokens[i-2].text.clone() }
+                // A comparison between two bare scalar locals uses one
+                // integer type, even when the literal was bound earlier.
+                if depth == 0 && i >= 3 && i+3 < p.tokens.len() {
+                    let right = precedence(prev) == 3
+                    let first = if right { i-2 } else { i }
+                    let last = first+2
+                    let before = p.tokens[first-1].text
+                    let after = p.tokens[last+1].text
+                    if first > p.pos+1 && precedence(p.tokens[first+1].text) == 3 &&
+                        (before == "(" || before == "," || before == "if" || before == "while") &&
+                        (after == ")" || after == "," || after == "{") {
+                        let other = p.tokens[if right { first } else { last }]
+                        if other.kind == "id" && !(for k in p.pos+2..first {
+                            if p.tokens[k].text == other.text { break true }
+                        } else { false }) { peer = other.text.clone() }
+                    }
+                }
                 // swap takes two places of the same type, in either order.
                 if prev == "mut" && i >= 4 && p.tokens[i-2].text == "&" {
                     let (open, slot) = p.argument_position(i-2)

@@ -59,12 +59,28 @@ fn drive<F: std::future::Future<Output = i32>>(task: F) -> i32 {
 }
 fn input() -> i32 { print!("arg "); 38 }
 fn main() {
-    let task = next(leaf(input()));
+    let task = next(next(leaf(input())));
     print!("built ");
     println!("{}", pollster::block_on(task));
-    println!("{}", drive(leaf(41)));
+    println!("{}", drive(next(next(leaf(39)))));
+    drop(next(next(leaf(input()))));
+    println!("discarded");
 }
-""", "arg built leaf 40\nleaf 42\n"),
+""", "arg built leaf 41\nleaf 42\narg discarded\n"),
+    "nested_future_layout": ("""
+async fn unit() { print!("wrong poll "); }
+async fn capture(_: u64, _: u8) -> u32 { print!("wrong poll "); 4 }
+async fn next<T: std::future::Future<Output = u32>>(task: T) -> u32 { task.await }
+fn input() -> u64 { print!("make "); 7 }
+fn main() {
+    println!("{} {}", std::mem::size_of_val(&unit()), core::mem::align_of_val(&unit()));
+    let size = std::mem::size_of_val(&next(next(capture(input(), 5))));
+    let alignment = core::mem::align_of_val(&next(capture(1, 2)));
+    let expected = 88;
+    assert!(size == expected);
+    println!("{size} {alignment}");
+}
+""", "1 1\nmake 88 8\n"),
     "eager_future_factory": ("""
 use std::future::Future;
 struct Client(String);
