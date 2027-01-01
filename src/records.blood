@@ -394,7 +394,7 @@ fn Parser.prepare_union_storage(mut p: Parser) {
             if field.ty != "()" && !native_union_field(field.ty) { break true }
         } else { false })
         p.records[i].native_union_storage = native
-        if !native { p.records[i].fields.truncate(1) }
+        if !native && !record.tagged { p.records[i].fields.truncate(1) }
         if unsafe_read {
             p.union_unsafe = true
             for field in record.union_members { p.mark_union_payload(field.ty) }
@@ -407,7 +407,7 @@ fn Record.union_field(record: Record, name: str, at: lex.Token) -> str fails { D
     for member in record.union_members {
         if member.name == name {
             member.visible(at)?
-            if record.native_union() { return name.clone() }
+            if record.native_union() || record.tagged { return name.clone() }
             if member.ty != record.fields[0].ty { fail error_at(at, "union field requires a different storage type") }
             return record.fields[0].name.clone()
         }
@@ -438,6 +438,11 @@ fn Parser.constructor_lifetimes(p: Parser, start: u64, declared: Vec<str>) -> Ve
 fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<str> = []) -> Expr fails { Diagnostic } {
     let .Some(i) = p.record(at.text) else { fail error_at(at, "unknown struct") }
     let record = p.records[i].clone()
+    if record.dispatch is .Some(sites) {
+        if p.pos == 0 || !(if record.tagged { sites.payloads.contains(p.pos-1) } else { sites.constructors.contains(p.pos-1) }) {
+            fail error_at(at,"unverified dispatch constructor")
+        }
+    }
     if record.union_members.is_empty() { for field in record.fields { field.visible(at)? } }
     let fields: Vec<str> = []
     let seen: Vec<str> = []
@@ -497,7 +502,10 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
         let generic_field = (unresolved || field_hint.starts_with("#FieldFn")) &&
             (for param in params { if param.name == pattern { break true } } else { false })
         let explicit = record.tuple || p.eat(":")
-        let value = if !explicit {
+        let value = if record.dispatch.is_some() && !record.tagged && label == record.fields[0].name {
+            if explicit { p.pos += 1 }
+            expr("()",field_hint)
+        } else if !explicit {
             if generic_field && p.closure_id(label) is .Some(id) { p.closure_marker(id, key)? }
             else { p.coerce_callable(p.local(label, key)?, field_hint, key)? }
         } else if (field_hint.starts_with("#FnPtr<") || field_hint.starts_with("#UnsafeFn<")) && p.choice_value(field_hint, close)? is .Some(callback) {
@@ -635,6 +643,9 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
         seen.push(name.clone())
         if !p.eat(",") { p.expect(close)?; break }
     }
+    if record.tagged && seen.len() == 1 {
+        return expr("Rs_${record.name}.V_${seen[0]}(${fields[0]})",record.name)
+    }
     for j in 0..seen.len() { fields[j] = "f_${seen[j]}: ${fields[j]}" }
     if !record.union_members.is_empty() && seen.is_empty() {
         fail error_at(at, "a union constructor initializes one field")
@@ -665,6 +676,7 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
         }
         ty = compound(ty, [b.ty.clone() for b in params])
     }
+    if record.dispatch.is_some() && !record.tagged { fields = [fields[k].clone() for k in 1..fields.len()] }
     let code = "${p.storage_type(ty)?} { ${std.text.join(fields, ", ")} }"
     if setup != "" { code = "({ $setup$code })" }
     Expr { code, ty, roots, field_borrows }

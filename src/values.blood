@@ -1072,6 +1072,26 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
             return expr(len, "usize")
         }
     }
+    if p.at("(") && !is_ref(recv.ty) && integer.valid(ty) && !integer.wide(ty) &&
+        (name == "min" || name == "max") {
+        p.expect("(")?
+        let argument = p.arg_code(ty)?
+        p.finish_args()?
+        return expr("std.num.$name(${recv.code}, $argument)", ty)
+    }
+    let array_view = "&[${element(ty)}]"
+    if name == "as_ref" && p.at("(") && ty.starts_with("[") &&
+        (hint == array_view || (slice_type(ty) && hint == "")) {
+        p.expect("(")?
+        p.expect(")")?
+        let result = recv.clone()
+        result.ty = array_view
+        result.writable = false
+        result.roots = if recv.named_place || recv.borrowed_place || recv.indexed || is_ref(recv.ty) {
+            borrow_roots(recv)
+        } else { ["#temporary"] }
+        return result
+    }
     // An explicit comparison method borrows its right operand. Resolve
     // inherent and user-defined methods first, then use operator dispatch
     // for derived implementations and the standard trait defaults.
@@ -1186,6 +1206,21 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     if !p.eat("(") {
         if p.record(ty) is .Some(i) {
             let field = p.records[i].union_field(name, at)?
+            if p.records[i].dispatch is .Some(sites) {
+                if p.records[i].tagged {
+                    if p.unsafe_depth == 0 || p.pos < 3 || !sites.reads.contains(p.pos-3) {
+                        fail error_at(at,"unverified dispatch payload read")
+                    }
+                    for b in p.records[i].union_members {
+                        if b.name == field {
+                            return expr("({ let .V_$field(value) = $code else { assert false }; value })",b.ty)
+                        }
+                    }
+                } else if (field == p.records[i].fields[0].name && !sites.calls.contains(p.pos-1)) ||
+                    (field == p.records[i].fields[1].name && !sites.reads.contains(p.pos-1)) {
+                    fail error_at(at,"unverified dispatch field access")
+                }
+            }
             if !p.records[i].union_members.is_empty() && p.unsafe_depth == 0 && !p.at("=") {
                 fail error_at(at, "reading a union field requires unsafe")
             }

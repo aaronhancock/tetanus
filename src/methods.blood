@@ -247,6 +247,34 @@ priv fn Parser.string_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str
     expr("tt_remove(mut $code, $index)", "char")
 }
 
+// The checked helper returns a view of the original allocation. Consume
+// it here so a borrowed option does not cross the existing owned ABI.
+priv fn Parser.get_slice_range(mut p: Parser, recv: Expr, at: lex.Token, item: str, start: str) -> Expr fails { Diagnostic } {
+    if recv.byte_backing.is_some() || item == "" { fail error_at(at, "expected a directly backed slice") }
+    let inclusive = p.eat("..=")
+    if !inclusive { p.expect("..")? }
+    let end = if !inclusive && (p.at(")") || p.at(",")) { "Option.None<u64>" }
+        else { "Option.Some<u64>(${p.arg_code("usize")?})" }
+    p.finish_args()?
+    let source = if pointee(recv.ty).starts_with("Vec<") { "(${recv.code}).view_of()" } else { recv.code.clone() }
+    let call = "tt_get_slice_range($source, $start, $end, $inclusive)"
+    if sequence_at(p.tokens, p.pos, [".", "is_some", "("]) || sequence_at(p.tokens, p.pos, [".", "is_none", "("]) {
+        p.pos += 1
+        let method = p.take()?.text
+        p.expect("(")?
+        p.expect(")")?
+        return expr("($call).$method()", "bool")
+    }
+    if !p.at("?") { fail error_at(at, "use '?' or test the checked slice result directly") }
+    let result = p.propagate(expr(call, "Option<&[$item]>"))?
+    result.roots = borrow_roots(recv)
+    result.shared_field = recv.shared_field.clone()
+    if !recv.named_place && !recv.borrowed_place && !recv.indexed && !is_ref(recv.ty) {
+        result.roots.push("#temporary")
+    }
+    result
+}
+
 fn Parser.standard_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
     let ty = pointee(recv.ty)
     if parse_error_type(ty) {
@@ -313,8 +341,12 @@ fn Parser.standard_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -
         return expr("tt_binary_search($code, $value)", "Result<usize, usize>")
     }
     if name == "get" || name == "first" || name == "last" {
-        let index = if name == "get" { p.arg_code("usize")? } else { "0u64" }
-        if name == "get" { p.finish_args()? } else { p.expect(")")? }
+        let index = "0u64"
+        if name == "get" {
+            if !p.at("..") && !p.at("..=") { index = p.arg_code("usize")? }
+            if p.at("..") || p.at("..=") { return p.get_slice_range(recv, at, item, index)? }
+            p.finish_args()?
+        } else { p.expect(")")? }
         let last = name == "last"
         let value = "tt_get($code, $index, $last)"
         if p.at(".") && (p.tokens[p.pos+1].text == "copied" || p.tokens[p.pos+1].text == "cloned") {
@@ -775,6 +807,24 @@ fn tt_truncate(mut s: str, i: u64) {
     }
     if code.contains("tt_contains(") {
         out.push("\nfn tt_contains<T: std.Eq>(v: [T], x: T) -> bool { for y in v { if x == y { return true } }; false }\n")
+    }
+    if code.contains("tt_get_slice_range(") {
+        out.push(r#"
+fn tt_get_slice_range<T>(source: [T], start: u64, end: Option<u64>, inclusive: bool) -> Option<[T]> from { source } {
+    let last = source.len()
+    if end is .Some(finish) {
+        if inclusive {
+            if finish >= last { return .None }
+            last = finish + 1u64
+        } else {
+            if finish > last { return .None }
+            last = finish
+        }
+    }
+    if start > last { return .None }
+    .Some(source[start..last])
+}
+"#)
     }
     if code.contains("tt_get(") {
         out.push(r#"

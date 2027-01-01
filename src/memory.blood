@@ -466,6 +466,7 @@ fn Parser.slice_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails {
     if backed_ptr(recv.ty) || place_ptr(recv.ty) { return p.ptr_method(recv, at)? }
     let root = slice_root(recv)
     if name == "as_ptr" || name == "as_mut_ptr" {
+        if p.contains_dispatch(item) { fail error_at(at,"unsupported dispatch pointer") }
         let mutable = name == "as_mut_ptr"
         if mutable && !(if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }) {
             fail error_at(at, "as_mut_ptr requires a mutable collection")
@@ -947,6 +948,7 @@ fn Parser.storage_member(mut p: Parser, value: Expr, at: lex.Token) -> Expr fail
         p.expect(")")?
         let n = array_extent(ty)
         if at.text == "as_mut_ptr" || at.text == "as_ptr" {
+            if p.contains_dispatch(ty) { fail error_at(at,"unsupported dispatch pointer") }
             let mutable = at.text == "as_mut_ptr"
             if mutable && !(if is_ref(value.ty) { value.ty.starts_with("&mut ") } else { value.writable }) {
                 fail error_at(at, "storage must be mutable")

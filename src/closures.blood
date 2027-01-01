@@ -3166,6 +3166,7 @@ fn Parser.call_stored(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
     let ty = if boxed { type_args(owner)[0].clone() } else { owner.clone() }
     if ty.starts_with("#UnsafeFn<") && p.unsafe_depth == 0 { fail p.error("unsafe function call outside unsafe block") }
     if p.const_context { fail p.error("function pointer call in const function") }
+    let invoke_at = p.pos
     let signature = type_args(ty)
     let args: Vec<str> = []
     let roots: Vec<str> = []
@@ -3201,6 +3202,19 @@ fn Parser.call_stored(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
     }
     if !args.is_empty() { let _ = p.eat(",") }
     p.expect(")")?
+    if ty.starts_with("#UnsafeFn<") && invoke_at >= 2 && !args.is_empty() &&
+        p.record(pointee(signature[0])) is .Some(i) && p.records[i].dispatch is .Some(sites) &&
+        sites.calls.contains(invoke_at-2) {
+        let arms: Vec<str> = []
+        for pair in sites.pairs {
+            let reader = p.functions[pair.function]
+            let fn_name = target_fn(reader, pair.function)
+            let suffix = if reader.io { "?" } else { "" }
+            arms.push(".V_${pair.member}(_) => $fn_name(${std.text.join(args, ", ")})$suffix")
+        }
+        let field = p.records[i].fields[1].code
+        return expr("(match (${args[0]}).$field { ${std.text.join(arms,", ")} })",signature[signature.len()-1])
+    }
     // Dereferencing a Rust Box copies its function pointer for the call.
     let callee = if boxed { "(${value.code}).view().to_owned()" }
         else if value.box_place != "" { "(${value.code}).to_owned()" } else { value.code.clone() }

@@ -130,6 +130,8 @@ struct Function {
 }
 
 struct Record {
+    tagged: bool = false,
+    dispatch: Option<DispatchSites> = .None,
     ranged_record: bool = false,
     async_frame: bool = false,
     ready_future: bool = false,
@@ -155,6 +157,9 @@ struct Record {
 }
 
 struct Parser {
+    tagged_records: Vec<str> = [],
+    early_layouts: Vec<(str, lex.Token)> = [],
+    dispatch_bindings: Vec<u64> = [],
     seek_type: str = "",
     spin_hint: bool = false,
     byte_address: bool = false,
@@ -1130,8 +1135,10 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
             if !p.prove_bound(ty, "Copy", rule.generic, []) { fail p.error("Copy requires copyable fields") }
         }
     }
+    p.resolve_generic_byte_inputs()
     p.resolve_byte_forwarders()
     p.resolve_channel_fields()
+    p.prepare_dispatch()
     p.propagate_io()
     // An indirect call can target a factory defined after the caller.
     // Propagate its effects conservatively for the whole closed program.
@@ -1667,6 +1674,12 @@ priv fn translate_native(move tokens: Vec<lex.Token>, panic_tests: bool, release
     p.install_seek_from()
     if release { p.features.push("#release") }
     p.collect()?
+    // Constants and array lengths can query a type before all of its
+    // constructors and callbacks have been collected.
+    for query in p.early_layouts {
+        if p.contains_dispatch(query.0) { fail error_at(query.1,"unsupported dispatch layout query") }
+    }
+    p.early_layouts = []
     p.prepare_union_storage()
     p.prepare_ranged_fields()
     p.validate_thread_locals()?
@@ -1750,6 +1763,11 @@ priv fn translate_native(move tokens: Vec<lex.Token>, panic_tests: bool, release
         if record.derives.contains("Ord") {
             p.check_ord(record.name, [field.ty.clone() for field in record.fields])?
         }
+        if record.tagged {
+            if !p.dispatch_payload(record.name,0) { fail p.error("unsupported dispatch payload in ${record.name}") }
+            out.push(record.dispatch_definition())
+            continue
+        }
         if record.native_union() { out.push("\n@repr(C, union)") }
         else if record.native_union_payload || record.derives.contains("repr(C)") { out.push("\n@repr(C)") }
         let alignment = record.requested_alignment()
@@ -1777,6 +1795,7 @@ priv fn translate_native(move tokens: Vec<lex.Token>, panic_tests: bool, release
         out.push("\n${linear}struct $name {\n")
         let byte_field = p.byte_record_field(record.name)
         for field in record.fields {
+            if record.dispatch.is_some() && field.name == record.fields[0].name { continue }
             let placeholders = record.generic.clone()
             for i in 0..placeholders.len() { placeholders[i].ty = "()" }
             p.validate_field(field.ty, record.generic, placeholders)?

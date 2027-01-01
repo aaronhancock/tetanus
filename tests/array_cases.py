@@ -67,6 +67,38 @@ PATTERN_ERRORS = {
 }
 
 RUNTIME = {
+    "array_and_slice_as_ref": """
+        fn from_slice(bytes: &[u8]) -> &[u8] {
+            let view = bytes.as_ref();
+            view
+        }
+        fn from_array(bytes: &[u8; 3]) -> &[u8] { bytes.as_ref() }
+        fn main() {
+            let bytes = [7u8, 12, 3];
+            let a = from_slice(&bytes);
+            let b = from_array(&bytes);
+            println!("{} {} {}", a[0], b[1], a.len());
+        }
+    """,
+    "checked_slice_ranges": """
+        fn checked(xs: &[u8], start: usize, end: usize) -> Option<usize> {
+            let selected = xs.get(start..=end)?;
+            Some(selected.len())
+        }
+        fn suffix(xs: &[u8], start: usize) -> Option<usize> {
+            let selected = xs.get(start..)?;
+            Some(selected.len())
+        }
+        fn main() {
+            let bytes = [10u8, 20, 30, 40];
+            println!("{:?} {:?} {:?} {:?}", checked(&bytes, 1, 2), checked(&bytes, 2, 1),
+                     checked(&bytes, 0, usize::MAX), checked(&bytes, 0, 4));
+            println!("{:?} {:?} {:?}", suffix(&bytes, 4), suffix(&bytes, 5), suffix(&bytes, 1));
+            assert!(bytes.get(..4).is_some());
+            assert!(bytes.get(..).is_some());
+            assert!(bytes.get(..=usize::MAX).is_none());
+        }
+    """,
     "lexicographic_array_order": """
         fn values(marker: u8, first: f32) -> [f32; 2] {
             println!("{}", marker);

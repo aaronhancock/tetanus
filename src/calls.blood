@@ -1211,7 +1211,12 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         p.check_backing(root, at)?
         return Expr { code:invoke.clone(), ty:result.clone(), roots, slice_origin:root, slice_span:invoke }
     }
-    Expr { code: invoke, ty: result.clone(), roots, field_borrows,
+    let shared_field = if receiver is .Some(owner) && f.params.len() == 1 &&
+        tracked_reference(f.params[0].ty) && tracked_reference(result) &&
+        f.regions.outlives(f.regions.inputs[0].1, f.regions.output) {
+        owner.shared_field.clone()
+    } else { "" }
+    Expr { code: invoke, ty: result.clone(), roots, field_borrows, shared_field,
            error_variant: (p.result_view_enum(result) || result_slice(result)) && p.only_error(p.functions[target]),
            borrowed_place: result == "&str" && p.projection_return(p.functions[target]), slice_origin, exclusive_root, tuple_target: projected, slice_parent: byte_parent,
            opaque_iterator: result.starts_with("#Sequence<") && reference_collection(result),

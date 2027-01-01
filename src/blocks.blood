@@ -270,6 +270,10 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
             return "let $code = ()"
         }
     }
+    if p.dispatch_bindings.contains(p.pos) {
+        p.pos += 2
+        return "()"
+    }
     if hint == "" && !by_ref && at.kind == "id" && p.tokens[p.pos+1].text == ";" {
         // Copies of the same function binding share one inference variable.
         let local = p.locals.len()
@@ -1428,6 +1432,11 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
             p.locals[slot].code = code.clone()
             out.push("let $code = ${initial.code}")
         } else if p.eat("let") {
+            if p.stored_debug_tail()? is .Some(value) {
+                out.push(value.code)
+                if ty != "!" { ty = value.ty.clone() }
+                break
+            }
             if p.guard_binding() {
                 let critical = p.guard_scope(hint)?
                 out.push(critical.code)
@@ -2103,6 +2112,7 @@ fn Parser.infer_vec(mut p: Parser, code: str, ty: str, at: lex.Token) fails { Di
 fn Parser.record_pattern(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     let at = p.take()?
     let record = p.records[index].clone()
+    if record.dispatch.is_some() { fail error_at(at,"unsupported dispatch pattern") }
     let close = if record.tuple { ")" } else { "}" }
     let arrays: Vec<(u64, u64)> = []
     let args: Vec<str> = ["_" for _ in record.generic]

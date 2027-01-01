@@ -1,0 +1,321 @@
+namespace tetanus
+
+// A local fact about one constructor and its selected callback. This does
+// not authorize different storage: escapes, aliases, layout and all other
+// accesses must still be checked before changing union representation.
+struct UnionPair {
+    constructor: u64,
+    payload: u64,
+    member: str,
+    callback: u64,
+    function: u64,
+}
+
+// A read-only helper may access scalar metadata on the same wrapper, but
+// cannot forward the wrapper or access the callback or union.
+priv fn Parser.metadata_reader(p: Parser, owner: Record, method: str) -> bool {
+    let .Some(index) = p.function("${owner.name}::$method") else { return false }
+    let f = p.functions[index]
+    if f.params.is_empty() || f.params[0].ty != "&${owner.name}" || f.unsafe_fn ||
+        !f.generic.is_empty() || f.params[0].name != "self" { return false }
+    for i in f.start..f.end {
+        if p.tokens[i].text != "self" { continue }
+        if i+2 >= f.end || p.tokens[i+1].text != "." { return false }
+        if !(for j in 2..owner.fields.len() {
+            let field = owner.fields[j]
+            if field.name == p.tokens[i+2].text && copy_scalar(field.ty) { break true }
+        } else { false }) { return false }
+    }
+    true
+}
+
+// The callback must take the complete wrapper by shared reference. Restrict
+// each occurrence of that parameter to a direct field projection, and each
+// projection of the payload to the exact initialized member.
+priv fn Parser.paired_reader(p: Parser, owner: Record, slot: Binding, storage: Binding,
+                             member: Binding, callback: u64, source: Function) -> Option<u64> {
+    let item = p.tokens[callback]
+    let name = if item.callback_target == "" { item.text.clone() } else { item.callback_target.clone() }
+    for param in source.params { if param.name == item.text { return .None } }
+    for i in source.start..callback { if p.tokens[i].text == item.text { return .None } }
+    let .Some(index) = p.function(name) else { return .None }
+    let f = p.functions[index]
+    if f.private_scope != "" && f.private_scope != "crate" && item.scope != f.private_scope &&
+        !item.scope.starts_with("${f.private_scope}::") { return .None }
+    if !f.unsafe_fn || f.owner != "" || !f.generic.is_empty() || f.params.is_empty() ||
+        f.params[0].ty != "&${owner.name}" { return .None }
+    if !copy_scalar(f.result) && !(option_type(f.result) && copy_scalar(type_args(f.result)[0])) { return .None }
+    for param in f.params { if !is_ref(param.ty) { return .None } }
+    for input in f.regions.inputs {
+        if f.regions.outlives(input.1,"'static") { return .None }
+    }
+    let signature = [param.ty.clone() for param in f.params]
+    signature.push(f.result.clone())
+    if type_args(slot.ty) != signature { return .None }
+    let receiver = f.params[0].name
+    let read = false
+    for i in f.start..f.end {
+        if p.tokens[i].text != receiver { continue }
+        if i+2 >= f.end || p.tokens[i+1].text != "." ||
+            (i > f.start && (p.tokens[i-1].text == "." || p.tokens[i-1].text == "::")) { return .None }
+        let field = p.tokens[i+2].text
+        if field == storage.name {
+            // Extraction copies the payload. Two separate projections could
+            // otherwise give two addresses for the same Rust place.
+            if read || member.ty == "()" { return .None }
+            if !sequence_at(p.tokens, i+3, [".", member.name.clone()]) { return .None }
+            read = true
+        } else if i+3 < f.end && p.tokens[i+3].text == "(" {
+            if !p.metadata_reader(owner,field) { return .None }
+        } else if field == slot.name || !(for b in owner.fields { if b.name == field { break true } } else { false }) {
+            return .None
+        }
+    }
+    if !read && member.ty != "()" { return .None }
+    .Some(index)
+}
+
+// Accept a direct union literal or an adjacent immutable let. Both the
+// callback and the payload precede unrelated fields, in declaration order.
+// A single enclosing call such as Some(Wrapper { ... }) is also possible.
+priv fn Parser.paired_constructor(p: Parser, owner: Record, u: Record, f: Function, at: u64) -> Option<UnionPair> {
+    let slot = owner.fields[0]
+    let storage = owner.fields[1]
+    if at+5 >= f.end || !sequence_at(p.tokens, at+1, ["{", slot.name.clone()]) { return .None }
+    let implicit = p.tokens[at+3].text == ","
+    let field = if implicit { at+4 } else { at+6 }
+    if !implicit && (p.tokens[at+3].text != ":" || p.tokens[at+5].text != ",") { return .None }
+    if field+1 >= f.end || p.tokens[field].text != storage.name { return .None }
+    let callback = at+4
+    let payload = field+2
+    let inline = p.tokens[field+1].text == ":"
+    if !inline {
+        if p.tokens[field+1].text != "," && p.tokens[field+1].text != "}" { return .None }
+        let after = at
+        if at >= f.start+2 && p.tokens[at-1].text == "(" && p.tokens[at-2].kind == "id" { after -= 2 }
+        if after < f.start+7 || !sequence_at(p.tokens, after-2, ["}", ";"]) { return .None }
+        let j = after-2
+        let depth = 1u64
+        while j > f.start && depth != 0 {
+            j -= 1
+            if p.tokens[j].text == "}" { depth += 1 }
+            if p.tokens[j].text == "{" { depth -= 1 }
+        }
+        if depth != 0 || j < f.start+4 || !sequence_at(p.tokens,j-4,["let",storage.name.clone(),"="]) { return .None }
+        payload = j-1
+        if implicit {
+            if j < f.start+9 || !sequence_at(p.tokens,j-9,["let",slot.name.clone(),"="]) ||
+                p.tokens[j-5].text != ";" { return .None }
+            callback = j-6
+            for k in callback+1..f.end {
+                if k != at+2 && p.tokens[k].text == slot.name { return .None }
+            }
+        }
+    } else if implicit { return .None }
+    if payload+3 >= f.end || !sequence_at(p.tokens,payload,[u.name.clone(),"{"]) { return .None }
+    let end = p.outer_token(payload+2, f.end, "}")
+    if end >= f.end || (inline && p.tokens[end+1].text != "," && p.tokens[end+1].text != "}") { return .None }
+    let comma = p.outer_token(payload+2,end,",")
+    if comma+1 < end { return .None }
+    if p.tokens[payload+3].text != ":" && comma != payload+3 { return .None }
+    let member = for b in u.union_members { if b.name == p.tokens[payload+2].text { break b.clone() } }
+        else { return .None }
+    let .Some(function) = p.paired_reader(owner,slot,storage,member,callback,f) else { return .None }
+    .Some(UnionPair { constructor:at, payload, member:member.name.clone(), callback, function })
+}
+
+// Index recognized constructor sites only. Later proof stages must account
+// for every other use, including aliases, Self and non-function initializers.
+fn Parser.union_pairs(p: Parser, owner: Record, u: Record) -> Vec<UnionPair> {
+    let pairs: Vec<UnionPair> = []
+    if owner.fields.len() < 2 || owner.fields[1].ty != u.name || u.union_members.is_empty() ||
+        !owner.fields[0].ty.starts_with("#UnsafeFn<") { return pairs }
+    for f in p.functions {
+        for i in f.start..f.end {
+            if p.tokens[i].text != owner.name || p.tokens[i+1].text != "{" { continue }
+            let .Some(pair) = p.paired_constructor(owner,u,f,i) else { return [] }
+            pairs.push(move pair)
+        }
+    }
+    pairs
+}
+
+// Positions are in the collected token stream. Keys are specific to a
+// record; independent wrappers may give their fields identical names.
+struct DispatchSites {
+    pairs: Vec<UnionPair> = [],
+    constructors: Vec<u64> = [],
+    calls: Vec<u64> = [],
+    reads: Vec<u64> = [],
+    payloads: Vec<u64> = [],
+}
+
+// Recognize a direct call through a shared receiver, with the receiver
+// itself as the first argument (not a different instance of the wrapper).
+priv fn Parser.dispatch_call(p: Parser, f: Function, owner: Record, i: u64) -> bool {
+    if f.owner != owner.name || f.params.is_empty() || f.params[0].ty != "&${owner.name}" ||
+        f.params[0].name != "self" || i < f.start+4 || i+4 >= f.end { return false }
+    if !sequence_at(p.tokens,i-4,["{","(","self",".",owner.fields[0].name.clone(),")","(","self"]) ||
+        (p.tokens[i+4].text != "," && p.tokens[i+4].text != ")") { return false }
+    let end = p.outer_token(i+3,f.end,")")
+    end+1 < f.end && p.tokens[end+1].text == "}"
+}
+
+fn Parser.dispatch_sites(p: Parser, owner: Record, u: Record, pairs: Vec<UnionPair>) -> Option<DispatchSites> {
+    if pairs.is_empty() || owner.fields.len() < 2 || !owner.generic.is_empty() || !owner.lifetimes.is_empty() ||
+        owner.derives.contains("repr(C)") || u.derives.contains("repr(C)") || !u.derives.contains("Copy") { return .None }
+    if pairs.len() != u.union_members.len() || !(for b in u.union_members {
+        if b.ty != u.union_members[0].ty { break true }
+    } else { false }) { return .None }
+    let sites = DispatchSites { pairs:pairs.clone() }
+    let arms: Vec<str> = []
+    let slot = owner.fields[0].name
+    let storage = owner.fields[1].name
+    for pair in pairs {
+        if arms.contains(pair.member) { return .None }
+        arms.push(pair.member.clone())
+        sites.constructors.push(pair.constructor)
+        sites.payloads.push(pair.payload)
+        let reader = p.functions[pair.function]
+        for i in reader.start..reader.end {
+            if sequence_at(p.tokens,i,[reader.params[0].name.clone(),".",storage.clone(),".",pair.member.clone()]) {
+                sites.reads.push(i+2)
+            }
+        }
+    }
+    // Do not let the function item escape its paired constructor. Check
+    // both resolved references and the pre-resolution spelling in its module.
+    for pair in pairs {
+        let reader = p.functions[pair.function]
+        let name = p.tokens[pair.callback].text
+        let scope = p.tokens[pair.callback].scope
+        for i in 1..p.tokens.len()-1 {
+            let t = p.tokens[i]
+            if i == pair.callback || (t.text == reader.name && p.tokens[i-1].text == "fn") { continue }
+            if t.text == reader.name || t.callback_target == reader.name ||
+                (t.text == name && t.scope == scope) { return .None }
+        }
+    }
+    for f in p.functions {
+        for i in f.start..f.end {
+            if p.tokens[i].text == u.name && !sites.payloads.contains(i) { return .None }
+            if p.tokens[i].text == "Self" && (f.owner == u.name || f.owner == owner.name) &&
+                p.tokens[i+1].text == "{" { return .None }
+            if p.tokens[i].text != slot || i < 2 || p.tokens[i-1].text != "." ||
+                p.tokens[i-2].text != "self" || f.owner != owner.name { continue }
+            if !p.dispatch_call(f,owner,i) { return .None }
+            sites.calls.push(i)
+        }
+    }
+    if sites.calls.is_empty() { return .None }
+    .Some(sites)
+}
+
+fn Parser.prepare_dispatch(mut p: Parser) {
+    for i in 0..p.records.len() {
+        let u = p.records[i].clone()
+        if u.union_members.is_empty() || p.native_union_layout(u) { continue }
+        for j in 0..p.records.len() {
+            let owner = p.records[j].clone()
+            if owner.fields.len() < 2 || owner.fields[1].ty != u.name { continue }
+            let pairs = p.union_pairs(owner,u)
+            let .Some(sites) = p.dispatch_sites(owner,u,pairs) else { continue }
+            for pair in pairs {
+                if pair.callback < pair.constructor { p.dispatch_bindings.push(pair.callback) }
+            }
+            // Calls through a stored pointer have no named target in the
+            // source. The proven match arms participate in I/O propagation.
+            for k in 0..p.functions.len() {
+                let caller = p.functions[k]
+                if caller.owner != owner.name { continue }
+                if !(for site in sites.calls {
+                    if site >= caller.start && site < caller.end { break true }
+                } else { false }) { continue }
+                for pair in pairs {
+                    p.functions[k].calls.push(p.functions[pair.function].source_name.clone())
+                }
+            }
+            p.records[j].dispatch = .Some(sites.clone())
+            p.records[i].tagged = true
+            p.records[i].dispatch = .Some(sites.clone())
+            p.tagged_records.push(owner.name.clone())
+            p.tagged_records.push(u.name.clone())
+            break
+        }
+    }
+    if p.tagged_records.is_empty() { return }
+    // Propagate exposure through all nominal parents, including enums and
+    // generic fields. This overapproximates through references by design.
+    loop {
+        let count = p.tagged_records.len()
+        for r in p.records {
+            if p.tagged_records.contains(r.name) { continue }
+            for field in r.fields {
+                if p.contains_dispatch(field.ty) { p.tagged_records.push(r.name.clone()); break }
+            }
+        }
+        for e in p.enums {
+            if p.tagged_records.contains(e.name) { continue }
+            for v in e.variants {
+                if p.contains_dispatch(v.ty) { p.tagged_records.push(e.name.clone()); break }
+            }
+        }
+        if count == p.tagged_records.len() { break }
+    }
+}
+
+fn Parser.contains_dispatch(p: Parser, ty: str) -> bool {
+    for name in p.tagged_records {
+        if ty.contains(name) && dispatch_mentions(ty,name,0) { return true }
+    }
+    false
+}
+
+fn Record.dispatch_definition(r: Record) -> str {
+    let out = "\n@derive(Copy)\nenum Rs_${r.name} {\n"
+    for b in r.union_members { out.push("    V_${b.name}(${blood_type(b.ty)}),\n") }
+    out.push("}\n")
+    out
+}
+
+// Projection copies the selected value. Limit that copy to data with no
+// borrow, pointer, addressable buffer or interior mutability. The only
+// function pointer permitted is the proven slot of another dispatch pair.
+fn Parser.dispatch_payload(p: Parser, ty: str, depth: u64) -> bool {
+    if depth >= 32 || ty.len() > 4096 { return false }
+    if integer.valid(ty) || scalar_type(ty) || ty == "bool" || ty == "()" ||
+        (ty.starts_with("#") && neon_type(ty[1..])) { return true }
+    if ty.starts_with("(") {
+        for part in type_args(ty) { if !p.dispatch_payload(part, depth+1) { return false } }
+        return true
+    }
+    if p.record(ty) is .Some(i) {
+        let r = p.records[i]
+        if !r.derives.contains("Copy") || !r.lifetimes.is_empty() ||
+            (!r.union_members.is_empty() && !r.tagged) { return false }
+        let mapping = r.types_for(ty)
+        for j in 0..r.fields.len() {
+            if j == 0 && !r.tagged && r.dispatch.is_some() { continue }
+            if !p.dispatch_payload(substitute(r.fields[j].ty,mapping), depth+1) { return false }
+        }
+        return true
+    }
+    if p.enum_index(type_name(ty)) is .Some(i) {
+        let e = p.enums[i]
+        if !e.derives.contains("Copy") || !e.lifetimes.is_empty() { return false }
+        let mapping = e.arguments(ty)
+        for variant in e.variants {
+            if variant.ty != "" && !p.dispatch_payload(substitute(variant.ty,mapping), depth+1) { return false }
+        }
+        return true
+    }
+    false
+}
+
+priv fn dispatch_mentions(ty: str, name: str, depth: u64) -> bool {
+    if depth >= 64 || type_name(ty) == name { return true }
+    if is_ref(ty) { return dispatch_mentions(pointee(ty),name,depth+1) }
+    if ty.starts_with("[") { return dispatch_mentions(element(ty),name,depth+1) }
+    for t in type_args(ty) { if dispatch_mentions(t,name,depth+1) { return true } }
+    false
+}

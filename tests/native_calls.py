@@ -13,6 +13,31 @@ SAFE = 'unsafe extern "C" { safe fn abs(input: i32) -> i32; }'
 UNGUARDED = 'fn main() { let n = abs(-2); }'
 
 REJECT = {
+    "paired_union_observable_layout": (
+        """
+        #[derive(Clone, Copy)]
+        struct Wide(u32, u32);
+        #[derive(Clone, Copy)]
+        union Storage { narrow: u8, wide: Wide }
+        type Read = unsafe fn(&Entry) -> u32;
+        struct Entry { read: Read, storage: Storage }
+        impl Entry {
+            fn get(&self) -> u32 { unsafe { (self.read)(self) } }
+            fn narrow() -> Entry { Entry { read: read_narrow, storage: Storage { narrow: 15 } } }
+            fn wide() -> Entry { Entry { read: read_wide, storage: Storage { wide: Wide(70, 7) } } }
+        }
+        unsafe fn read_narrow(arg: &Entry) -> u32 { arg.storage.narrow as u32 }
+        unsafe fn read_wide(arg: &Entry) -> u32 {
+            let backing = arg.storage.wide;
+            backing.0 + backing.1
+        }
+        fn main() {
+            let size = std::mem::size_of::<Entry>();
+            println!("{} {} {}", Entry::wide().get(), Entry::narrow().get(), size);
+        }
+        """,
+        "unsupported dispatch layout query",
+    ),
     "unguarded_local_union_read": (
         "fn main() { union Bits { bits: u32, float: f32 } "
         "let value = Bits { bits: 1 }; let _ = value.float; }",

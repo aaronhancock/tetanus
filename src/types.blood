@@ -1127,6 +1127,64 @@ priv fn Parser.tuple_factory_hint(p: Parser, names: Vec<str>) -> str fails { Dia
     substitute(factory.result, args)
 }
 
+// A tuple's unsuffixed integer can get its type from a field in the
+// function's returned record, even when the field uses shorthand.
+priv fn Parser.tuple_return_literal_hint(p: Parser, names: Vec<str>) -> str {
+    if p.depth != 1 || !p.at("(") { return "" }
+    let .Some(function_index) = p.defining_function else { return "" }
+    let function = p.functions[function_index]
+    let init_end = p.outer_token(p.pos+1, function.end, ")")
+    if !sequence_at(p.tokens, init_end, [")", ";"]) { return "" }
+    let wrapped = p.result.starts_with("Option<")
+    let ty = if wrapped { type_args(p.result)[0].clone() } else { p.result.clone() }
+    let .Some(index) = p.record(ty) else { return "" }
+    let record = p.records[index]
+    if !record.generic.is_empty() || record.tuple || !record.union_members.is_empty() { return "" }
+    let end = function.end-1
+    let tail = for i in init_end+2..end {
+        if !sequence_at(p.tokens, i, [record.name.clone(), "{"]) { continue }
+        let close = p.outer_token(i+2,end,"}")
+        if !wrapped && close+1 == end { break i }
+        if wrapped && i >= 2 && close+2 == end && p.tokens[close+1].text == ")" &&
+            sequence_at(p.tokens, i-2, ["Some", "("]) && p.function("Some").is_none() { break i }
+    } else { return "" }
+    let hints: Vec<str> = ["_" for _ in names]
+    let field_start = p.pos+1
+    for i in 0..names.len() {
+        let stop = p.outer_token(field_start,init_end,",")
+        let token = p.tokens[field_start]
+        let name = names[i]
+        if stop == field_start+1 && token.kind == "num" && !token.text.contains("i") &&
+            !token.text.contains("u") && name != "_" {
+            let shadowed = for j in init_end+2..tail {
+                if p.tokens[j].text != "let" { continue }
+                let eq = p.outer_token(j+1,tail,"=")
+                if for k in j+1..eq { if p.tokens[k].text == name { break true } } else { false } { break true }
+            } else { false }
+            if !shadowed {
+                let position = tail+2
+                let close = p.outer_token(position,end,"}")
+                while position < close {
+                    let label = p.tokens[position]
+                    let field_end = p.outer_token(position,close,",")
+                    if (field_end == position+1 && label.text == name) ||
+                        (field_end == position+3 && sequence_at(p.tokens,position+1,[":",name.clone()])) {
+                        for field in record.fields {
+                            if field.name == label.text && integer.valid(field.ty) { hints[i] = field.ty.clone() }
+                        }
+                        break
+                    }
+                    position = field_end+1
+                }
+            }
+        }
+        field_start = stop+1
+        if field_start >= init_end { break }
+    }
+    if for hint in hints { if hint != "_" { break true } } else { false } { return compound("",hints) }
+    ""
+}
+
 fn Parser.tuple_let(mut p: Parser, borrowed: bool = false) -> str fails { Diagnostic } {
     let at = p.take()?
     let names: Vec<str> = []
@@ -1160,6 +1218,7 @@ fn Parser.tuple_let(mut p: Parser, borrowed: bool = false) -> str fails { Diagno
         p.tokens[p.pos+2].text == "channel" { hint = p.channel_hint(names[0])? }
     if hint == "" && !borrowed && !refs.contains("&") && !refs.contains("&mut ") {
         hint = p.tuple_factory_hint(names)?
+        if hint == "" { hint = p.tuple_return_literal_hint(names) }
     }
     let old_pair = p.tree_pair_start
     p.tree_pair_start = p.pos

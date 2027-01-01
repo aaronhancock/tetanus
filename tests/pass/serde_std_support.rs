@@ -367,6 +367,25 @@ impl Write for Counter {
 struct FailingDebug;
 struct SkipDebug;
 struct RecoverDebug;
+struct DebugPair(u8, bool);
+struct DebugRecord { value: u8 }
+
+impl Debug for DebugPair {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut tuple = formatter.debug_tuple("DebugPair");
+        tuple.field(&self.0);
+        tuple.field(&self.1);
+        tuple.finish()
+    }
+}
+
+impl Debug for DebugRecord {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut record = formatter.debug_struct("DebugRecord");
+        record.field("value", &self.value);
+        record.finish()
+    }
+}
 
 impl Debug for FailingDebug {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -411,6 +430,8 @@ impl fmt::Display for FormatFlag {
 }
 
 fn formatting() {
+    assert_eq!(format!("{:?}", DebugPair(7, true)), "DebugPair(7, true)");
+    assert_eq!(format!("{:#?}", DebugRecord { value: 7 }), "DebugRecord {\n    value: 7,\n}");
     assert_eq!(format!("{:?}", RecoverDebug), "prefix partial recovered");
     assert_eq!(format!("{} {:#}", FormatFlag, FormatFlag), "plain alternate");
     let text = format_args!("a{{b}}");

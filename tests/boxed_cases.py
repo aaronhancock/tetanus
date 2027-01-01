@@ -29,6 +29,32 @@ fn main() {
 """
 
 CASES = {
+    "union_with_paired_callbacks": """
+        #[derive(Clone, Copy)]
+        struct Wide(u32, u32);
+        #[derive(Clone, Copy)]
+        union Storage { narrow: u8, wide: Wide }
+        type Read = unsafe fn(&Entry) -> u32;
+        struct Entry { read: Read, storage: Storage }
+        impl Entry {
+            fn get(&self) -> u32 { unsafe { (self.read)(self) } }
+            fn new(wide: bool) -> Entry {
+                if wide {
+                    let storage = Storage { wide: Wide(70, 7) };
+                    Entry { read: read_wide, storage }
+                } else {
+                    Entry { read: read_narrow, storage: Storage { narrow: 15 } }
+                }
+            }
+        }
+        unsafe fn read_narrow(arg: &Entry) -> u32 { arg.storage.narrow as u32 }
+        unsafe fn read_wide(arg: &Entry) -> u32 {
+            let value = arg.storage.wide;
+            println!("wide");
+            value.0 + value.1
+        }
+        fn main() { println!("{} {}", Entry::new(true).get(), Entry::new(false).get()); }
+    """,
     "module_local_function_field": """
         mod module {
             type Compute = unsafe fn(&Entry) -> u32;

@@ -1758,6 +1758,7 @@ fn Parser.layout_value(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic 
         if args.len() != 1 { fail error_at(at, "Layout::new requires a single type") }
         p.expect("(")?
         p.expect(")")?
+        if !p.signatures_ready { p.early_layouts.push((args[0].clone(),at.clone())) }
         let layout = p.rust_layout(args[0], at, 0, false)?
         return expr("(${layout.size}u64, ${layout.align}u64)", "#Layout")
     }
@@ -1782,6 +1783,7 @@ fn Parser.layout_query(mut p: Parser, at: lex.Token, name: str) -> u64 fails { D
     if args.len() != 1 { fail error_at(at, "$name needs one type") }
     p.expect("(")?
     p.expect(")")?
+    if !p.signatures_ready { p.early_layouts.push((args[0].clone(),at.clone())) }
     if name == "align_of" { return p.rust_alignment(args[0], at, 0)? }
     if name == "size_of" { return p.rust_width(args[0], at, 0)? }
     fail error_at(at, "expected size_of or align_of")
@@ -1897,6 +1899,7 @@ fn Parser.memory_function(mut p: Parser, at: lex.Token, name: str, hint: str = "
     }
     if !is_ref(v.ty) { fail error_at(at, "$name requires a reference") }
     let ty = pointee(v.ty)
+    if !p.signatures_ready { p.early_layouts.push((ty.clone(),at.clone())) }
     if slice_type(ty) {
         if !alignment {
             let width = p.rust_width(element(ty), at, 0)?
@@ -2037,6 +2040,7 @@ priv fn Parser.rust_layout(p: Parser, ty: str, at: lex.Token, depth: u64, align_
         let bytes = if neon_half(ty) { 8u64 } else { 16u64 }
         return RustLayout { size: bytes, align: bytes }
     }
+    if p.contains_dispatch(ty) { fail error_at(at,"unsupported dispatch layout query") }
     if depth >= p.layout_limit || ty.len() > 65536 { fail error_at(at, "recursive layout") }
     if ty.starts_with("#Hidden") { return p.rust_layout(type_args(ty)[0], at, depth+1, align_only)? }
     if ty == "()" || ty.starts_with("#FnItem") || ty.starts_with("#PhantomData<") {
