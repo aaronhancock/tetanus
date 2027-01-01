@@ -143,6 +143,13 @@ fn main() {
 }
 """
 CASES = {
+    "promoted_borrows_can_leave_loops_and_blocks": """
+        fn main() {
+            let x = loop { break &4i32; };
+            let y = 'value: { break 'value &6i32; };
+            println!("{} {}", *x, *y);
+        }
+    """,
     "option_filter_preserves_ownership_and_predicate_order": """
         fn long(value: &String) -> bool { value.len() == 3 }
         fn main() {
@@ -621,6 +628,20 @@ BAD_DECL = {
 }
 INVALID = {name: code+" fn main(){}" for name, code in BAD_DECL.items()}
 INVALID.update({
+    "break_does_not_extend_a_temporary": """
+        fn temporary() -> i32 { 4 }
+        fn main() {
+            let x = loop { break &temporary(); };
+            println!("{}", *x);
+        }
+    """,
+    "labeled_break_does_not_extend_a_temporary": """
+        fn temporary() -> i32 { 6 }
+        fn main() {
+            let x = 'value: { break 'value &temporary(); };
+            println!("{}", *x);
+        }
+    """,
     "option_filter_preserves_payload_borrow": """
         fn main() {
             let mut data = String::from("abc");

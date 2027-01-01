@@ -102,6 +102,11 @@ fn Parser.loop_jump(mut p: Parser) -> str fails { Diagnostic } {
         let v = if bare { expr("", "()") }
             else { p.expression(0, expected)? }
         require_type(kind, expected, v.ty)?
+        // An explicit break does not extend the operand's temporary
+        // storage. Promoted references have no such storage to drop.
+        if tracked_reference(v.ty) && (v.temporary_storage != "" || v.roots.contains("#temporary")) {
+            fail error_at(kind, "temporary value dropped while borrowed")
+        }
         p.check_loop_drops(index, kind, true)?
         if kind.kind == "poll_jump" { p.check_move(v, kind)? }
         if p.block_target(index) is .Some(i) {
