@@ -8,7 +8,7 @@ struct InherentHead {
 
 // Supertraits have already been checked for cycles. Look through them for
 // associated names even if a trait is used only in a generic declaration.
-priv fn Parser.declares_member(p: Parser, base: str, member: str) -> bool {
+fn Parser.declares_member(p: Parser, base: str, member: str, conservative: bool = false) -> bool {
     let pending: Vec<str> = [base.clone()]
     let seen: Vec<str> = []
     let i = 0u64
@@ -18,7 +18,20 @@ priv fn Parser.declares_member(p: Parser, base: str, member: str) -> bool {
         if seen.contains(name) { continue }
         seen.push(name.clone())
         if member == "Output" && (name == "Index" || name == "IndexMut") && p.trait_index(name).is_none() { return true }
-        let .Some(n) = p.trait_index(name) else { continue }
+        let .Some(n) = p.trait_index(name) else {
+            // Standard traits are not all represented by declarations.
+            // For name resolution, an unknown contributor can make an
+            // unqualified projection ambiguous.
+            if conservative && !name.starts_with("'") {
+                let has_no_members = match name {
+                    "Sized" | "Copy" | "Clone" | "Send" | "Sync" | "Unpin" | "Debug" | "Display" |
+                    "Eq" | "PartialEq" | "Ord" | "PartialOrd" | "Default" | "Hash" => true,
+                    _ => false,
+                }
+                if !has_no_members { return true }
+            }
+            continue
+        }
         if p.traits[n].associated.contains(member) { return true }
         for parent in p.traits[n].parents { pending.push(type_name(parent)) }
     }

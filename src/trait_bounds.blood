@@ -98,6 +98,14 @@ priv fn Parser.infer_bound_pass(p: Parser, mut params: Vec<Binding>, at: lex.Tok
         let constraints = params[i].code.split("+")
         for bound in constraints {
             if !bound.contains("<") || bound.contains("=") { continue }
+            let witness = if assumptions.is_empty() || !(for param in params {
+                if param.ty == "" && mentions_parameter(bound, param.name) { break true }
+            } else { false }) { "" }
+                else { p.assumption_candidate(params[i].ty, bound, assumptions, params, at) }
+            if witness != "" {
+                infer(mut params, bound, witness, at)?
+                continue
+            }
             if callable_type(bound) {
                 let signature = p.item_signature(params[i].ty, bound)
                 if signature != "" { infer(mut params, bound, signature, at)? }
@@ -127,6 +135,49 @@ priv fn Parser.infer_bound_pass(p: Parser, mut params: Vec<Binding>, at: lex.Tok
             if candidate != "" { infer(mut params, bound, candidate, at)? }
         }
     }
+}
+
+// Infer from equalities on a generic receiver before looking for a
+// concrete impl. Associated bindings are keyed by name, and callable
+// traits with a stronger receiver mode supply the same output type.
+priv fn Parser.assumption_candidate(p: Parser, owner: str, bound: str, assumptions: Vec<Binding>,
+                                    params: Vec<Binding>, at: lex.Token) -> str {
+    // The lowered signature erases reference lifetimes. It cannot by itself
+    // prove that a callback accepts every lifetime required by the impl.
+    if bound.contains("&") { return "" }
+    let (plain, aliases) = trait_parts(bound)
+    let wanted = type_name(plain)
+    let result = ""
+    for arg in assumptions {
+        for raw in arg.code.split("+") {
+            let equal = raw.find("=") ?? raw.len()
+            if equal == raw.len() {
+                if arg.name != owner { continue }
+            } else if raw[..equal] != owner { continue }
+            let known = if equal == raw.len() { raw.clone() } else { raw[equal+1..].clone() }
+            if known.contains("&") { continue }
+            let (head, fields) = trait_parts(known)
+            let family = type_name(head)
+            if family != wanted && !(callable_type(bound) && callable_type(known) &&
+                (family == "Fn" || (family == "FnMut" && wanted == "FnOnce"))) { continue }
+            let args = type_args(p.trait_path(owner, head))
+            let complete = for alias in aliases {
+                let found = for field in fields {
+                    if field.name == alias.name { break field.ty.clone() }
+                } else { "" }
+                if found == "" { break false }
+                args.push("#Assoc${alias.name[6..]}<$found>")
+            } else { true }
+            if !complete { continue }
+            let candidate = if args.is_empty() { wanted.clone() } else { compound(wanted, args) }
+            let probe = params.clone()
+            if (try infer(mut probe, bound, candidate, at)).is_err() { continue }
+            if substitute(bound, probe) != candidate { continue }
+            if result != "" && result != candidate { return "" }
+            result = move candidate
+        }
+    }
+    result
 }
 
 priv fn Parser.associated_static(p: Parser, ty: str, field: Binding, depth: u64) -> bool {
@@ -315,6 +366,8 @@ fn Parser.trait_context(p: Parser, owner: str, bound: str) -> Vec<Binding> {
 // method name. Repeated nodes in a diamond are visited only once.
 fn Parser.bound_includes(p: Parser, owner: str, given: str, need: str) -> bool {
     let ranked = type_args(need).contains("#RankedOutlives")
+    let (required, aliases) = trait_parts(need)
+    let required_path = p.trait_path(owner, required)
     let work: Vec<str> = given.split("+")
     let seen: Vec<str> = []
     let i = 0u64
@@ -323,8 +376,16 @@ fn Parser.bound_includes(p: Parser, owner: str, given: str, need: str) -> bool {
         i += 1
         if seen.contains(step) || step.len() > 4096 { continue }
         seen.push(step.clone())
-        let (plain, _) = trait_parts(step)
-        if step == need || (!ranked && p.trait_path(owner, plain) == p.trait_path(owner, need)) { return true }
+        let (plain, fields) = trait_parts(step)
+        if step == need { return true }
+        if !ranked && p.trait_path(owner, plain) == required_path {
+            let complete = for alias in aliases {
+                if !(for field in fields {
+                    if field.name == alias.name && field.ty == alias.ty && !field.ty.contains("&") { break true }
+                } else { false }) { break false }
+            } else { true }
+            if complete { return true }
+        }
         if need == "'static" && type_args(step).contains("#RankedOutlives") { return true }
         if plain.starts_with("Fn<") { work.push(compound("FnMut", type_args(plain))) }
         if plain.starts_with("FnMut<") { work.push(compound("FnOnce", type_args(plain))) }
@@ -371,16 +432,56 @@ fn standard_deref_target(ty: str) -> str {
     ""
 }
 
+// A trait bound already names its own associated types. Retain other
+// equalities and prove them normally. An unqualified projection must
+// have a unique declaring bound in the caller's environment.
+priv fn Parser.reflexive_associated(p: Parser, owner: str, bound: str, assumptions: Vec<Binding>) -> str {
+    let (plain, aliases) = trait_parts(bound)
+    if aliases.is_empty() || !bound.contains("#Projection") { return bound.clone() }
+    let .Some(index) = p.trait_index(type_name(plain)) else { return bound.clone() }
+    let item = p.traits[index]
+    if !item.lifetimes.is_empty() || !item.families.is_empty() { return bound.clone() }
+    let args: Vec<str> = []
+    for part in type_args(bound) {
+        if !part.starts_with("#Assoc") { args.push(part.clone()); continue }
+        let member = type_name(part)[6..].clone()
+        let projected = type_args(part)[0]
+        if type_name(projected) == "#Projection$member" && item.associated.contains(member) {
+            let source = type_args(projected)
+            if source.len() == 2 && source[0] == owner && source[1] == plain { continue }
+            if source.len() == 1 && source[0] == owner {
+                let declaring = ""
+                let ambiguous = false
+                for arg in assumptions {
+                    if arg.name != owner { continue }
+                    for raw in arg.code.split("+") {
+                        if raw.contains("=") { continue }
+                        let (candidate, _) = trait_parts(raw)
+                        if !p.declares_member(type_name(candidate), member, true) { continue }
+                        if declaring != "" && declaring != candidate { ambiguous = true }
+                        declaring = candidate
+                    }
+                }
+                if !ambiguous && declaring == plain { continue }
+            }
+        }
+        args.push(part.clone())
+    }
+    if args.is_empty() { return type_name(plain) }
+    compound(type_name(plain), args)
+}
+
 fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>, path: Vec<str>) -> bool {
     if ty.len() > 4096 || bound.len() > 4096 || path.len() >= 48 { return false }
     if !assumptions.is_empty() {
+        let requirement = p.reflexive_associated(ty, bound, assumptions)
         for t in assumptions {
             if t.code == "" { continue }
             for known in t.code.split("+") {
                 let i = known.find("=") ?? known.len()
                 if i < known.len() {
-                    if known[..i] == ty && p.bound_includes(ty, known[i+1..], bound) { return true }
-                } else if t.name == ty && p.bound_includes(ty, known, bound) { return true }
+                    if known[..i] == ty && p.bound_includes(ty, known[i+1..], requirement) { return true }
+                } else if t.name == ty && p.bound_includes(ty, known, requirement) { return true }
             }
         }
     }

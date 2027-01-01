@@ -155,7 +155,38 @@ UNSATISFIED_METHOD = PROJECTED_METHOD.replace("impl Ready for i32 {}", "").repla
     "impl Check for S", "impl<T> Check for T")
 CALLS = 'println!("{} {}", s.read(), view.read());'
 
+CALLBACK_OUTPUT = """
+trait Output { type Item; }
+struct Wrapped<T: Output>(T);
+impl<O, F: FnOnce(u8) -> O> Output for (F,) { type Item = O; }
+fn direct<T, F: FnOnce(u8) -> T>(_: Wrapped<(F,)>) {}
+fn stronger<T, F: FnMut(u8) -> T>(_: Wrapped<(F,)>) {}
+fn main() {}
+"""
+
+ASSOCIATED_WITNESS = """
+trait Input { type Item; type Error; }
+trait Output { type Item; }
+struct Wrapped<T: Output>(T);
+impl<O, F: Input<Item = O, Error = u32>> Output for (F,) { type Item = O; }
+impl Input for u8 { type Item = u16; type Error = u32; }
+fn read<T, F: Input<Error = u32, Item = T>>(_: Wrapped<(F,)>) -> u8 { 42 }
+fn main() { println!("{}", read(Wrapped((2u8,)))); }
+"""
+
+REFLEXIVE_PROJECTION = """
+trait Source { type Item; type Other; }
+trait Separate { type Item; }
+struct Wrapped<T: Source<Item = U>, U>(T, U);
+fn plain<T: Source, V: Source>(_: Wrapped<T, T::Item>) {}
+fn qualified<T: Source + Separate>(_: Wrapped<T, <T as Source>::Item>) {}
+fn main() {}
+"""
+
 VALID = {
+    "assumed_callback_output": CALLBACK_OUTPUT,
+    "assumed_associated_equality": ASSOCIATED_WITNESS,
+    "reflexive_projection": REFLEXIVE_PROJECTION,
     "comparison_methods": """
 fn same<T: Eq>(a:T, b:T) -> bool { a.eq(&b) }
 fn less<T: PartialOrd>(a:T, b:T) -> bool { a.lt(&b) }
@@ -1011,6 +1042,19 @@ fn main() {
 }
 
 INVALID = {
+    "assumed_callback_wrong_input": CALLBACK_OUTPUT.replace("FnMut(u8)", "FnMut(u16)"),
+    "assumed_callback_fixed_lifetime": (
+        CALLBACK_OUTPUT.replace("FnOnce(u8) -> O", "FnOnce(&u8) -> O")
+        .replace("FnOnce(u8) -> T", "FnOnce(&'static u8) -> T")
+        .replace("FnMut(u8)", "FnMut(&u8)")
+    ),
+    "assumed_associated_wrong_equality": ASSOCIATED_WITNESS.replace(
+        "Input<Error = u32, Item = T>", "Input<Error = u16, Item = T>"),
+    "projection_wrong_owner": REFLEXIVE_PROJECTION.replace("Wrapped<T, T::Item>", "Wrapped<T, V::Item>"),
+    "projection_wrong_member": REFLEXIVE_PROJECTION.replace("Wrapped<T, T::Item>", "Wrapped<T, T::Other>"),
+    "projection_wrong_trait": REFLEXIVE_PROJECTION.replace("as Source>::Item", "as Separate>::Item"),
+    "projection_ambiguous": REFLEXIVE_PROJECTION.replace("T: Source, V", "T: Source + Separate, V"),
+    "projection_standard_ambiguity": REFLEXIVE_PROJECTION.replace("T: Source, V", "T: Source + Iterator, V"),
     "comparison_missing_bound": "fn f<T>(x:T,y:T)->bool{x.eq(&y)} fn main(){}",
     "comparison_wrong_type": "fn main(){let x=1i32; x.eq(&1u32);}",
     "comparison_unborrowed": "fn main(){let x=1; x.eq(1);}",
