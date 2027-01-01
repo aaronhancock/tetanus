@@ -3,15 +3,24 @@ namespace tetanus
 // Keep the marker bounds in the static type. Dispatch only depends on
 // the principal trait, but construction must also prove each marker.
 fn object_bounds(path: str) -> (str, Vec<str>) {
-    if !path.contains("#Auto") { return (path.clone(), []) }
+    if !path.contains("#Auto") && !path.contains("#ObjectRegions<") { return (path.clone(), []) }
     let args: Vec<str> = []
     let markers: Vec<str> = []
     for arg in type_args(path) {
         if arg.starts_with("#Auto") { markers.push(arg[5..].clone()) }
-        else { args.push(arg.clone()) }
+        else if !arg.starts_with("#ObjectRegions<") { args.push(arg.clone()) }
     }
     let name = type_name(path)
     (if args.is_empty() { name.clone() } else { compound(name, args) }, markers)
+}
+
+fn object_regions(path: str) -> Vec<str> {
+    if path.contains("#ObjectRegions<") {
+        for arg in type_args(path) {
+            if arg.starts_with("#ObjectRegions<") { return type_args(arg) }
+        }
+    }
+    []
 }
 
 fn marker_trait(name: str) -> bool {
@@ -47,6 +56,7 @@ fn Parser.object_type(mut p: Parser, binders: Vec<str> = []) -> str fails { Diag
     let path = ""
     let lifetime = ""
     let required: Vec<str> = []
+    let regions: Vec<str> = []
     loop {
         if p.tokens[p.pos].kind == "lifetime" {
             if lifetime != "" { fail p.error("more than one trait object lifetime") }
@@ -72,6 +82,16 @@ fn Parser.object_type(mut p: Parser, binders: Vec<str> = []) -> str fails { Diag
                     for slot in p.traits[id].outlives {
                         if slot < args.len() { required.push(args[slot].clone()) }
                     }
+                    let used: Vec<str> = []
+                    for arg in args {
+                        if !binders.contains(arg) { regions.push(arg.clone()); continue }
+                        let slot = for index in 0..used.len() {
+                            if used[index] == arg { break index }
+                        } else { used.len() }
+                        if slot == used.len() { used.push(arg.clone()) }
+                        regions.push("#ObjectRegion$slot")
+                    }
+                    if used.is_empty() { regions.clear() }
                 }
                 if p.at("<") {
                     p.pos -= 1
@@ -97,7 +117,8 @@ fn Parser.object_type(mut p: Parser, binders: Vec<str> = []) -> str fails { Diag
         else { args.push("#Auto$marker") }
     }
     if path == "" { fail p.error("expected at least one trait in trait object") }
-    if !markers.is_empty() && !args.is_empty() { path = compound(type_name(path), args) }
+    if !regions.is_empty() { args.push(compound("#ObjectRegions", regions)) }
+    if !args.is_empty() && (!markers.is_empty() || !regions.is_empty()) { path = compound(type_name(path), args) }
     "dyn $path"
 }
 
@@ -337,10 +358,67 @@ priv fn Parser.object_case(mut p: Parser, path: str, ty: str) -> u64 {
 priv fn Parser.checked_object_path(p: Parser, owner: str, name: str, at: lex.Token) -> str fails { Diagnostic } {
     let (path, markers) = object_bounds(name)
     p.object_context(path, [], true)?
+    let requested = object_regions(name)
+    if !requested.is_empty() { p.check_object_regions(owner, path, requested, at)? }
     for required in markers {
         if !p.supports_bound(owner, required) { fail error_at(at, "trait object requires $required") }
     }
     path
+}
+
+// Every occurrence of one impl lifetime must denote the same region.
+// Independently bound lifetimes can be instantiated with the same region.
+priv fn Parser.check_object_regions(p: Parser, owner: str, path: str, requested: Vec<str>,
+                                    at: lex.Token) fails { Diagnostic } {
+    if owner.starts_with("dyn ") {
+        let source = object_regions(owner[4..])
+        if object_bounds(owner[4..].clone()).0 == path && specialize_object_regions(source, requested, []).is_some() { return }
+    } else {
+        for i in 0..p.trait_impls.len() {
+            let rule = p.trait_impls[i]
+            if type_name(rule.name) != type_name(path) || p.match_impl(i, owner, path, [], []).is_none() { continue }
+            let .Some(mappings) = specialize_object_regions(rule.regions.owner_args, requested, rule.regions.declared) else { continue }
+            let usable = true
+            for (source, target) in mappings {
+                if !target.starts_with("#ObjectRegion") { continue }
+                for j in rule.owner_start..rule.owner_end {
+                    if p.tokens[j].text == source { usable = false }
+                }
+            }
+            if !usable { continue }
+            for (longer, shorter) in rule.regions.edges {
+                let from = mapped_object_region(longer, mappings)
+                let to = mapped_object_region(shorter, mappings)
+                if from == to || from == "'static" { continue }
+                if from.starts_with("#ObjectRegion") || to.starts_with("#ObjectRegion") ||
+                    !p.regions.outlives(from, to) { usable = false }
+            }
+            if usable { return }
+        }
+    }
+    fail error_at(at, "trait implementation does not satisfy the higher-ranked object lifetimes")
+}
+
+priv fn specialize_object_regions(source: Vec<str>, target: Vec<str>, binders: Vec<str>) -> Option<Vec<(str, str)>> {
+    if source.len() != target.len() { return .None }
+    let mappings: Vec<(str, str)> = []
+    for i in 0..source.len() {
+        let label = source[i]
+        if label == "'static" || (!label.starts_with("#ObjectRegion") && !binders.contains(label)) {
+            if label != target[i] { return .None }
+            continue
+        }
+        for (known, bound) in mappings {
+            if known == label && bound != target[i] { return .None }
+        }
+        mappings.push((label.clone(), target[i].clone()))
+    }
+    .Some(mappings)
+}
+
+priv fn mapped_object_region(label: str, mappings: Vec<(str, str)>) -> str {
+    for (source, target) in mappings { if label == source { return target.clone() } }
+    label.clone()
 }
 
 fn Parser.object_value(mut p: Parser, value: Expr, name: str, at: lex.Token) -> str fails { Diagnostic } {
@@ -461,9 +539,9 @@ priv fn Parser.dynamic_signature(mut p: Parser, name: str, at: lex.Token) -> (st
             if method.name != at.text { continue }
             if method.sized_only { fail error_at(at, "method requires a sized receiver") }
             if !p.method_predicates("Self", plain, method, aliases) { fail error_at(at, "unsatisfied trait method bound") }
-            if method.params.is_empty() || method.params[0].name != "self" ||
-                (method.params[0].ty != "&Self" && method.params[0].ty != "&mut Self") || method.result.contains("Self") {
-                fail error_at(at, "dynamic dispatch requires a borrowed self method with concrete result")
+            if method.params.is_empty() || method.params[0].name != "self" || method.result.contains("Self") ||
+                (method.params[0].ty != "&Self" && method.params[0].ty != "&mut Self" && method.params[0].ty != "Box<Self>") {
+                fail error_at(at, "dynamic dispatch requires a borrowed or boxed self method with concrete result")
             }
             if found is .Some(prev) {
                 if type_name(prev.0) != type_name(next) { fail error_at(at, "ambiguous inherited method '${at.text}'") }
@@ -521,18 +599,51 @@ fn Parser.dynamic_call(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails {
     p.dynamic_invoke(recv, at, false)?
 }
 
+priv fn Parser.object_same_region(p: Parser, name: str, interface: str, first: str, second: str) -> bool {
+    if first == "" || second == "" { return false }
+    if first == second { return true }
+    if type_name(name) != type_name(interface) { return false }
+    let .Some(index) = p.trait_index(type_name(interface)) else { return false }
+    let slots = object_regions(name)
+    let lifetimes = p.traits[index].lifetimes
+    let a = for i in 0..lifetimes.len() { if lifetimes[i] == first { break i } } else { slots.len() }
+    let b = for i in 0..lifetimes.len() { if lifetimes[i] == second { break i } } else { slots.len() }
+    a < slots.len() && b < slots.len() && slots[a] == slots[b]
+}
+
 fn Parser.dynamic_invoke(mut p: Parser, recv: Expr, at: lex.Token, ufcs: bool) -> Expr fails { Diagnostic } {
     let ty = pointee(recv.ty)
     let boxed = ty.starts_with("Box<")
     let inner = if boxed { type_args(ty)[0].clone() } else { ty.clone() }
     let (name, _) = object_bounds(inner[4..].clone())
     let (interface, signature) = p.dynamic_signature(name, at)?
+    let roots: Vec<str> = []
+    let result_region = signature.result_lifetime
+    let reference = signature.name != "#call" && tracked_reference(signature.result)
+    if reference && result_region == "'static" { roots.push("#static") }
+    if reference && is_ref(signature.params[0].ty) && (result_region == "" || result_region == "'_" ||
+        p.object_same_region(inner[4..].clone(), interface, signature.params[0].lifetime, result_region)) {
+        add_roots(mut roots, recv)
+        if boxed && !is_ref(recv.ty) {
+            // A Box's object lifetime describes the payload. Its local
+            // owner still bounds a borrow produced by a method on it.
+            if !roots.contains(recv.code) { roots.push(recv.code.clone()) }
+            roots.push("#binding:${recv.code}")
+        }
+    }
     let args: Vec<str> = []
     if p.cell_mode { args.push("heap") }
     let setup = ""
     let restore = ""
     let mark = p.reservations.len()
-    if signature.params[0].ty == "&mut Self" {
+    if signature.params[0].ty == "Box<Self>" {
+        if !boxed || is_ref(recv.ty) { fail error_at(at, "method consumes an owned Box") }
+        p.check_move(recv, at)?
+        if recv.named_place { p.transfer_local(recv.code) }
+        let receiver = "receiver_${p.pos}"
+        setup = "let $receiver = (${recv.code}).into_inner(); "
+        args.push("move $receiver")
+    } else if signature.params[0].ty == "&mut Self" {
         if p.reservations.contains(recv.code) { fail error_at(at, "trait object is already borrowed") }
         // A two-phase method borrow permits shared reads in arguments,
         // but a second exclusive call must not overwrite this update.
@@ -555,6 +666,10 @@ fn Parser.dynamic_invoke(mut p: Parser, recv: Expr, at: lex.Token, ufcs: bool) -
         if param.contains("Self") { fail error_at(at, "non-object-safe method argument") }
         let v = p.expression(0, param)?
         require_type(at, param, v.ty)?
+        if reference && result_region != "'static" && is_ref(param) &&
+            p.object_same_region(inner[4..].clone(), interface, signature.params[i].lifetime, result_region) {
+            add_roots(mut roots, v)
+        }
         args.push("${mode_for(param)}${v.code}")
     }
     p.reservations.truncate(mark)
@@ -574,10 +689,10 @@ fn Parser.dynamic_invoke(mut p: Parser, recv: Expr, at: lex.Token, ufcs: bool) -
     let suffix = if p.dispatches[index].io { "?" } else { "" }
     let call = "tt_dyn_$index(${std.text.join(args, ", ")})$suffix"
     if setup != "" { call = "({ ${setup}let answer = $call; ${restore}answer })" }
-    if borrow_method(p.dispatches[index].interface) == at.text && is_ref(signature.result) {
-        return Expr { code: call, ty: signature.result.clone(), roots: borrow_roots(recv) }
+    if roots.is_empty() && borrow_method(p.dispatches[index].interface) == at.text && is_ref(signature.result) {
+        roots = borrow_roots(recv)
     }
-    expr(call, signature.result)
+    Expr { code: call, ty: signature.result.clone(), roots }
 }
 
 // Each newly discovered constructor can require another method body.
@@ -599,7 +714,8 @@ fn Parser.resolve_dispatches(mut p: Parser) fails { Diagnostic } {
         let args: Vec<str> = []
         if p.cell_mode { args.push("heap") }
         let exclusive = call.signature.params[0].ty == "&mut Self"
-        args.push(if exclusive { "mut updated" } else { "payload" })
+        let consuming = call.signature.params[0].ty == "Box<Self>"
+        args.push(if exclusive { "mut updated" } else if consuming { "move Box.new(move payload)" } else { "payload" })
         for k in 1..call.signature.params.len() {
             args.push("${mode_for(call.signature.params[k].ty)}arg$k")
         }
@@ -750,7 +866,10 @@ fn Parser.object_code(p: Parser, code: str) -> str fails { Diagnostic } {
         if call.arms.is_empty() { out.push(" { tt_uninhabited<$result>() }\n") }
         else if mode == "mut " {
             out.push(" { let (next, answer) = match value { ${std.text.join(call.arms, ", ")} }; value = move next; answer }\n")
-        } else { out.push(" { match value { ${std.text.join(call.arms, ", ")} } }\n") }
+        } else {
+            let moved = if mode == "move " { "move " } else { "" }
+            out.push(" { match ${moved}value { ${std.text.join(call.arms, ", ")} } }\n")
+        }
     }
     out
 }

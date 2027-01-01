@@ -183,6 +183,28 @@ fn qualified<T: Source + Separate>(_: Wrapped<T, <T as Source>::Item>) {}
 fn main() {}
 """
 
+RANKED_OBJECT = """
+trait BorrowText<'a, 'b> { fn get(&'a self) -> &'b str; }
+impl<'a> BorrowText<'a, 'a> for String {
+    fn get(&'a self) -> &'a str { self.as_str() }
+}
+fn read(boxed: Box<dyn for<'r> BorrowText<'r, 'r>>) { println!("{}", boxed.get()); }
+fn main() {
+    let text = Box::new(String::from("ok")) as Box<dyn for<'z> BorrowText<'z, 'z>>;
+    read(text);
+}
+"""
+
+BOX_RECEIVER = """
+trait Take { fn value(self: Box<Self>) -> i32; }
+struct Item(i32);
+impl Drop for Item { fn drop(&mut self) { println!("drop {}", self.0); } }
+impl Take for Item { fn value(self: Box<Self>) -> i32 { self.0 } }
+impl Take for bool { fn value(self: Box<Self>) -> i32 { if *self { 2 } else { 0 } } }
+fn run(x: Box<dyn Take>) -> i32 { x.value() }
+fn main() { println!("{} {}", run(Box::new(Item(7))), run(Box::new(true))); }
+"""
+
 PROJECTED_ENUM = """
 trait Source { type Item; }
 struct A;
@@ -207,6 +229,8 @@ fn main() {
 """
 
 VALID = {
+    "ranked_object_alpha_renaming": RANKED_OBJECT,
+    "boxed_consuming_receiver": BOX_RECEIVER,
     "assumed_callback_output": CALLBACK_OUTPUT,
     "assumed_associated_equality": ASSOCIATED_WITNESS,
     "reflexive_projection": REFLEXIVE_PROJECTION,
@@ -1092,6 +1116,29 @@ fn main() {
 }
 
 INVALID = {
+    "ranked_object_fixed_lifetime": RANKED_OBJECT.replace(
+        "BorrowText<'z, 'z>", "BorrowText<'z, 'static>").replace("read(text);", "println!(\"{}\", text.get());"),
+    "ranked_object_distinct_lifetimes": RANKED_OBJECT.replace(
+        "for<'z> BorrowText<'z, 'z>", "for<'z, 'w> BorrowText<'z, 'w>").replace(
+        "read(text);", "println!(\"{}\", text.get());"),
+    "ranked_object_return_keeps_receiver_borrowed": RANKED_OBJECT.replace(
+        "read(text);", 'let result = text.get(); drop(text); println!("{}", result);'),
+    "borrowed_box_receiver_cannot_escape": """
+trait Borrowed { fn get<'a>(&'a self) -> &'a (); }
+fn escape(value: Box<dyn Borrowed>) -> &'static () { value.get() }
+fn main() {}
+""",
+    "ranked_object_outlives_impl": """
+trait Relates<'a, 'b> {}
+impl<'a: 'b, 'b> Relates<'a, 'b> for () {}
+fn main() { let _ = Box::new(()) as Box<dyn for<'a, 'b> Relates<'a, 'b>>; }
+""",
+    "boxed_receiver_from_borrow": BOX_RECEIVER.replace(
+        "fn run(x: Box<dyn Take>) -> i32 { x.value() }",
+        "fn run(x: Box<dyn Take>) -> i32 { let loan = &x; loan.value() }"),
+    "boxed_receiver_used_twice": BOX_RECEIVER.replace(
+        "fn run(x: Box<dyn Take>) -> i32 { x.value() }",
+        "fn run(x: Box<dyn Take>) -> i32 { let _ = x.value(); x.value() }"),
     "projected_enum_wrong_payload": PROJECTED_ENUM.replace("Pair(21, A)", "Pair(21u32, A)"),
     "projected_enum_missing_bound": PROJECTED_ENUM.replace("number(State::Empty)", "number(State::<u8>::Empty)"),
     "projected_enum_distinct_owners": PROJECTED_ENUM.replace(

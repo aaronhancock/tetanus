@@ -110,9 +110,11 @@ fn inferred_type(expected: str, actual: str) -> bool {
     // A coercion can drop markers on a trait object, but cannot
     // manufacture a Send/Sync promise or change the principal trait.
     if actual.contains("#Auto") && expected.starts_with("Box<dyn ") && actual.starts_with("Box<dyn ") {
-        let (want, required) = object_bounds(type_args(expected)[0][4..].clone())
-        let (have, supplied) = object_bounds(type_args(actual)[0][4..].clone())
-        if want != have { return false }
+        let target = type_args(expected)[0][4..].clone()
+        let source = type_args(actual)[0][4..].clone()
+        let (want, required) = object_bounds(target)
+        let (have, supplied) = object_bounds(source)
+        if want != have || object_regions(target) != object_regions(source) { return false }
         for bound in required { if !supplied.contains(bound) { return false } }
         return true
     }

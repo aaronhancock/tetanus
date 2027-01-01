@@ -881,6 +881,13 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
             p.pos = resume
         }
     }
+    if !sig.params.is_empty() && sig.params[0].name == "self" && sig.params[0].ty == "Box<${sig.owner}>" &&
+        p.needs_drop(sig.params[0].ty)? {
+        let slot = sig.params[0].code
+        let drop = p.drop_call(sig.params[0].ty, slot, p.tokens[sig.start])?
+        p.locals[0].deferred_drop = true
+        prelude.push("let live_$slot = true; defer { if live_$slot { $drop } }; ")
+    }
     p.closures.clear()
     p.split_origin = p.split_parameter(sig, p.tokens[sig.start])?
     p.validate_type(sig.result)?
