@@ -98,6 +98,36 @@ fn main() {
 }
 """
 
+MANUAL_VALUE = """
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+#[derive(Clone, Copy)]
+struct Item(i32);
+impl Future for Item {
+    type Output = i32;
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<i32> {
+        Poll::Ready(self.0)
+    }
+}
+fn pair(n: i32) -> (Item, i32) {
+    let item = Item(n);
+    (item, item.0)
+}
+async fn returned() -> i32 {
+    let (item, n) = pair(8);
+    item.await + n
+}
+fn main() {
+    let (item, value) = pair(7);
+    let mut a = Item(item.0 + value);
+    let b = a;
+    a.0 += 1;
+    println!("{} {} {}", pollster::block_on(a), pollster::block_on(b), a.0);
+    println!("{} {}", pollster::block_on(returned()), pollster::block_on(pair(9).0));
+}
+"""
+
 IMPORTS = """
 use std::future::poll_fn;
 use std::task::Poll;
@@ -162,6 +192,7 @@ PASS = {
     "refined_concrete": (REFINED.replace("impl Future<Output=i32>+Clone", "Task"), "2 1 9\n"),
     "records": (RECORD, "init before [2][1][0] 42\n"),
     "generic_records": (GENERIC_RECORD, "12\n2 1 42\n1 true\n11 5\n"),
+    "manual_future_as_value": (MANUAL_VALUE, "15 14 15\n16 9\n"),
     "uncalled_generic_poll": (GENERIC_RECORD.split("fn main()", 1)[0] + "fn main() {}\n", ""),
     "projection": (RECORD.replace("mut self:", "self:")
                    .replace("let n = self.left;", "let this = self.get_mut(); let n = this.left;")
@@ -250,6 +281,14 @@ fn main() {
 # Some of these are valid Rust that requires an external wake or ownership
 # rules outside the supported subset. They must never become a busy loop.
 REJECT = {
+    "poll_consumes_noncopy_record": (
+        MANUAL_VALUE.split("fn pair(", 1)[0].replace("#[derive(Clone, Copy)]\n", "") +
+        """fn main() {
+    let item = Item(1);
+    let value = pollster::block_on(item);
+    println!("{} {}", value, item.0);
+}
+""", "use of moved value"),
     "generic_poll_requires_unpin": (GENERIC_RECORD.replace(" where T: Unpin", ""), "requires Unpin"),
     "generic_poll_cannot_move": (GENERIC_RECORD.replace("impl<T: Copy>", "impl<T>"), "requires Copy"),
     "wrong_default_argument": (DISPATCH.replace("get(n).await", "get(true).await"), "expected i32"),

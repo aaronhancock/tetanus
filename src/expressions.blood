@@ -422,10 +422,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     if t.text == "::" && (p.at("std") || p.at("core")) { t = p.take()? }
     if p.ordering_path(t.text) { t.text = "TtOrdering" }
     if t.kind == "async_drop" {
-        for b in p.locals {
-            if b.ty == "#dropped" || b.ty == "#consumed_receiver" || b.ty == "#uninitialized" { continue }
-            p.check_async_storage(b.ty, t)?
-        }
+        p.check_async_drop(t)?
         if t.text == "#await" { return p.prefix(hint)? }
         return expr("()", "()")
     }

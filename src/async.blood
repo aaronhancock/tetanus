@@ -54,6 +54,7 @@ priv struct AsyncFrame {
     send_id: u64 = std.u64.MAX,
     send_only: bool = false,
     state: str = "",
+    manual: Option<u64> = .None,
 }
 
 priv struct AsyncValue {
@@ -979,6 +980,7 @@ priv fn AsyncPass.future(a: AsyncPass, i: u64, limit: u64) -> Option<AsyncValue>
     // cannot be associated with an async method by spelling alone.
     if (i == 0 || a.ts[i-1].text != ".") &&
         i+3 < limit && (a.ts[i+1].text == "." || a.ts[i+1].text == "::") &&
+        (a.ts[i+3].text == "(" || a.has_path(i+3, limit, ["::", "<"])) &&
         a.methods.lookup(a.ts[i+2].text) is .Some(f) {
         // Independent traits may declare the same method name. Only
         // rewrite a mixed name when qualification identifies the trait.
@@ -1265,6 +1267,43 @@ fn Parser.check_async_storage(p: Parser, ty: str, at: lex.Token) fails { Diagnos
     }
 }
 
+fn Parser.check_async_drop(p: Parser, at: lex.Token) fails { Diagnostic } {
+    for b in p.locals {
+        if b.ty == "#dropped" || b.ty == "#consumed_receiver" || b.ty == "#uninitialized" { continue }
+        p.check_async_storage(b.ty, at)?
+    }
+}
+
+priv fn AsyncPass.emit_poll_value(mut a: AsyncPass, at: u64, suspension: bool) {
+    let id = a.output.len()
+    a.emit(at, "${a.prefix}poll_frame()")
+    a.output[id].kind = "poll_value"
+    a.output[id].late = if suspension { a.send_owner } else { std.u64.MAX }
+    a.output[id].async_storage = a.custom_drop && suspension
+}
+
+// Select a manual driver's specialization from the evaluated record. A
+// synthesized async frame already carries its own typed poll method.
+fn Parser.poll_value(mut p: Parser, move value: Expr, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    if at.async_storage { p.check_async_drop(at)? }
+    if at.async_send_checked {
+        p.check_async_send(at)?
+        if !p.supports_bound(value.ty, "Send") { fail error_at(at, "awaited future is not Send") }
+    }
+    p.pos += 1
+    let target = for i in 0..p.functions.len() {
+        let f = p.functions[i]
+        if p.tokens[f.start].kind != "manual_poll" || f.params.is_empty() ||
+            type_name(f.params[0].ty) != type_name(value.ty) { continue }
+        break i
+    } else {
+        if p.record(value.ty) is .Some(i) && p.records[i].async_frame {
+            p.resolve_method(value.ty, "", at.text, at)?
+        } else { fail error_at(at, "await or block_on requires a known future") }
+    }
+    p.invoke(target, at, .Some(move value), hint)?
+}
+
 // These markers exist only in compiler-generated tokens. Type-check the
 // stored environment before the body and the locals at every suspension.
 // A shared capture requires Sync. A moved capture requires Send.
@@ -1314,9 +1353,7 @@ priv fn AsyncPass.store_call(mut a: AsyncPass, item: AsyncValue) -> str fails { 
     }
     if item.kind == "custom" {
         let state = "${a.prefix}state_${item.start}"
-        a.emit(item.start, "let $state =")
-        a.forward(item.start, item.end)
-        a.emit(item.start, ";")
+        a.store_manual(item, state, false)?
         return "${a.pollers[item.index].poll}($state)"
     }
     let closure = item.kind == "closure"
@@ -1426,6 +1463,21 @@ priv fn AsyncPass.store_call(mut a: AsyncPass, item: AsyncValue) -> str fails { 
     call
 }
 
+priv fn AsyncPass.store_manual(mut a: AsyncPass, item: AsyncValue, state: str, writable: bool) fails { Diagnostic } {
+    let mode = if writable { "mut " } else { "" }
+    a.emit(item.start, "let $mode$state =")
+    a.manual_value(item)?
+    a.emit(item.start, ";")
+}
+
+priv fn AsyncPass.manual_value(mut a: AsyncPass, item: AsyncValue) fails { Diagnostic } {
+    if item.open == item.start { a.forward(item.start, item.end) }
+    else {
+        a.forward(item.start, item.open)
+        a.span(item.open, item.end)?
+    }
+}
+
 priv fn AsyncPass.eager_call(a: AsyncPass, item: AsyncValue) -> bool {
     item.kind == "call" && a.functions[item.index].eager_start != 0
 }
@@ -1473,9 +1525,10 @@ priv fn AsyncPass.task_argument(mut a: AsyncPass, source: AsyncValue) -> str fai
     let block = item.kind == "block" || item.kind == "poll_fn"
     if item.kind == "local" {
         let i = item.index
-        if i < a.repeat_floor || i < a.move_floor { fail error_at(a.ts[item.start], "cannot move this future") }
+        let nominal = a.locals[i].manual.is_some() && !a.locals[i].pinned
+        if !nominal && (i < a.repeat_floor || i < a.move_floor) { fail error_at(a.ts[item.start], "cannot move this future") }
         if a.locals[i].used { fail error_at(a.ts[item.start], "future already consumed") }
-        a.locals[i].used = true
+        if !nominal { a.locals[i].used = true }
         a.locals[i].check = 0
         poll = a.locals[i].poll.clone()
         block = a.locals[i].block
@@ -1522,12 +1575,25 @@ priv fn AsyncPass.unpin(a: AsyncPass, item: AsyncValue) -> AsyncValue fails { Di
     v
 }
 
-priv fn AsyncPass.bind(mut a: AsyncPass, source: AsyncValue, name: str) fails { Diagnostic } {
+priv fn AsyncPass.bind(mut a: AsyncPass, source: AsyncValue, name: str, writable: bool = false) fails { Diagnostic } {
     let item = a.unpin(source)?
     if item.kind == "local" {
         let index = item.index
         // A wildcard pattern does not move the value out of a place.
         if name == "_" && !item.indirect { return }
+        let prior = a.locals[index].clone()
+        if prior.manual is .Some(poll) && !prior.pinned {
+            let pinned = source.kind == "pin" || source.kind == "stack_pin"
+            let state = if pinned { "${a.prefix}state_${item.start}" } else { name.clone() }
+            let mode = if writable && !pinned { "mut " } else { "" }
+            a.emit(item.start, "let $mode$state = ${prior.state};")
+            if name == "_" && pinned { a.emit(item.start, "drop($state);") }
+            else if name != "_" {
+                a.locals.push(AsyncFrame { name: name.clone(), poll: "${a.pollers[poll].poll}($state)",
+                    state, manual: .Some(poll), pinned, writable })
+            }
+            return
+        }
         if index < a.move_floor || index < a.repeat_floor { fail error_at(a.ts[item.start], "moving a stored future in this context is unsupported") }
         if a.locals[index].used { fail error_at(a.ts[item.start], "future already consumed") }
         // Transfer the frame, including its pending type check. The old
@@ -1537,6 +1603,17 @@ priv fn AsyncPass.bind(mut a: AsyncPass, source: AsyncValue, name: str) fails { 
         a.locals[index].used = true
         a.locals[index].check = 0
         a.locals.push(move frame)
+        return
+    }
+    if item.kind == "custom" {
+        let pinned = source.kind == "pin" || source.kind == "stack_pin"
+        let state = if pinned { "${a.prefix}state_${item.start}" } else { name.clone() }
+        a.store_manual(item, state, writable && !pinned)?
+        if name == "_" && pinned { a.emit(item.start, "drop($state);") }
+        else if name != "_" {
+            a.locals.push(AsyncFrame { name: name.clone(), poll: "${a.pollers[item.index].poll}($state)",
+                state, manual: .Some(item.index), pinned, writable })
+        }
         return
     }
     if a.eager_call(item) {
@@ -1589,6 +1666,11 @@ priv fn AsyncPass.consume(mut a: AsyncPass, source: AsyncValue, discard: bool) f
     }
     let index = item.index
     if item.kind == "local" {
+        let frame = a.locals[index]
+        if frame.manual.is_some() && !frame.pinned {
+            a.emit(item.start, if discard { "drop(${frame.state})" } else { frame.poll.clone() })
+            return
+        }
         if index < a.repeat_floor {
             fail error_at(a.ts[item.start], "cannot consume a stored future in a repeating context")
         }
@@ -1638,7 +1720,7 @@ priv fn AsyncPass.consume(mut a: AsyncPass, source: AsyncValue, discard: bool) f
     a.edge(item)
     if item.kind == "custom" {
         a.emit(item.start, "${a.pollers[index].poll}(")
-        a.forward(item.start, item.end)
+        a.manual_value(item)?
         a.emit(item.start, ")")
         return
     }
@@ -1873,7 +1955,10 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
             let j = i+1
             while j < end && a.ts[j].text != ";" {
                 let token = a.ts[j]
-                if token.text == "await" || a.frame(token.text).is_some() {
+                let opaque = if a.frame(token.text) is .Some(frame) {
+                    a.locals[frame].manual.is_none() || a.locals[frame].pinned
+                } else { false }
+                if token.text == "await" || opaque {
                     fail error_at(token, "capturing futures or awaiting inside a synchronous closure is unsupported")
                 }
                 j += 1
@@ -1900,7 +1985,7 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
                 if a.future(id+2, end)? is .Some(v) {
                     if v.end < end && a.ts[v.end].text == ";" {
                         let binding = a.ts[id].text.clone()
-                        a.bind(v, binding)?
+                        a.bind(v, binding, id != i+1)?
                         if a.ts[id].text != "_" {
                             let frame = a.locals.len()-1
                             if v.kind == "stack_pin" || v.kind == "pin" { a.locals[frame].pinned = true }
@@ -1966,9 +2051,14 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
             }
             if !discard {
                 if inside { fail error_at(t, "nested block_on is unsupported, use .await") }
-                if a.constructors.is_empty() { fail error_at(t, "block_on requires a known future (non-suspending or locally self-waking)") }
-                a.emit(i, "${a.prefix}drive_frame")
-                a.span(open, close+1)?
+                if a.constructors.is_empty() && a.pollers.is_empty() {
+                    fail error_at(t, "block_on requires a known future (non-suspending or locally self-waking)")
+                }
+                let stop = if a.ts[close-1].text == "," { close-1 } else { close }
+                a.emit(i, "(")
+                a.span(open+1, stop)?
+                a.emit(close, ").")
+                a.emit_poll_value(close, false)
                 i = close+1
                 continue
             }
@@ -1997,6 +2087,12 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
                 i = v.end+2
                 continue
             }
+            if v.kind == "local" && a.locals[v.index].manual.is_some() {
+                if a.locals[v.index].pinned { fail error_at(t, "pinned future requires a supported poll or drop") }
+                a.forward(i, v.end)
+                i = v.end
+                continue
+            }
             if v.end < end && a.ts[v.end].text == ";" &&
                 (i == start || a.ts[i-1].text == ";" || a.ts[i-1].text == "}") {
                 a.consume(v, true)?
@@ -2012,11 +2108,7 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
             // A manual Future is also an ordinary record. Its constructor
             // can appear in a return, wrapper, or any other value context.
             if v.kind == "custom" {
-                if v.open == i { a.forward(i, v.end) }
-                else {
-                    a.forward(i, v.open)
-                    a.span(v.open, v.end)?
-                }
+                a.manual_value(v)?
                 i = v.end
                 continue
             }
@@ -2039,7 +2131,14 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
             }
             fail error_at(t, "future must be awaited, stored in a simple let or passed to a supported block_on")
         }
-        if name == "await" { fail error_at(t, "await requires a known future (non-suspending or locally self-waking)") }
+        if name == "await" {
+            if inside && i > start && a.ts[i-1].text == "." && (!a.pollers.is_empty() || !a.constructors.is_empty()) {
+                a.emit_poll_value(i, true)
+                i += 1
+                continue
+            }
+            fail error_at(t, "await requires a known future (non-suspending or locally self-waking)")
+        }
         if name == "fn" && (inside || a.aliases.contains(a.ts[i+1].text) ||
             (a.ts[i+1].text == "drop" && !a.drop_methods.contains(i))) {
             fail error_at(t, "nested or ambiguous function in async code")
@@ -2267,7 +2366,11 @@ fn lower_async(ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
             if !a.send_roots.contains(t.late) { continue }
             out.push(t.clone())
             if t.text != "#await" { async_fragment(mut out, t, ";") }
-        } else { out.push(t.clone()) }
+        } else {
+            let token = t.clone()
+            if t.kind == "poll_value" { token.async_send_checked = a.send_roots.contains(t.late) }
+            out.push(move token)
+        }
         if a.checks.lookup(i+1) is .Some(code) { async_fragment(mut out, a.output[i], code) }
     }
     out
@@ -2517,6 +2620,7 @@ priv fn AsyncPass.emit_poll_impl(mut a: AsyncPass, f: PollImpl) fails { Diagnost
     a.forward(f.owner_end, f.clauses_end)
     let block = a.output.len()
     a.emit(f.begin, "{")
+    a.output[block].kind = "manual_poll"
     a.output[block].poll_unpin = f.writable || project
     a.send_check(f.begin, "#owned")
     a.emit(f.begin, "(")

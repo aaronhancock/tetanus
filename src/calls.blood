@@ -349,7 +349,9 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     let region_receiver = receiver.clone()
     if receiver is .Some(original) {
         let v = original.clone()
-        if f.params.is_empty() || f.params[0].name != "self" { fail error_at(at, "expected a method with self") }
+        if f.params.is_empty() || (f.params[0].name != "self" && at.kind != "poll_value") {
+            fail error_at(at, "expected a method with self")
+        }
         let ty = f.params[0].ty
         infer(mut types, pointee(ty), pointee(v.ty), at)?
         require_type(at, substitute(pointee(ty), types), pointee(v.ty))?

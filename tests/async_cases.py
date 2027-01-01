@@ -49,6 +49,17 @@ fn main() { accept(work); }
 """
 
 PASS = {
+    "field_named_like_async_method": ("""
+struct Sender { closed: bool }
+impl Sender { async fn closed(&self) -> bool { self.closed } }
+struct SendError;
+impl SendError { fn closed() -> u8 { 1 } }
+fn main() {
+    let mut sender = Sender { closed: false };
+    if !sender.closed { sender.closed = true; }
+    println!("{}", sender.closed);
+}
+""", "true\n"),
     "ordinary_field_method": ("""
 struct Holder { value: String }
 struct Other;
