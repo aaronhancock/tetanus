@@ -49,6 +49,27 @@ CASES = {
         "#![deny(single_use_lifetimes,missing_debug_implementations)] "
         "#[derive(Debug)] pub struct Item; LEVEL fn f<'a>(_: &'a str) {}",
         "LEVEL", "#[warn(single_use_lifetimes)]", "", "only used once", "only used once"),
+    "warnings_inherent_method": (
+        "#![deny(warnings)] pub struct Reader; impl Reader {"
+        "fn read(&self) -> i32 { 42 } pub fn fetch(&self) -> i32 { VALUE }}",
+        "VALUE", "self.read()", "0", "never used", "unused item 'Reader::read'"),
+    "warnings_specific_level": (
+        "#![deny(warnings)] #[LEVEL(dead_code)] fn helper(){}",
+        "LEVEL", "allow", "warn", "never used", "unused item 'helper'"),
+    "warnings_allow_by_default": (
+        "#![deny(warnings)] LEVEL pub fn read<'a>(_: &'a str) {}",
+        "LEVEL", "", "#[warn(single_use_lifetimes)]", "only used once", "only used once"),
+    "warnings_late_bound_call": (
+        "#![deny(warnings)] pub struct Reader; impl Reader {fn read(&self){}} "
+        "pub fn fetch(r:&Reader) { r.readARGS(); }",
+        "ARGS", "", "::<'_>", "cannot specify lifetime arguments", "cannot specify lifetime arguments"),
+    "warnings_late_bound_generic_body": (
+        "#![deny(warnings)] #![allow(dead_code)] struct Reader; impl Reader {fn read(&self){}} "
+        "fn fetch<T>(r:&Reader) { r.readARGS(); }",
+        "ARGS", "", "::<'_>", "cannot specify lifetime arguments", "cannot specify lifetime arguments"),
+    "warnings_and_unused_mut": (
+        "#![deny(warnings)] pub fn update(mut value: i32) -> i32 { CHANGE value }",
+        "CHANGE", "value += 1;", "", "does not need to be mutable", "unused mut"),
     "underscore_root": (
         "#![deny(dead_code)] fn helper(){} VIS fn _caller(){helper()}",
         "VIS", "pub", "", "never used", "dead_code"),

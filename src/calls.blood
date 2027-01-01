@@ -233,6 +233,14 @@ fn Parser.fix_function_item(mut p: Parser, item: u64, target: u64, at: lex.Token
     }
 }
 
+fn check_late_bound_arguments(f: Function, at: lex.Token) fails { Diagnostic } {
+    if at.deny_late_bound_args &&
+        ((f.regions.item_arity == 0 && !f.regions.declared.is_empty()) ||
+         (for input in f.regions.inputs { if input.1.starts_with("#input") { break true } } else { false })) {
+        fail error_at(at, "cannot specify lifetime arguments explicitly if late bound lifetime parameters are present")
+    }
+}
+
 fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr>, hint: str,
                            owner: str, interface: str, item: u64 = std.u64.MAX, pointer_contract: str = "") -> Expr fails { Diagnostic } {
     let f = p.functions[index].clone()
@@ -264,6 +272,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     let lifetimes = f.item_args.clone()
     if p.eat("::") {
         lifetimes = p.path_lifetimes(p.pos+1)
+        if !lifetimes.is_empty() { check_late_bound_arguments(f, at)? }
         // Generic arguments on the method are independent of those on
         // the receiver type, including for associated functions without self.
         let offset = f.owner_params

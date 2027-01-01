@@ -10,7 +10,7 @@ Tetanus is an open-source Rust-to-Blood compiler written in [Blood](https://bloo
 
 Tetanus also translates **360 of 360** valid standalone listings from *The Rust Programming Language*. Both compilers reject the other 122 listings. The [Rust Book report](tests/LANGUAGE.md) describes the 27 translations added in 0.5, the runtime checks and the limits of this comparison.
 
-Across the [2,298 standalone Rust compiler cases](tests/STANDALONE.md), Tetanus accepts **529 of 987 valid programs** and rejects **all 1,311 invalid programs**. Of 572 valid run-pass programs, 343 match Rust and 229 fail translation. Matching rejections can have different causes. [Compatibility criteria and remaining gaps](docs/COMPATIBILITY.md) explain what the tests cover.
+On `main`, Tetanus accepts **918 of 987 valid programs** and rejects **all 1,311 invalid programs** in the pinned standalone Rust compiler suite. It matches Rust on **557 of 572** valid run-pass programs. Matching rejections can have different causes. [Compatibility criteria and remaining gaps](docs/COMPATIBILITY.md) explain what the tests cover, and the [0.22 report](tests/STANDALONE.md) records the release baseline.
 
 [Rust By Example](tests/COVERAGE.md) · [Rust Book](tests/LANGUAGE.md) · [Language coverage](#language-coverage) · [Performance measurements](benchmarks/V22.md) · [MIT license](LICENSE)
 
