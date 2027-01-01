@@ -467,8 +467,7 @@ fn main() {
     compare(keyword_src)
 
     # Cross the Cargo boundary with the same cfg in a manifest, in a caller
-    # and inside an imported no_std crate. Only the projected library gets
-    # the no_std allowance.
+    # and inside a Cargo-checked no_std dependency.
     write(work / "Cargo.toml", """
 [package]
 name="app"
@@ -544,6 +543,51 @@ fn main() {
         write(dep, "#![no_std]\n#![no_main]\npub fn active() -> bool { true }\n")
         call(*run, reject=b"unsupported crate attribute")
     print("ok target dependencies and checked no_std projection")
+
+    transitive = work / "transitive"
+    write(transitive / "Cargo.toml", """
+[package]
+name="transitive_caller"
+version="0.1.0"
+edition="2021"
+[dependencies]
+outer={path="outer"}
+[workspace]
+""")
+    write(transitive / "src/main.rs", 'fn main() { println!("{}", outer::value()); }')
+    write(transitive / "outer/Cargo.toml", """
+[package]
+name="outer"
+version="0.1.0"
+edition="2021"
+[dependencies]
+inner={path="../inner"}
+""")
+    write(transitive / "outer/src/lib.rs", "pub fn value() -> u32 { inner::value() }")
+    write(transitive / "inner/Cargo.toml", """
+[package]
+name="inner"
+version="0.1.0"
+edition="2021"
+""")
+    inner = transitive / "inner/src/lib.rs"
+    write(inner, """
+#![allow(dead_code)]
+#![cfg_attr(not(any()), no_std)]
+extern crate alloc;
+use alloc::vec::Vec;
+pub fn value() -> u32 {
+    let mut data = Vec::new();
+    data.push(core::cmp::max(42u32, 2));
+    data[0]
+}
+""")
+    manifest = transitive / "Cargo.toml"
+    expected = call("cargo", "run", "--offline", "--quiet", "--manifest-path", manifest)
+    assert expected == b"42\n" and call(*run, "--manifest-path", manifest) == expected
+    write(inner, "#![no_std]\npub fn value() -> u32 { let _ = Vec::<u32>::new(); 42 }")
+    call(*run, "--manifest-path", manifest, reject=b"cargo check failed")
+    print("ok transitive no_std dependency retains Cargo validation")
 
 
 if __name__ == "__main__":

@@ -113,9 +113,32 @@ priv fn append_crate(mut out: Vec<lex.Token>, ts: Vec<lex.Token>, edges: Vec<Bin
     if module != "" { append_fragment(mut out, "}") }
 }
 
+// Cargo checked the crate using its declared prelude. The marker applies
+// to that crate root and cannot be carried into a merged Blood module.
+priv fn checked_dependency_tokens(move tokens: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
+    if !sequence_at(tokens, 0, ["#", "!", "["]) { return move tokens }
+    let mates = local_delimiters(tokens)?
+    let markers: Vec<u64> = []
+    let i = 0u64
+    while sequence_at(tokens, i, ["#", "!", "["]) {
+        let close = mates[i+2]
+        if close == i+4 && tokens[i+3].text == "no_std" { markers.push(i) }
+        i = close+1
+    }
+    if markers.is_empty() { return move tokens }
+    let output: Vec<lex.Token> = []
+    i = 0
+    while i < tokens.len() {
+        if markers.contains(i) { i += 5; continue }
+        output.push(tokens[i].clone())
+        i += 1
+    }
+    output
+}
+
 priv fn crate_source(path: str, features: Vec<str>, testing: bool, release: bool, info: BuildInfo,
                      wanted: Vec<str>, alias: str, mut inputs: Vec<str>, module: str, mut exports: Vec<MacroExport>,
-                     edition: str, edges: Vec<Binding>) -> Vec<lex.Token>
+                     edition: str, edges: Vec<Binding>, checked_dependency: bool) -> Vec<lex.Token>
     needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Diagnostic, std.sys.IoError } {
     let cfg = features.clone()
     cfg.push("#cargo")
@@ -123,6 +146,7 @@ priv fn crate_source(path: str, features: Vec<str>, testing: bool, release: bool
     if release { cfg.push("#release") }
     for v in info.cfg { cfg.push(v.clone()) }
     let ts = load_sources(path, mut cfg, info.env, mut inputs, edition)?
+    if checked_dependency { ts = checked_dependency_tokens(move ts)? }
     let project = alias != "" && wanted.contains(alias)
     let names = if project { wanted.clone() } else { [] }
     if module != "" { collect_exports(ts, module, mut exports, mut names)? }
@@ -192,7 +216,7 @@ fn cargo_tokens(nodes: Vec<CrateNode>, target: CargoTarget, mode: CargoMode, fil
         expanded_tokens(mode.build[mode.build.len()-1].expanded, pkg, edges)?
     } else {
         crate_source(target.path, nodes[0].features, testing, release, crate_info(pkg, target, mode.build),
-            [], "", mut inputs, "", mut exports, edition, edges)?
+            [], "", mut inputs, "", mut exports, edition, edges, false)?
     }
     apply_edition(mut ts, edition)
     if testing { ts = filtered_tests(ts, filters, mut panics)? }
@@ -218,7 +242,7 @@ fn cargo_tokens(nodes: Vec<CrateNode>, target: CargoTarget, mode: CargoMode, fil
             if alias != "" && mode.expanded && !names.contains(alias) { continue }
             let dep_edition = if lib.edition == "" { node.pkg.edition.clone() } else { lib.edition.clone() }
             let dep = crate_source(lib.path, node.features, false, release, crate_info(node.pkg, lib, mode.build),
-                names, alias, mut inputs, name, mut exports, dep_edition, node.edges)?
+                names, alias, mut inputs, name, mut exports, dep_edition, node.edges, i != 0 && mode.reachable)?
             apply_edition(mut dep, dep_edition)
             append_crate(mut out, dep, node.edges, name)?
         }
