@@ -213,6 +213,28 @@ impl Storage {
 """
 
 POSITIVE = {
+    "borrowed_and_owned_slice_variants": """
+#[derive(Clone, Debug)]
+enum Buffer<'a> { Borrowed(&'a [u8]), Owned(std::boxed::Box<[u8]>) }
+struct Envelope<'a>(Buffer<'a>);
+impl<'a> Envelope<'a> {
+    fn borrowed(bytes: &'a [u8]) -> Self { Self(Buffer::Borrowed(bytes)) }
+    fn owned(bytes: Box<[u8]>) -> Envelope<'static> { Envelope(Buffer::Owned(bytes)) }
+    fn bytes(&self) -> &[u8] {
+        match &self.0 {
+            Buffer::Borrowed(bytes) => bytes,
+            Buffer::Owned(bytes) => bytes,
+        }
+    }
+}
+fn main() {
+    let data = [9u8, 3, 5];
+    let borrowed = Envelope::borrowed(&data);
+    let owned = Envelope::owned(Box::new([5u8, 6]));
+    println!("{} {}", borrowed.bytes()[2], owned.bytes()[1]);
+    if let Buffer::Owned(bytes) = &owned.0 { println!("{}", bytes[1]); }
+}
+""",
     "forget_owns_the_value_on_only_one_path": """
 struct Handle { id: u32 }
 impl Drop for Handle {
@@ -1030,6 +1052,22 @@ fn main() {
 }
 
 INVALID = {
+    "borrowed_slice_variant_cannot_extend_lifetime": """
+enum Buffer<'a> { Borrowed(&'a [u8]), Owned(Box<[u8]>) }
+fn first(buffer: &Buffer<'_>) -> u8 {
+    match buffer {
+        Buffer::Borrowed(bytes) => bytes[0],
+        Buffer::Owned(bytes) => bytes[0],
+    }
+}
+fn main() {
+    let mut buffer: Buffer<'static> = Buffer::Borrowed(b"static");
+    println!("{}", first(&buffer));
+    let data = [42];
+    buffer = Buffer::Borrowed(&data);
+    println!("{}", first(&buffer));
+}
+""",
     "forget_moves_the_value_out_of_the_join": """
 struct Handle { id: u32 }
 impl Drop for Handle { fn drop(&mut self) {} }

@@ -1321,6 +1321,10 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str, mut_place: bool = false)
         ty = pointee(ty)
     }
     if ty.starts_with("Box<[") || ty.starts_with("Box<Vec<") {
+        if !writable && (for b in p.locals { if b.enum_slice && b.code == v.code { break true } } else { false }) {
+            let view = Expr { code: "(${v.code}).view_of()", ty: "&${type_args(ty)[0]}", roots: borrow_roots(v) }
+            return p.subscript(view, close)?
+        }
         let view = Expr { code: "(${v.code}).view()", ty: type_args(ty)[0].clone(), roots: borrow_roots(v) }
         // Delay the exclusive view until the RHS has finished. Reading
         // through view() must not consume the boxed allocation.

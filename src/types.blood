@@ -562,6 +562,9 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
             (module.text == "thread" && !p.at("JoinHandle")) { fail p.error("unknown concurrency type") }
         return p.read_type()?
     }
+    if (p.at("std") || p.at("alloc")) && sequence_at(p.tokens, p.pos+1, ["::", "boxed", "::", "Box"]) {
+        p.pos += 4
+    }
     if ((p.at("std") || p.at("core")) && sequence_at(p.tokens, p.pos+1, ["::", "mem", "::", "MaybeUninit"])) ||
         (p.at("mem") && sequence_at(p.tokens, p.pos+1, ["::", "MaybeUninit"])) {
         p.pos += if p.at("mem") { 3 } else { 5 }

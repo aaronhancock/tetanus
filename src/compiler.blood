@@ -38,6 +38,7 @@ struct Binding {
     pending_type: str = "",
     flat_parameter: bool = false,
     enum_link: bool = false,
+    enum_slice: bool = false,
     trait_lifetimes: Vec<(str, str)> = [],
     box_setup: str = "",
     projected_slot: str = "",
@@ -1150,19 +1151,19 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     let cursor_result = if p.record(sig.result) is .Some(id) {
         for field in p.records[id].fields { if field.bounded_input { break true } } else { false }
     } else { false }
-    if !shared_slots && (projection || cursor_result || p.result_slice_value(sig.result) || sig.opaque_view_return || native_option_view(sig.result) || p.record_option_view(sig.result) || sig.result == "#IoSlice" ||
+    if !shared_slots && (projection || cursor_result || p.slice_enum_view(sig.result) || p.result_slice_value(sig.result) || sig.opaque_view_return || native_option_view(sig.result) || p.record_option_view(sig.result) || sig.result == "#IoSlice" ||
         sig.result.starts_with("#TreeCursor<") || shared_slice_cursor(sig.result) || (shared_slice(sig.result) && !promoted)) {
         let origins: Vec<str> = []
         for i in 0..sig.regions.inputs.len() {
             let input = sig.regions.inputs[i]
-            if cursor_result {
+            if cursor_result || p.slice_enum_view(sig.result) {
                 if !((sig.regions.output_args.is_empty() && sig.regions.inputs.len() == 1) ||
                     (for label in sig.regions.output_args { if sig.regions.outlives(input.1,label) { break true } } else { false })) { continue }
             } else if !sig.regions.outlives(input.1, sig.regions.output) { continue }
             if !byte_slots_view_input(sig.params[i].ty, sig.result) { origins.push(input.0.clone()) }
             if p.locals[i].byte_backing is .Some(backing) { origins.push(backing.bytes.clone()) }
         }
-        out.push(" from { ${std.text.join(origins, ", ")} }")
+        if !origins.is_empty() { out.push(" from { ${std.text.join(origins, ", ")} }") }
     } else if !p.region_free_result(sig.result) {
         let origins = [b.code.clone() for b in sig.params if hidden_borrow_payload(b.ty)]
         if !origins.is_empty() { out.push(" from { ${std.text.join(origins, ", ")} }") }

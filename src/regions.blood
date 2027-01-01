@@ -309,7 +309,7 @@ fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, param
     for i in 0..params.len() {
         let b = params[i]
         let lifetime = if b.ty.starts_with("&") || b.ty.starts_with("Option<&") || pin_reference(b.ty) != "" { "#input$i" } else { "" }
-        if reference_collection(b.ty) || p.result_slice_value(b.ty) {
+        if reference_collection(b.ty) || p.result_slice_value(b.ty) || p.slice_enum_view(b.ty) {
             lifetime = if b.type_lifetimes.is_empty() { "#input$i" } else { b.type_lifetimes[0].clone() }
         }
         if b.lifetime != "" { lifetime = b.lifetime.clone() }
@@ -844,6 +844,7 @@ fn Parser.borrow_argument(p: Parser, f: Function, index: u64, v: Expr, at: lex.T
     }
     if index >= f.regions.inputs.len() { return }
     let label = f.regions.inputs[index].1
+    if p.slice_enum_view(f.params[index].ty) && label == "'static" { p.regions.require(v, label, at)? }
     let output = if (f.result.starts_with("Box<dyn ") || boxed_signature(f.result).is_some()) && !f.regions.output_args.is_empty() {
         f.regions.output_args[0].clone()
     } else { f.regions.output.clone() }

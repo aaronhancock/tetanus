@@ -654,7 +654,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     p.consume_opaque_view(value)
     if writable && tracked_reference(value.ty) { p.locals[p.locals.len()-1].lifetime = lifetime.clone() }
     p.locals[p.locals.len()-1].field_borrows = value.field_borrows.clone()
-    if (reference_collection(hint) || p.result_slice_value(hint)) && p.tokens[type_start-1].text == ":" {
+    if (reference_collection(hint) || p.result_slice_value(hint) || p.slice_enum_view(hint)) && p.tokens[type_start-1].text == ":" {
         let labels = p.type_lifetimes(type_start)
         if !labels.is_empty() {
             p.regions.require(value, labels[0], at)?
@@ -1051,7 +1051,7 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     }
     if lhs.selector != "" { return p.write_selected(lhs, op, rhs)? }
     if lhs.scalar_loan != "" { return p.assign_scalar_loan(lhs, op, rhs)? }
-    if (lhs.ty.starts_with("Option<&") || reference_collection(lhs.ty) || p.result_slice_value(lhs.ty)) && !rhs.roots.is_empty() {
+    if (lhs.ty.starts_with("Option<&") || reference_collection(lhs.ty) || p.result_slice_value(lhs.ty) || p.slice_enum_view(lhs.ty)) && !rhs.roots.is_empty() {
         for c in p.closures {
             for b in c.params {
                 if !rhs.roots.contains(b.code) { continue }

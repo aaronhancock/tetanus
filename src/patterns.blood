@@ -809,7 +809,20 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>,
             p.expect(")")?
             return ".Some(_)"
         }
+        let slices = p.slice_enum_view(ty)
+        if slices && is_ref(expected) && p.edition2024 && p.at("ref") {
+            fail error_at(at, "explicit ref in an implicitly borrowed pattern")
+        }
         let inner = if p.eat("..") { "_" } else { p.match_pattern(payload, mut checks)? }
+        if slices && boxed_slice_payload(payload) && p.locals.len() > variant_base {
+            if p.locals.len() != variant_base+1 || inner != p.locals[variant_base].code {
+                fail error_at(at, "boxed slice patterns require a direct binding")
+            }
+            p.locals[variant_base].enum_slice = true
+            if is_ref(expected) && p.locals[variant_base].ty == payload {
+                p.locals[variant_base].ty = "&$payload"
+            }
+        }
         let _ = p.eat(",")
         p.expect(")")?
         pattern.push("($inner)")

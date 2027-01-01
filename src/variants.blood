@@ -61,12 +61,15 @@ fn Parser.enumeration(mut p: Parser, derives: Vec<str>) fails { Diagnostic } {
                     // Keep the Rust loan independently of this owned storage.
                     field = "#EnumLink<$name>"
                 }
-                if is_ref(field) && !copy_scalar(pointee(field)) { fail p.error("non-scalar borrowed variant payloads are unsupported") }
+                if is_ref(field) && !copy_scalar(pointee(field)) && !(shared_slice(field) && copy_scalar(element(pointee(field))) && lifetimes.len() == 1 && params.is_empty()) { fail p.error("non-scalar borrowed variant payloads are unsupported") }
                 if type_name(field) == name { fail p.error("recursive enum '$name' needs indirection") }
                 fields.push(field)
                 if !p.eat(",") { p.expect(")")?; break }
             }
             if fields.is_empty() { fail p.error("empty variant payload list") }
+            if fields.len() > 1 && (for field in fields { if shared_slice(field) { break true } } else { false }) {
+                fail p.error("borrowed slice variants need a single payload")
+            }
             if fields.len() == 1 { ty = fields[0].clone() }
             else {
                 ty = compound("", fields)
@@ -172,6 +175,7 @@ fn Parser.enum_code(p: Parser) -> str fails { Diagnostic } {
             if member.ty != "" {
                 p.validate_field(member.ty, item.generic, check)?
                 let storage = if !item.generic.is_empty() && p.storage_field(member.ty) { "Storage_${member.code}" }
+                    else if p.slice_enum_view(item.name) && boxed_slice_payload(member.ty) { "Vec<${blood_type(element(type_args(member.ty)[0]))}>" }
                     else { p.storage_type(member.ty)? }
                 out.push("($storage)")
             }
@@ -378,7 +382,7 @@ priv fn Parser.construct_variant(mut p: Parser, e: Enumeration, move member: Bin
 }
 
 priv fn Parser.bind_slice_result_pattern(mut p: Parser, subject: Expr, i: u64) {
-    if ((p.result_slice_value(subject.ty) || option_slice(subject.ty)) && shared_slice(p.locals[i].ty)) ||
+    if ((p.result_slice_value(subject.ty) || p.slice_enum_view(pointee(subject.ty)) || option_slice(subject.ty)) && shared_slice(p.locals[i].ty)) ||
         (p.result_slice_value(subject.ty) && p.result_slice_value(p.locals[i].ty)) {
         p.locals[i].roots = borrow_roots(subject)
         p.locals[i].loan_end = p.last_local_use(p.locals[i].name)
@@ -459,8 +463,11 @@ fn Parser.variant_value(mut p: Parser, at: lex.Token, member: Binding, hint: str
                 let v = p.expression(0, member.ty)?
                 require_type(at, member.ty, v.ty)?
                 p.variant_loan(member, 0, v, at)?
-                if scalar_reference(v.ty) { add_roots(mut roots, v) }
-                p.slot_payload(v)
+                if scalar_reference(v.ty) || shared_slice(member.ty) { add_roots(mut roots, v) }
+                if p.slice_enum_view(at.text) && boxed_slice_payload(member.ty) {
+                    p.check_move(v, at)?
+                    "(${v.code}).into_inner()"
+                } else { p.slot_payload(v) }
             }
         let _ = p.eat(",")
         p.expect(")")?
@@ -598,6 +605,10 @@ priv fn Parser.let_guard(mut p: Parser) -> (str, str, str) fails { Diagnostic } 
             p.locals[i].loan_end = p.last_local_use(p.locals[i].name)
         }
         p.bind_slice_result_pattern(subject, i)
+        if p.locals[i].enum_slice && boxed_slice_payload(p.locals[i].ty) {
+            transfer = true
+            prelude.push(p.take_boxed_slice(i))
+        }
         if subject.ty == "Option<#BoundConst<u8>>" && p.locals[i].ty == "#BoundConst<u8>" {
             if subject.slice_origin == "" { fail error_at(p.tokens[begin],"missing byte cursor origin") }
             p.locals[i].slice_origin = subject.slice_origin.clone()
@@ -614,7 +625,7 @@ priv fn Parser.let_guard(mut p: Parser) -> (str, str, str) fails { Diagnostic } 
         prelude.push(p.unpack_binding(i))
     }
     p.reserve_slice_result_pattern(subject, base)
-    if transfer && arc_owner(ty) {
+    if transfer && (arc_owner(ty) || p.slice_enum_view(ty)) {
         p.check_move(subject, p.tokens[begin])?
         if subject.named_place { p.transfer_local(subject.code) }
     }
@@ -1370,6 +1381,11 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
             }
         }
         for i in base..p.locals.len() {
+            // The enum holds the allocation itself. Restore Box's ordinary
+            // parameter representation only when the pattern takes ownership.
+            if p.locals[i].enum_slice && boxed_slice_payload(p.locals[i].ty) {
+                copies.push(p.take_boxed_slice(i))
+            }
             if p.locals[i].subpattern != "" {
                 copies.push(p.unpack_binding(i))
                 continue
@@ -1382,6 +1398,14 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         let arm = if lending { p.match_arm_value(pointer_hint, initializing, base)? } else {
             let expected_arm = if ty != "!" { ty } else if choice != "" { choice } else { hint }
             p.match_arm_value(expected_arm, initializing, base)?
+        }
+        if is_ref(subject.ty) && p.slice_enum_view(pointee(subject.ty)) && shared_slice(hint) &&
+            arm.ty == "&Box<${pointee(hint)}>" && (for i in base..p.locals.len() {
+                if p.locals[i].enum_slice && p.locals[i].code == arm.code { break true }
+            } else { false }) {
+            arm.code.push(".view_of()")
+            arm.ty = hint.clone()
+            arm.roots = borrow_roots(subject)
         }
         if arm.ty != "!" && projection is .Some(target) {
             let valid = arm.tuple_places.len() == 2 && pattern.contains(".${target.variant}(") && (for j in base..p.locals.len() {
@@ -1457,7 +1481,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
                 arm.code = copy_borrow(arm)
             }
         }
-        if (p.result_slice_value(arm.ty) || option_slice(arm.ty)) && !arm.roots.is_empty() { add_roots(mut roots, arm) }
+        if (p.result_slice_value(arm.ty) || p.slice_enum_view(arm.ty) || option_slice(arm.ty)) && !arm.roots.is_empty() { add_roots(mut roots, arm) }
         if (p.result_slice_value(arm.ty) || shared_slice(arm.ty)) && arm.exclusive_root != "" {
             exclusive_root = arm.exclusive_root.clone()
         }
@@ -1516,7 +1540,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         prefix.push(subject.box_setup.clone())
         subject.code = subject.projected_slot.clone()
     }
-    if consume && subject.ty.starts_with("Option<Arc<") {
+    if consume && (subject.ty.starts_with("Option<Arc<") || p.slice_enum_view(subject.ty)) {
         p.check_move(subject, p.tokens[start])?
         if subject.named_place { p.transfer_local(subject.code) }
     } else if !consume && (subject.named_place || is_ref(subject.ty)) &&
@@ -1618,4 +1642,24 @@ fn Parser.import_variants(mut p: Parser, i: u64) fails { Diagnostic } {
         count += 1
     }
     if !all && count != names.len() { fail p.error("unknown imported variant") }
+}
+
+// Borrowed variants retain a native Blood slice. For owned slices the
+// Vec is already the heap handle. Keeping it directly in the payload lets
+// Blood tie view_of() to the matched enum instead of a temporary Box view.
+fn Parser.slice_enum_view(p: Parser, ty: str) -> bool {
+    let .Some(id) = p.enum_index(ty) else { return false }
+    for v in p.enums[id].variants { if shared_slice(v.ty) { return true } }
+    false
+}
+
+fn boxed_slice_payload(ty: str) -> bool {
+    ty.starts_with("Box<[") && !ty.contains(";")
+}
+
+priv fn Parser.take_boxed_slice(mut p: Parser, i: u64) -> str {
+    let original = p.locals[i].code.clone()
+    p.locals[i].enum_slice = false
+    p.locals[i].code = "box_$original"
+    "let box_$original = Box.new(move $original); "
 }
