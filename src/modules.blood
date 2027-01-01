@@ -182,6 +182,7 @@ priv fn standard_export(module: str, name: str) -> bool {
     if module == "hint" { return name == "spin_loop" || name == "black_box" || name == "unreachable_unchecked" }
     if module == "io" { return name == "SeekFrom" || name == "IoSlice" }
     if module == "cell" { return name == "UnsafeCell" }
+    if module == "panic" { return unwind_marker(name) }
     if module == "ops" { return name == "Drop" }
     if module == "marker" {
         return name == "PhantomData" || name == "Unpin" || name == "Sized" || name == "Send" || name == "Sync"
@@ -508,7 +509,7 @@ priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: 
         }
         if target.kind == "standard" && (target.target.starts_with("std::") || target.target.starts_with("core::")) {
             let module = target.target.split("::")[1]
-            if (standard_async_module(module) || module == "result" || module == "hint" || module == "marker" || module == "ops") &&
+            if (standard_async_module(module) || module == "result" || module == "hint" || module == "marker" || module == "ops" || module == "panic") &&
                 i+1 == path.len() && standard_export(module, path[i]) {
                 return ModuleName { owner: target.target.clone(), visible: "", kind: standard_kind(module, path[i]),
                                     target: "${target.target}::${path[i]}" }
@@ -1001,7 +1002,7 @@ fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.
             m.read_standard_use(tokens, item, standard_module)?
             continue
         }
-        if item.kind == "use" && standard_root && (standard_module == "hint" || standard_module == "pin" ||
+        if item.kind == "use" && standard_root && (standard_module == "hint" || standard_module == "pin" || standard_module == "panic" ||
             (m.async_early && (standard_async_module(standard_module) || standard_module == "result"))) {
             if sequence_at(tokens, item.keyword+2, ["::", standard_module.clone(), "::"]) &&
                tokens[item.keyword+6].text != "::" && tokens[item.keyword+5].text != "*" {

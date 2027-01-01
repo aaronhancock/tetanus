@@ -307,8 +307,14 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool, pass: ImplPass = .Initial) 
     }
     if sequence_at(p.tokens, p.pos+1, ["::", "ops"]) { p.standard_bound_path()? }
     if p.eat("ops") { p.expect("::")? }
-    let first = p.read_type()?
+    let unwind = p.unwind_path()
+    let first = if unwind is .Some((name, after)) {
+        if p.trait_index(name).is_some() { fail p.error("standard trait '$name' shadowed by a local declaration") }
+        p.pos = after
+        name.clone()
+    } else { p.read_type()? }
     let trait_name = if p.eat("for") { first.clone() } else { "" }
+    if unwind.is_some() && trait_name == "" { fail p.error("expected 'for' in unwind-safety trait implementation") }
     let owner_start = if trait_name == "" { head } else { p.pos }
     // The binder of a higher-ranked function pointer is local to its type.
     let owner_regions: Vec<str> = if p.tokens[owner_start].text == "for" { [] } else { p.type_lifetimes(owner_start) }
@@ -361,8 +367,10 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool, pass: ImplPass = .Initial) 
     if trait_name == "" {
         p.inherent_heads.push(InherentHead { owner: owner.clone(), generic: p.impl_types.clone() })
     }
-    if (trait_name == "Send" || trait_name == "Sync") && p.trait_index(trait_name).is_none() {
-        if !unchecked { fail p.error("implementing $trait_name requires unsafe impl") }
+    let unsafe_marker = (trait_name == "Send" || trait_name == "Sync") && p.trait_index(trait_name).is_none()
+    if unsafe_marker || unwind.is_some() {
+        if unsafe_marker && !unchecked { fail p.error("implementing $trait_name requires unsafe impl") }
+        if !unsafe_marker && unchecked { fail p.error("implementing $trait_name does not allow unsafe impl") }
         if p.implements.contains("$owner:$trait_name") { fail p.error("duplicate marker impl") }
         p.expect("{")?
         p.expect("}")?
@@ -981,16 +989,20 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
     if standard && sequence_at(p.tokens, p.pos, ["sync", "::", "atomic", "::", "{"]) { return p.standard_group()? }
     if standard && sequence_at(p.tokens, p.pos, ["sync", "::", "atomic"]) { return p.atomic_import()? }
     if standard && sequence_at(p.tokens, p.pos, ["sync", "::", "{"]) { return p.standard_group()? }
-    if standard && (p.at("{") || ((p.at("io") || p.at("hash") || p.at("ptr") || p.at("cmp") || p.at("mem") || p.at("ops") || p.at("borrow") || p.at("hint")) && p.pos+2 < p.tokens.len() &&
+    if standard && (p.at("{") || ((p.at("io") || p.at("hash") || p.at("ptr") || p.at("cmp") || p.at("mem") || p.at("ops") || p.at("borrow") || p.at("hint") || p.at("panic")) && p.pos+2 < p.tokens.len() &&
         p.tokens[p.pos+2].text == "{")) { return p.standard_group()? }
     if origin == "core" && p.at("cell") { return p.os_import()? }
     if origin == "std" && os_module(p.peek()) { return p.os_import()? }
     if p.enum_index(origin) is .Some(i) { return p.import_variants(i)? }
     let part = p.ident()?
-    if standard && part == "hint" && p.eat("as") {
+    if standard && (part == "hint" || part == "panic") && p.eat("as") {
         let name = p.ident()?
         p.expect(";")?
         if name != "_" { p.imported.push(Binding { name, code: part.clone(), ty: "#StandardModule" }) }
+        return
+    }
+    if standard && part == "panic" && p.eat(";") {
+        p.imported.push(Binding { name: part.clone(), code: part, ty: "#StandardModule" })
         return
     }
     if standard && (part == "ptr" || part == "cmp" || part == "marker" || part == "hint") && p.eat(";") {
@@ -1054,9 +1066,10 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             p.imported.push(Binding { name, code: "", ty: "#BorrowTrait" })
             return
         }
-        if part == "panic" && (name == "UnwindSafe" || name == "RefUnwindSafe") {
+        if part == "panic" && unwind_marker(name) {
+            let local = if p.eat("as") { p.ident()? } else { name.clone() }
             p.expect(";")?
-            p.imported.push(Binding { name, code: "", ty: "#UnwindTrait" })
+            if local != "_" { p.imported.push(Binding { name: local, code: name, ty: "#UnwindTrait" }) }
             return
         }
         if part == "task" && name == "Context" {

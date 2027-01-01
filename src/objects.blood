@@ -54,6 +54,26 @@ fn builtin_object(name: str) -> bool {
     name == "Debug" || name == "Display" || name == "#Any" || marker_trait(name)
 }
 
+fn unwind_marker(name: str) -> bool { name == "UnwindSafe" || name == "RefUnwindSafe" }
+
+fn Parser.unwind_path(p: Parser) -> Option<(str, u64)> {
+    let start = p.pos
+    let root = p.peek()
+    if (root == "std" || root == "core") && sequence_at(p.tokens, start+1, ["::", "panic", "::"]) {
+        let name = p.tokens[start+4].text
+        if unwind_marker(name) { return .Some((name.clone(), start+5)) }
+    }
+    for b in p.imported {
+        if b.name != root { continue }
+        if b.ty == "#UnwindTrait" { return .Some((b.code.clone(), start+1)) }
+        if b.ty == "#StandardModule" && b.code == "panic" && sequence_at(p.tokens, start+1, ["::"]) {
+            let name = p.tokens[start+2].text
+            if unwind_marker(name) { return .Some((name.clone(), start+3)) }
+        }
+    }
+    .None
+}
+
 // Normalize only the standard trait paths whose bare names we implement.
 fn Parser.standard_bound_path(mut p: Parser) fails { Diagnostic } {
     if !p.at("std") && !p.at("core") { return }

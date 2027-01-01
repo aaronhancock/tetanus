@@ -1048,11 +1048,17 @@ fn Parser.bound_name(mut p: Parser) -> str fails { Diagnostic } {
     }
     if p.eat_any() { return "#Any" }
     let qualified = p.at("std") || p.at("core")
-    p.standard_bound_path()?
-    let ty = p.plain_bound(names)?
-    if !qualified && (ty == "UnwindSafe" || ty == "RefUnwindSafe") && p.trait_index(ty).is_none() {
-        let imported = for b in p.imported { if b.ty == "#UnwindTrait" && b.name == ty { break true } } else { false }
-        if !imported { fail p.error("import $ty to use it as a bound") }
+    let unwind = p.unwind_path()
+    let ty = if unwind is .Some((name, after)) {
+        if p.trait_index(name).is_some() { fail p.error("standard trait '$name' shadowed by a local declaration") }
+        p.pos = after
+        name.clone()
+    } else {
+        p.standard_bound_path()?
+        p.plain_bound(names)?
+    }
+    if !qualified && unwind.is_none() && unwind_marker(ty) && p.trait_index(ty).is_none() {
+        fail p.error("import $ty to use it as a bound")
     }
     if borrow_method(ty) != "" {
         let name = type_name(ty)

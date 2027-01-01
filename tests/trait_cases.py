@@ -254,6 +254,41 @@ fn main() {
 """
 
 VALID = {
+    "qualified_unwind_markers": """
+mod state {
+    use core::cell::UnsafeCell;
+    use std::panic as unwind;
+    pub struct State(UnsafeCell<u32>);
+    impl unwind::RefUnwindSafe for State {}
+    impl unwind::UnwindSafe for State {}
+    pub fn value() -> State { State(UnsafeCell::new(41)) }
+    impl State {
+        pub fn read(&self) -> u32 { unsafe { *self.0.get() } }
+    }
+}
+use core::panic::RefUnwindSafe as Stable;
+fn check<T: Stable>(_: &T) {}
+fn capture<T: std::panic::UnwindSafe>(_: T) {}
+fn main() {
+    let state = state::value();
+    check(&state);
+    capture(&state);
+    println!("{}", state.read() + 1);
+}
+""",
+    "flat_unwind_imports": """
+use std::panic::{self as unwind, RefUnwindSafe as Stable};
+use std::cell::UnsafeCell;
+impl<T: Stable> Stable for Wrapper<T> {}
+struct Wrapper<T>(T);
+fn check<T: unwind::UnwindSafe>(_: T) {}
+fn main() {
+    let item = Wrapper(42);
+    check(&item);
+    let cell = UnsafeCell::new(item.0);
+    println!("{}", cell.into_inner());
+}
+""",
     "borrowed_any_ranked_trait_object": """
 use std::any::Any;
 trait AsStr<'a, 'b> { fn get(&'a self) -> &'b str; }
@@ -1243,6 +1278,26 @@ fn main() {
 }
 
 INVALID = {
+    "unsafe_unwind_impl": """
+struct Local;
+unsafe impl std::panic::UnwindSafe for Local {}
+fn main() {}
+""",
+    "foreign_unwind_impl": """
+impl std::panic::RefUnwindSafe for u32 {}
+fn main() {}
+""",
+    "overlapping_unwind_impls": """
+use std::panic::RefUnwindSafe as Stable;
+struct Local<T>(T);
+impl<T: Stable> Stable for Local<T> {}
+impl Stable for Local<i32> {}
+fn main() {}
+""",
+    "shared_unsafe_cell_not_unwind_safe": """
+fn need<T: std::panic::UnwindSafe>(_: T) {}
+fn main() { need(&std::cell::UnsafeCell::new(42)); }
+""",
     "borrowed_any_requires_static_ranked_object": """
 use std::any::Any;
 trait AsStr<'a, 'b> { fn get(&'a self) -> &'b str; }
