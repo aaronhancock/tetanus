@@ -34,7 +34,20 @@ fn Parser.conversion_impl(mut p: Parser) fails { Diagnostic } {
     let receiver = method.ends_with("into")
     let source = if receiver { owner.clone() } else { other.clone() }
     let target = if receiver { other.clone() } else { owner.clone() }
+    for arg in p.impl_types {
+        if !arg.const_usize { continue }
+        if !source.starts_with("[") || slice_type(source) || array_extent(source) != arg.name ||
+            (p.record(target).is_none() && p.enum_index(target).is_none()) {
+            fail error_at(at,"array conversion requires a local result and a single length parameter")
+        }
+        if p.impl_types.len() == 1 { p.validate_type(element(source))? }
+        for elem in p.impl_types {
+            if !elem.const_usize && elem.name != element(source) { fail error_at(at,"unconstrained array conversion type") }
+        }
+    }
     for c in p.conversions {
+        if c.target == target && c.method != "from_str" && method != "from_str" &&
+            p.array_conversion_overlap(c,source,p.impl_types) { fail error_at(at,"overlapping array conversion") }
         if c.source == source && c.target == target &&
             (c.method == "from_str") == (method == "from_str") {
             fail error_at(at, "conflicting conversion from $source to $target")
@@ -44,6 +57,29 @@ fn Parser.conversion_impl(mut p: Parser) fails { Diagnostic } {
         let params = p.impl_types.clone()
         p.where_bounds(mut params)?
         p.impl_types = move params
+    }
+    if for arg in p.impl_types { if arg.const_usize { break true } } else { false } {
+        let plain: Vec<str> = ["Copy","Clone","Debug","Display","Eq","Ord","Send","Sync","Sized","Unpin","Default","Hash","ToString","FromStr"]
+        let unary: Vec<str> = ["From","Into","TryFrom","TryInto","AsRef","AsMut","Index","IndexMut","Borrow","BorrowMut"]
+        for arg in p.impl_types {
+            if arg.relaxed_size && !p.prove_bound(arg.name,"Sized",p.impl_types,[]) {
+                fail error_at(at,"array elements must be Sized")
+            }
+            for constraint in arg.code.split("+") {
+                if constraint == "" { continue }
+                let (_, bound) = constraint_parts(arg,constraint,p.impl_types)
+                let base = type_name(bound)
+                if p.trait_index(base).is_some() || arithmetic_bound(base) || callable_type(bound) { continue }
+                let args = type_args(bound)
+                if plain.contains(base) && args.is_empty() { continue }
+                if (base == "PartialEq" || base == "PartialOrd") && args.is_empty() { continue }
+                if (unary.contains(base) || base == "PartialEq" || base == "PartialOrd") && args.len() == 1 {
+                    if args[0] != arg.name && args[0] != "str" { p.validate_type(args[0])? }
+                    continue
+                }
+                fail error_at(at,"unsupported array conversion bound '$bound'")
+            }
+        }
     }
     p.owner = owner.clone()
     p.expect("{")?
@@ -77,6 +113,22 @@ fn Parser.conversion_impl(mut p: Parser) fails { Diagnostic } {
     require_type(at, expected, f.result)?
     p.impl_types.clear()
     p.conversions.push(Conversion { method, source, target, index })
+}
+
+// A const array conversion covers all widths, including zero. Renaming
+// either binder does not make a second implementation disjoint.
+priv fn Parser.array_conversion_overlap(p: Parser, c: Conversion, source: str, params: Vec<Binding>) -> bool {
+    let prior = p.functions[c.index].generic
+    let variable = false
+    for arg in prior { if arg.const_usize { variable = true } }
+    for arg in params { if arg.const_usize { variable = true } }
+    if !variable { return false }
+    for arg in prior { if arg.name == c.source { return true } }
+    for arg in params { if arg.name == source { return true } }
+    if !source.starts_with("[") || slice_type(source) || !c.source.starts_with("[") || slice_type(c.source) { return false }
+    for arg in prior { if arg.name == element(c.source) { return true } }
+    for arg in params { if arg.name == element(source) { return true } }
+    element(c.source) == element(source)
 }
 
 priv fn Parser.convert_call(p: Parser, index: u64, code: str) -> Expr {
@@ -213,6 +265,7 @@ fn Parser.convert_value(mut p: Parser, value: Expr, target: str, method: str, at
             if c.target == target && c.source == value.ty { return p.convert_call(c.index, value.code) }
         } else if p.conversion_args(c, value.ty, target, at) is .Some(args) {
             let f = p.functions[c.index].clone()
+            for arg in args { if arg.const_usize { p.validate_type(value.ty)?; break } }
             p.resolve_bounds(mut args, at)?
             let index = p.specialize(f, args, at)?
             return p.convert_call(index, value.code)
@@ -275,6 +328,13 @@ fn Parser.convert_associated(mut p: Parser, at: lex.Token, name: str, hint: str)
     let source = if name == "from_str" || target == "String" { "&str" } else { "" }
     for c in p.conversions {
         if c.method == name && c.target == target {
+            // A generic element is inferred from the actual array. Keep
+            // concrete element hints only when the source is unambiguous.
+            if p.functions[c.index].generic.len() > 1 &&
+                (for arg in p.functions[c.index].generic { if arg.const_usize { break true } } else { false }) {
+                source = ""
+                break
+            }
             if source != "" && source != c.source { source = ""; break }
             source = c.source.clone()
         }

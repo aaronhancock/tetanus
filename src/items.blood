@@ -319,7 +319,12 @@ enum ImplPass { Initial, Deferred }
 fn Parser.impl_block(mut p: Parser, unchecked: bool, pass: ImplPass = .Initial) fails { Diagnostic } {
     let params_start = p.pos
     let mark = p.split_tokens.len()
-    p.impl_types = p.generic_params()?
+    p.impl_types = p.type_parameters(.Implementation)?
+    for arg in p.impl_types {
+        if !arg.const_usize { continue }
+        if unchecked || !p.at("From") || arg.name == "_" { fail p.error("expected a const array From implementation") }
+        p.substitutions.push(arg.clone())
+    }
     if !unchecked && conversion_trait(p.peek()) { return p.conversion_impl()? }
     let outer_lifetimes = p.declared_lifetimes(params_start)
     let head = p.pos
@@ -950,7 +955,7 @@ fn Parser.params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
 }
 
 @derive(Copy)
-enum GenericSite { Item, Defaulted, Function }
+enum GenericSite { Item, Defaulted, Function, Implementation }
 
 fn Parser.generic_params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
     p.type_parameters(.Item)?
@@ -977,7 +982,7 @@ fn Parser.type_parameters(mut p: Parser, site: GenericSite) -> Vec<Binding> fail
                     if !p.eat("+") { break }
                 }
             }
-        } else if site is .Function && p.eat("const") {
+        } else if (site is .Function || site is .Implementation) && p.eat("const") {
             let name = p.ident()?
             for prev in result { if prev.name == name { fail p.error("duplicate generic parameter '$name'") } }
             p.expect(":")?
@@ -1044,7 +1049,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
     if standard && sequence_at(p.tokens, p.pos, ["sync", "::", "atomic", "::", "{"]) { return p.standard_group()? }
     if standard && sequence_at(p.tokens, p.pos, ["sync", "::", "atomic"]) { return p.atomic_import()? }
     if standard && sequence_at(p.tokens, p.pos, ["sync", "::", "{"]) { return p.standard_group()? }
-    if origin == "std" && sequence_at(p.tokens, p.pos, ["string", "::", "{"]) { return p.standard_group()? }
+    if origin == "std" && (sequence_at(p.tokens, p.pos, ["string", "::", "{"]) || sequence_at(p.tokens,p.pos,["vec","::","{"])) { return p.standard_group()? }
     if standard && (p.at("{") || ((p.at("io") || p.at("hash") || p.at("ptr") || p.at("cmp") || p.at("mem") || p.at("ops") || p.at("borrow") || p.at("hint") || p.at("panic")) && p.pos+2 < p.tokens.len() &&
         p.tokens[p.pos+2].text == "{")) { return p.standard_group()? }
     if origin == "core" && p.at("cell") { return p.os_import()? }
@@ -1065,7 +1070,20 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
         p.imported.push(Binding { name: part, code: "", ty: "#StandardModule" })
         return
     }
-    if origin == "std" && part == "vec" && p.eat(";") { return }
+    if origin == "std" && part == "vec" && (p.at(";") || p.at("as")) {
+        let scope = p.tokens[p.pos-1].scope.clone()
+        let name = if p.eat("as") { p.ident()? } else { part.clone() }
+        p.expect(";")?
+        if name != "_" {
+            for b in p.imported {
+                if b.name == name && b.private_scope == scope && b.scope_depth == p.depth && b.ty == "#StandardModule" {
+                    fail p.error("duplicate import '$name'")
+                }
+            }
+            p.imported.push(Binding { name, code:"vec", ty:"#StandardModule", private_scope:scope, scope_depth:p.depth })
+        }
+        return
+    }
     if standard && (part == "error" || part == "char" || part == "slice" || part == "str" || part == "mem" || part == "fmt" || part == "ops" || part == "iter") && p.eat(";") { return }
     if standard && p.eat("::") {
         if origin == "std" && part == "collections" { return p.hash_import()? }
@@ -1147,6 +1165,21 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             return
         }
         if part == "convert" && (name == "AsRef" || name == "AsMut") { return p.expect(";")? }
+        if origin == "std" && part == "borrow" && name == "Cow" {
+            let scope = p.tokens[p.pos-1].scope.clone()
+            let local = if p.eat("as") { p.ident()? } else { name.clone() }
+            p.expect(";")?
+            if local != "_" {
+                for alias in p.imported { if alias.name == local && alias.ty == "#CowStr" && alias.private_scope == scope && alias.scope_depth == p.depth { fail p.error("duplicate import '$local'") } }
+                p.install_cow_str()
+                p.imported.push(Binding { name:local, code:"", ty:"#CowStr", private_scope:scope, scope_depth:p.depth })
+            }
+            return
+        }
+        if origin == "std" && part == "borrow" && name == "ToOwned" {
+            if p.eat("as") { let _ = p.ident()? }
+            return p.expect(";")?
+        }
         if part == "borrow" && (name == "Borrow" || name == "BorrowMut") {
             p.expect(";")?
             p.imported.push(Binding { name, code: "", ty: "#BorrowTrait" })

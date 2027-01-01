@@ -17,6 +17,29 @@ FACTORY = """
 """
 
 PROGRAMS = {
+    "owned_vector_iterator_field": """
+        use std::vec as collections;
+
+        struct Item { label: String }
+        struct Rows { iter: collections::IntoIter<Item> }
+        impl Rows {
+            fn new(input: Vec<Item>) -> Self { Rows { iter: input.into_iter() } }
+            fn front(&mut self) -> Option<Item> { self.iter.next() }
+            fn back(&mut self) -> Option<Item> { self.iter.next_back() }
+        }
+        fn main() {
+            let mut rows = Rows::new(vec![
+                Item { label: "first".to_owned() },
+                Item { label: "middle".to_owned() },
+                Item { label: "last".to_owned() },
+            ]);
+            let first = rows.front().unwrap();
+            let last = rows.back().unwrap();
+            println!("{} {} {}", first.label, last.label, rows.iter.len());
+            let middle = rows.front().unwrap();
+            println!("{} {}", middle.label, rows.back().is_none());
+        }
+    """,
     "owned_into_iterator_collects_and_drops": """
         struct Input { n: i32 }
         struct Cursor { n: i32 }

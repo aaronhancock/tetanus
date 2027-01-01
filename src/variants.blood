@@ -175,6 +175,7 @@ fn Parser.enum_code(p: Parser) -> str fails { Diagnostic } {
             if member.ty != "" {
                 p.validate_field(member.ty, item.generic, check)?
                 let storage = if !item.generic.is_empty() && p.storage_field(member.ty) { "Storage_${member.code}" }
+                    else if item.name == p.cow_str && member.ty == "&str" { "view str" }
                     else if p.slice_enum_view(item.name) && boxed_slice_payload(member.ty) { "Vec<${blood_type(element(type_args(member.ty)[0]))}>" }
                     else { p.storage_type(member.ty)? }
                 out.push("($storage)")
@@ -183,6 +184,9 @@ fn Parser.enum_code(p: Parser) -> str fails { Diagnostic } {
         }
         out.push("}\n")
         out.push(p.shared_enum_code(item)?)
+    }
+    if p.cow_str != "" {
+        out.push("\nfn tt_cow_owned(move value: Rs_${p.cow_str}) -> str { match move value { .V_Borrowed(s) => s.to_owned(), .V_Owned(s) => s } }\n")
     }
     out
 }
@@ -237,6 +241,7 @@ priv fn Parser.variant_args(mut p: Parser, e: Enumeration, at: lex.Token) -> (st
     let start = p.pos
     let parts = p.type_list()?
     let loans = p.constructor_lifetimes(start, e.lifetimes)?
+    if e.name == p.cow_str && parts == ["str"] { return (e.name.clone(), loans) }
     if parts.is_empty() && e.generic.is_empty() { return (e.name.clone(), loans) }
     let ty = default_arguments(compound(e.name, parts), e.generic, "")
     if type_args(ty).len() != e.generic.len() { fail error_at(at, "wrong number of enum type arguments") }
@@ -316,6 +321,9 @@ priv fn Parser.construct_variant(mut p: Parser, e: Enumeration, move member: Bin
             if label == e.lifetimes[j] { break args[j].clone() }
         } else { "" }
     }
+    if e.name == p.cow_str && member.ty == "String" && actual != e.name {
+        fail error_at(at,"Cow::Owned requires a borrowed type")
+    }
     if e.generic.is_empty() { return p.variant_value(at, member, hint)? }
     let params = e.arguments(actual)
     let payload = ""
@@ -382,7 +390,8 @@ priv fn Parser.construct_variant(mut p: Parser, e: Enumeration, move member: Bin
 }
 
 priv fn Parser.bind_slice_result_pattern(mut p: Parser, subject: Expr, i: u64) {
-    if ((p.result_slice_value(subject.ty) || p.slice_enum_view(pointee(subject.ty)) || option_slice(subject.ty)) && shared_slice(p.locals[i].ty)) ||
+    if (p.cow_str != "" && pointee(subject.ty) == p.cow_str && p.locals[i].ty == "&str") ||
+        ((p.result_slice_value(subject.ty) || p.slice_enum_view(pointee(subject.ty)) || option_slice(subject.ty)) && shared_slice(p.locals[i].ty)) ||
         (p.result_slice_value(subject.ty) && p.result_slice_value(p.locals[i].ty)) {
         p.locals[i].roots = borrow_roots(subject)
         p.locals[i].loan_end = p.last_local_use(p.locals[i].name)
@@ -463,7 +472,11 @@ fn Parser.variant_value(mut p: Parser, at: lex.Token, member: Binding, hint: str
                 let v = p.expression(0, member.ty)?
                 require_type(at, member.ty, v.ty)?
                 p.variant_loan(member, 0, v, at)?
-                if scalar_reference(v.ty) || shared_slice(member.ty) || p.entry_map(member.ty) != "" { add_roots(mut roots, v) }
+                if at.text == p.cow_str && member.ty == "String" {
+                    p.check_move(v,at)?
+                    if v.named_place { p.transfer_local(v.code) }
+                }
+                if (at.text == p.cow_str && member.ty == "&str") || scalar_reference(v.ty) || shared_slice(member.ty) || p.entry_map(member.ty) != "" { add_roots(mut roots, v) }
                 if p.slice_enum_view(at.text) && boxed_slice_payload(member.ty) {
                     p.check_move(v, at)?
                     "(${v.code}).into_inner()"
@@ -1709,6 +1722,7 @@ fn Parser.import_variants(mut p: Parser, i: u64) fails { Diagnostic } {
 // Vec is already the heap handle. Keeping it directly in the payload lets
 // Blood tie view_of() to the matched enum instead of a temporary Box view.
 fn Parser.slice_enum_view(p: Parser, ty: str) -> bool {
+    if p.cow_str != "" && p.cow_str == ty { return true }
     let .Some(id) = p.enum_index(ty) else { return false }
     for v in p.enums[id].variants { if shared_slice(v.ty) { return true } }
     false
@@ -1723,4 +1737,23 @@ priv fn Parser.take_boxed_slice(mut p: Parser, i: u64) -> str {
     p.locals[i].enum_slice = false
     p.locals[i].code = "box_$original"
     "let box_$original = Box.new(move $original); "
+}
+
+fn Parser.cow_path(p: Parser, root: str, next: u64) -> Option<u64> {
+    if root == "std" && sequence_at(p.tokens,next,["::","borrow","::","Cow"]) { return .Some(4) }
+    if p.cow_str != "" {
+        for alias in p.imported { if alias.name == root && alias.ty == "#CowStr" && p.tokens[next-1].scope == alias.private_scope { return .Some(0) } }
+    }
+    .None
+}
+
+fn Parser.install_cow_str(mut p: Parser) {
+    if p.cow_str != "" { return }
+    p.cow_str = "TtCowStr"
+    while for token in p.tokens { if token.text == p.cow_str { break true } } else { false } {
+        p.cow_str.push("_")
+    }
+    let borrowed = Binding { name:"Borrowed", code:"V_Borrowed", ty:"&str", type_lifetimes:["'a"] }
+    let owned = Binding { name:"Owned", code:"V_Owned", ty:"String" }
+    p.enums.push(Enumeration { name:p.cow_str.clone(), lifetimes:["'a"], variants:[borrowed,owned], tags:[0,1] })
 }

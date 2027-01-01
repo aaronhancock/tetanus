@@ -8,6 +8,21 @@ ROOT = Path(__file__).resolve().parents[1]
 
 WIDEN = "fn widen<T:Into<u64>>(n:T)->u64 { n.into() }"
 CASES = {
+    "const_array_from_collect": """
+        struct Items { values: Vec<u32> }
+        impl<T: Into<u32>, const N: usize> From<[T; N]> for Items {
+            fn from(array: [T; N]) -> Self {
+                Items { values: array.into_iter().map(Into::into).collect() }
+            }
+        }
+        fn main() {
+            let first: Items = [7u16, 11, 13].into();
+            let next = Items::from([8u8; 4]);
+            let empty = Items::from([0u16; 0]);
+            println!("{} {} {} {} {}", first.values.len(), first.values[1],
+                next.values.len(), next.values[2], empty.values.len());
+        }
+    """,
     "float_category": """
         use core::num::FpCategory::{Infinite, Nan, Normal, Subnormal, Zero};
 
@@ -215,6 +230,13 @@ CASES = {
     """,
 }
 INVALID = {
+    "const_array_from_unknown_bound": """
+        struct Items;
+        impl<T: Unknown, const N: usize> From<[T; N]> for Items {
+            fn from(_value: [T; N]) -> Self { Items }
+        }
+        fn main() {}
+    """,
     "negative_shift": "fn main(){let _=1u8>> -1i32;}",
     "mutable_shift": "fn main(){let x=2u8; let r=&mut 1u8; let _=x<<r;}",
     "shift_noninteger": "fn main(){let mut x=3u8; x<<=true;}",

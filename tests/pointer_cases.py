@@ -577,6 +577,13 @@ fn main(){
     println!("{} {} {}", a, unsafe { w.first }, std::mem::size_of::<Words>());
 }
 """,
+    "allowed_null_store_on_untaken_path": """
+#![allow(deref_nullptr)]
+fn main() {
+    if false { unsafe { *std::ptr::null_mut::<u8>() = 2; } }
+    println!("continued");
+}
+""",
     "union_scalar_reinterpretation": """
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -842,6 +849,11 @@ fn append(""",
     "union_clone": "#[derive(Clone)] union U{a:i32} fn main(){}",
     "safe_call": "struct S; impl S { unsafe fn f(){} } fn main(){ S::f(); }",
     "safe_union_read": "union U{a:u32} fn main(){ let u=U{a:1}; let _x=u.a; }",
+    "default_lint_denies_direct_null_store": "fn main() { if false { unsafe { *std::ptr::null_mut::<u8>() = 2; } } }",
+    "allow_null_lint_still_requires_unsafe": """
+#![allow(deref_nullptr)]
+fn main() { if false { *std::ptr::null_mut::<u8>() = 2; } }
+""",
     "safe_union_modify": "union U{a:u32} fn main(){ let mut u=U{a:1}; u.a+=1; }",
     "two_union_fields": "union U{a:u32,b:u32} fn main(){ let u=U{a:1,b:2}; }",
     "two_c_union_fields": "#[repr(C)] union U{a:u32,b:[u8;4]} fn main(){ let u=U{a:1,b:[0;4]}; }",

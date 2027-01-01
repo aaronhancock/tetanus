@@ -643,7 +643,14 @@ fn Parser.stored_iter_loop(mut p: Parser, pattern: IterPattern, first: Expr, at:
 fn Parser.iterator_callback(mut p: Parser, parameter: str, code: str, expected: str) -> Expr fails { Diagnostic } {
     let at = p.take()?
     let out = expr("", "")
-    if at.text == "ToString" {
+    if at.text == "Into" && expected != "" && p.trait_index("Into").is_none() && p.function("Into::into").is_none() {
+        p.expect("::")?
+        p.expect("into")?
+        if !p.region_free_result(expected) || p.needs_drop(expected)? {
+            fail error_at(at,"iterator conversion requires an owned result without custom drop")
+        }
+        out = p.convert_value(expr(code,parameter),expected,"into",at)?
+    } else if at.text == "ToString" {
         p.expect("::")?
         p.expect("to_string")?
         if !parameter.starts_with("&") { fail error_at(at, "ToString::to_string expects a reference") }

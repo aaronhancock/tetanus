@@ -13,7 +13,7 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 925/987 standalone programs that passed rustc metadata checks (+396 since 0.22), rejected 1,311/1,311 invalid ones and matched 559/572 valid run-pass programs (+216). The [reviewed list](../tests/upstream-runtime.csv) includes 496 nonempty and 63 empty entry points. All earlier compile agreements and runtime matches held. The remaining 62 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 926/987 standalone programs that passed rustc metadata checks (+397 since 0.22), rejected 1,311/1,311 invalid ones and matched 559/572 valid run-pass programs (+216). The [reviewed list](../tests/upstream-runtime.csv) includes 496 nonempty and 63 empty entry points. All earlier compile agreements and runtime matches held. The remaining 61 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
 Four remaining check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
 
@@ -854,7 +854,7 @@ The reference is stable Rust with rustc 1.94.1 and Cargo on Apple Silicon macOS.
 | Records, enums and unions | Partial | Named and tuple structs, payload enums, explicit discriminants, selected derives, same-type union fields and native `repr(C)` unions over supported integers, floats and fixed arrays. General layout equivalence is unverified. |
 | Functions and methods | Partial | Forward calls, recursion, inherent methods and known function pointers, including selected shared reference results. Complex inference can require annotations. |
 | Modules and visibility | Partial | Inline and file modules, aliases, reexports and selected grouped imports. Module globs support chained reexports, visibility checks, explicit overrides and selected standard library paths. Enum variant globs and general macro imports remain incomplete. |
-| Generics and constraints | Partial | Specialization, selected defaults, associated types with lifetime parameters, const parameters and where clauses. General inference and coherence remain open. |
+| Generics and constraints | Partial | Specialization, selected defaults, associated types with lifetime parameters, const parameters and where clauses. Selected local types implement `From<[T; N]>` with an inferred `usize` length and checked bounds. General inference and coherence remain open. |
 | [Trait resolution](../tests/resolution_cases.py) | Partial | Selected blanket implementations, defaults, supertraits, indexing, binary and compound assignment operators, and associated type inference. Some valid implementations fail to resolve. |
 | [Opaque types](../tests/opaque_cases.py) | Partial | Selected `impl Trait` bounds, nested iterator arguments, nested results and precise captures. General hidden type and lifetime solving remain open. |
 | Dynamic dispatch | Partial | Selected shared and mutable methods on borrowed and boxed trait objects, shared methods through `Deref` wrappers and local `Rc` or `Arc` handles to scalars, upcasts through multiple supertraits, formatting and equality. Arbitrary trait object combinations remain open. |
@@ -886,7 +886,7 @@ The reference is stable Rust with rustc 1.94.1 and Cargo on Apple Silicon macOS.
 | Options, results and errors | Partial | Variants, `?`, selected conversion methods and borrowed payloads. Some errors retain only display text. |
 | Strings and formatting | Partial | Parsing, UTF-8 operations, selected display and debug output, named arguments and precision. Unicode formatting and panic text can differ. |
 | [Collections](../tests/collections_cases.py) | Partial | Selected vector, hash map, entry and hash set operations. No complete standard library API inventory. |
-| [Iterators](../tests/iterator_cases.py) | Partial | Common chains, generic iterator parameters, selected user-defined iterators and callbacks. Some materialize early, which can change evaluation order. |
+| [Iterators](../tests/iterator_cases.py) | Partial | Common chains, generic iterator parameters, selected user-defined iterators and callbacks. Stored `Vec::IntoIter` values support `len`, `next` and `next_back` for selected owned items. Front removal of non-Copy items shifts storage. Some chains materialize early, which can change evaluation order. |
 | Files, processes and networking | Partial | Selected paths, file and process operations, standard input, IP parsing and [loopback TCP](../tests/network_cases.py). General OS support is unverified. |
 | Standalone compilation | Tested | Check, emit readable Blood, build and run supported programs with `fn main()`. The native backend is Blood. |
 | [Cargo projects](../tests/cargo.py) | Partial | Workspace and package selection, targets, examples, tests, features, patches and lockfiles. Libraries support check and test. General Cargo command parity remains open. |
@@ -910,7 +910,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 35/36 | 35/35 | 33/33 | 1 |
 | impl-trait | 100/116 | 150/150 | 19/19 | 16 |
-| lifetimes | 33/40 | 100/100 | 7/8 | 7 |
+| lifetimes | 34/40 | 100/100 | 7/8 | 6 |
 | match | 27/28 | 40/40 | 22/22 | 1 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
@@ -918,7 +918,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 84/88 | 104/104 | 61/63 | 4 |
 | traits | 199/210 | 189/189 | 137/140 | 11 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 925/987 | 1311/1311 | 559/572 | 62 |
+| Total | 926/987 | 1311/1311 | 559/572 | 61 |
 
 ## Language changes in 0.22
 
@@ -1089,7 +1089,7 @@ The trusted path uses Cargo for resolution and validation. The executable in eac
 | itoa 1.0.19 | Buffer formatting with signed and unsigned integers | Both callers pass from Rust source, including a separate build of the emitted Blood. The full upstream test suite remains unmeasured. |
 | memchr 2.8.4 | Forward, reverse and substring byte searches, missing and empty matches | The normal registry run uses scalar search. Source translation of the base caller gets through borrowed byte cursor records and callbacks, then stops at a raw pointer cast used for vector alignment. The extended caller gets through enum variants containing borrowed and boxed slices and the unsafe function pointer alias. It first stops at a `#[non_exhaustive]` enum. |
 | smallvec 1.16.7 | Typed creation, append, indexing, reversal, pop and conversion | The base and extended callers pass with `--source-only --extended smallvec` and rebuild as standalone Blood. The extended caller exercises the inline-to-heap transition, reversal, pop and conversion into `Vec`. The normal registry run tests the Blood API path, and the full upstream SmallVec suite remains unmeasured. |
-| serde_json 1.0.157 | Decode typed integers, booleans and integer vectors, encode a vector, reject malformed input | Uses Blood JSON and its error type. Custom Serde implementations and exact error details are unverified. Source translation gets through map entries, map iteration, and floating-point classification. It first stops at an import from `std::borrow`. |
+| serde_json 1.0.157 | Decode typed integers, booleans and integer vectors, encode a vector, reject malformed input | Uses Blood JSON and its error type. Custom Serde implementations and exact error details are unverified. Source translation gets through `Cow<str>`, stored vector iterators, const-generic array conversions, and comparison and hash declarations. It first stops at a borrowed enum payload in `read.rs`. |
 | tokio 1.55.0 with `sync` | Send, try to receive, close, handle a failed send and drop endpoints | The standard and extended one-shot callers pass directly from Rust source with `--source-only --extended tokio` and rebuild in isolated Blood packages. The normal registry run also exercises the Blood API path. Tokio's executor and broader crate coverage remain unverified. |
 
 Eligibility for API lowering requires `--trusted --reachable`, the crates.io identity, a pinned version, the local Cargo registry source directory, and matching fingerprints for the manifest, build script if present and every file under `src`. The emitter labels these operations. Local modules and imports take precedence over dependency aliases. [Guard tests](../tests/registry_guards.py) cover changed vendor sources, patches, local names, Cargo rejection and opt-out behavior. Configuration queries for target CPU features and supported atomic widths can invoke `rustc --print cfg`. Projecting items from a dependency using `#![no_std]` does not establish bare-metal support.
@@ -1117,7 +1117,7 @@ python3 tests/registry_cases.py --source-only
 make upstream
 ```
 
-The last two commands intentionally fail while their measured gaps remain. The source-only run still expands the two macro callers and passes six of ten. See [upstream setup](../tests/UPSTREAM.md) for the pinned archive. Inspect the [per-case results](../tests/upstream-results.json) for current disagreements.
+The last two commands intentionally fail while their measured gaps remain. The source-only run still expands the two macro callers and passes six of ten. See [upstream setup](../tests/UPSTREAM.md) for the pinned archive and [standalone results](../tests/upstream-standalone.csv) for current disagreements.
 
 ## Performance criteria
 

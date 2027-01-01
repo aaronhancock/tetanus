@@ -24,15 +24,36 @@ fn Parser.ordering_path(mut p: Parser, root: str) -> bool {
 }
 
 fn Parser.comparison_impl(mut p: Parser, owner: str, trait_name: str) fails { Diagnostic } {
-    let .Some(idx) = p.record(owner) else { fail p.error("expected a local record for $trait_name") }
     let args = type_args(trait_name)
     let base = type_name(trait_name)
     if args.len() > 1 || (!base.starts_with("Partial") && !args.is_empty()) { fail p.error("invalid comparison trait arguments") }
     let other = if args.is_empty() { owner.clone() } else { args[0].clone() }
+    let local = p.record(pointee(owner)).is_some() || p.enum_index(type_name(pointee(owner))).is_some()
+    let reverse = p.record(pointee(other)).is_some() || p.enum_index(type_name(pointee(other))).is_some()
+    // In a reverse comparison a bare type parameter before the local
+    // operand remains uncovered through fundamental references and boxes.
+    if !p.impl_types.is_empty() {
+        let head = owner.clone()
+        while is_ref(head) || head.starts_with("Box<") || head.starts_with("#Pin<") {
+            head = if is_ref(head) { pointee(head) } else { type_args(head)[0].clone() }
+        }
+        for arg in p.impl_types {
+            if !local && arg.name == head { fail p.error("uncovered comparison parameter before local operand") }
+            if !mentions_parameter(owner,arg.name) && !mentions_parameter(other,arg.name) {
+                fail p.error("unconstrained comparison parameter")
+            }
+        }
+    }
+    if p.record(owner).is_none() && !(base == "Eq" && p.enum_index(type_name(owner)).is_some()) &&
+        (base != "PartialEq" || (!local && !reverse)) {
+        fail p.error("expected a local operand for $trait_name")
+    }
+    let derives = if p.record(owner) is .Some(i) { p.records[i].derives.clone() }
+        else if p.enum_index(type_name(owner)) is .Some(i) { p.enums[i].derives.clone() } else { [] }
     let marker = trait_name == "Eq"
     let bound = if base.starts_with("Partial") { "$base<$other>" } else { base.clone() }
     let required = match base { "Ord" => "cmp", "PartialOrd" => "partial_cmp", _ => "eq" }
-    if (marker || owner == other) && p.records[idx].derives.contains(type_name(bound)) {
+    if (marker || owner == other) && derives.contains(type_name(bound)) {
         fail p.error("conflicting derived implementation")
     }
     for rule in p.trait_impls {
@@ -81,9 +102,21 @@ fn Parser.comparison_call(mut p: Parser, x: Expr, y: Expr, op: str, at: lex.Toke
     let method = match op {
         "==" => "eq", "!=" => "ne", "<" => "lt", "<=" => "le", ">" => "gt", ">=" => "ge", _ => op.clone(),
     }
-    if p.record(owner).is_none() || p.trait_index(base).is_some() { return "" }
-    if is_ref(x.ty) != is_ref(y.ty) { return "" }
-    let bound = if base == "Ord" { "Ord" } else { "$base<${pointee(y.ty)}>" }
+    if p.trait_index(base).is_some() || p.trait_impls.is_empty() { return "" }
+    if !equality {
+        if p.record(owner).is_none() || is_ref(x.ty) != is_ref(y.ty) { return "" }
+        return p.comparison_pair(x,y,owner,pointee(y.ty),base,method,op,at)?
+    }
+    let exact = p.comparison_pair(x,y,x.ty,y.ty,base,method,op,at)?
+    if exact != "" { return exact }
+    if !x.ty.starts_with("&") || !y.ty.starts_with("&") { return "" }
+    let left = if x.ty == "&str" { "str" } else { owner.clone() }
+    let right = if y.ty == "&str" { "str" } else { pointee(y.ty) }
+    p.comparison_pair(x,y,left,right,base,method,op,at)?
+}
+
+priv fn Parser.comparison_pair(mut p: Parser, x: Expr, y: Expr, owner: str, other: str, base: str, method: str, op: str, at: lex.Token) -> str fails { Diagnostic } {
+    let bound = if base == "Ord" { "Ord" } else { "$base<$other>" }
     let result = ""
     for j in 0..p.trait_impls.len() {
         if type_name(p.trait_impls[j].name) != base { continue }
@@ -205,6 +238,12 @@ fn Parser.overload(mut p: Parser, lhs: Expr, op: lex.Token, rhs: Expr) -> Expr f
         if scalar_type(repr) || integer.valid(repr) || repr == "bool" {
             return binary(expr(lhs.code, repr), op, expr(rhs.code, repr))?
         }
+    }
+    if (op.text == "==" || op.text == "!=") && !p.trait_impls.is_empty() &&
+        (p.enum_index(type_name(pointee(lhs.ty))).is_some() || p.enum_index(type_name(pointee(rhs.ty))).is_some() ||
+         p.record(pointee(rhs.ty)).is_some()) {
+        let code = p.comparison_call(lhs,rhs,op.text,op)?
+        if code != "" { return expr(code,"bool") }
     }
     if precedence(op.text) == 3 && p.enum_index(pointee(lhs.ty)) is .Some(i) {
         require_type(op, lhs.ty, rhs.ty)?

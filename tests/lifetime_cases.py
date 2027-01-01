@@ -37,6 +37,25 @@ fn main() {
 }
 """
 CASES = {
+    "cow_string_lifetimes": """
+        use std::borrow::Cow;
+
+        struct Row<'a> { name: Cow<'a, str> }
+        fn row<'a>(text: &'a str, owned: bool) -> Row<'a> {
+            let name: Cow<'a, str> = if owned {
+                Cow::Owned(text.to_owned())
+            } else {
+                Cow::Borrowed(text)
+            };
+            Row { name }
+        }
+        fn unpack<'a>(row: Row<'a>) -> Cow<'a, str> { row.name }
+        fn main() {
+            let text = String::from("borrowed");
+            println!("{} {}", unpack(row(&text, false)).into_owned(),
+                unpack(row("owned", true)).into_owned());
+        }
+    """,
     "pinned_receiver": PINNED,
     "constructor_arguments": CONSTRUCTORS + """
         fn main() {
@@ -341,6 +360,14 @@ BAD_DECL = {
 }
 INVALID = {name: code+" fn main(){}" for name, code in BAD_DECL.items()}
 INVALID.update({
+    "cow_string_cannot_outlive_record_input": """
+        use std::borrow::Cow;
+        struct Row<'a> { name: Cow<'a, str> }
+        fn invalid(text: &str) -> Row<'static> {
+            Row { name: Cow::Borrowed(text) }
+        }
+        fn main() {}
+    """,
     "short_struct_arguments": CONSTRUCTORS + "fn main(){Pair::<'static>(&0,&0);}",
     "short_variant_arguments": CONSTRUCTORS + "fn main(){Pick::First::<'static>(&0);}",
     "long_variant_arguments": CONSTRUCTORS + "fn main(){Pick::<'_,'_,'_>::Last(&0);}",

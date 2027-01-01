@@ -271,6 +271,26 @@ fn Parser.resume_iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { 
         if !source.starts_with("Vec<") { fail p.error("expected an owned iterator") }
         return expr("${recv.code}.0[${recv.code}.1..]", "#Enumerate<${element(source)}>")
     }
+    if recv.ty.starts_with("#Iter<Vec<") && recv.named_place && recv.writable && (p.at("next") || p.at("next_back")) {
+        let item = element(type_args(recv.ty)[0])
+        if p.at("next_back") || !copy_scalar(item) {
+            if p.needs_drop(item)? || p.owns_files(item) { fail p.error("owned iterator items need drop tracking") }
+            let back = p.take()?.text == "next_back"
+            p.expect("(")?
+            p.finish_args()?
+            let code = recv.code
+            let take = if back { "$code.0.try_pop()" }
+                else { "Option.Some($code.0.remove($code.1) catch { std.NotFound {} => assert false })" }
+            return Expr { code:"({ let found: Option<${p.storage_type(item)?}> = .None; if $code.1 < $code.0.len() { found = $take }; found })",
+                ty:"Option<$item>",roots:recv.roots.clone() }
+        }
+    }
+    if recv.ty.starts_with("#Iter<Vec<") && p.eat("len") {
+        p.expect("(")?
+        p.finish_args()?
+        if recv.named_place { return expr("(${recv.code}.0.len() - ${recv.code}.1)", "usize") }
+        return expr("({ let cursor = move ${recv.code}; cursor.0.len() - cursor.1 })", "usize")
+    }
     if !recv.writable { fail p.error("consuming an iterator by mutable reference requires 'let mut'") }
     let name = p.peek()
     if name != "next" && name != "find" && name != "position" && name != "any" &&
@@ -409,6 +429,12 @@ fn Parser.iterator(mut p: Parser, recv: Expr, hint: str, statement: bool) -> Exp
         let cursor = Expr { code: "($slice, 0u64)", ty: "#SliceIter<&$item>", roots }
         if p.eat(".") { return p.resume_slice_cursor(cursor, hint)? }
         return cursor
+    }
+    if !borrowed && base.starts_with("Vec<") && hint == "#Iter<$base>" &&
+        (p.at("}") || p.at(",") || p.at(";") || p.at(")")) && !item.contains("&") && !p.needs_drop(item)? && !p.owns_files(item) {
+        p.check_move(recv,method)?
+        if recv.named_place { p.transfer_local(recv.code) }
+        return Expr {code:"(move ${recv.code},0u64)",ty:hint.clone(),roots:recv.roots.clone()}
     }
     if item != "String" && !iter_scalar(item) && !scalar_reference(item) && !option_type(item) && !item.starts_with("JoinHandle<") { fail error_at(method, "unsupported iterator item type '$item'") }
     let ty = if borrowed { "&$item" } else { item.clone() }
@@ -1038,7 +1064,9 @@ priv fn Parser.chain_body(mut p: Parser, source: str, initial: str, hint: str,
             continue
         }
         if name == "map" || name == "filter_map" || name == "find_map" {
-            let body = p.iter_closure(ty, value, "", .None, name == "map")?
+            let destination = if name == "map" && hint.starts_with("Vec<") && hint != "Vec<_>" &&
+                sequence_at(p.tokens,p.pos,["(","Into","::","into",")",".","collect","("]) { element(hint) } else { "" }
+            let body = p.iter_closure(ty, value, destination, .None, name == "map")?
             // Collecting views may copy their data in Blood. Keep the
             // Rust source of each view for loan and return checks.
             if name == "map" && (body.ty == "&str" || scalar_reference(body.ty)) {

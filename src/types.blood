@@ -324,6 +324,26 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
         let _ = heap_item(ty, at)?
         return ty
     }
+    if p.cow_path(p.peek(),p.pos+1) is .Some(width) {
+        p.pos += width+1
+        p.open_type()?
+        if p.tokens[p.pos].kind == "lifetime" { p.pos += 1; p.expect(",")? }
+        p.expect("str")?
+        let _ = p.eat(",")
+        p.close_type()?
+        p.install_cow_str()
+        return p.cow_str.clone()
+    }
+    let vec_module = sequence_at(p.tokens,p.pos+1,["::","IntoIter","<"]) &&
+        (for b in p.imported { if b.ty == "#StandardModule" && b.code == "vec" && b.name == p.peek() && b.private_scope == p.tokens[p.pos].scope { break true } } else { false })
+    if vec_module || sequence_at(p.tokens,p.pos,["std","::","vec","::","IntoIter","<"]) {
+        p.pos += if vec_module { 3 } else { 5 }
+        p.open_type()?
+        let item = p.read_type()?
+        let _ = p.eat(",")
+        p.close_type()?
+        return "#Iter<Vec<$item>>"
+    }
     if p.tree_module(p.pos) {
         if p.at("std") || p.at("alloc") { p.pos += 4 }
         p.pos += 2

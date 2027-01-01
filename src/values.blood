@@ -414,6 +414,14 @@ priv fn Parser.shared_member(mut p: Parser, recv: Expr, target: str, at: lex.Tok
 
 fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
+    if p.cow_str != "" && recv.ty == p.cow_str && at.text == "into_owned" {
+        p.pos += 1
+        p.expect("(")?
+        p.finish_args()?
+        p.check_move(recv,at)?
+        if recv.named_place { p.transfer_local(recv.code) }
+        return expr("tt_cow_owned(move ${recv.code})", "String")
+    }
     if recv.byte_backing.is_some() && borrowed_byte_slots(recv.ty) && (at.text == "len" || at.text == "is_empty") {
         p.pos += 1
         p.expect("(")?
@@ -995,6 +1003,12 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
                         }
                     }
                     let roots: Vec<str> = if f.lifetime == "'static" { ["#static"] } else { borrow_roots(recv) }
+                    if p.cow_str != "" && f.ty == p.cow_str {
+                        let place = "$code.f_$field"
+                        for loan in p.regions.fields { if loan.place == place { roots = [place.clone()]; break } }
+                        return Expr { code:place,ty:f.ty.clone(),named_place:recv.named_place,writable,roots,
+                            borrowed_place:is_ref(recv.ty) || recv.borrowed_place || p.destructors.contains(type_name(ty)) }
+                    }
                     if tree_slot(f.ty) && recv.exclusive_root == "tt_owner" {
                         return Expr { code:"$code.f_$field",ty:f.ty.clone(),named_place:true,
                             exclusive_root:recv.exclusive_root.clone(),roots:borrow_roots(recv),writable }

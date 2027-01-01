@@ -167,7 +167,7 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
                 left.ty = type_args(left.ty)[0].clone()
             }
             if iterator_type(left.ty) { left = p.resume_iterator(left, hint)?; continue }
-            if (p.at("iter") || p.at("iter_mut") || p.at("into_iter")) &&
+            if (p.at("iter") || p.at("iter_mut") || p.at("into_iter")) && p.tokens[p.pos+1].text == "(" &&
                 p.function("${type_name(pointee(left.ty))}::${p.peek()}").is_none() {
                 left = p.iterator(left, hint, statement)?
             }
@@ -460,6 +460,11 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     if p.at("match") { return p.match_expr(hint)? }
     let t = p.take()?
     if t.text == "::" && (p.at("std") || p.at("core")) { t = p.take()? }
+    if p.cow_path(t.text,p.pos) is .Some(width) && sequence_at(p.tokens,p.pos+width,["::"]) {
+        p.pos += width
+        p.install_cow_str()
+        t.text = p.cow_str.clone()
+    }
     if p.fp_category_path(t.text) { t.text = p.category.clone() }
     if p.ordering_path(t.text) { t.text = "TtOrdering" }
     let seek_owner = p.seek_constructor_owner(t.text)
@@ -771,7 +776,17 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
             return Expr { code: v.code.clone(), ty: "#WakerSlotPlace", borrowed_place: true, roots: borrow_roots(v) }
         }
-        if integer_pointer(v.ty) { fail error_at(t, "cannot dereference an integer address without a backing allocation") }
+        if integer_pointer(v.ty) {
+            if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
+            let item = type_args(v.ty)[0].clone()
+            if t.allow_null_deref && v.code == "0u64" && scalar_width(item).is_some() {
+                if p.at("=") && v.ty.starts_with("#AddrMut<") {
+                    return Expr { code: "", ty: item, writable: true, null_store: true }
+                }
+                if !assignment(p.peek()) { return expr("tt_uninhabited<${blood_type(item)}>()", item) }
+            }
+            fail error_at(t, "cannot dereference an integer address without a backing allocation")
+        }
         if wide_ptr(v.ty) {
             if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
             if v.ty == "#WideMut<u8>" && v.byte_backing is .Some(b) {

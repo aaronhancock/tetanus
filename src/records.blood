@@ -433,7 +433,7 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
             p.transfer_local(value.code)
         } else if !is_ref(value.ty) { p.check_move(value, key)? }
         // A freshly boxed owned callback has no external loan to propagate.
-        if lifetime != "" && !(boxed_signature(value.ty).is_some() && value.roots.is_empty()) {
+        if lifetime != "" && !((boxed_signature(value.ty).is_some() || (p.cow_str != "" && value.ty == p.cow_str && !value.named_place)) && value.roots.is_empty()) {
             if lifetime == "'static" {
                 value.roots = borrow_roots(value)
                 p.regions.require(value, lifetime, key)?

@@ -299,6 +299,28 @@ fn endpoints<T>() -> (Writer<T>, Reader<T>) {
 """
 
 VALID = {
+    "enum_and_string_partial_eq": """
+        enum Word { Label(String), Empty }
+        fn same(word: &Word, text: &str) -> bool {
+            match word {
+                Word::Label(value) => value.as_str() == text,
+                Word::Empty => false,
+            }
+        }
+        impl PartialEq<str> for Word {
+            fn eq(&self, other: &str) -> bool { same(self, other) }
+        }
+        impl PartialEq<&str> for Word {
+            fn eq(&self, other: &&str) -> bool { same(self, *other) }
+        }
+        impl PartialEq<Word> for &str {
+            fn eq(&self, other: &Word) -> bool { same(other, *self) }
+        }
+        fn main() {
+            let word = Word::Label("yes".to_owned());
+            println!("{} {} {} {}", word == "yes", "no" != word, &word == "yes", Word::Empty != "");
+        }
+    """,
     "qualified_formatter_result": """
 struct Label(u32);
 impl core::fmt::Debug for Label {
@@ -1568,6 +1590,13 @@ fn main() {
 }
 
 INVALID = {
+    "reverse_comparison_with_uncovered_parameter": """
+        enum Local { One }
+        impl<T> PartialEq<Local> for T {
+            fn eq(&self, _: &Local) -> bool { true }
+        }
+        fn main() {}
+    """,
     "unsafe_function_pointer_call_requires_unsafe": """
 unsafe fn increment(n: i32) -> i32 { n + 1 }
 fn main() {

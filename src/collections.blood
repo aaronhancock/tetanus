@@ -7,8 +7,10 @@ fn Parser.hash_impl(mut p: Parser, owner: str) fails { Diagnostic } {
         let known = for b in p.imported { if b.ty == "#HashTrait" && b.name == name { break true } } else { false }
         if !known || p.trait_index(name).is_some() { fail p.error("expected a standard $name import") }
     }
-    let .Some(i) = p.record(owner) else { fail p.error("expected a local record for Hash") }
-    if p.records[i].derives.contains("Hash") { fail p.error("conflicting derived implementation") }
+    let derived = if p.record(owner) is .Some(i) { p.records[i].derives.contains("Hash") }
+        else if p.enum_index(type_name(owner)) is .Some(i) { p.enums[i].derives.contains("Hash") }
+        else { fail p.error("expected a local record or enum for Hash") }
+    if derived { fail p.error("conflicting derived implementation") }
     p.owner = owner.clone()
     p.expect("{")?
     let _ = p.attributes()?

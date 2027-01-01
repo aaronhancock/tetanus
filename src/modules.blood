@@ -693,6 +693,14 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
         let value_position = m.async_early &&
             (before == "(" || before == "," || before == "=" || before == "return") &&
             (after == ")" || after == "," || after == ";" || after == "}")
+        // Resolve a direct external path before rewriting local names.
+        // Keep any suffix for the ordinary associated-item parser.
+        if word == "alloc" && before != "use" && before != "::" && item.kind != "use" &&
+            sequence_at(ts,i+1,["::","string","::","String"]) && m.external_alloc(scope) {
+            output.push(ts[i+4].clone())
+            i += 5
+            continue
+        }
         // Standard alloc types re-exported by std use identical lowering.
         if word == "alloc" && before == "use" &&
             ((item.kind == "use" && i == item.keyword+1) ||

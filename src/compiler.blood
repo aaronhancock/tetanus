@@ -154,6 +154,7 @@ struct Parser {
     selectors: bool = false,
     local_box: str = "",
     category: str = "",
+    cow_str: str = "",
     edition2024: bool = false,
     regions: Regions = Regions {},
     cell_mode: bool = false,
@@ -249,6 +250,7 @@ struct Parser {
 }
 
 struct Expr {
+    null_store: bool = false,
     byte_backing: Option<ByteBacking> = .None,
     initialized_byte: bool = false,
     pinned_suffix: str = "",
@@ -1309,7 +1311,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         // parser. Qualified expressions also need the module resolver.
         if t.text == "mod" || (t.text == "crate" && !after_use) || t.kind == "dependency" { modules = true }
         after_use = t.text == "use"
-        if t.text == "deny" { deny = true }
+        if t.text == "deny" || t.text == "deref_nullptr" { deny = true }
         if t.text == "elided_lifetimes_in_paths" { lifetime_lint = true }
         if t.kind == "lifetime" && t.text.starts_with("'r#") { raw_lifetimes = true }
     }

@@ -20,6 +20,12 @@ fn borrowed_receiver(params: Vec<Binding>) -> bool {
 fn Parser.field_type(mut p: Parser, declared: Vec<str>, variant: bool) -> str fails { Diagnostic } {
     let begin = p.pos
     let ty = p.read_type()?
+    if p.cow_str != "" && ty == p.cow_str {
+        let labels = p.type_lifetimes(begin)
+        if labels.len() != 1 || labels[0] == "'_" || (!variant && labels[0] != "'static" && !declared.contains(labels[0])) {
+            fail error_at(p.tokens[begin],"Cow field requires a declared lifetime")
+        }
+    }
     if p.borrow_alias_region(begin) is .Some(label) {
         if label == "" { fail error_at(p.tokens[begin], "borrowed field needs an explicit lifetime") }
         if !variant && label != "'static" && !declared.contains(label) {

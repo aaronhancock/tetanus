@@ -176,7 +176,12 @@ priv fn Parser.string_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str
         "trim" | "trim_start" | "trim_end" => {
             p.expect(")")?
             if name == "is_ascii" { return expr("std.text.is_ascii($code)", "bool") }
-            if name == "to_owned" { return expr("($code).clone()", "String") }
+            if name == "to_owned" {
+                if p.cow_str != "" && recv.ty == "&str" {
+                    return expr("({ let text: view str = $code; text.to_owned() })","String")
+                }
+                return expr("($code).clone()", "String")
+            }
             if name.starts_with("trim") {
                 let left = name != "trim_end"
                 let right = name != "trim_start"

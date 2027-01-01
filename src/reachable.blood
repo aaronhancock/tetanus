@@ -434,7 +434,7 @@ priv fn item_lint(name: str) -> bool {
     name == "missing_debug_implementations" || name == "single_use_lifetimes" || name == "dead_code" ||
         name == "unused_mut" || name == "unreachable_code" || name == "unreachable_patterns" ||
         name == "non_camel_case_types" || name == "impl_trait_overcaptures" || name == "opaque_hidden_inferred_bound" ||
-        name == "late_bound_lifetime_arguments" || name == "warnings"
+        name == "late_bound_lifetime_arguments" || name == "deref_nullptr" || name == "warnings"
 }
 
 priv fn deny_lint(levels: Map<str, str>, name: str, default_warn: bool = false) -> bool {
@@ -444,10 +444,11 @@ priv fn deny_lint(levels: Map<str, str>, name: str, default_warn: bool = false) 
 
 fn has_item_lints(ts: Vec<lex.Token>) -> bool {
     for i in 0..ts.len() {
-        if ts[i].text == "deny" && i+2 < ts.len() && ts[i+1].text == "(" {
+        let level = ts[i].text
+        if (level == "deny" || level == "allow" || level == "warn") && i+2 < ts.len() && ts[i+1].text == "(" {
             let j = i+2
             while ts[j].kind == "id" {
-                if item_lint(ts[j].text) { return true }
+                if (level == "deny" && item_lint(ts[j].text)) || ts[j].text == "deref_nullptr" { return true }
                 if ts[j+1].text != "," { break }
                 j += 2
             }
@@ -521,8 +522,10 @@ fn item_lints(mut ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
         let overcaptures = deny_lint(local, "impl_trait_overcaptures")
         let inferred = deny_lint(local, "opaque_hidden_inferred_bound", true)
         let late_bound = deny_lint(local, "late_bound_lifetime_arguments", true)
+        let null_level = local.get("deref_nullptr") ?? "deny"
+        let allow_null = null_level == "allow" || (null_level == "warn" && !deny_lint(local, "warnings"))
         if item.implementation { method_levels = local.clone() }
-        if overcaptures || inferred || patterns || type_names || late_bound || (kind == "fn" && (unused_mut || unreachable)) {
+        if allow_null || overcaptures || inferred || patterns || type_names || late_bound || (kind == "fn" && (unused_mut || unreachable)) {
             for j in i..item.end {
                 ts[j].deny_unused_mut = unused_mut
                 ts[j].deny_unreachable = unreachable
@@ -531,6 +534,7 @@ fn item_lints(mut ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
                 ts[j].deny_patterns = patterns
                 ts[j].deny_type_names = type_names
                 ts[j].deny_late_bound_args = late_bound
+                ts[j].allow_null_deref = allow_null
             }
         }
         // Inherent impl headers and their closing braces are separate
