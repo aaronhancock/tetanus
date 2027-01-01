@@ -330,6 +330,7 @@ struct Expr {
     shared_field: str = "",
     slice_parent: str = "",
     raw_slice: bool = false,
+    shared_range: bool = false,
     entry_setup: str = "",
     entry_slot: str = "",
     cell_guard: str = "",
@@ -515,7 +516,8 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
                     borrowed = true
                     // A loan through Deref borrows the receiver, including
                     // when that receiver was passed by mutable reference.
-                    if access.starts_with("&mut ") && tracked_reference(p.locals[j].ty) {
+                    if access.starts_with("&mut ") && (tracked_reference(p.locals[j].ty) ||
+                        (p.locals[j].ty.starts_with("#BoundConst<") && p.locals[j].slice_origin.ends_with(".view_of()"))) {
                         access = "&${pointee(b.ty)}"
                     }
                 }

@@ -424,6 +424,30 @@ fn fixed_view(root: str, span: str, array: str) -> str {
     "$root[$span.start..][..${array_extent(array)}u64]"
 }
 
+// Only fixed storage and immutable slice bindings can name a stable
+// original view. A shared field is stored as a Vec in Blood. Validate
+// the actual record field before accepting its read-only projection.
+fn Parser.shared_backing(p: Parser, root: str, item: str, roots: Vec<str>) -> bool {
+    if root == "" || !copy_scalar(item) || item == "()" { return false }
+    for b in p.locals {
+        if b.name == "" { continue }
+        if b.code == root && !b.slice_binding {
+            if !b.writable && b.ty == "&[$item]" { return true }
+            if b.ty.starts_with("[$item;") { return true }
+        }
+        // A borrowed field can outlive an owned record. Re-reading its
+        // storage is only valid while the record itself cannot be replaced.
+        if !roots.contains(b.code) { continue }
+        if !root.starts_with("${b.code}.f_") || !root.ends_with(".view_of()") { continue }
+        let .Some(i) = p.record(pointee(b.ty)) else { continue }
+        if !p.records[i].union_members.is_empty() { continue }
+        for f in p.records[i].fields {
+            if f.ty == "&[$item]" && root == "${b.code}.${f.code}.view_of()" { return true }
+        }
+    }
+    false
+}
+
 fn Parser.slice_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
     let ty = pointee(recv.ty)
     let item = element(ty)
@@ -451,7 +475,7 @@ fn Parser.slice_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails {
             return Expr { code: "tt_cursor(${slice_bounds(recv)})", ty: "#ByteSlotsPtr",
                 slice_origin: storage, byte_backing: .Some(move backing), roots: borrow_roots(recv) }
         }
-        p.check_backing(root, at)?
+        if mutable || !p.shared_backing(root, item, recv.roots) { p.check_backing(root, at)? }
         p.expect(")")?
         let tag = if mutable { "#BoundMut" } else { "#BoundConst" }
         return Expr { code: "tt_cursor(${slice_bounds(recv)})", ty: "$tag<$item>", slice_origin: root }

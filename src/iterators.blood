@@ -473,10 +473,19 @@ fn Parser.iterator(mut p: Parser, recv: Expr, hint: str, statement: bool) -> Exp
         let step = "width_${p.pos}"
         let i = "chunk_${p.pos}"
         let lo = "offset_${p.pos}"
-        let code = "let $view = ${recv.code}; let $step = $width; assert $step != 0u64; "
+        let origin = ""
+        let span = ""
+        let code = "let $view = ${recv.code}; "
+        if (recv.shared_range || recv.named_place) && p.shared_backing(slice_root(recv), item, roots) {
+            origin = slice_root(recv)
+            let parent = "parent_${p.pos}"
+            code = "let $parent = ${slice_bounds(recv)}; let $view = $origin[$parent.start..$parent.end]; "
+            span = "tt_subrange($parent, $lo, $lo + $step)"
+        }
+        code.push("let $step = $width; assert $step != 0u64; ")
         code.push("for $i in 0u64..($view.len() / $step) { let $lo = $i * $step; ")
         return Expr { code, ty: "#AdaptedLoop<&[$item]>", entry_slot: "$view[$lo..($lo + $step)]",
-            shared_field: recv.shared_field.clone(), roots }
+            slice_origin: origin, slice_span: span, shared_field: recv.shared_field.clone(), roots }
     }
     let mutable = method.text == "iter_mut" ||
         (method.text == "into_iter" && recv.ty.starts_with("&mut "))

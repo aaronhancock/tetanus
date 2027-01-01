@@ -256,6 +256,32 @@ println!("{} {} {} {}", unsafe { slots[0].assume_init() },
 """
 
 VALID = {
+    "chunk_offsets_share_slice_backing": """
+struct Reader<'a> { bytes: &'a [u8], position: usize }
+fn start(position: usize) -> usize {
+    println!("start {position}");
+    position
+}
+impl<'a> Reader<'a> {
+    fn read(&mut self) {
+        let rest = &self.bytes[start(self.position)..];
+        let alias = rest;
+        self.position += 1;
+        for chunk in alias.chunks_exact(2) {
+            self.position = unsafe { chunk.as_ptr().offset_from(self.bytes.as_ptr()) } as usize;
+            let back = unsafe { rest.as_ptr().offset_from(chunk.as_ptr()) };
+            let tail = &chunk[1..];
+            let last = unsafe { tail.as_ptr().read() };
+            println!("{} {} {}", self.position, back, last);
+        }
+    }
+}
+fn main() {
+    let input = [3u8, 4, 5, 6, 7, 8];
+    let mut reader = Reader { bytes: &input, position: 1 };
+    reader.read();
+}
+""",
     "integer_bit_counts": """
 fn main() {
     let narrow = -3i8;
@@ -742,6 +768,13 @@ fn main() {
 """,
 }
 INVALID = {
+    "chunk_offset_requires_unsafe": """
+let data = [1u8, 2];
+let slice = &data[..];
+for chunk in slice.chunks_exact(1) {
+    let _ = chunk.as_ptr().offset_from(slice.as_ptr());
+}
+""",
     "borrowed_cursor_cannot_outlive_slice": """
 use core::marker::PhantomData;
 struct Cursor<'a> { start: *const u8, marker: PhantomData<&'a [u8]> }

@@ -897,7 +897,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
                 return Expr { code: v.code.clone(), ty, roots: borrow_roots(v), shared_owner: v.shared_owner.clone() }
             }
             let entry_owner = if p.entry_map(v.ty) != "" { v.exclusive_root.clone() } else { "" }
-            return Expr { code: v.code.clone(), ty, temporary_storage: storage, shared_field: v.shared_field.clone(), slice_origin: v.slice_origin.clone(), slice_span: v.slice_span.clone(), field_loans: v.field_loans.clone(), roots: if v.literal_num != "" { ["#static"] } else { borrow_roots(v) }, exclusive_root:entry_owner }
+            return Expr { code: v.code.clone(), ty, temporary_storage: storage, shared_range: v.shared_range, shared_field: v.shared_field.clone(), slice_origin: v.slice_origin.clone(), slice_span: v.slice_span.clone(), field_loans: v.field_loans.clone(), roots: if v.literal_num != "" { ["#static"] } else { borrow_roots(v) }, exclusive_root:entry_owner }
         }
         return expr(v.code, ty)
     }
@@ -1693,7 +1693,7 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str, mut_place: bool = false)
                 slice_span: span, byte_backing: v.byte_backing.clone(), slice_parent: slice_lender(v) }
         }
         return Expr { code: "$source[$first..$last]", ty: slice, writable, roots: borrow_roots(v),
-                      shared_field: v.shared_field.clone(), slice_origin: slice_root(v), slice_span: span, slice_parent: slice_lender(v) }
+                      shared_field: v.shared_field.clone(), shared_range: true, slice_origin: slice_root(v), slice_span: span, slice_parent: slice_lender(v) }
     }
     Expr { code: "$source[$first..$last]", ty: slice, roots: borrow_roots(v), shared_field: v.shared_field.clone() }
 }

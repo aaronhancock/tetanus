@@ -917,6 +917,17 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
             return "let $code: ${p.storage_type(value.ty)?} = ${value.code}; let offset_$code = 0u64"
         }
         if shared_slice(value.ty) && writable { return "let $code: ${p.storage_type(value.ty)?} = ${value.code}" }
+        if shared_slice(value.ty) && (value.shared_range || value.named_place) &&
+            p.shared_backing(slice_root(value), element(pointee(value.ty)), value.roots) {
+            // Bind the absolute span once. A bound may call a function
+            // or read a cursor modified after this statement.
+            let root = slice_root(value)
+            let span = "span_$code"
+            let slot = p.locals.len()-1
+            p.locals[slot].slice_origin = root.clone()
+            p.locals[slot].slice_span = span.clone()
+            return "let $span = ${slice_bounds(value)}; let $code = $root[$span.start..$span.end]"
+        }
         let base = value.ty.clone()
         while base.starts_with("&&") { base = pointee(base) }
         if base.starts_with("&[") { return "let $code = ${value.code}" }

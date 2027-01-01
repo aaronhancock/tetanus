@@ -723,7 +723,7 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
         }
         let before = if i > item.keyword { ts[i-1].text.clone() } else { "" }
         let after = ts[i+1].text
-        let value_position = m.async_early &&
+        let value_position =
             (before == "(" || before == "," || before == "=" || before == "return") &&
             (after == ")" || after == "," || after == ";" || after == "}")
         // Resolve a direct external path before rewriting local names.
@@ -821,7 +821,7 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
                 n -= 1
                 if locals[n].name == word && (after == "!") == (locals[n].ty == "standard_macro") &&
                     (!callable_name(locals[n].ty, locals[n].code) || after == "(" || after == "::" ||
-                     (value_position && unshadowed_function_value(ts, item, i))) {
+                     (m.async_early && value_position && unshadowed_function_value(ts, item, i))) {
                     let token = t.clone()
                     token.text = locals[n].code.clone()
                     if locals[n].ty == "api" { token.kind = "api" }
@@ -936,7 +936,7 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
         let declaration = i == item.identifier && item.kind != "impl"
         let callable = callable_name(target.kind, target.target)
         let unshadowed = !m.async_early || !callable || j != i || declaration || unshadowed_function_value(ts, item, i)
-        let function_use = unshadowed && (after == "(" || after == "::" || value_position)
+        let function_use = unshadowed && (after == "(" || after == "::" || (m.async_early && value_position))
         // A variable, parameter, method or field can share a function's spelling.
         // Only a call or a declaration belongs to the function namespace here.
         let lifetime_ref = i >= 3 && ts[i-2].kind == "lifetime" && ts[i-3].text == "&"
@@ -945,7 +945,13 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
         if j == i && !declaration && (target.kind == "mod" ||
             (callable && !function_use) || after == ":" ||
             (before == "let" && !constructor_pattern) || mut_binding) {
-            output.push(t.clone()); i += 1; continue
+            let token = t.clone()
+            // Keep local and pattern names intact. The callback parser
+            // consults this module item only after checking local bindings.
+            if target.kind == "fn" && value_position && before != "." {
+                token.callback_target = target.target.clone()
+            }
+            output.push(move token); i += 1; continue
         }
         if target.kind == "mod" { fail error_at(t, "expected an item in module path") }
         let token = ts[j].clone()

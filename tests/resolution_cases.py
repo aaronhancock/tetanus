@@ -487,6 +487,19 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "module_callback_and_local_shadow": """
+fn transform(value: i32) -> i32 { value - 10 }
+mod nested {
+    fn transform(value: i32) -> i32 { value + 10 }
+    fn call<F: FnOnce(i32) -> i32>(f: F, value: i32) -> i32 { f(value) }
+    pub fn run() -> i32 { call(transform, 2) }
+    pub fn shadow() -> i32 {
+        let transform = |value: i32| value + 20;
+        call(transform, 2)
+    }
+}
+fn main() { println!("{} {} {}", transform(2), nested::run(), nested::shadow()); }
+""",
     "projected_associated_items": """
 trait Source<'a> { type Item; }
 struct Owner;

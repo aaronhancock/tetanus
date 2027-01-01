@@ -1707,7 +1707,10 @@ fn Parser.callback_argument(mut p: Parser, pointer: bool, signature: str, stop: 
             code.push("let _ = ${value.code}; ")
             target = std.num.parse_u64(value.ty[7..]) ?? std.u64.MAX
         } else {
-            if target == std.u64.MAX { target = p.function(token.text) ?? std.u64.MAX }
+            if target == std.u64.MAX {
+                let path = if token.callback_target == "" { token.text.clone() } else { token.callback_target.clone() }
+                target = p.function(path) ?? std.u64.MAX
+            }
             let _ = p.take()?
         }
         if target >= p.functions.len() { fail error_at(token, "expected a closure or function") }
