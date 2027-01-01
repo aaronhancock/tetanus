@@ -35,6 +35,11 @@ if untested:
 
 
 REJECT = {
+    "map_unclonable_value": (
+        "use std::collections::BTreeMap; struct Entry { value: u32 } "
+        "fn main() { let mut map = BTreeMap::new(); map.insert(1, Entry { value: 2 }); "
+        "let _ = map.clone(); }"
+    ),
     "cyclic_iterator_item": "trait T: Iterator<Item = Option<Self::Item>> {} fn main() {}",
     "mutate_slice_during_skip_count": (
         "fn main() { let mut values = vec![1u8, 2]; "

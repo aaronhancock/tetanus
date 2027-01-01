@@ -16,6 +16,22 @@ fn map_len<S: BuildHasher>(map: &std::collections::HashMap<u32, i32, S>) -> usiz
 
 const LABELS: &[&str] = &["list", "deque"];
 
+struct MapEntry<T> { value: T }
+
+impl Clone for MapEntry<u64> {
+    fn clone(&self) -> Self { MapEntry { value: self.value.clone() } }
+}
+
+fn clone_map() {
+    let mut original: BTreeMap<u8, MapEntry<u64>> = BTreeMap::new();
+    original.insert(1, MapEntry { value: 42 });
+    let mut copy: BTreeMap<u8, MapEntry<u64>> = BTreeMap::new();
+    copy.clone_from(&original);
+    assert_eq!(copy.remove(&1).unwrap().value, 42);
+    assert_eq!(original.clone().len(), 1);
+    assert_eq!(original.len(), 1);
+}
+
 enum Node {
     Empty,
     Name(String),
@@ -188,6 +204,7 @@ impl<'a> Decode<'a> for &'a [u8] {
 }
 
 fn main() {
+    clone_map();
     let bytes = [3u8, 6];
     let decoded = <&[u8] as Decode>::decode(&bytes[..]).unwrap();
     assert_eq!(decoded[1], 6);

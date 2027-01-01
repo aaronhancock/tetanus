@@ -68,6 +68,67 @@ fn Parser.ordered_map_constructor(mut p: Parser, at: lex.Token, hint: str) -> Ex
     expr("tt_btree_new$args()", ty)
 }
 
+// Blood's structural clone has the same meaning when Rust would clone
+// every field structurally. Owned handles and custom Clone bodies need
+// separate dispatch, even when nested in a container.
+priv fn Parser.wrapper_clone_body(p: Parser, ty: str, record: Record) -> bool {
+    if record.tuple || record.fields.len() != 1 { return false }
+    let .Some(target) = p.function("${record.name}::clone") else { return false }
+    let method = p.functions[target]
+    if method.result != ty || method.params.len() != 1 || method.params[0].ty != "&$ty" { return false }
+    let start = method.start
+    if p.tokens[start].text != "{" || start+13 >= p.tokens.len() { return false }
+    let owner = p.tokens[start+1].text
+    if owner != record.name && owner != "Self" { return false }
+    let field = record.fields[0].name
+    if !sequence_at(p.tokens, start+2, ["{", field.clone(), ":", "self", ".", field.clone(), ".", "clone", "(", ")"]) {
+        return false
+    }
+    let end = if p.tokens[start+12].text == "," { start+13 } else { start+12 }
+    end+2 == method.end && sequence_at(p.tokens, end, ["}", "}"])
+}
+
+priv fn Parser.structural_clone(p: Parser, ty: str, visiting: Vec<str>) -> bool {
+    if ty.starts_with("&mut ") { return false }
+    let marker = p.trait_index("Clone").is_none() && (for i in 0..p.trait_impls.len() {
+        if p.trait_impls[i].name == "Clone" && p.match_impl(i, ty, "Clone", [], []).is_some() { break true }
+    } else { false })
+    let custom = marker || p.implements.contains("$ty:Clone")
+    if custom && p.record(ty).is_none() { return false }
+    if tracked_reference(ty) || (copy_scalar(ty) && !stored_fn(ty)) || ty == "String" { return true }
+    if visiting.contains(ty) { return true }
+    if visiting.len() >= 48 { return false }
+    let next = visiting.clone()
+    next.push(ty.clone())
+    if ty.starts_with("[") && !slice_type(ty) {
+        return p.structural_clone(element(ty), next)
+    }
+    if p.record(ty) is .Some(i) {
+        let record = p.records[i]
+        if !(if custom { p.wrapper_clone_body(ty, record) } else { record.derives.contains("Clone") }) ||
+            !record.union_members.is_empty() ||
+            p.destructors.contains(record.name) { return false }
+        let args = record.types_for(ty)
+        for field in record.fields {
+            if !p.structural_clone(substitute(field.ty, args), next) { return false }
+        }
+        return true
+    }
+    if p.enum_index(type_name(ty)) is .Some(i) {
+        let item = p.enums[i]
+        if !item.derives.contains("Clone") || p.destructors.contains(item.name) { return false }
+        let args = item.arguments(ty)
+        for variant in item.variants {
+            if variant.ty != "" && !p.structural_clone(substitute(variant.ty, args), next) { return false }
+        }
+        return true
+    }
+    if !(ty.starts_with("(") || ty.starts_with("Vec<") || ty.starts_with("Box<") ||
+        option_type(ty) || ty.starts_with("#BTreeMap<") || ty.starts_with("#BTreeSet<")) { return false }
+    for part in type_args(ty) { if !p.structural_clone(part, next) { return false } }
+    true
+}
+
 fn Parser.ordered_map_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
     let ty = pointee(recv.ty)
     let args = type_args(ty)
@@ -80,7 +141,7 @@ fn Parser.ordered_map_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr f
     let collection = if set { "BTreeSet" } else { "BTreeMap" }
     let name = if set { match at.text {
         "contains" => "contains_key", "into_iter" => if is_ref(recv.ty) { "keys" } else { "into_keys" }, "iter" => "keys",
-        "insert" | "remove" | "len" | "clear" | "is_empty" => at.text.clone(),
+        "insert" | "remove" | "len" | "clear" | "is_empty" | "clone" | "clone_from" => at.text.clone(),
         _ => fail error_at(at,"unsupported BTreeSet method"),
     } } else { at.text.clone() }
     let writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
@@ -88,6 +149,24 @@ fn Parser.ordered_map_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr f
         fail error_at(at, "'$name' requires a mutable $collection")
     }
     p.expect("(")?
+    if name == "clone" || name == "clone_from" {
+        if !p.structural_clone(ty, []) { fail error_at(at, "$collection clone requires supported Clone for each entry") }
+        if name == "clone" {
+            p.finish_args()?
+            return expr("($code).clone()", ty)
+        }
+        if !writable || recv.guard_frozen { fail error_at(at, "clone_from requires a mutable map or set") }
+        let mark = p.reservations.len()
+        p.reservations.push(code.clone())
+        let source = p.expression(0, "&$ty")?
+        p.reservations.truncate(mark)
+        require_type(at, "&$ty", source.ty)?
+        p.finish_args()?
+        if overlapping_fields(code, source.code) || source.roots.contains(code) {
+            fail error_at(at, "clone_from requires distinct source and destination places")
+        }
+        return expr("({ let copied = (${source.code}).clone(); $code = move copied })", "()")
+    }
     if name == "entry" {
         if !writable || unresolved_ordered_map(ty) || !p.native_ordered_key(args[0]) ||
             p.needs_drop(args[0])? || p.needs_drop(args[1])? || p.owns_files(args[1]) {
