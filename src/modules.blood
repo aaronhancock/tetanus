@@ -1124,6 +1124,12 @@ fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.
             }
         }
         if item.kind == "use" && standard_root && standard_module == "error" &&
+            item.end == item.keyword+5 && sequence_at(tokens,item.keyword+2,["::","error",";"]) {
+            m.register_name(tokens[item.keyword+3],ModuleName { owner:item.scope.clone(),
+                visible:item.visible.clone(),kind:"standard",target:"$root::error" })?
+            continue
+        }
+        if item.kind == "use" && standard_root && standard_module == "error" &&
             sequence_at(tokens,item.keyword+2,["::","error","::","Error"]) && tokens[item.keyword+6].text != "::" {
             m.read_standard_use(tokens,item,"error",root)?
             m.items.push(move item)

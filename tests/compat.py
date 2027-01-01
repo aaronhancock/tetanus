@@ -35,6 +35,16 @@ if untested:
 
 
 REJECT = {
+    "unimported_error_trait": (
+        '#[derive(Debug)] struct Failure; impl std::fmt::Display for Failure { '
+        "fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { "
+        'write!(f, "failure") } } impl Error for Failure {} fn main() {}'
+    ),
+    "short_self_slice_result": (
+        "trait Decode<'a>: Sized { fn decode(bytes: &[u8]) -> Result<Self, u8>; } "
+        "impl<'a> Decode<'a> for &'a [u8] { "
+        "fn decode(bytes: &[u8]) -> Result<Self, u8> { Ok(bytes) } } fn main() {}"
+    ),
     "unimported_io_write": (
         "struct Output; impl io::Write for Output { "
         "fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> { Ok(bytes.len()) } "

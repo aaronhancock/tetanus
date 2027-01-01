@@ -163,7 +163,35 @@ impl<'a> Sink<'a> for ByteCounter {
     type Error = u32;
 }
 
+#[derive(Debug)]
+struct DecodeError;
+
+impl fmt::Display for DecodeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "decode error")
+    }
+}
+
+impl std::error::Error for DecodeError {}
+
+trait Decode<'a>: Sized {
+    type Error: std::error::Error;
+    fn decode(bytes: &'a [u8]) -> Result<Self, Self::Error>;
+}
+
+impl<'a> Decode<'a> for &'a [u8] {
+    type Error = DecodeError;
+
+    fn decode(bytes: &'a [u8]) -> Result<Self, Self::Error> {
+        if bytes.is_empty() { Err(DecodeError) } else { Ok(bytes) }
+    }
+}
+
 fn main() {
+    let bytes = [3u8, 6];
+    let decoded = <&[u8] as Decode>::decode(&bytes[..]).unwrap();
+    assert_eq!(decoded[1], 6);
+    assert!(<&[u8] as Decode>::decode(&[]).is_err());
     let mut writer = ByteCounter { len: 0 };
     assert_eq!(write_prefix(&mut writer), 1);
     assert_eq!(writer.record(b"abcd").unwrap(), 5);

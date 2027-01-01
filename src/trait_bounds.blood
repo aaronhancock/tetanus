@@ -416,7 +416,7 @@ fn Parser.bound_includes(p: Parser, owner: str, given: str, need: str) -> bool {
             work.push(compound("Index", type_args(step)))
         }
         if p.trait_index(step).is_none() {
-            if step == "Error" && (need == "Display" || need == "Debug") { return true }
+            if (step == "Error" || step == "#StdError") && (need == "Display" || need == "Debug") { return true }
             if step == "Copy" && need == "Clone" { return true }
             if step == "Ord" && (need == "Eq" || need == "PartialOrd" || need == "PartialEq") { return true }
             if (step == "Eq" || step == "PartialOrd") && need == "PartialEq" { return true }
@@ -804,11 +804,20 @@ priv fn Parser.visit_trait(p: Parser, i: u64, mut marks: Vec<u8>, depth: u64) fa
     if marks[i] == 1 || depth > 64 { fail p.error("cyclic or deeply nested supertraits") }
     marks[i] = 1
     let builtin: Vec<str> = ["Copy", "Clone", "Debug", "Display", "Eq", "Ord", "PartialEq", "PartialOrd",
-                             "Send", "Sync", "Sized", "Unpin", "Default", "Iterator", "Index", "IndexMut"]
+                             "Send", "Sync", "Sized", "Unpin", "Default", "Iterator", "Index", "IndexMut", "#StdError"]
     for parent in p.traits[i].parents {
         let base = type_name(parent)
         if p.trait_index(base) is .Some(j) {
             p.visit_trait(j, mut marks, depth+1)?
+        } else if base == "From" || base == "Into" {
+            let args = type_args(parent)
+            if args.len() != 1 { fail p.error("expected one type parameter for '$base'") }
+            let env = p.traits[i].generic.clone()
+            env.push(Binding { name:"Self", code:"", ty:"" })
+            let placeholders = env.clone()
+            for k in 0..placeholders.len() { placeholders[k].ty = "()" }
+            p.declared_type(args[0],env,p.traits[i].name,0)?
+            p.validate_field(args[0],env,placeholders)?
         } else if !builtin.contains(base) && !callable_type(parent) && !arithmetic_bound(base) && borrow_method(base) == "" {
             fail p.error("unknown supertrait '$base'")
         }

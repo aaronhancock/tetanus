@@ -181,7 +181,17 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
                 outlives.push(i)
             } else {
                 parent_lifetimes.push(p.type_lifetimes(p.pos))
+                let standard_error = (p.at("std") || p.at("core")) && sequence_at(p.tokens,p.pos+1,["::","error","::","Error"])
+                let imported_error = for b in p.imported {
+                    if b.ty == "#ErrorTrait" && b.name != "_" && b.name == p.peek() && b.private_scope == p.tokens[p.pos].scope {
+                        break true
+                    }
+                } else { false }
                 let parent = p.bound_name()?
+                if standard_error || imported_error {
+                    if !type_args(parent).is_empty() { fail p.error("Error has no type arguments") }
+                    parent = "#StdError"
+                }
                 if callable_type(parent) { p.indirect = true }
                 parents.push(parent)
             }
@@ -782,7 +792,11 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
             }
             p.signature_trait = name.clone()
             p.signature_regions = regions.owner_args.clone()
+            if p.tokens[owner_start].text == "&" && explicit_lifetime(p.tokens[owner_start+1]) {
+                p.signature_borrow = p.tokens[owner_start+1].text.clone()
+            }
             let n = p.trait_signature(inherited)?
+            p.signature_borrow = ""
             p.signature_trait = ""
             p.signature_regions.clear()
             p.functions[n].unsafe_fn = unsafe_fn
@@ -885,6 +899,10 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
     }
     for index in methods {
         p.functions[index].regions.owner_args = owner_regions.clone()
+        if shared_slice(owner) && p.tokens[owner_start].text == "&" && explicit_lifetime(p.tokens[owner_start+1]) &&
+            result_slice(p.functions[index].result) && p.functions[index].regions.output == p.tokens[owner_start+1].text {
+            p.functions[index].regions.owner_args.push(p.tokens[owner_start+1].text.clone())
+        }
         p.functions[index].impl_trait = name.clone()
     }
     p.trait_impls.push(TraitImpl { name: name.clone(), owner: owner.clone(),

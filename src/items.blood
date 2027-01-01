@@ -1206,7 +1206,11 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
         }
         return
     }
-    if standard && (part == "error" || part == "char" || part == "slice" || part == "str" || part == "mem" || part == "fmt" || part == "ops" || part == "iter") && p.eat(";") { return }
+    if standard && part == "error" && p.eat(";") {
+        p.imported.push(Binding {name:part,code:"",ty:"#ErrorModule",private_scope:p.tokens[p.pos-2].scope.clone()})
+        return
+    }
+    if standard && (part == "char" || part == "slice" || part == "str" || part == "mem" || part == "fmt" || part == "ops" || part == "iter") && p.eat(";") { return }
     if standard && p.eat("::") {
         if origin == "std" && part == "collections" { return p.hash_import()? }
         if part == "ops" && p.eat("*") {

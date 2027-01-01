@@ -86,7 +86,10 @@ fn Parser.builtin_bound(p: Parser, ty: str, bound: str) -> bool {
         return ty == "File" || ty == "TcpStream" || ty == "&TcpStream" || ty == "&[u8]" ||
             ty == "BufReader<File>" || ty == "BufReader<&TcpStream>"
     }
-    if parse_error_type(ty) || ty == "IoError" {
+    if bound == "#StdError" {
+        return parse_error_type(ty) || ty == "IoError" || ty == "#FmtError" || p.implements.contains("$ty:Error")
+    }
+    if parse_error_type(ty) || ty == "IoError" || ty == "#FmtError" {
         if bound == "Error" || bound == "Display" || bound == "Debug" { return true }
     }
     if ty == "#TryFromIntError" || ty == "#Infallible" {

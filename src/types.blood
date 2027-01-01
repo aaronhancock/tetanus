@@ -75,6 +75,8 @@ fn Parser.standard_type_name(p: Parser, ty: str, at: lex.Token, depth: u64) -> s
 }
 
 fn compound(name: str, args: Vec<str>) -> str {
+    // The error type may become concrete only after projecting Self::Error.
+    if name == "Result" && args.len() == 2 && args[0] == "()" && args[1] == "#FmtError" { return "FmtResult" }
     // An explicit default hasher and the omitted default denote one Rust type.
     if name == "HashSet" && args.len() == 2 && args[1] == "#RandomState" { return "HashSet<${args[0]}>" }
     if name == "HashMap" && args.len() == 3 && args[2] == "#RandomState" { return "HashMap<${args[0]}, ${args[1]}>" }
@@ -677,7 +679,9 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
         let name = p.ident()?
         return p.box_signature(name)?
     }
-    if p.at("dyn") && p.tokens[p.pos + 1].text != "error" && p.tokens[p.pos + 1].text != "Error" {
+    let qualified_error = p.at("dyn") && (p.tokens[p.pos+1].text == "std" || p.tokens[p.pos+1].text == "core") &&
+        sequence_at(p.tokens,p.pos+2,["::","error","::","Error"])
+    if p.at("dyn") && !qualified_error && p.tokens[p.pos + 1].text != "error" && p.tokens[p.pos + 1].text != "Error" {
         let _ = p.take()?
         let names = p.late_parameters()?
         let start = p.pos
@@ -812,7 +816,6 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
             return p.default_type(compound(name, args))
         }
         if args.len() != want { fail p.error("wrong number of type arguments for '$name'") }
-        if name == "Result" && args[0] == "()" && args[1] == "#FmtError" { return "FmtResult" }
         return compound(name, args)
     }
     for arg in p.substitutions {

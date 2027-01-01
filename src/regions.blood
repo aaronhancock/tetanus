@@ -369,6 +369,12 @@ fn Parser.function_regions(p: Parser, generic: u64, args: u64, arrow: u64, param
             }
             if r.output_args.len() != 2 { fail p.error("expected two lifetimes in the optional split result") }
         }
+        // Result<Self, E> in an impl for &'a [T] retains the impl's
+        // outer borrow even if the associated function takes no receiver.
+        if p.signature_borrow != "" && result_slice(result) && type_args(result)[0] == p.owner &&
+            sequence_at(p.tokens,arrow+1,["Result","<","Self",","]) {
+            r.output_args = [p.signature_borrow.clone()]
+        }
         let collection = reference_collection(result) || p.result_slice_value(result)
         if collection || (result.starts_with("Option<&") && tracked_reference(type_args(result)[0])) {
             if (result == "#IoSlice" || result.starts_with("#TreeCursor<")) && (r.output_args.is_empty() || r.output_args[0] == "'_") {
