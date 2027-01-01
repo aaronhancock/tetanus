@@ -103,11 +103,15 @@ fn Parser.split_parameter(p: Parser, f: Function, at: lex.Token) -> str fails { 
             } else if b.ty == f.result || element(pointee(b.ty)) == item || byte_slot_reborrow(b.ty, f.result) {
                 if origin != "" { fail error_at(at, "ambiguous mutable slice origin") }
                 origin = b.code.clone()
+            } else if mutable_slice(f.result) && p.storage_enum(pointee(b.ty), item, at)?.is_some() {
+                if origin != "" { fail error_at(at, "ambiguous mutable slice origin") }
+                origin = b.code.clone()
             } else if p.record(pointee(b.ty)) is .Some(index) {
                 let record = p.records[index]
                 for field in record.fields {
                     let ty = p.concrete_type(field.ty, record.types_for(pointee(b.ty)), at)?
-                    if !ty.starts_with("[") || slice_type(ty) || element(ty) != item { continue }
+                    if !(ty.starts_with("[") && !slice_type(ty) && element(ty) == item) &&
+                        !(mutable_slice(f.result) && p.storage_enum(ty, item, at)?.is_some()) { continue }
                     if origin != "" { fail error_at(at, "ambiguous mutable slice origin") }
                     origin = "${b.code}.${field.code}"
                 }
@@ -198,7 +202,7 @@ fn Parser.check_backing(p: Parser, root: str, at: lex.Token) fails { Diagnostic 
             for f in record.fields {
                 if root != "${b.code}.${f.code}" { continue }
                 let ty = p.concrete_type(f.ty, record.types_for(pointee(b.ty)), at)?
-                if ty.starts_with("[") && !slice_type(ty) { return }
+                if (ty.starts_with("[") && !slice_type(ty)) || p.storage_enum(ty, "", at)?.is_some() { return }
             }
         }
     }
@@ -681,4 +685,54 @@ fn Parser.storage_member(mut p: Parser, value: Expr, at: lex.Token) -> Expr fail
     }
     if value.initialized_byte { return expr(value.code, ty) }
     expr("({ let .Some(item) = ${value.code} else { assert false }; item })", ty)
+}
+
+// A checked span into a borrowed enum is resolved on each access. The
+// discriminant cannot change until the borrow ends.
+fn Parser.storage_enum(p: Parser, ty: str, expected: str, at: lex.Token) -> Option<u64> fails { Diagnostic } {
+    let .Some(i) = p.enum_index(type_name(ty)) else { return .None }
+    let e = p.enums[i]
+    if e.variants.is_empty() || !e.multi.is_empty() || p.destructors.contains(e.name) { return .None }
+    let item = expected.clone()
+    let args = e.arguments(ty)
+    for v in e.variants {
+        let candidate = substitute(v.ty, args)
+        if !candidate.starts_with("Vec<") && !candidate.starts_with("[") && !candidate.contains("#Projection") {
+            return .None
+        }
+        let payload = p.concrete_type(candidate, args, at)?
+        if !payload.starts_with("Vec<") && (!payload.starts_with("[") || slice_type(payload)) { return .None }
+        if item == "" { item = element(payload) }
+        if element(payload) != item || !copy_scalar(item) { return .None }
+    }
+    .Some(i)
+}
+
+fn Parser.slice_enum(p: Parser, root: str, item: str, at: lex.Token) -> Option<u64> fails { Diagnostic } {
+    if p.enums.is_empty() { return .None }
+    for b in p.locals {
+        if root == b.code { return p.storage_enum(pointee(b.ty), item, at)? }
+        if !root.starts_with("${b.code}.f_") { continue }
+        let owner = pointee(b.ty)
+        let .Some(i) = p.record(owner) else { continue }
+        let r = p.records[i]
+        for field in r.fields {
+            if root == "${b.code}.${field.code}" {
+                return p.storage_enum(p.concrete_type(field.ty, r.types_for(owner), at)?, item, at)?
+            }
+        }
+    }
+    .None
+}
+
+fn enum_access(e: Enumeration, root: str, span: str, index: str, op: str = "", value: str = "") -> str {
+    let arms: Vec<str> = []
+    let head = if op == "" { "" } else { "let assigned = $value; " }
+    let mode = if op == "" { "" } else { "move " }
+    for v in e.variants {
+        let action = if op == "" { "payload[offset]" }
+            else { "{ defer $root = .${v.code}(move payload); payload[offset] $op assigned }" }
+        arms.push(".${v.code}(payload) => $action")
+    }
+    "({ ${head}let offset = tt_index($span, $index); match $mode$root { ${std.text.join(arms, ", ")} } })"
 }

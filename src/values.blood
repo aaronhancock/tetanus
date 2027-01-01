@@ -995,6 +995,10 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         return expr("($code).$name(${value.code})", "bool")
     }
     p.expect(")")?
+    if recv.slice_span != "" && (name == "len" || name == "is_empty") && p.slice_enum(recv.slice_origin, element(ty), at)?.is_some() {
+        let result = if name == "len" { "part.end - part.start" } else { "part.end == part.start" }
+        return expr("({ let part = ${recv.slice_span}; $result })", if name == "len" { "usize" } else { "bool" })
+    }
     if name == "len" && (string || vector || array) { return expr("($code).len()", "usize") }
     if name == "is_empty" && (string || vector || array) { return expr("(($code).len() == 0u64)", "bool") }
     if name == "clone" && p.cell_mode && p.cell_release(ty, "value", 0)? != "" {

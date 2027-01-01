@@ -164,7 +164,63 @@ impl<A: Array, I: SliceIndex<[A::Item]>> IndexMut<I> for Buffer<A> {
 }
 """
 
+ENUM_SLICE_BACKING = """
+use std::ops::{Deref, DerefMut, Index, IndexMut};
+use std::slice::SliceIndex;
+
+enum Store<T> { Inline([T; 4]), Heap(Vec<T>) }
+struct Buffer<T> { data: Store<T>, len: usize }
+impl<T> Deref for Buffer<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        match &self.data {
+            Store::Inline(values) => &values[..self.len],
+            Store::Heap(values) => &values[..self.len],
+        }
+    }
+}
+impl<T> DerefMut for Buffer<T> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        println!("deref {}", self.len);
+        match &mut self.data {
+            Store::Inline(values) => { println!("inline"); &mut values[..self.len] }
+            Store::Heap(values) => { println!("heap"); &mut values[..self.len] }
+        }
+    }
+}
+impl<T, I: SliceIndex<[T]>> Index<I> for Buffer<T> {
+    type Output = I::Output;
+    fn index(&self, index: I) -> &I::Output { &(**self)[index] }
+}
+impl<T, I: SliceIndex<[T]>> IndexMut<I> for Buffer<T> {
+    fn index_mut(&mut self, index: I) -> &mut I::Output {
+        println!("index");
+        &mut (&mut **self)[index]
+    }
+}
+"""
+
 POSITIVE = {
+    "mutable_slice_projects_either_enum_variant": ENUM_SLICE_BACKING + """
+fn bump(values: &mut [i32]) {
+    values[0] += 1;
+    println!("bump {}", values[0]);
+}
+fn exercise(buffer: &mut Buffer<i32>) {
+    let values = &mut buffer[..];
+    values[1] = 99;
+    bump(&mut values[1..2]);
+    println!("{} {}", values.len(), values[1]);
+    let again = &mut buffer[..];
+    println!("{}", again[1]);
+}
+fn main() {
+    let mut inline: Buffer<i32> = Buffer { data: Store::Inline([10, 20, 30, 40]), len: 2 };
+    let mut heap: Buffer<i32> = Buffer { data: Store::Heap(vec![11, 22, 33, 44, 55]), len: 5 };
+    exercise(&mut inline);
+    exercise(&mut heap);
+}
+""",
     "drop_through_associated_array_full_range": FULL_RANGE_INDEX + """
 impl<A: Array> Drop for Buffer<A> {
     fn drop(&mut self) {
@@ -695,6 +751,14 @@ fn main() {
 }
 
 INVALID = {
+    "cannot_change_variant_while_borrowing_its_slice": ENUM_SLICE_BACKING + """
+fn main() {
+    let mut buffer: Buffer<i32> = Buffer { data: Store::Inline([10, 20, 30, 40]), len: 2 };
+    let slice = &mut buffer[..];
+    buffer.data = Store::Heap(vec![1, 2]);
+    println!("{}", slice[0]);
+}
+""",
     "borrowed_full_range_prevents_overlapping_write": FULL_RANGE_INDEX + """
 fn project(buffer: &mut Buffer<i32>) -> &mut [i32] {
     &mut buffer[..]

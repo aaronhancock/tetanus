@@ -1330,6 +1330,11 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str, mut_place: bool = false)
             return Expr { code: "${v.slice_origin}[tt_index(${v.slice_span}, $first)]", ty: item, writable,
                 indexed: true, initialized_byte: true, roots: borrow_roots(v) }
         }
+        if v.slice_span != "" && p.slice_enum(v.slice_origin, item, at)? is .Some(i) {
+            let read = enum_access(p.enums[i], v.slice_origin, v.slice_span, first)
+            return Expr { code: read, ty: item, writable, indexed: true, slice_origin: v.slice_origin.clone(),
+                          slice_span: v.slice_span.clone(), element_index: first, roots: v.roots.clone() }
+        }
         if writable && !text && p.result.starts_with("&mut ") && !mutable_slice(p.result) {
             let root = slice_root(v)
             let offset = "tt_index(${slice_bounds(v)}, $first)"

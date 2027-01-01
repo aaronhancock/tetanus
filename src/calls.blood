@@ -385,6 +385,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     } else { false })
     let object_setup = ""
     let shared_views: Vec<(str, str)> = []
+    let storage: Option<(u64, str, str)> = .None
     let box_views: Vec<(str, str)> = []
     let borrowed_fields: Vec<str> = []
     let restore = ""
@@ -780,6 +781,10 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             let slot = "argument_${p.pos}"
             object_setup.push("let $slot = ${mode_for(ty)}${p.by_value(value)}; ")
             args.push("${mode_for(ty)}$slot")
+        } else if f.params.len() == 1 && mutable_slice(ty) && value.slice_span != "" && !is_ref(f.result) &&
+                  p.slice_enum(value.slice_origin, element(pointee(ty)), at)? is .Some(owner) {
+            storage = .Some((owner, value.slice_origin.clone(), value.slice_span.clone()))
+            args.push("mut payload[part.start..part.end]")
         } else if slice_window != "" {
             args.push("mut $slice_origin[$slice_window.start..$slice_window.end]")
         } else if p.byte_record_field(ty) != "" || p.byte_slots_input(ty, f.result) { args.push(p.byte_record_argument(value, ty, f.result, at, mut object_setup)?) }
@@ -884,6 +889,15 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     }
     if pointer_contract.starts_with("#FnPtrStatic") || (f.regions.output == "'static" && loan_input == std.u64.MAX) { roots = ["#static"] }
     let invoke = "$code(${std.text.join(args, ", ")})$suffix"
+    if storage is .Some(view) {
+        if !p.region_free_result(result) { fail error_at(at, "enum slice reborrow must not escape the call") }
+        let (owner, root, span) = view
+        let arms: Vec<str> = []
+        for v in p.enums[owner].variants {
+            arms.push(".${v.code}(payload) => { defer $root = .${v.code}(move payload); $invoke }")
+        }
+        invoke = "({ let part = $span; match move $root { ${std.text.join(arms, ", ")} } })"
+    }
     if object_setup != "" { invoke = "({ ${object_setup}let answer = $invoke; ${restore}answer })" }
     let n = shared_views.len()
     while n > 0 {
