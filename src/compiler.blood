@@ -655,6 +655,13 @@ fn Parser.signature(mut p: Parser, inherited: Vec<(str, str)> = [], index_mut: b
             calls.push("deref")
             calls.push("deref_mut")
         }
+        // Formatting syntax implicitly invokes Display and Debug. Keep
+        // errors and panic output on the original formatter call edge.
+        if p.at("!") && (t.text == "format" || t.text == "write" || t.text == "writeln") {
+            calls.push("fmt")
+            calls.push("debug_fmt")
+        }
+        if t.text == "to_string" && p.at("(") { calls.push("fmt") }
         if t.text == "reverse" && p.at("(") { calls.push("deref_mut") }
         if t.text == "mut" && p.at("*") { calls.push("deref_mut") }
         if t.text == "drop_in_place" && (p.at("(") || p.at("::")) { calls.push("drop") }

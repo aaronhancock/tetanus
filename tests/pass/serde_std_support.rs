@@ -1,6 +1,7 @@
 use core::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, LinkedList, VecDeque};
 use std::ffi::{CString, OsString};
+use std::fmt::{self, Write};
 use std::hash::{BuildHasher, RandomState};
 use std::num::{NonZeroI32, Saturating, Wrapping};
 use std::ops::{Bound, RangeInclusive};
@@ -73,6 +74,31 @@ fn time_and_bounds() {
     println!("{} {}", parse::<u16>("42").unwrap(), parse::<u16>("-1").is_err());
 }
 
+struct Counter {
+    len: usize,
+}
+
+impl Write for Counter {
+    fn write_str(&mut self, value: &str) -> fmt::Result {
+        if self.len + value.len() > 3 {
+            return Err(fmt::Error);
+        }
+        self.len += value.len();
+        Ok(())
+    }
+}
+
+fn formatting() {
+    let text = format_args!("a{{b}}");
+    println!("{}", text.as_str().unwrap());
+
+    let mut counter = Counter { len: 0 };
+    let first = counter.write_str("é").is_ok();
+    let overflow = counter.write_str("xx").is_err();
+    let last = counter.write_str("!").is_ok();
+    println!("{} {} {} {}", first, overflow, last, counter.len);
+}
+
 fn main() {
     collections();
     let mut map: HashMap<u32, i32, RandomState> = HashMap::new();
@@ -98,4 +124,5 @@ fn main() {
     println!("{:?}", view.as_bytes());
     println!("{:?}", filename.into_vec());
     time_and_bounds();
+    formatting();
 }

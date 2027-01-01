@@ -1053,7 +1053,7 @@ With the [pinned archive](../tests/UPSTREAM.md#reproduce) in place, run `make pr
 
 ### Priorities
 
-Of the 458 false rejections, 139 involve traits or `impl Trait`. All 12 valid unsafe examples pass, but these cover only a small subset of unsafe Rust. Prioritize those gaps and the four source-only dependency failures below. Preserve the [per-case comparisons](../tests/upstream-standalone.csv) while adding coverage beyond the current 15 topics.
+Of the 61 current false rejections, 27 are in the traits and `impl Trait` topic directories. All 12 valid unsafe examples in the filtered corpus pass. Preserve the [per-case comparisons](../tests/upstream-standalone.csv) while extending coverage to more unsafe Rust, the remaining source-only dependency cases and the upstream suites outside the current 15 topics.
 
 ### Untested upstream suites
 
@@ -1091,7 +1091,7 @@ The trusted path uses Cargo for resolution and validation. The executable in eac
 | itoa 1.0.19 | Buffer formatting with signed and unsigned integers | Both callers pass from Rust source, including a separate build of the emitted Blood. The full upstream test suite remains unmeasured. |
 | memchr 2.8.4 | Forward, reverse and substring byte searches, missing and empty matches | The normal registry run uses scalar search. Source translation of the base caller gets through borrowed byte cursor records and callbacks, then stops at a raw pointer cast used for vector alignment. The extended caller gets through enum variants containing borrowed and boxed slices and the unsafe function pointer alias. It first stops at a `#[non_exhaustive]` enum. |
 | smallvec 1.16.7 | Typed creation, append, indexing, reversal, pop and conversion | The base and extended callers pass with `--source-only --extended smallvec` and rebuild as standalone Blood. The extended caller exercises the inline-to-heap transition, reversal, pop and conversion into `Vec`. The normal registry run tests the Blood API path, and the full upstream SmallVec suite remains unmeasured. |
-| serde_json 1.0.157 | Decode typed integers, booleans and integer vectors, encode a vector, reject malformed input | Uses Blood JSON and its error type. Custom Serde implementations and exact error details are unverified. Source translation resolves the generic `DeserializeSeed` method's associated error type. It first stops at a `Display::fmt` implementation that can panic in `serde_core`. |
+| serde_json 1.0.157 | Decode typed integers, booleans and integer vectors, encode a vector, reject malformed input | Uses Blood JSON and its error type. Custom Serde implementations and exact error details are unverified. Source translation gets through literal formatting arguments, fallible format writers and float type constants. It first stops at an AArch64 SIMD import in the `zmij` float-formatting dependency. |
 | tokio 1.55.0 with `sync` | Send, try to receive, close, handle a failed send and drop endpoints | The standard and extended one-shot callers pass directly from Rust source with `--source-only --extended tokio` and rebuild in isolated Blood packages. The normal registry run also exercises the Blood API path. Tokio's executor and broader crate coverage remain unverified. |
 
 Eligibility for API lowering requires `--trusted --reachable`, the crates.io identity, a pinned version, the local Cargo registry source directory, and matching fingerprints for the manifest, build script if present and every file under `src`. The emitter labels these operations. Local modules and imports take precedence over dependency aliases. [Guard tests](../tests/registry_guards.py) cover changed vendor sources, patches, local names, Cargo rejection and opt-out behavior. Configuration queries for target CPU features and supported atomic widths can invoke `rustc --print cfg`. Projecting items from a dependency using `#![no_std]` does not establish bare-metal support.
@@ -1107,6 +1107,8 @@ On Unix, supported `OsString` operations preserve arbitrary bytes, including emb
 The compiler supports unshared scalar `RwLock` values with immediate reads, exclusive `get_mut` access and consuming `into_inner`. Shared locks, retained guards and poisoning behavior require additional runtime support. `Duration` preserves Rust's seconds and nanoseconds through the supported arithmetic. The supported `SystemTime` values start at the Unix epoch. Integer range fields and constructors work for the tested half-open, inclusive and one-sided ranges.
 
 Generic trait methods can refer to associated types declared on traits that appear later in the source. The compiler compares renamed method parameters and deduplicates equivalent paths through supertraits. Two instantiations of a trait with different arguments can still make a projection ambiguous.
+
+Literal-only `format_args!` values can be reused and passed as `fmt::Arguments`. Captured operands still need deferred formatting support. The [standard-library comparison](../tests/pass/serde_std_support.rs) checks that a custom `fmt::Write` implementation returns its error without advancing its byte count.
 
 For scalar vectors with tracked capacity, `Vec::into_raw_parts` transfers the allocation and `Vec::from_raw_parts` consumes that transfer once. The [memory comparisons](../tests/memory_cases.py) cover multiple outstanding allocations, unchanged pointer identity after recovery, growth, aligned pointers for empty vectors and a trap on double recovery.
 
@@ -1131,7 +1133,7 @@ python3 tests/registry_cases.py --source-only
 make upstream
 ```
 
-The last two commands intentionally fail while their measured gaps remain. The source-only run still expands the two macro callers and passes six of ten. See [upstream setup](../tests/UPSTREAM.md) for the pinned archive and [standalone results](../tests/upstream-standalone.csv) for current disagreements.
+The source-only run passes eight of ten pinned callers, including the two that require macro expansion. The `memchr` and `serde_json` callers remain blocked on the stock toolchain. The [upstream setup](../tests/UPSTREAM.md) identifies the pinned archive, and the [standalone results](../tests/upstream-standalone.csv) record the current disagreements.
 
 ## Performance criteria
 

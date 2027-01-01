@@ -203,7 +203,7 @@ fn blood_type(ty: str) -> str {
     }
     if ty.starts_with("#Sequence<") { return "(Vec<${blood_type(type_args(ty)[0])}>, u64, bool)" }
     if ty == "()" || ty == "bool" { return ty.clone() }
-    if ty == "String" || ty == "&str" || ty == "str" || ty == "Formatter" { return "str" }
+    if ty == "#FmtArguments" || ty == "String" || ty == "&str" || ty == "str" || ty == "Formatter" { return "str" }
     if shared_fn_id(ty) is .Some(id) { return "Box<TtCallable$id>" }
     if ty.starts_with("#Callable") { return "Tt${ty[1..]}" }
     if type_name(ty) == "dyn #Any" { return "TtAny" }
@@ -215,7 +215,7 @@ fn blood_type(ty: str) -> str {
     if split_result(ty) { return "(TtSpan, TtSpan)" }
     if ty.starts_with("#Const<") { return blood_type(type_args(ty)[0]) }
     if ty == "#Error" || boxed_error(ty) { return "str" }
-    if ty == "FmtResult" { return "()" }
+    if ty == "#FmtError" || ty == "FmtResult" { return "()" }
     if is_ref(ty) { return blood_type(pointee(ty)) }
     if os_type(ty) { return os_target(ty) }
     if integer.valid(ty) { return integer.target(ty) }
@@ -331,6 +331,19 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
         let args = p.type_list()?
         if args.len() != 1 { fail p.error("expected one Bound payload type") }
         return compound(p.range_bound,args)
+    }
+    let fmt_args = if (p.at("std") || p.at("core")) && sequence_at(p.tokens,p.pos+1,["::","fmt","::","Arguments"]) { 5u64 }
+        else if sequence_at(p.tokens,p.pos,["fmt","::","Arguments"]) { 3u64 }
+        else if (for b in p.imported { if b.ty == "#FmtArguments" && b.name == p.peek() && b.private_scope == p.tokens[p.pos].scope { break true } } else { false }) { 1u64 }
+        else { 0u64 }
+    if fmt_args > 0 {
+        p.pos += fmt_args
+        if p.eat("<") {
+            if p.take()?.kind != "lifetime" { fail p.error("expected one Arguments lifetime") }
+            let _ = p.eat(",")
+            p.close_type()?
+        }
+        return "#FmtArguments"
     }
     let (range_name,range_skip) = p.range_path(p.tokens[p.pos],p.pos+1)
     if range_name != "" {
@@ -866,7 +879,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
     }
     if os_type(ty) { return }
     if ty == "#TaskContext" { return }
-    if ty == "Formatter" || ty == "FmtResult" || parse_error_type(ty) || ty == "Vec<_>" { return }
+    if ty == "#FmtError" || ty == "#FmtArguments" || ty == "Formatter" || ty == "FmtResult" || parse_error_type(ty) || ty == "Vec<_>" { return }
     if integer.valid(ty) || scalar_type(ty) || ty == "bool" || ty == "String" || ty == "&str" || ty == "()" { return }
     if is_ref(ty) { p.validate_type(pointee(ty))?; return }
     if ty.starts_with("[") {

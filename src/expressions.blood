@@ -1044,6 +1044,23 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
                 else if hint.is_empty() { "" } else { "<${p.storage_type(hint)?}>" }
             return expr("tt_panic$ty($text)", "!")
         }
+        if name == "format_args" {
+            // Only literal Arguments may become a string. Formatting a
+            // captured value here would run Display too early and too few times.
+            p.expect("(")?
+            let token = p.take()?
+            if token.kind != "str" { fail error_at(token,"expected format string literal") }
+            let parts = try { literal.format(literal.decode(token.text)?)? } catch {
+                literal.Invalid { message } => fail error_at(token,message)
+            }
+            let text = ""
+            for part in parts {
+                if part.kind != "text" { fail error_at(token,"format_args with captured operands requires deferred rendering") }
+                text.push(part.text)
+            }
+            p.finish_args()?
+            return expr(literal.quote(text),"#FmtArguments")
+        }
         if name == "dbg" { return p.debug_macro(t, hint)? }
         if name == "vec" {
             p.expect("[")?
@@ -1166,6 +1183,14 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     if option_variant(name) { return p.option_constructor(t, hint)? }
     if p.at("::") {
         if name == "ErrorKind" { return expr(p.io_kind()?, "IoKind") }
+        if (name == "std" || name == "core") && sequence_at(p.tokens,p.pos,["::","fmt","::","Error"]) {
+            p.pos += 4
+            return expr("()", "#FmtError")
+        }
+        if name == "fmt" && sequence_at(p.tokens,p.pos,["::","Error"]) {
+            p.pos += 2
+            return expr("()", "#FmtError")
+        }
         if (name == "std" || name == "core") && is_float(p.tokens[p.pos+1].text) {
             p.pos += 1
             let ty = p.take()?.text

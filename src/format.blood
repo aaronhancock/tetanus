@@ -338,6 +338,7 @@ fn Parser.render(p: Parser, code: str, source: str, spec: literal.Spec,
     }
     let debug = spec.mode.ends_with("?")
     if spec.mode != "" && !debug { fail error_at(at, "unsupported format for '$ty'") }
+    if ty == "#FmtArguments" { return code.clone() }
     if ty == "char" { return padded(scalar_show(code, ty, debug), false, spec) }
     if ty == "bool" { return padded("std.text.show($code)", false, spec) }
     if string_type(ty) || ty == "str" {
@@ -429,7 +430,8 @@ priv fn Parser.format_value(mut p: Parser, parts: Vec<literal.Part>, move args: 
         let ty = pointee(args[i].value.ty)
         if atomic_format_place(args[i].value) { continue }
         let view_type = if boxed_error(ty) || mutex_item(ty) != "" { ": view ${blood_type(ty)}" } else { "" }
-        out.push("${pad}let arg$i$view_type = ${args[i].value.code}\n")
+        let code = if ty == "#FmtArguments" { "(${args[i].value.code}).clone()" } else { args[i].value.code.clone() }
+        out.push("${pad}let arg$i$view_type = $code\n")
     }
     if p.cell_mode {
         for i in 0..args.len() {
@@ -605,8 +607,9 @@ test "format rejects unavailable traits and missing count arguments" {
 fn Parser.display_value(p: Parser, code: str, ty: str, at: lex.Token) -> str fails { Diagnostic } {
     let .Some(i) = p.function("$ty::fmt") else { fail error_at(at, "missing Display::fmt") }
     let f = p.functions[i]
-    if !f.generic.is_empty() || f.io { fail error_at(at, "unsupported Display method") }
-    "({ let rendered: str = \"\"; ${target_fn(f, i)}($code, mut rendered); rendered })"
+    if !f.generic.is_empty() { fail error_at(at, "unsupported Display method") }
+    let suffix = if f.io { "?" } else { "" }
+    "({ let rendered: str = \"\"; ${target_fn(f, i)}($code, mut rendered)$suffix; rendered })"
 }
 
 test "decimal slots reserve a bounded initial capacity without changing formatting" {

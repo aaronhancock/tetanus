@@ -879,6 +879,12 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     if method_call && p.function("$owner::$name") is .Some(i) {
         return p.invoke(i, at, .Some(recv.clone()), hint)?
     }
+    if method_call && name == "write_str" && p.function("$owner::fmt#write_str") is .Some(i) {
+        if !(for b in p.imported { if b.ty == "#FmtWrite" && b.private_scope == at.scope { break true } } else { false }) {
+            fail error_at(at, "fmt::Write must be in scope")
+        }
+        return p.invoke(i, at, .Some(recv.clone()), hint)?
+    }
     if integer.valid(ty) && p.at("(") {
         let symbol = match name {
             "add" => "+", "sub" => "-", "mul" => "*", "div" => "/", "rem" => "%",
@@ -914,6 +920,18 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         if is_float(ty) { body.push("if a != a || b != b { .None } else { .Some($compare) }") }
         else { body.push(".Some($compare)") }
         return expr("({ $body; order })", "Option<TtOrdering>")
+    }
+    if recv.ty == "&mut Formatter" && (name == "write_str" || name == "write_fmt") {
+        p.expect("(")?
+        let text = p.arg_code(if name == "write_str" { "&str" } else { "#FmtArguments" })?
+        p.finish_args()?
+        let propagate = p.result == "FmtResult" && p.eat("?")
+        return expr("${recv.code}.push($text)",if propagate { "()" } else { "FmtResult" })
+    }
+    if ty == "#FmtArguments" && name == "as_str" {
+        p.expect("(")?
+        p.expect(")")?
+        return expr("Option.Some<str>((${recv.code}).clone())","Option<&str>")
     }
     if recv.ty == "&mut Formatter" && (name == "debug_tuple" || name == "debug_struct") { return p.debug_builder(recv, at)? }
     if method_call && ((name == "fuse" && p.user_iterator(ty)) || (ty.starts_with("#Fuse<") && name == "next")) {

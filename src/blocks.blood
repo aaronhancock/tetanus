@@ -8,6 +8,7 @@ fn Record.has_text_slice(record: Record) -> bool {
 // A conditional Copy implementation applies to the specialized Rust type.
 // Deriving Copy on the entire Blood record would also copy non-Copy instances.
 fn Parser.by_value(p: Parser, v: Expr) -> str {
+    if v.ty == "#FmtArguments" { return "(${v.code}).clone()" }
     let clone_record = p.record(v.ty) is .Some(i) && (v.ty.contains("<") || p.records[i].has_text_slice())
     if (clone_record || (v.ty.starts_with("#Hidden") && v.ty.contains("<")) || (v.named_place && option_slice(v.ty))) && p.copy_capture(v.ty) {
         return "(${v.code}).clone()"
@@ -19,7 +20,7 @@ fn Parser.by_value(p: Parser, v: Expr) -> str {
 // binding of an owned value transfers ownership, even if the new name is dead.
 fn stored_value(v: Expr) -> str {
     if v.ty.starts_with("#FnItem") { return v.code.clone() }
-    if v.ty == "&str" || v.ty.starts_with("&[u8;") { return "(${v.code}).clone()" }
+    if v.ty == "#FmtArguments" || v.ty == "&str" || v.ty.starts_with("&[u8;") { return "(${v.code}).clone()" }
     if integer_pointer(v.ty) { return v.code.clone() }
     if (!v.ty.starts_with("&mut ") && copy_scalar(pointee(v.ty))) || v.ty.starts_with("[") {
         return v.code.clone()
