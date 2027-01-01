@@ -199,6 +199,8 @@ priv fn Parser.macro_item(mut p: Parser, arm: MacroArm, name: str, end: u64) -> 
         if repeated && p.eat(")") && (p.eat("*") || p.eat("+") || p.eat("?")) { continue }
         if !p.at("$$") || p.tokens[p.pos+1].text != "(" { break }
     }
+    // thread_local! expands to items, even when wrapped by a textual macro.
+    if sequence_at(p.tokens, p.pos, ["::", "std", "::", "thread_local", "!"]) { return true }
     if p.pos+5 < end && sequence_at(p.tokens, p.pos, ["$$", "crate", "::"]) &&
         sequence_at(p.tokens, p.pos+4, ["!", "{"]) { return true }
     if p.at("$$") && p.tokens[p.pos+1].text != "(" {

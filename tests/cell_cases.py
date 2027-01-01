@@ -11,6 +11,50 @@ from textwrap import dedent
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAMS = {
+    "thread_local_qualified_macro_and_late_initializer": """
+        use std::cell::Cell;
+        use std::thread::{self, AccessError};
+
+        macro_rules! key {
+            ($($item:tt)+) => { ::std::thread_local! { $($item)+ } }
+        }
+
+        struct Context { budget: Cell<Budget> }
+        key! {
+            static CONTEXT: Context = const {
+                Context { budget: Cell::new(Budget::initial()) }
+            };
+        }
+
+        fn budget<R>(f: impl FnOnce(&Cell<Budget>) -> R) -> Result<R, AccessError> {
+            CONTEXT.try_with(|ctx| f(&ctx.budget))
+        }
+
+        #[derive(Clone, Copy)]
+        struct Budget(Option<u8>);
+        impl Budget { const fn initial() -> Budget { Budget(None) } }
+
+        fn add(amount: u8) -> u8 {
+            budget(|slot| {
+                let before = budget(|nested| nested.get().0.unwrap_or(1)).unwrap();
+                slot.set(Budget(Some(before + amount)));
+                slot.get().0.unwrap()
+            }).unwrap()
+        }
+
+        fn nested_error() -> Result<Result<(), u8>, AccessError> {
+            CONTEXT.try_with(|ctx| Err(ctx.budget.get().0.unwrap()))
+        }
+
+        fn main() {
+            let main = add(2);
+            let first = thread::spawn(|| add(5)).join().unwrap();
+            let second = thread::spawn(|| add(7)).join().unwrap();
+            let last = add(1);
+            println!("{} {} {} {}", main, first, second, last);
+            println!("{}", nested_error().unwrap().unwrap_err());
+        }
+    """,
     "thread_local_isolation": """
         use std::cell::Cell;
         use std::thread;

@@ -722,6 +722,7 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>) fails { Diagn
 
 fn Parser.collect(mut p: Parser) fails { Diagnostic } {
     let imports: Vec<u64> = []
+    let local_keys: Vec<u64> = []
     while !p.at("") {
         if p.eat(";") { continue }
         let derives = p.attributes()?
@@ -786,7 +787,11 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
             }
             else { p.impl_block(false)? }
         }
-        else if p.tokens[p.pos].thread_local { p.thread_local_item()? }
+        else if p.tokens[p.pos].thread_local {
+            local_keys.push(p.pos)
+            p.pos = p.outer_token(p.pos, p.tokens.len()-1, ";")
+            p.expect(";")?
+        }
         else if p.at("static") && p.tokens[p.pos+1].text == "mut" {
             p.pos += 2
             p.mutable_static()?
@@ -807,6 +812,8 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
         p.impl_block(entry.1, .Deferred)?
     }
     if !p.delayed_impls.is_empty() { fail p.error("unresolved trait in implementation") }
+    // A key may depend on a record or const method declared in a later module.
+    for i in local_keys { p.pos = i; p.thread_local_item()? }
     p.check_constant_templates()?
     p.pos = end
     if !p.destructors.is_empty() {

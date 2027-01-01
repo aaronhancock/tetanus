@@ -375,7 +375,17 @@ fn Parser.cell_support(mut p: Parser, source: str) -> str fails { Diagnostic } {
     let out = "\nstruct TtHeap { ${std.text.join(fields, ", ")} }\n"
     let initial = "TtHeap { ${std.text.join(init, ", ")} }"
     let make = if seed == "" { initial.clone() } else { "let heap = $initial; ${seed}move heap" }
-    out.push("fn tt_heap() -> TtHeap { $make }\n")
+    let services = ""
+    if seed != "" && (for i in 0..p.functions.len() {
+        if seed.contains("${target_fn(p.functions[i], i)}(") { break true }
+    } else { false }) {
+        // Translated const functions still declare the program's services.
+        services = p.services.clone()
+        for provider in p.native_providers() { services.push(", $provider") }
+        if p.has_statics() { services.push(", TtStatics") }
+    }
+    let needs = if services == "" { "" } else { " needs { ${services[2..]} }" }
+    out.push("fn tt_heap() -> TtHeap$needs { $make }\n")
     out.push("fn tt_finish(move heap: TtHeap) { ${release_locals}let TtHeap { ${std.text.join(names, ", ")} } = move heap; $end }\n")
     out.push(r#"
 struct TtHandle { id: u64 }
