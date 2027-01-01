@@ -475,6 +475,14 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     }
     if t.kind == "api" { return p.library_call(t, hint)? }
     let name = t.text
+    if t.kind == "id" {
+        let (neon,extra) = p.neon_path(t,p.pos)
+        if neon_op(neon) && (extra != 0 || (p.function(name).is_none() &&
+            !(for b in p.locals { if b.name == name { break true } } else { false }))) {
+            p.pos += extra
+            return p.neon_call(neon,t)?
+        }
+    }
     if t.kind == "poll_driver" {
         p.expect("(")?
         let automatic = p.arg_code("bool")?

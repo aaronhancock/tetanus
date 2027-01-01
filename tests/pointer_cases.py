@@ -1,6 +1,7 @@
-"""Compare valid scalar pointer operations and exercise Blood-only guards."""
+"""Compare pointer operations and exercise Blood-only guards."""
 import argparse
 from pathlib import Path
+import platform
 import subprocess
 import tempfile
 
@@ -867,6 +868,38 @@ unsafe { let _ = std::str::from_utf8_unchecked(&*(s as *const [MaybeUninit<u8>] 
     "overlap": "let mut a = [2,3,4]; let p = a.as_mut_ptr(); unsafe { p.copy_to_nonoverlapping(p.add(1),2); }",
     "negative": "let a = [2,3]; unsafe { println!(\"{}\", a.as_ptr().offset(-1).read()); }",
 }
+
+
+if platform.machine().lower() in {"aarch64", "arm64"}:
+    VALID["neon_forwarded_load_and_lane_ops"] = """
+use core::arch::aarch64::{uint8x16_t, vgetq_lane_u8, vld1q_u8 as load_bytes};
+use std::arch::aarch64::{vpmaxq_u8, vreinterpretq_u16_u8, vshrn_n_u16,
+    vreinterpret_u64_u8, vget_lane_u64};
+
+#[target_feature(enable = "neon")]
+unsafe fn load(ptr: *const u8) -> uint8x16_t { load_bytes(ptr) }
+unsafe fn relay(ptr: *const u8) -> uint8x16_t { load(ptr) }
+
+fn main() {
+    let bytes = b"_abcdefghijklmnop";
+    unsafe {
+        let a = relay(bytes.as_ptr().add(1));
+        let b = load(bytes.as_ptr());
+        let pairs = vpmaxq_u8(a, b);
+        let narrow = vshrn_n_u16::<4>(vreinterpretq_u16_u8(pairs));
+        println!("{} {} {}", vgetq_lane_u8(a, 0), vgetq_lane_u8(a, 15),
+                 vget_lane_u64(vreinterpret_u64_u8(narrow), 0));
+    }
+}
+"""
+    INVALID["neon_load_requires_unsafe"] = """
+use core::arch::aarch64::vld1q_u8;
+fn main() { let bytes = [1u8; 16]; let _ = vld1q_u8(bytes.as_ptr()); }
+"""
+    GUARDS["neon_load_cannot_cross_window"] = """
+let bytes = [1u8; 16];
+unsafe { let _ = std::arch::aarch64::vld1q_u8(bytes.as_ptr().add(1)); }
+"""
 
 
 def check(driver, work):

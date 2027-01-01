@@ -1,0 +1,139 @@
+namespace tetanus
+
+fn native_neon() -> bool {
+    if std.os.host_arch_raw() is .Some(arch) { return match arch { .Aarch64 => true, .X86_64 => false } }
+    false
+}
+
+fn neon_type(name:str) -> bool {
+    name == "uint8x16_t" || name == "uint16x8_t" || name == "uint64x2_t" || name == "uint8x8_t" || name == "uint64x1_t"
+}
+
+fn neon_op(name:str) -> bool {
+    match name {
+        "vdupq_n_u8" | "vld1q_u8" | "vceqq_u8" | "vandq_u8" | "vorrq_u8" |
+        "vreinterpretq_u16_u8" | "vreinterpretq_u64_u8" | "vreinterpret_u64_u8" |
+        "vshrn_n_u16" | "vget_lane_u64" | "vgetq_lane_u64" | "vpmaxq_u8" | "vgetq_lane_u8" => true,
+        _ => false,
+    }
+}
+
+fn Parser.neon_import(mut p: Parser) fails { Diagnostic } {
+    if !native_neon() { fail p.error("expected an AArch64 host") }
+    p.pos += 4
+    let group = p.eat("{")
+    while true {
+        let token = p.take()?
+        let name = token.text
+        if !neon_type(name) && !neon_op(name) && name != "*" { fail error_at(token,"unknown AArch64 import") }
+        let local = if name != "*" && p.eat("as") { p.ident()? } else { name.clone() }
+        if local != "_" { p.imported.push(Binding { name:local,code:name.clone(),ty:"#NeonImport",private_scope:token.scope.clone() }) }
+        if !group || !p.eat(",") || p.at("}") { break }
+    }
+    if group { p.expect("}")? }
+    p.expect(";")?
+}
+
+fn Parser.neon_path(p: Parser, token:lex.Token, start:u64) -> (str,u64) {
+    if (token.text == "std" || token.text == "core") && start+5 < p.tokens.len() &&
+        sequence_at(p.tokens,start,["::","arch","::","aarch64","::"]) && native_neon() {
+        return (p.tokens[start+5].text.clone(),6)
+    }
+    for b in p.imported {
+        if b.ty != "#NeonImport" || b.private_scope != token.scope { continue }
+        if b.name == token.text { return (b.code.clone(),0) }
+        if b.name == "*" && (neon_op(token.text) || neon_type(token.text)) { return (token.text.clone(),0) }
+    }
+    ("",0)
+}
+
+fn Parser.neon_call(mut p: Parser, op:str, at:lex.Token) -> Expr fails { Diagnostic } {
+    if p.unsafe_depth == 0 { fail error_at(at,"AArch64 NEON call requires unsafe") }
+    let narrow = op == "vshrn_n_u16"
+    let immediate = narrow || op.starts_with("vget")
+    let generic = immediate && p.eat("::")
+    let t = at.clone()
+    if generic {
+        p.expect("<")?
+        t = p.take()?
+        p.expect(">")?
+    }
+    p.expect("(")?
+    if op == "vld1q_u8" {
+        let ptr = p.expression(0,"")?
+        p.finish_args()?
+        if !backed_ptr(ptr.ty) || type_args(ptr.ty)[0] != "u8" || ptr.slice_origin == "" { fail error_at(at,"expected a bounded byte pointer") }
+        let root = ptr.slice_origin
+        if p.slot_owner(root,"u8") != "" { fail error_at(at,"expected contiguous array storage") }
+        p.check_backing(root,at)?
+        let span = p.initialized_span(root,"tt_take(${ptr.code},16u64)")
+        return expr("({ let part = $span; std.simd.u8x16.load_slice($root,part.start) })","#uint8x16_t")
+    }
+    if op == "vdupq_n_u8" {
+        let byte = p.arg_code("u8")?
+        p.finish_args()?
+        return expr("std.simd.u8x16.splat($byte)","#uint8x16_t")
+    }
+    let input = match op {
+        "vreinterpret_u64_u8" => "#uint8x8_t",
+        "vshrn_n_u16" => "#uint16x8_t",
+        "vget_lane_u64" => "#uint64x1_t",
+        "vgetq_lane_u64" => "#uint64x2_t",
+        _ => "#uint8x16_t",
+    }
+    let a = p.arg_code(input)?
+    if op.starts_with("vreinterpret") {
+        p.finish_args()?
+        let output = match op {
+            "vreinterpret_u64_u8" => "#uint64x1_t",
+            "vreinterpretq_u64_u8" => "#uint64x2_t",
+            _ => "#uint16x8_t",
+        }
+        return expr(a,output)
+    }
+    if immediate {
+        if !generic { p.expect(",")?; t = p.take()? }
+        let lane = std.num.parse_u64(t.text) ?? fail error_at(t,"expected a constant lane or shift")
+        p.finish_args()?
+        if narrow {
+            if lane == 0 || lane > 8 { fail error_at(t,"invalid narrowing shift") }
+            return expr("tt_neon_pack($a,0u64,${lane}u64)","#uint8x8_t")
+        }
+        let count = if op == "vgetq_lane_u8" { 16u64 } else if op == "vgetq_lane_u64" { 2u64 } else { 1u64 }
+        if lane >= count { fail error_at(t,"invalid lane") }
+        if count == 1 { return expr(a,"u64") }
+        if count == 2 { return expr("tt_neon_pack($a,${lane*8}u64,0u64)","u64") }
+        return expr("std.simd.u8x16.lane($a,${lane}u64)","u8")
+    }
+    p.expect(",")?
+    let b = p.arg_code("#uint8x16_t")?
+    p.finish_args()?
+    let code = match op {
+        "vceqq_u8" => "std.simd.u8x16.select(($a) == ($b),std.simd.u8x16.splat(255u8),std.simd.u8x16.splat(0u8))",
+        "vpmaxq_u8" => "tt_neon_pairmax($a,$b)",
+        "vandq_u8" => "(($a) & ($b))",
+        "vorrq_u8" => "(($a) | ($b))",
+        _ => fail error_at(at,"unsupported NEON operation"),
+    }
+    expr(code,"#uint8x16_t")
+}
+
+const NEON_SUPPORT: str = r#"
+fn tt_neon_pack(x:simd<u8,16>, offset:u64, shift:u64) -> u64 {
+    let bytes = std.simd.u8x16.to_array(x)
+    let bits = 0u64
+    for lane in 0u64..8u64 {
+        let i = if shift == 0 { offset + lane } else { lane*2 }
+        let value = if shift == 0 { bytes[i].to_u64() } else { (bytes[i].to_u64() | (bytes[i+1].to_u64() << 8)) >> shift }
+        bits = bits | ((value & 255u64) << (lane*8))
+    }
+    bits
+}
+fn tt_neon_pairmax(a:simd<u8,16>, b:simd<u8,16>) -> simd<u8,16> {
+  let tbl=std.simd.u8x16.from_array([0u8,2,4,6,8,10,12,14,0,2,4,6,8,10,12,14])
+  let odd=std.simd.u8x16.wrapping_add(tbl,std.simd.u8x16.splat(1u8))
+  let x=std.simd.u8x16.max(std.simd.u8x16.swizzle(a,tbl),std.simd.u8x16.swizzle(a,odd))
+  let y=std.simd.u8x16.max(std.simd.u8x16.swizzle(b,tbl),std.simd.u8x16.swizzle(b,odd))
+  std.simd.u8x16.alignr(x,y,8)
+}
+"#

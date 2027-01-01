@@ -399,6 +399,7 @@ fn Parser.check_backing(p: Parser, root: str, at: lex.Token) fails { Diagnostic 
     if p.allocations && p.slot_owner(root,"") != "" { return }
     for b in p.locals {
         if b.name == "" { continue }
+        if b.bounded_input && root == "bytes_${b.code}" { return }
         if b.code == root || (root == "${b.code}.0" && pointee(b.ty).starts_with("#MaybeUninit<[")) { return }
         if b.byte_backing is .Some(pair) && root != "" && byte_backing_root(pair) == root { return }
         if root.starts_with("${b.code}.f_") && p.record(pointee(b.ty)) is .Some(index) {

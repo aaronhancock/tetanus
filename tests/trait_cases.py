@@ -299,6 +299,67 @@ fn endpoints<T>() -> (Writer<T>, Reader<T>) {
 """
 
 VALID = {
+    "unsafe_trait_method_and_early_associated_constant": """
+trait Read {
+    type Item;
+    const WIDTH: u32;
+    unsafe fn read(&self) -> Self::Item;
+}
+struct Item<T>(T);
+impl<T: Copy> Read for Item<T> {
+    const WIDTH: u32 = 3;
+    type Item = T;
+    unsafe fn read(&self) -> T { self.0 }
+}
+fn main() {
+    let x = Item(42i32);
+    unsafe { println!("{} {}", x.read(), Item::<i32>::WIDTH); }
+}
+""",
+    "standard_reexports_through_facades": """
+pub mod facade {
+    mod shared { pub use std::*; }
+    use core::fmt::{self, Display};
+    pub use self::shared::cmp::Reverse;
+    pub use self::shared::ffi::CStr;
+    pub use self::shared::net;
+    pub use core::result::Result as Answer;
+    pub use std::error::Error as StdError;
+    pub use std::io::{Bytes, Read};
+
+    #[derive(Debug)]
+    pub struct Closed;
+    impl Display for Closed {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "closed") }
+    }
+    impl StdError for Closed {}
+
+    pub fn number() -> Answer<i32, Closed> {
+        use self::fmt::Write;
+        Answer::Ok(42)
+    }
+}
+type Address = facade::net::Ipv4Addr;
+fn main() {
+    let result = facade::number();
+    match result {
+        facade::Answer::Ok(value) => println!("{}", value),
+        facade::Answer::Err(error) => println!("{}", error),
+    }
+}
+""",
+    "block_alloc_crate_import": """
+extern crate alloc;
+mod data {
+    pub fn value() -> i32 {
+        use alloc::vec::Vec;
+        let mut values: Vec<i32> = Vec::new();
+        values.push(42);
+        values[0]
+    }
+}
+fn main() { println!("{}", data::value()); }
+""",
     "associated_argument_from_expected_result": """
 trait Source { type Item; }
 struct Words;
@@ -1419,6 +1480,19 @@ fn main() {
 }
 
 INVALID = {
+    "unsafe_trait_method_requires_unsafe_impl_method": """
+trait Read { unsafe fn read(&self); }
+struct Item;
+impl Read for Item { fn read(&self) {} }
+fn main() {}
+""",
+    "unknown_standard_facade_member": """
+mod facade { mod shared { pub use std::*; } pub use self::shared::fmt::NotAnItem; }
+fn main() {}
+""",
+    "block_alloc_requires_the_external_crate": """
+fn main() { use alloc::vec::Vec; let _: Vec<i32> = Vec::new(); }
+""",
     "enum_variant_fields_forbid_visibility_modifier": """
 pub enum Entry { Item { pub value: i32 } }
 fn main() {}

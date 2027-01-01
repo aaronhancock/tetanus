@@ -542,6 +542,14 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             callback.clone()
         } else if expected == "&#Waker" { p.expression(0, "#WakerBorrowArgument")? }
         else { p.expression(0, suggestion)? }
+        if f.params[i].bounded_input {
+            if !backed_ptr(value.ty) || type_args(value.ty)[0] != "u8" || value.slice_origin == "" ||
+                p.slot_owner(value.slice_origin,"u8") != "" || p.inline_mask(value.slice_origin) != "" {
+                fail error_at(first,"expected a pointer into initialized byte storage")
+            }
+            p.check_backing(value.slice_origin,first)?
+            value.ty = expected.clone()
+        }
         if p.allocations && expected.starts_with("#AddrConst<") && value.ty.starts_with("#BoundConst<") && p.inline_mask(value.slice_origin) != "" {
             let item = type_args(value.ty)[0]
             value.ty = "#AddrConst<$item>"
@@ -818,6 +826,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         } else if slice_window != "" {
             args.push("mut $slice_origin[$slice_window.start..$slice_window.end]")
         } else if p.byte_record_field(ty) != "" || p.byte_slots_input(ty, f.result) { args.push(p.byte_record_argument(value, ty, f.result, at, mut object_setup)?) }
+        else if f.params[i].bounded_input { args.push("${value.code}, ${value.slice_origin}") }
         else if pinned_slice_binding(ty) { args.push(pinned_slice_argument(value, at)?) }
         else { args.push("${mode_for(ty)}${p.by_value(value)}") }
         if !p.eat(",") { p.expect(")")?; break }

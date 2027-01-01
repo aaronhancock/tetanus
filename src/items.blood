@@ -2,6 +2,7 @@ namespace tetanus
 
 fn Parser.attributes(mut p: Parser, pattern: bool = false) -> Vec<str> fails { Diagnostic } {
     let result: Vec<str> = []
+    let neon = false
     while p.eat("#") {
         let inner = p.eat("!")
         p.expect("[")?
@@ -84,6 +85,9 @@ fn Parser.attributes(mut p: Parser, pattern: bool = false) -> Vec<str> fails { D
             p.pos += 2
             let _ = p.eat(",")
             p.expect(")")?
+        } else if name == "target_feature" && !inner && native_neon() && sequence_at(p.tokens,p.pos,["(","enable","=","\"neon\"",")"]) {
+            p.pos += 5
+            neon = true
         } else if name == "track_caller" && !inner {
             // No observable location until Location::caller is supported.
             if !sequence_at(p.tokens, p.pos, ["]", "fn"]) && !sequence_at(p.tokens, p.pos, ["]", "pub", "fn"]) {
@@ -102,6 +106,12 @@ fn Parser.attributes(mut p: Parser, pattern: bool = false) -> Vec<str> fails { D
             while !p.at("]") { let _ = p.take()? }
         } else { fail p.error("unsupported attribute '$name'") }
         p.expect("]")?
+    }
+    if neon {
+        let start = p.pos
+        if p.at("pub") { let _ = p.member_scope()? }
+        if !sequence_at(p.tokens,p.pos,["unsafe","fn"]) { fail p.error("NEON target feature requires an unsafe function here") }
+        p.pos = start
     }
     result
 }
@@ -1000,6 +1010,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
         return p.import_variants(i)?
     }
     let standard = origin == "std" || origin == "core"
+    if standard && sequence_at(p.tokens, p.pos, ["arch","::","aarch64","::"]) { return p.neon_import()? }
     if standard && sequence_at(p.tokens, p.pos, ["sync", "::", "atomic", "::", "{"]) { return p.standard_group()? }
     if standard && sequence_at(p.tokens, p.pos, ["sync", "::", "atomic"]) { return p.atomic_import()? }
     if standard && sequence_at(p.tokens, p.pos, ["sync", "::", "{"]) { return p.standard_group()? }
@@ -1197,7 +1208,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             return
         }
         if (part == "task" && name == "Poll") ||
-            (part == "iter" && (name == "FromIterator" || name == "Extend" || name == "IntoIterator" || name == "FusedIterator")) ||
+            (part == "iter" && (name == "Rev" || name == "FromIterator" || name == "Extend" || name == "IntoIterator" || name == "FusedIterator")) ||
             (part == "ops" && (name == "RangeBounds" || name == "Range")) ||
             (part == "slice" && name == "SliceIndex") ||
             (part == "arch" && name == "asm") || (part == "error" && name == "Error") ||
@@ -1626,6 +1637,10 @@ fn Parser.rust_width(p: Parser, ty: str, at: lex.Token, depth: u64) -> u64 fails
 }
 
 priv fn Parser.rust_layout(p: Parser, ty: str, at: lex.Token, depth: u64, align_only: bool) -> RustLayout fails { Diagnostic } {
+    if ty.starts_with("#uint") && neon_type(ty[1..]) {
+        let bytes = if ty == "#uint8x8_t" || ty == "#uint64x1_t" { 8u64 } else { 16u64 }
+        return RustLayout { size: bytes, align: bytes }
+    }
     if depth >= p.layout_limit || ty.len() > 65536 { fail error_at(at, "recursive layout") }
     if ty.starts_with("#Hidden") { return p.rust_layout(type_args(ty)[0], at, depth+1, align_only)? }
     if ty == "()" || ty.starts_with("#FnItem") || ty.starts_with("#PhantomData<") {

@@ -162,6 +162,10 @@ priv fn ModuleTable.read_standard_use(mut m: ModuleTable, ts: Vec<lex.Token>, it
     if i != item.end-1 { fail error_at(ts[i], "expected ';' after std::$module import") }
 }
 
+priv fn direct_io_export(name: str) -> bool {
+    name == "Error" || name == "Result" || name == "SeekFrom" || name == "IoSlice"
+}
+
 priv fn standard_export(module: str, name: str) -> bool {
     if module == "atomic" { return atomic_export(name) }
     if module == "atomic_ordering" { return atomic_orders().contains(name) }
@@ -180,11 +184,24 @@ priv fn standard_export(module: str, name: str) -> bool {
     }
     if module == "result" { return name == "Result" }
     if module == "hint" { return name == "spin_loop" || name == "black_box" || name == "unreachable_unchecked" }
-    if module == "io" { return name == "Error" || name == "Result" || name == "SeekFrom" || name == "IoSlice" }
+    if module == "io" { return io_import(name) || name == "Bytes" }
     if module == "mem" { return name == "MaybeUninit" }
     if module == "cell" { return name == "UnsafeCell" }
     if module == "panic" { return unwind_marker(name) }
-    if module == "ops" { return name == "Drop" }
+    if module == "cmp" { return name == "Ordering" || name == "Reverse" }
+    if module == "error" { return name == "Error" }
+    if module == "ffi" { return name == "CStr" || name == "CString" || name == "OsStr" || name == "OsString" }
+    if module == "fmt" {
+        return name == "Debug" || name == "Display" || name == "Formatter" ||
+            name == "Write" || name == "Result" || name == "Error" || name == "Arguments"
+    }
+    if module == "num" { return name == "Wrapping" || name == "Saturating" }
+    if module == "net" { return network_name(name) != name }
+    if module == "ops" {
+        return name == "Drop" || name == "Bound" || name == "Range" || name == "RangeFrom" ||
+            name == "RangeTo" || name == "RangeInclusive"
+    }
+    if module == "time" { return name == "Duration" || name == "SystemTime" || name == "UNIX_EPOCH" }
     if module == "marker" {
         return name == "PhantomData" || name == "Unpin" || name == "Sized" || name == "Send" || name == "Sync"
     }
@@ -435,6 +452,15 @@ priv fn executor_import(ts: Vec<lex.Token>, at: u64) -> bool {
         sequence_at(ts, at, ["use", "futures_lite", "::", "future", "::", "block_on"])
 }
 
+priv fn ModuleTable.external_alloc(m: ModuleTable, scope: str) -> bool {
+    if m.names.contains("$scope::alloc") || m.dependency(scope, "alloc") != "" { return false }
+    for root in m.alloc_roots {
+        if scope == root || (scope.starts_with("$root::") &&
+            (root != "crate" || !scope.starts_with("crate::__tetanus_crate_"))) { return true }
+    }
+    false
+}
+
 priv fn ModuleTable.dependency(m: ModuleTable, scope: str, name: str) -> str {
     if m.dependencies.is_empty() { return "" }
     let root = if scope.starts_with("crate::__tetanus_crate_") { "crate::${scope.split("::")[1]}" } else { "crate" }
@@ -496,8 +522,8 @@ priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: 
             return ModuleName { owner: target.target.clone(), visible: "", kind: "type", target: path[i].clone() }
         }
         if target.kind == "standard" && target.target == "std::io" && i+1 == path.len() {
-            if !io_import(path[i]) { fail error_at(at, "unsupported std::io import") }
-            if standard_export("io", path[i]) {
+            if !standard_export("io", path[i]) { fail error_at(at, "unsupported std::io import") }
+            if direct_io_export(path[i]) || path[i] == "Bytes" {
                 return ModuleName { owner: "std::io", visible: "", kind: "standard_item", target: "std::io::${path[i]}" }
             }
             // A private alias can still name public items for a reexport.
@@ -511,7 +537,8 @@ priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: 
         if target.kind == "standard" && (target.target.starts_with("std::") || target.target.starts_with("core::")) {
             let module = target.target.split("::")[1]
             if (standard_async_module(module) || module == "result" || module == "hint" || module == "marker" || module == "ops" ||
-                module == "mem" || module == "panic") &&
+                module == "mem" || module == "panic" || module == "cmp" || module == "ffi" ||
+                module == "fmt" || module == "num" || module == "time" || module == "error" || module == "net") &&
                 i+1 == path.len() && standard_export(module, path[i]) {
                 return ModuleName { owner: target.target.clone(), visible: "", kind: standard_kind(module, path[i]),
                                     target: "${target.target}::${path[i]}" }
@@ -531,6 +558,11 @@ priv fn ModuleTable.lookup_name(m: ModuleTable, scope: str, path: Vec<str>, at: 
             if base.ends_with("::sync::atomic") && i+1 == path.len() && atomic_export(path[i]) {
                 return ModuleName { owner: base.clone(), visible: "", kind: "standard_item", target: "$base::${path[i]}" }
             }
+        }
+        if target.kind == "standard_item" && (target.target == "core::result::Result" || target.target == "std::result::Result") &&
+            i+1 == path.len() && (path[i] == "Ok" || path[i] == "Err") {
+            return ModuleName { owner: target.owner.clone(), visible: "", kind: "standard_item",
+                                target: "${target.target}::${path[i]}" }
         }
         if target.kind == "standard_item" && target.target.ends_with("::atomic::Ordering") &&
             i+1 == path.len() && atomic_orders().contains(path[i]) {
@@ -662,10 +694,12 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
             (before == "(" || before == "," || before == "=" || before == "return") &&
             (after == ")" || after == "," || after == ";" || after == "}")
         // Standard alloc types re-exported by std use identical lowering.
-        if item.kind == "use" && i == item.keyword+1 && word == "alloc" {
+        if word == "alloc" && before == "use" &&
+            ((item.kind == "use" && i == item.keyword+1) ||
+             (i > item.keyword+1 && m.external_alloc(scope))) {
             if after != "::" || i+2 >= item.end { fail error_at(t, "expected alloc import path") }
             let part = ts[i+2].text
-            if part != "boxed" && part != "vec" && part != "string" && part != "alloc" && part != "collections" {
+            if part != "boxed" && part != "vec" && part != "string" && part != "alloc" && part != "collections" && part != "borrow" {
                 fail error_at(t, "unsupported alloc import '$part'")
             }
             let origin = t.clone()
@@ -689,6 +723,7 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
             bases.truncate(bases.len()-1)
         }
         if word == "use" && i != item.keyword && after != "std" &&
+            !(after == "alloc" && m.external_alloc(scope)) &&
             !(m.async_early && executor_import(ts, i) && !m.names.contains("$scope::$after") &&
               m.dependency(scope, after) == "") &&
             (after != "core" || m.names.contains("$scope::core") || m.dependency(scope, "core") != "") {
@@ -864,7 +899,9 @@ priv fn ModuleTable.expand_item(m: ModuleTable, ts: Vec<lex.Token>, item: Module
 
 priv fn append_item_path(mut output: Vec<lex.Token>, at: lex.Token, path: str) {
     let spelling = if path == "std::result::Result" || path == "core::result::Result" { "Result" }
+        else if path.starts_with("std::result::Result::") || path.starts_with("core::result::Result::") { path.split("::")[3].clone() }
         else if path == "std::ops::Drop" || path == "core::ops::Drop" { "Drop" }
+        else if path.starts_with("core::net::") { "std::${path[6..]}" }
         else if path.starts_with("core::marker::") || path.starts_with("std::marker::") {
             let name = path.split("::")[2]
             if name == "PhantomData" { path.clone() } else { name.clone() }
@@ -1006,8 +1043,8 @@ fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.
             m.read_standard_use(tokens, item, standard_module)?
             continue
         }
-        if item.kind == "use" && standard_root && (standard_module == "hint" || standard_module == "pin" || standard_module == "panic" ||
-            (m.async_early && (standard_async_module(standard_module) || standard_module == "result"))) {
+        if item.kind == "use" && standard_root && (standard_module == "hint" || standard_module == "pin" ||
+            standard_module == "panic" || standard_module == "result" || (m.async_early && standard_async_module(standard_module))) {
             if sequence_at(tokens, item.keyword+2, ["::", standard_module.clone(), "::"]) &&
                tokens[item.keyword+6].text != "::" && tokens[item.keyword+5].text != "*" {
                 m.read_standard_use(tokens, item, standard_module, root)?
@@ -1029,6 +1066,34 @@ fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.
                 continue
             }
         }
+        if item.kind == "use" && standard_root && standard_module == "net" {
+            if item.end == item.keyword+5 && sequence_at(tokens, item.keyword+2, ["::", "net", ";"]) {
+                m.register_name(tokens[item.keyword+3], ModuleName { owner: item.scope.clone(),
+                    visible: item.visible.clone(), kind: "standard", target: "$root::net" })?
+                continue
+            }
+            if item.end == item.keyword+7 && sequence_at(tokens,item.keyword+2,["::","net","as"]) {
+                m.register_name(tokens[item.keyword+5], ModuleName { owner: item.scope.clone(),
+                    visible: item.visible.clone(), kind: "standard", target: "$root::net" })?
+                continue
+            }
+        }
+        if item.kind == "use" && standard_root && standard_module == "fmt" {
+            if sequence_at(tokens, item.keyword+2, ["::", "fmt", "::", "{"]) {
+                m.read_standard_use(tokens, item, "fmt", root)?
+                continue
+            }
+            if item.end == item.keyword+5 && sequence_at(tokens, item.keyword+2, ["::", "fmt", ";"]) {
+                m.register_name(tokens[item.keyword+3], ModuleName { owner: item.scope.clone(),
+                    visible: item.visible.clone(), kind: "standard", target: "$root::fmt" })?
+                continue
+            }
+        }
+        if item.kind == "use" && standard_root && standard_module == "error" &&
+            sequence_at(tokens,item.keyword+2,["::","error","::","Error"]) && tokens[item.keyword+6].text != "::" {
+            m.read_standard_use(tokens,item,"error",root)?
+            continue
+        }
         if item.kind == "use" && standard_root && standard_module == "marker" &&
             sequence_at(tokens, item.keyword+2, ["::", "marker", "::"]) &&
             standard_export("marker", tokens[item.keyword+5].text) &&
@@ -1043,10 +1108,16 @@ fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.
             continue
         }
         if item.kind == "use" && standard_root && root == "std" &&
-            sequence_at(tokens, item.keyword+2, ["::", "io", "::"]) && standard_export("io", tokens[item.keyword+5].text) &&
-            tokens[item.keyword+6].text != "::" {
-            m.read_standard_use(tokens, item, "io")?
-            continue
+            sequence_at(tokens, item.keyword+2, ["::", "io", "::"]) {
+            let leaf = tokens[item.keyword+5].text
+            let reexport = item.visible != item.scope
+            let group = reexport && leaf == "{"
+            let member = tokens[item.keyword+6].text != "::" &&
+                (direct_io_export(leaf) || (reexport && standard_export("io", leaf)))
+            if group || member {
+                m.read_standard_use(tokens, item, "io")?
+                continue
+            }
         }
         if item.kind == "use" && standard_root &&
             sequence_at(tokens, item.keyword+2, ["::", "mem", "::", "MaybeUninit"]) &&
@@ -1079,21 +1150,15 @@ fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.
             // Only qualify actual paths, leaving primitives and locals alone.
             let owner = "#$root"
             for part in ["cmp", "mem", "iter", "ptr", "f32", "f64", "str", "num", "slice", "hint",
-                         "fmt", "marker", "cell", "ops", "result", "option", "convert", "hash", "ffi", "time"] {
+                         "fmt", "marker", "cell", "ops", "result", "option", "convert", "hash", "ffi", "time", "net"] {
                 m.names.insert("$owner::$part", ModuleName { owner: owner.clone(), visible: "",
                     kind: "standard", target: "$root::$part" })
             }
             m.globs.push(ModuleName { owner: item.scope.clone(), visible: item.visible.clone(),
                 kind: "standard", target: owner, origin: item.keyword+1 })
         } else if item.kind == "use" && root == "alloc" {
-            let scope = item.scope
-            let external = for root in m.alloc_roots {
-                if scope == root || (scope.starts_with("$root::") &&
-                    (root != "crate" || !scope.starts_with("crate::__tetanus_crate_"))) { break true }
-            } else { false }
-            if external && !m.names.contains("$scope::alloc") && m.dependency(scope, "alloc") == "" {
-                m.items.push(move item)
-            } else { m.read_use(tokens, scope, item.visible, item.keyword+1, item.end-1)? }
+            if m.external_alloc(item.scope) { m.items.push(move item) }
+            else { m.read_use(tokens, item.scope, item.visible, item.keyword+1, item.end-1)? }
         } else if item.kind == "use" && (root == "core" || root == "std") &&
             (m.names.contains("${item.scope}::$root") || m.dependency(item.scope, root) != "") {
             m.read_use(tokens, item.scope, item.visible, item.keyword+1, item.end-1)?

@@ -13,6 +13,7 @@ struct ScalarPlace {
 }
 
 struct Binding {
+    bounded_input: bool = false,
     targets: Vec<ScalarPlace> = [],
     member: str = "",
     range_reservation: bool = false,
@@ -672,6 +673,22 @@ fn Parser.signature(mut p: Parser, inherited: Vec<(str, str)> = []) fails { Diag
             t.text == "unreachable" || t.text == "unimplemented" || t.text == "todo") { io = true }
     }
     p.pointer_inputs(mut params, start, p.pos)
+    for j in 0..params.len() {
+        if params[j].ty != "#Const<u8>" { continue }
+        // Keep a checked byte cursor alongside the borrowed allocation for
+        // direct vector loads and helpers that return a vector by value.
+        if result.starts_with("#uint") && neon_type(result[1..]) {
+            params[j].bounded_input = true
+            continue
+        }
+        for i in start..p.pos-1 {
+            if p.tokens[i].kind != "id" || p.tokens[i+1].text != "(" { continue }
+            if p.neon_path(p.tokens[i],i+1).0 == "vld1q_u8" || (i >= 6 && p.neon_path(p.tokens[i-6],i-5).0 == "vld1q_u8") {
+                params[j].bounded_input = true
+                break
+            }
+        }
+    }
     if !generic.is_empty() { p.check_generic_regions(regions, lifetime_start, start, p.pos)? }
     if result == "&str" { p.check_return_view(start, params)? }
     let early_regions = p.method_early_regions(lifetime_start, arguments)
@@ -1036,7 +1053,11 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
         if b.ty.starts_with("#Pin<") && pinned == "" { fail p.error("pinned parameters need borrowed storage") }
         let pointer = if pinned != "" { pinned } else { b.ty.clone() }
         let ty = pointee(pointer)
-        if p.locals[i].scalar_loan != "" {
+        if b.bounded_input {
+            args.push("${b.code}: TtSpan, bytes_${b.code}: [u8]")
+            p.locals[i].ty = "#BoundConst<u8>"
+            p.locals[i].slice_origin = "bytes_${b.code}"
+        } else if p.locals[i].scalar_loan != "" {
             args.push("${b.code}: ${scalar_loan_type(b.ty)}")
         } else if hidden_borrow_payload(b.ty) {
             args.push("${b.code}: view ${p.parameter_storage(b.ty)?}")
@@ -1451,6 +1472,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
         out.push("    let none: Option<T> = .None\n")
         out.push("    let .Some(v) = move none else { assert false }\n    v\n}\n")
     }
+    if out.contains("tt_neon_pack(") || out.contains("tt_neon_pairmax(") { out.push(NEON_SUPPORT) }
     if out.contains("tt_drop(") { out.push("\nfn tt_drop<T>(move value: T) {}\n") }
     if out.contains("TtMapped") { out.push("\nstruct TtMapped<S> { source: S }\n") }
     if out.contains("tt_utf8(") { out.push(utf8_support()) }

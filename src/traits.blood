@@ -11,6 +11,7 @@ struct Requirement {
     early: u64 = 0,
     sized_only: bool = false,
     asynchronous: bool = false,
+    unsafe_fn: bool = false,
     opaque_result: bool = false,
     opaque_static: bool = false,
 }
@@ -282,6 +283,7 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
             continue
         }
         let asynchronous = p.eat("async")
+        let unsafe_fn = p.eat("unsafe")
         p.expect("fn")?
         let start = p.pos
         let mark = p.split_tokens.len()
@@ -374,10 +376,12 @@ fn Parser.trait_item(mut p: Parser, unsafe_trait: bool) fails { Diagnostic } {
             p.pos = start
             p.impl_types = generic.clone()
             p.impl_types.push(Binding { name: "Self", code: "", ty: "" })
-            fallback = .Some(p.trait_signature(trait_predicates)?)
+            let n = p.trait_signature(trait_predicates)?
+            p.functions[n].unsafe_fn = unsafe_fn
+            fallback = .Some(n)
             p.impl_types.clear()
         }
-        methods.push(Requirement { generic: local, trait_predicates, name: key, params, result, result_lifetime, fallback, asynchronous, sized_only, early, opaque_result, opaque_static })
+        methods.push(Requirement { generic: local, trait_predicates, name: key, params, result, result_lifetime, fallback, asynchronous, unsafe_fn, sized_only, early, opaque_result, opaque_static })
     }
     p.owner = ""
     for (start, arrow, end, receiver) in signatures { p.check_family_uses(families, start, arrow, end, receiver)? }
@@ -518,6 +522,13 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
         let item = p.traits[i].clone()
         let args = type_args(name)
         if args.len() > item.generic.len() { fail p.error("wrong generic arity for '$base'") }
+        // Constants may precede associated types. Delay checking their
+        // declared types until all Self projections have a substitution.
+        let first_constant = p.constants.len()
+        if !item.associated.is_empty() {
+            while p.eat("const") { p.constant("", name)? }
+        }
+        let last_constant = p.constants.len()
         p.impl_associated(item.associated, free, item.families, regions.declared)?
         // Inherited projections are visible in this impl's signatures,
         // but remain associated with the trait that declared them.
@@ -553,30 +564,17 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
                 p.implements.push(canonical)
             }
         }
-        let supplied = 0u64
+        for n in first_constant..last_constant { p.check_trait_const(item,mapping,n)? }
+        let supplied = last_constant-first_constant
         while !p.eat("}") {
             let _ = p.attributes()?
             if p.eat("const") {
-                let at = p.tokens[p.pos].clone()
-                let expected = for c in item.constants { if c.name == at.text { break substitute(c.ty, mapping) } }
-                    else { fail error_at(at, "unexpected associated constant") }
                 p.constant("", name)?
-                let index = p.constants.len()-1
-                require_type(at, expected, p.constants[index].ty)?
-                if !p.impl_types.is_empty() {
-                    // A scalar literal is independent of the impl parameters.
-                    let start = p.constants[index].const_start
-                    let token = p.tokens[start]
-                    if !copy_scalar(expected) || p.pos != start+2 ||
-                        (token.kind != "num" && token.kind != "byte" && token.kind != "char" &&
-                         token.text != "true" && token.text != "false") {
-                        fail error_at(at, "expected a parameter-independent scalar literal")
-                    }
-                    p.constants[index].const_impl = .Some(p.trait_impls.len())
-                }
+                p.check_trait_const(item,mapping,p.constants.len()-1)?
                 supplied += 1
                 continue
             }
+            let unsafe_fn = p.eat("unsafe")
             p.expect("fn")?
             let inherited: Vec<(str, str)> = []
             for method in item.methods {
@@ -587,7 +585,9 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
                     }
                 }
             }
-            methods.push(p.trait_signature(inherited)?)
+            let n = p.trait_signature(inherited)?
+            p.functions[n].unsafe_fn = unsafe_fn
+            methods.push(n)
         }
         p.associated_types.truncate(declared)
         if supplied != item.constants.len() { fail p.error("missing associated constant") }
@@ -602,6 +602,7 @@ fn Parser.trait_impl(mut p: Parser, name: str, owner: str, owner_regions: Vec<st
             }
             let .Some(n) = found else { fail p.error("missing trait method '${method.name}'") }
             let actual = p.functions[n]
+            if actual.unsafe_fn != method.unsafe_fn { fail p.error("trait method safety mismatch") }
             // Method parameters are bound by position. Their local spelling
             // may differ in the implementation, and its bounds may be weaker.
             p.check_method_regions(method, actual)?
@@ -1215,4 +1216,22 @@ test "trait implementations constrain a generic where clause" {
     let declarations = "trait Source<T> { fn read(&self) -> T; } struct Flag; impl Source<bool> for Flag { fn read(&self) -> bool { true } } fn read<T, U>(x: &U) -> T where U: Source<T> { x.read() }"
     assert (try translate("${declarations} fn main() { let x = read(&Flag); assert!(x); }")).is_ok()
     assert (try translate("${declarations} fn main() { let x: i32 = read(&Flag); }")).is_err()
+}
+
+priv fn Parser.check_trait_const(mut p: Parser, item: Interface, mapping: Vec<Binding>, index:u64) fails { Diagnostic } {
+    let at = p.tokens[p.constants[index].const_start].clone()
+    let expected = for c in item.constants { if p.constants[index].name == "${p.owner}::${c.name}" { break substitute(c.ty, mapping) } }
+        else { fail error_at(at, "unexpected associated constant") }
+    require_type(at, expected, p.constants[index].ty)?
+    if !p.impl_types.is_empty() {
+        // A scalar literal is independent of the impl parameters.
+        let start = p.constants[index].const_start
+        let token = p.tokens[start]
+        if !copy_scalar(expected) || p.tokens[start+1].text != ";" ||
+            (token.kind != "num" && token.kind != "byte" && token.kind != "char" &&
+             token.text != "true" && token.text != "false") {
+            fail error_at(at, "expected a parameter-independent scalar literal")
+        }
+        p.constants[index].const_impl = .Some(p.trait_impls.len())
+    }
 }

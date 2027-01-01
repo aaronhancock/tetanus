@@ -169,6 +169,14 @@ fn Parser.skip_disabled(mut p: Parser) fails { Diagnostic } {
     let semicolon = p.at("let") || constant || p.at("static") || p.at("type") || p.at("use")
     let header = p.at("fn") || p.at("struct") || p.at("enum") || p.at("trait") ||
         p.at("impl") || p.at("union") || p.at("type") || (p.at("const") && !constant)
+    let end = p.tokens.len()
+    let arrow = end
+    if !header && !semicolon {
+        let comma = p.outer_token(p.pos, end, ",")
+        let boundary = p.outer_token(p.pos, comma, ";")
+        let candidate = p.outer_token(p.pos, boundary, "=>")
+        if candidate < boundary { arrow = candidate }
+    }
     let angles = 0u64
     let conditional = false
     let predicates = false
@@ -180,10 +188,13 @@ fn Parser.skip_disabled(mut p: Parser) fails { Diagnostic } {
             if p.at(">") && angles > 0 { angles -= 1 }
             if p.at(">>") && angles >= 2 { angles -= 2 }
         }
-        if p.at("if") && !semicolon { conditional = true }
+        let arm_pattern = arrow < end && p.pos <= arrow
+        if p.at("if") && !semicolon && !arm_pattern { conditional = true }
         let block = p.at("{") && angles == 0
         p.cfg_tree(0)?
-        if block && !semicolon {
+        // A record pattern can contain a block-shaped group before the
+        // arrow. Its following expression belongs to the same gated arm.
+        if block && !semicolon && !arm_pattern {
             if conditional && p.eat("else") { conditional = false; continue }
             let _ = p.eat(",")
             return

@@ -99,6 +99,23 @@ fn main() { println!("{}", has!("FEATURE")); }
     env["RUSTC"] = rust
     print("ok delayed macro predicates, stringify, ordinary cfg and missing rustc")
 
+    write(src, """
+enum Choice { Named { value: i32 }, Tuple(i32) }
+fn value(choice: Choice) -> i32 {
+    match choice {
+        #[cfg(any())]
+        Choice::Named { value } | Choice::Tuple(value) if value != 0 => {
+            crate::disabled::TOKEN
+        }
+        Choice::Named { value } => value,
+        Choice::Tuple(value) => value + 1,
+    }
+}
+fn main() { println!("{} {}", value(Choice::Named { value: 42 }), value(Choice::Tuple(6))); }
+""")
+    compare(src)
+    print("ok disabled guarded record match arm")
+
     # An inactive generic impl must end before the next live declaration.
     # Exercise module and function namespaces with a public re-export.
     write(src, """
