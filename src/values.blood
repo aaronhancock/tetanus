@@ -58,7 +58,7 @@ fn Parser.collection(mut p: Parser, at: lex.Token, hint: str, dynamic: bool) -> 
                 let count = p.expression(0, "usize")?
                 require_type(at, "usize", count.ty)?
                 p.expect("]")?
-                return Expr { code: "Vec.filled<${blood_type(item)}>(${count.code}, ${value.code})", ty: "Vec<$item>", roots }
+                return Expr { code: "Vec.filled<${blood_type(item)}>(${count.code}, ${value.code})", ty: "Vec<$item>", roots, vec_capacity: "#len" }
             }
             let n = if item == "()" { p.integer_constant("usize")? } else { p.array_length(item)? }
             p.expect("]")?
@@ -108,14 +108,14 @@ fn Parser.collection(mut p: Parser, at: lex.Token, hint: str, dynamic: bool) -> 
         }
         if !p.eat(",") { p.expect("]")?; break }
     }
-    if item.is_empty() && dynamic { return expr("Vec.new()", "Vec<_>") }
+    if item.is_empty() && dynamic { return Expr { code: "Vec.new()", ty: "Vec<_>", vec_capacity: "#len" } }
     if item.is_empty() { fail error_at(at, "empty collection needs a type annotation") }
     if is_ref(item) && !references && !(local_array && item.starts_with("&mut ") && !roots.is_empty() && p.at(";")) {
         fail error_at(at, "collections of references are unsupported")
     }
     let code = "[${std.text.join(values, ", ")}]"
     if dynamic {
-        return Expr { code: "({ let items: Vec<${blood_type(item)}> = $code; items })", ty: "Vec<$item>", roots }
+        return Expr { code: "({ let items: Vec<${blood_type(item)}> = $code; items })", ty: "Vec<$item>", roots, vec_capacity: "#len" }
     }
     if values.is_empty() { return expr("({ let empty: [${blood_type(item)}; 0] = []; empty })", "[$item; 0]") }
     Expr { code, ty: "[$item; ${values.len()}]", roots }
@@ -296,6 +296,7 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         p.expect(")")?
         return expr("\"\"", "String")
     }
+    if at.text == "Vec" && name == "from_raw_parts" { return p.raw_vector(at, ty_hint)? }
     if at.text == "Vec" && name == "with_capacity" {
         p.expect("(")?
         let n = p.arg_code("usize")?
@@ -304,13 +305,13 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         if ty != "Vec<_>" && p.handle_record(element(ty)) {
             return expr("({ let _ = $n; Vec.new_linear<${blood_type(element(ty))}>() })", ty)
         }
-        return expr("Vec.with_capacity($n)", ty)
+        return Expr { code: "Vec.with_capacity($n)", ty, vec_capacity: "#with:$n" }
     }
     if at.text == "Vec" && name == "new" {
         p.expect("(")?
         p.expect(")")?
-        if !ty_hint.starts_with("Vec<") || element(ty_hint) == "_" { return expr("Vec.new()", "Vec<_>") }
-        return expr("Vec.new<${blood_type(element(ty_hint))}>()", ty_hint)
+        if !ty_hint.starts_with("Vec<") || element(ty_hint) == "_" { return Expr { code: "Vec.new()", ty: "Vec<_>", vec_capacity: "#len" } }
+        return Expr { code: "Vec.new<${blood_type(element(ty_hint))}>()", ty: ty_hint, vec_capacity: "#len" }
     }
     if at.text == "char" && name == "MAX" { return expr("1114111u32", "char") }
     if name == "MAX" && sequence_at(p.tokens, p.pos, [".", "ilog10", "(", ")"]) &&
@@ -416,6 +417,40 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         p.pos -= 1
     }
     let ty = pointee(recv.ty)
+    if ty.starts_with("Vec<") && at.text == "capacity" && recv.named_place && recv.vec_capacity != "" {
+        p.pos += 1
+        p.expect("(")?
+        p.expect(")")?
+        if recv.vec_capacity == "#unknown" { fail error_at(at, "vector capacity is unknown after an untracked mutation or recovery") }
+        return expr(recv.vec_capacity, "usize")
+    }
+    if ty.starts_with("Vec<") && at.text == "into_raw_parts" {
+        p.pos += 1
+        p.expect("(")?
+        p.expect(")")?
+        if is_ref(recv.ty) { fail error_at(at, "cannot take ownership of a borrowed vector") }
+        p.check_move(recv, at)?
+        let item = element(ty)
+        let table = p.raw_vector_table(item, at)?
+        if recv.vec_capacity == "" || recv.vec_capacity == "#unknown" {
+            fail error_at(at, "raw transfer requires a vector with tracked capacity")
+        }
+        let align = p.rust_alignment(item, at, 0)?
+        let result = "(#AddrMut<$item>, usize, usize)"
+        if recv.named_place {
+            p.transfer_local(recv.code)
+            let origin = if recv.vec_address == "" { "(0u64, 0u64)" } else { recv.vec_address.clone() }
+            return expr("tt_vec_detach($table, move ${recv.code}, ${recv.vec_capacity}, ${align}u64, $origin)", result)
+        }
+        if recv.vec_capacity.starts_with("#with:") {
+            let requested = recv.vec_capacity[6..]
+            return expr("({ let cap = $requested; let data: Vec<${blood_type(item)}> = Vec.with_capacity(cap); tt_vec_detach($table, move data, cap, ${align}u64, (0u64, 0u64)) })", result)
+        }
+        if recv.vec_capacity == "#len" {
+            return expr("({ let data = move ${recv.code}; let cap = data.len(); tt_vec_detach($table, move data, cap, ${align}u64, (0u64, 0u64)) })", result)
+        }
+        fail error_at(at, "bind a recovered vector before transferring it again")
+    }
     if ty.starts_with("Arc<") && p.pos+1 < p.tokens.len() {
         let target = type_args(ty)[0]
         let method = p.tokens[p.pos+1].text == "(" || sequence_at(p.tokens, p.pos+1, ["::", "<"])
@@ -951,7 +986,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         let _ = p.eat(",")
         p.expect(")")?
         if value.ty.starts_with("JoinHandle<") { return expr("$code.push_linear(move ${value.code})", "()") }
-    return expr("$code.push(${value.code})", "()")
+        return tracked_vec_growth(recv, value.ty, "$code.push(${value.code})", "$code.len()")
     }
     if string && (name == "contains" || name == "starts_with" || name == "ends_with") {
         let value = p.expression(0, "&str")?

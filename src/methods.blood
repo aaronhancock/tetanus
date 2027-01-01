@@ -1,5 +1,14 @@
 namespace tetanus
 
+// Blood's allocator can provide more room than Rust's Vec reports.
+// Track Rust's logical growth separately for raw allocation transfers.
+fn tracked_vec_growth(recv: Expr, item: str, operation: str, needed: str) -> Expr {
+    let cap = recv.vec_capacity
+    if cap == "" || cap == "#unknown" { return expr(operation, "()") }
+    let minimum = if item == "u8" || item == "i8" || item == "bool" { 8u64 } else { 4u64 }
+    expr("({ $operation; let needed = $needed; if needed > $cap { $cap = std.num.max(${minimum}u64, std.num.max($cap * 2u64, needed)) } })", "()")
+}
+
 fn parse_error_type(ty: str) -> bool {
     match ty {
         "ParseIntError" | "ParseFloatError" | "ParseBoolError" | "ParseCharError" => true,
@@ -357,12 +366,12 @@ fn Parser.standard_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -
     if name == "append" {
         let other = p.arg_code("&mut $ty")?
         p.finish_args()?
-        return expr("tt_append(mut $code, mut $other)", "()")
+        return tracked_vec_growth(recv, item, "tt_append(mut $code, mut $other)", "$code.len()")
     }
     if name == "extend_from_slice" {
         let other = p.arg_code("&[$item]")?
         p.finish_args()?
-        return expr("$code.append_move(tt_vec($other))", "()")
+        return tracked_vec_growth(recv, item, "$code.append_move(tt_vec($other))", "$code.len()")
     }
     if name == "push" || name == "extend" {
         let expected = if name == "push" { item.clone() } else { ty.clone() }
@@ -383,24 +392,24 @@ fn Parser.standard_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -
         if name == "extend" && value.ty.starts_with("#Repeated<") {
             require_type(at, item, type_args(value.ty)[0])?
             p.finish_args()?
-            return expr("$code.append_move(${value.code})", "()")
+            return tracked_vec_growth(recv, item, "$code.append_move(${value.code})", "$code.len()")
         }
         if name == "extend" && value.ty.starts_with("[") {
             require_type(at, item, element(value.ty))?
             p.finish_args()?
-            return expr("$code.append_move(tt_vec(${value.code}))", "()")
+            return tracked_vec_growth(recv, item, "$code.append_move(tt_vec(${value.code}))", "$code.len()")
         }
         require_type(at, expected, value.ty)?
         p.finish_args()?
         let call = if name == "push" { "push" } else { "append_move" }
-        return expr("$code.$call(${stored_value(value)})", "()")
+        return tracked_vec_growth(recv, item, "$code.$call(${stored_value(value)})", "$code.len()")
     }
     let i = p.arg_code("usize")?
     if name == "resize" {
         p.expect(",")?
         let fill = p.arg_code(item)?
         p.finish_args()?
-        return expr("tt_resize(mut $code, $i, move $fill)", "()")
+        return tracked_vec_growth(recv, item, "tt_resize(mut $code, $i, move $fill)", "$code.len()")
     }
     if name == "swap" {
         p.expect(",")?
@@ -414,10 +423,13 @@ fn Parser.standard_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -
         let value = p.expression(0, item)?
         require_type(at, item, value.ty)?
         p.finish_args()?
-        return expr("($code.insert($i, ${stored_value(value)}) catch { _ => { assert false } })", "()")
+        return tracked_vec_growth(recv, item, "($code.insert($i, ${stored_value(value)}) catch { _ => { assert false } })", "$code.len()")
     }
     p.finish_args()?
     if name == "split_off" { return expr("tt_vec_split_off(mut $code, $i)", ty) }
+    if name == "reserve" && recv.vec_capacity != "" && recv.vec_capacity != "#unknown" {
+        return tracked_vec_growth(recv, item, "let extra = $i; $code.reserve(extra)", "$code.len() + extra")
+    }
     if name == "truncate" || name == "reserve" { return expr("$code.$name($i)", "()") }
     expr("($code.$name($i) catch { _ => { assert false } })", item)
 }

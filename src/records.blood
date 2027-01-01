@@ -60,8 +60,18 @@ fn Parser.prepare_projected_storage(mut p: Parser) fails { Diagnostic } {
 }
 
 fn Parser.storage_type(p: Parser, ty: str) -> str fails { Diagnostic } {
-    if (p.projected_storage.is_empty() && !ty.contains("Option<&")) || !ty.contains("<") { return blood_type(ty) }
-    blood_type(p.storage_args(ty, 0)?)
+    if !p.raw_vectors {
+        if (p.projected_storage.is_empty() && !ty.contains("Option<&")) || !ty.contains("<") { return blood_type(ty) }
+        return blood_type(p.storage_args(ty, 0)?)
+    }
+    let actual = if (p.projected_storage.is_empty() && !ty.contains("Option<&")) || !ty.contains("<") { ty.clone() }
+        else { p.storage_args(ty, 0)? }
+    // Retain allocation provenance across typed pointer arguments,
+    // aliases and NonNull without changing Rust type matching.
+    if actual.contains("#") {
+        return blood_type(actual.replace("#AddrMut<", "#VecAddress<").replace("#AddrConst<", "#VecAddress<").replace("#NonNull<", "#VecAddress<"))
+    }
+    blood_type(actual)
 }
 
 fn Parser.parameter_storage(p: Parser, ty: str) -> str fails { Diagnostic } {

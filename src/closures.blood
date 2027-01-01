@@ -963,6 +963,12 @@ fn Parser.inline_closure(mut p: Parser, index: u64, move locals: Vec<Binding>, m
     if consumed { p.closures[index].taken = true }
     let moved_wakers: Vec<str> = []
     for i in 0..f.captures.len() {
+        if code != "" && f.captures[i].vec_capacity != "" && p.locals[i].vec_capacity == "" {
+            p.closures[index].captures[i].vec_capacity = ""
+            for j in 0..saved.len() {
+                if saved[j].code == f.captures[i].code { saved[j].vec_capacity = "" }
+            }
+        }
         if code != "" && f.captures[i].ty == "#Waker" && !f.captures[i].owned_arc && p.locals[i].ty == "#dropped" {
             moved_wakers.push(f.captures[i].code.clone())
             p.closures[index].taken = true

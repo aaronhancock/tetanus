@@ -50,6 +50,8 @@ struct Binding {
     slice_binding: bool = false,
     slice_origin: str = "",
     slice_span: str = "",
+    vec_capacity: str = "",
+    vec_address: str = "",
     name: str,
     code: str,
     ty: str,
@@ -141,6 +143,8 @@ struct Parser {
     regions: Regions = Regions {},
     cell_mode: bool = false,
     cell_types: Vec<str> = [],
+    raw_vec_types: Vec<str> = [],
+    raw_vectors: bool = false,
     thread_locals: Vec<Binding> = [],
     tokens: Vec<lex.Token>,
     features: Vec<str> = [],
@@ -264,6 +268,8 @@ struct Expr {
     slice_binding: str = "",
     slice_origin: str = "",
     slice_span: str = "",
+    vec_capacity: str = "",
+    vec_address: str = "",
     code: str,
     ty: str,
     writable: bool = false,
@@ -438,7 +444,7 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
             let slice_binding = if b.slice_binding || pinned_slice_binding(b.ty) { b.code.clone() } else { "" }
             if b.slice_binding && !assignment(p.peek()) { code = "${b.code}[offset_${b.code}..]" }
             return Expr { code, ty: access, native_record_option: b.native_record_option, address_place: b.address_place.clone(), match_slot: b.match_slot.clone(), guard_frozen: b.guard_frozen, scalar_loan: b.scalar_loan.clone(), box_setup: b.box_setup.clone(), projected_slot: b.projected_slot.clone(), dynamic_case: b.dynamic_case, writable, named_place: true, borrowed_place: borrowed || b.guard_frozen, shared_owner: b.shared_owner.clone(), roots: b.roots.clone(), slice_binding,
-                          array_loan: b.array_loan.clone(), field_borrows: b.field_borrows.clone(), static_slot: b.static_slot.clone(), slice_origin: b.slice_origin.clone(), slice_span: b.slice_span.clone(),
+                          array_loan: b.array_loan.clone(), field_borrows: b.field_borrows.clone(), static_slot: b.static_slot.clone(), slice_origin: b.slice_origin.clone(), slice_span: b.slice_span.clone(), vec_capacity: b.vec_capacity.clone(), vec_address: b.vec_address.clone(),
                           exclusive_root: b.exclusive_root.clone(), pinned_suffix: b.pinned_suffix.clone(), byte_backing: b.byte_backing.clone() }
         }
     }
@@ -1210,7 +1216,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
             }
         }
     }
-    let (services, cell_mode, indirect) = runtime_requirements(tokens)
+    let (services, cell_mode, indirect, raw_vectors) = runtime_requirements(tokens)
     if panic_tests {
         for capability in ["std.sys.Process", "std.sys.Fs", "std.sys.Env"] {
             if !services.contains(capability) { services.push(", $capability") }
@@ -1218,7 +1224,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     }
     let borrow_aliases = identity_borrow_aliases(tokens)
     let spin_hint = uses_spin_import(tokens)
-    let p = Parser { local_box, cell_mode, services, panic_tests, indirect, tokens, borrow_aliases, ordered_maps, spin_hint,
+    let p = Parser { raw_vectors, local_box, cell_mode, services, panic_tests, indirect, tokens, borrow_aliases, ordered_maps, spin_hint,
                      functions: [], records: [], enums: [], locals: [] }
     if ordering { p.install_ordering() }
     p.install_seek_from()

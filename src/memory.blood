@@ -213,8 +213,9 @@ fn Parser.slice_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails {
     p.expect("(")?
     if integer_pointer(recv.ty) {
         p.expect(")")?
-        if name == "is_null" { return expr("(${recv.code} == 0u64)", "bool") }
-        if name == "addr" { return expr(recv.code, "usize") }
+        let address = if p.raw_vectors { "(${recv.code}).addr" } else { recv.code.clone() }
+        if name == "is_null" { return expr("($address == 0u64)", "bool") }
+        if name == "addr" { return expr(address, "usize") }
         fail error_at(at, "integer address has no known backing allocation")
     }
     if backed_ptr(recv.ty) || place_ptr(recv.ty) { return p.ptr_method(recv, at)? }
@@ -263,7 +264,8 @@ fn Parser.raw_slice(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Dia
     let item = type_args(ptr.ty)[0]
     let ty = if hint == "&[$item]" { hint.clone() } else { "&mut [$item]" }
     if integer_pointer(ptr.ty) {
-        return expr("tt_no_storage<${blood_type(item)}>(${ptr.code}, $len)", ty)
+        let address = if p.raw_vectors { "(${ptr.code}).addr" } else { ptr.code.clone() }
+        return expr("tt_no_storage<${blood_type(item)}>($address, $len)", ty)
     }
     let span = "tt_take(${ptr.code}, $len)"
     let root = ptr.slice_origin

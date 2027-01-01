@@ -759,6 +759,33 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     if value.ty == "Vec<_>" && value.code == "Vec.new()" && p.services.contains("Threads") {
         return "let $code = Vec.new_linear()"
     }
+    if p.raw_vectors && value.ty.starts_with("Vec<") && (value.ty == "Vec<_>" || copy_scalar(element(value.ty))) {
+        let cap = "capacity_$code"
+        let decl = if value.ty == "Vec<_>" { "let $code" } else { "let $code: ${p.storage_type(value.ty)?}" }
+        if value.vec_capacity == "#unknown" {
+            p.locals[p.locals.len()-1].vec_capacity = "#unknown"
+            if value.named_place { p.transfer_local(value.code) }
+            return "$decl = ${stored_value(value)}"
+        }
+        if value.vec_capacity.starts_with("#with:") {
+            p.locals[p.locals.len()-1].vec_capacity = cap.clone()
+            return "let $cap = ${value.vec_capacity[6..]}; $decl = Vec.with_capacity($cap)"
+        }
+        if value.vec_capacity != "" {
+            p.locals[p.locals.len()-1].vec_capacity = cap.clone()
+            if value.named_place { p.transfer_local(value.code) }
+            let initial = if value.vec_capacity == "#len" { "$code.len()" } else { value.vec_capacity.clone() }
+            let binding = "$decl = ${stored_value(value)}; let $cap = $initial"
+            if value.vec_address != "" {
+                if value.named_place { p.locals[p.locals.len()-1].vec_address = value.vec_address.clone() }
+                else {
+                    p.locals[p.locals.len()-1].vec_address = "origin_$code"
+                    binding.push("; let origin_$code = (${value.vec_address}.addr, $cap)")
+                }
+            }
+            return binding
+        }
+    }
     if value.ty == "Vec<_>" || value.ty == "#Heap<_>" || unknown_hash(value.ty) || unresolved_ordered_map(value.ty) {
         return "let $code = ${value.code}"
     }
@@ -913,6 +940,7 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     }
     if op.text != "=" && integer.valid(lhs.ty) { require_type(op, lhs.ty, pointee(rhs.ty))? }
     else { require_type(op, expected, rhs.ty)? }
+    if lhs.vec_capacity != "" { p.forget_vec_capacity(lhs.code) }
     if lhs.scalar_loan != "" { return p.assign_scalar_loan(lhs, op, rhs)? }
     if (lhs.ty.starts_with("Option<&") || reference_collection(lhs.ty) || p.result_slice_value(lhs.ty)) && !rhs.roots.is_empty() {
         for c in p.closures {
@@ -1096,6 +1124,8 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
     let span_parent = ""
     let span_backing: Option<ByteBacking> = .None
     let moved_place = ""
+    let vec_capacity = ""
+    let vec_address = ""
     let roots: Vec<str> = []
     let loans: Vec<VariantLoan> = []
     let declarations: Vec<(u64, u64)> = []
@@ -1298,6 +1328,15 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                 source = value.slice_origin.clone()
                 span_parent = value.slice_parent.clone()
                 span_backing = value.byte_backing.clone()
+                if value.ty.starts_with("Vec<") {
+                    if value.vec_capacity == "#unknown" || vec_capacity_literal(value.vec_capacity) {
+                        vec_capacity = value.vec_capacity.clone()
+                    }
+                    for i in 0..base {
+                        if p.locals[i].code == value.vec_capacity { vec_capacity = value.vec_capacity.clone() }
+                        if p.locals[i].code == value.vec_address { vec_address = value.vec_address.clone() }
+                    }
+                }
                 if !p.copy_capture(value.ty) && !is_ref(value.ty) {
                     for i in 0..base {
                         let b = p.locals[i]
@@ -1400,7 +1439,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
         return Expr { code: "tt_view($source, ($out))", ty, slice_origin: source,
                       slice_span: "($out)", block_like: true, roots, slice_parent: span_parent }
     }
-    Expr { code: out, ty, block_like: true, slice_origin: source, roots, moved_place, exclusive_root,
+    Expr { code: out, ty, block_like: true, slice_origin: source, roots, moved_place, exclusive_root, vec_capacity, vec_address,
            byte_backing: span_backing, slice_parent: span_parent }
 }
 
@@ -1693,6 +1732,18 @@ fn Parser.loop_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         return Expr { code: "({ ${setup}while true ${body.code}$forward; $finish })", ty: result, block_like: true, roots: body.roots.clone() }
     }
     Expr { code: "loop ${body.code}", ty: result, block_like: true }
+}
+
+// A borrowed Vec may grow outside the tracked owner's method calls.
+// Stop offering raw transfers once the logical capacity is unknown.
+fn Parser.forget_vec_capacity(mut p: Parser, code: str) {
+    for i in 0..p.locals.len() {
+        if p.locals[i].code == code {
+            p.locals[i].vec_capacity = "#unknown"
+            p.locals[i].vec_address = ""
+            return
+        }
+    }
 }
 
 fn Parser.infer_vec(mut p: Parser, code: str, ty: str, at: lex.Token) fails { Diagnostic } {

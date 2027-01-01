@@ -136,6 +136,43 @@ fn complete(frame: Frame<'_>) {
 """
 
 POSITIVE = {
+    "raw_parts_keep_allocation_and_capacity": """
+fn main() {
+    let first = vec![10u32, 22];
+    let mut second = Vec::<u32>::with_capacity(7);
+    second.push(3);
+    let (first_ptr, first_len, first_cap) = first.into_raw_parts();
+    let (second_ptr, second_len, _) = second.into_raw_parts();
+    let second = unsafe { Vec::from_raw_parts(second_ptr, second_len, 7) };
+    let first = unsafe { Vec::from_raw_parts(first_ptr, first_len, first_cap) };
+    println!("{} {} {} {}", first[1], first.capacity(), second[0], second.capacity());
+    let (next_ptr, len, cap) = first.into_raw_parts();
+    let next = unsafe { Vec::from_raw_parts(next_ptr, len, cap) };
+    println!("{} {}", next_ptr == first_ptr, next[1]);
+}
+""",
+    "raw_parts_track_vec_growth": """
+fn main() {
+    let mut values = Vec::new();
+    values.push(5u32);
+    values.reserve(9);
+    values.insert(1, 7);
+    values.extend_from_slice(&[8, 9]);
+    values.resize(15, 12);
+    let (ptr, len, cap) = values.into_raw_parts();
+    let values = unsafe { Vec::from_raw_parts(ptr, len, cap) };
+    println!("{} {} {} {}", values[1], values[3], values.len(), values.capacity());
+}
+""",
+    "empty_raw_parts_use_aligned_dangling_pointer": """
+fn main() {
+    let (first, len, cap) = Vec::<u32>::new().into_raw_parts();
+    let (second, _, _) = Vec::<u32>::new().into_raw_parts();
+    println!("{} {} {} {}", first == second, first.addr(), len, cap);
+    let values = unsafe { Vec::from_raw_parts(first, len, cap) };
+    println!("{}", values.capacity());
+}
+""",
     "maybe_uninit_imports_in_sibling_modules": """
 mod first {
     pub use std::mem::{self, MaybeUninit as Slot};
@@ -607,6 +644,21 @@ fn main() {
 }
 
 INVALID = {
+    "raw_parts_move_the_original_vector": """
+fn main() {
+    let values = vec![1u32];
+    let (ptr, len, cap) = values.into_raw_parts();
+    println!("{}", values.len());
+    let _ = unsafe { Vec::from_raw_parts(ptr, len, cap) };
+}
+""",
+    "raw_parts_recovery_requires_unsafe": """
+fn main() {
+    let values = vec![1u32];
+    let (ptr, len, cap) = values.into_raw_parts();
+    let _ = Vec::from_raw_parts(ptr, len, cap);
+}
+""",
     "mutable_option_payload_cannot_overlap_owner": """
 fn main() {
     let mut value = Some(40);
@@ -852,7 +904,25 @@ def verify(driver, work):
         result = subprocess.run([driver, "run", path], cwd=work, capture_output=True, timeout=60)
         if result.returncode == 0 or b"assertion_failed" not in result.stderr:
             raise AssertionError((name, result))
-    print(f"memory: {len(POSITIVE)} matching runs, {len(INVALID)} rejections, 4 guard checks")
+
+    # A second recovery of an owned allocation is undefined in Rust.
+    # Run only the translated binary and require the ownership check to trap.
+    path = work / "double_raw_vec_recovery.rs"
+    path.write_text("""
+fn main() {
+    let values = vec![1u32];
+    let (ptr, len, cap) = values.into_raw_parts();
+    let first = unsafe { Vec::from_raw_parts(ptr, len, cap) };
+    drop(first);
+    let second = unsafe { Vec::from_raw_parts(ptr, len, cap) };
+    println!("{}", second.len());
+}
+""")
+    invoke(*rustc, path, "--emit=metadata")
+    result = subprocess.run([driver, "run", path], cwd=work, capture_output=True, timeout=60)
+    if result.returncode == 0 or b"assertion_failed" not in result.stderr:
+        raise AssertionError(("double_raw_vec_recovery", result))
+    print(f"memory: {len(POSITIVE)} matching runs, {len(INVALID)} rejections, 5 guard checks")
 
 
 def main():

@@ -323,7 +323,12 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
                         left.guard_frozen = false
                         left.borrowed_place = false
                     }
-                } else { left = pointer_cast(left, ty, op)? }
+                } else {
+                    let numeric = integer.valid(left.ty)
+                    if p.raw_vectors && integer_pointer(left.ty) && integer.valid(ty) { left.code = "(${left.code}).addr" }
+                    left = pointer_cast(left, ty, op)?
+                    if p.raw_vectors && numeric && integer_pointer(left.ty) { left.code = "TtVecAddress { addr: ${left.code} }" }
+                }
                 continue
             }
             if integer.valid(ty) && p.enum_index(left.ty) is .Some(i) {
@@ -624,6 +629,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         let variant_temp = exclusive && option_type(v.ty) && !v.named_place && option_variant(p.tokens[start].text) &&
             (p.tokens[p.pos-1].text == ")" || p.tokens[p.pos-1].text == "None") && p.copy_capture(v.ty)
         let temporary = variant_temp || record_temp || (array_temp && v.ty.starts_with("[") && v.ty.contains(";")) || v.literal_num != ""
+        if exclusive && v.vec_capacity != "" { p.forget_vec_capacity(v.code) }
         if exclusive && !v.writable && !temporary { fail error_at(t, "cannot mutably borrow an immutable binding") }
         if !exclusive && v.ty == "#WakerSlotPlace" {
             return Expr { code: "tt_waker_snapshot(${v.code})", ty: "#WakerSnapshot", roots: borrow_roots(v) }

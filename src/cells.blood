@@ -370,6 +370,51 @@ fn Parser.cell_support(mut p: Parser, source: str) -> str fails { Diagnostic } {
     let seed = ""
     let release_locals = ""
     let names: Vec<str> = []
+    for item in p.raw_vec_types {
+        let name = "raw_${cell_tag(item)}"
+        let slot = "TtRawVec<${blood_type(item)}>"
+        fields.push("$name: std.sync.Mutex<Vec<$slot>>")
+        names.push(name.clone())
+        init.push("$name: std.sync.Mutex.new(Vec.new<$slot>())")
+        end.push("let _ = $name.into_inner(); ")
+    }
+    if p.raw_vectors {
+        body.push("\n@derive(Copy)\nstruct TtVecAddress { addr: u64, owned: bool = false }\n")
+    }
+    if !p.raw_vec_types.is_empty() {
+        body.push(r#"
+struct TtRawVec<T> { id: u64, capacity: u64, data: Option<Vec<T>> }
+fn tt_vec_detach<T: std.Storable>(table: std.sync.Mutex<Vec<TtRawVec<T>>>, move value: Vec<T>, cap: u64, alignment: u64, origin: (u64, u64)) -> (TtVecAddress, u64, u64) {
+    let len = value.len()
+    assert len <= cap
+    if cap == 0 { return (TtVecAddress { addr: alignment }, len, cap) }
+    let id = if origin.1 == cap { origin.0 } else { (std.sync.next_unique_id() + 1u64) * 16u64 }
+    let saved = Option.Some<Vec<T>>(move value)
+    table.with({ mut slots =>
+        slots.push(TtRawVec { id, capacity: cap, data: .None })
+        let key = slots.len()
+        std.mem.swap(mut slots[key - 1].data, mut saved)
+    })
+    (TtVecAddress { addr: id, owned: true }, len, cap)
+}
+fn tt_vec_recover<T: std.Storable>(table: std.sync.Mutex<Vec<TtRawVec<T>>>, ptr: TtVecAddress, len: u64, cap: u64) -> Vec<T> {
+    let id = ptr.addr
+    assert id != 0
+    if cap == 0 { assert len == 0; return Vec.new<T>() }
+    assert ptr.owned
+    let value = table.with({ mut slots =>
+        let i = for i in 0..slots.len() { if slots[i].id == id { break i } } else { assert false }
+        assert slots[i].capacity == cap
+        let slot = slots.swap_remove(i) catch { _ => { assert false } }
+        let .Some(v) = move slot.data else { assert false }
+        move v
+    })
+    assert len <= value.len()
+    value.truncate(len)
+    move value
+}
+"#)
+    }
     for key in p.thread_locals {
         let field = key.name
         let target = blood_type(key.ty)
@@ -648,4 +693,40 @@ fn Parser.option_cell_cleanup(p: Parser, ty: str, code: str, depth: u64 = 0, sha
     }
     if release == "" { return "" }
     "let Rs_${r.name} { ${std.text.join(fields, ", ")} } = move $code; $release"
+}
+
+// A raw address is a checked slot, never a host pointer. Moving a Vec
+// into the slot preserves its allocation and taking it consumes ownership.
+fn Parser.raw_vector_table(mut p: Parser, item: str, at: lex.Token) -> str fails { Diagnostic } {
+    if !p.cell_mode || !copy_scalar(item) || item == "()" { fail error_at(at, "expected raw vector of ordinary scalar elements") }
+    if !p.raw_vec_types.contains(item) { p.raw_vec_types.push(item.clone()) }
+    "heap.raw_${cell_tag(item)}"
+}
+
+fn vec_capacity_literal(code: str) -> bool {
+    if code.len() <= 3 || !code.ends_with("u64") { return false }
+    for i in 0..code.len()-3 {
+        if !std.text.is_ascii_digit(code.byte(i)) { return false }
+    }
+    true
+}
+
+fn Parser.raw_vector(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    if p.unsafe_depth == 0 { fail error_at(at, "Vec::from_raw_parts requires unsafe") }
+    p.expect("(")?
+    let ptr = p.expression(0, "")?
+    if !ptr.ty.starts_with("#AddrMut<") { fail error_at(at, "expected a mutable allocation pointer, found '${ptr.ty}'") }
+    let item = type_args(ptr.ty)[0]
+    if hint.starts_with("Vec<") && element(hint) != "_" { require_type(at, element(hint), item)? }
+    p.expect(",")?
+    let len = p.arg_code("usize")?
+    p.expect(",")?
+    let cap = p.arg_code("usize")?
+    p.finish_args()?
+    let table = p.raw_vector_table(item, at)?
+    let stable = vec_capacity_literal(cap) ||
+        (for b in p.locals { if b.code == cap && b.ty == "usize" { break true } } else { false })
+    let address = for b in p.locals { if b.code == ptr.code && b.ty == ptr.ty { break b.code.clone() } } else { "" }
+    Expr { code: "tt_vec_recover($table, ${ptr.code}, $len, $cap)", ty: "Vec<$item>", vec_address: address,
+           vec_capacity: if stable { cap.clone() } else { "#unknown" } }
 }

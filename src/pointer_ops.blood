@@ -88,6 +88,10 @@ fn place_ptr(ty: str) -> bool {
 // Allocation identities are never exposed as numeric addresses.
 fn Parser.address_comparison(p: Parser, x: Expr, op: str, y: Expr, at: lex.Token) -> str fails { Diagnostic } {
     if op != "==" && op != "!=" { return "" }
+    if p.raw_vectors && integer_pointer(x.ty) && integer_pointer(y.ty) {
+        require_type(at, x.ty, y.ty)?
+        return "((${x.code}).addr $op (${y.code}).addr)"
+    }
     if !(x.ty.starts_with("#Raw") || y.ty.starts_with("#Raw")) { return "" }
     for place in [x.address_place.clone(), y.address_place.clone()] {
         if place == "" || !(for b in p.locals {
@@ -181,6 +185,10 @@ fn Parser.non_null(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let item = type_args(value.ty)[0]
     if target != "" && item != target { fail p.error("incorrect NonNull pointee type") }
     if !sized_type(item) { fail p.error("unsupported wide NonNull pointer") }
+    if p.raw_vectors {
+        let code = "({ let address = ${value.code}; let checked: Option<TtVecAddress> = if address.addr == 0u64 { .None } else { .Some(address) }; checked })"
+        return expr(code, "Option<#NonNull<$item>>")
+    }
     let code = "({ let address = ${value.code}; let checked: Option<u64> = if address == 0u64 { .None } else { .Some(address) }; checked })"
     expr(code, "Option<#NonNull<$item>>")
 }
@@ -200,7 +208,7 @@ fn Parser.ptr_free_call(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
         p.validate_type(item)?
         p.expect("(")?
         p.expect(")")?
-        return expr("0u64", if op.text == "null_mut" { "#AddrMut<$item>" } else { "#AddrConst<$item>" })
+        return expr(if p.raw_vectors { "TtVecAddress { addr: 0u64 }" } else { "0u64" }, if op.text == "null_mut" { "#AddrMut<$item>" } else { "#AddrConst<$item>" })
     }
     p.expect("(")?
     let source = p.expression(0, "")?
