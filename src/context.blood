@@ -177,6 +177,17 @@ fn Parser.next_context(mut p: Parser, name: str) -> str {
             if prev == "(" && p.tokens[i-2].text == "Some" && p.result.starts_with("Option<") &&
                 sequence_at(p.tokens, i+1, [")", "}"]) && p.function("Some").is_none() &&
                 p.closure_id("Some").is_none() { return type_args(p.result)[0].clone() }
+            if (prev == "{" || prev == ",") && (p.tokens[i+1].text == "," || p.tokens[i+1].text == "}") {
+                // Look through preceding shorthand fields of a nominal literal.
+                let open = i-1
+                while open > p.pos+2 && p.tokens[open].text == "," && p.tokens[open-1].kind == "id" { open -= 2 }
+                if p.tokens[open].text == "{" && p.record(p.tokens[open-1].text) is .Some(record) &&
+                    p.records[record].generic.is_empty() {
+                    for field in p.records[record].fields {
+                        if field.name == name && field.ty.starts_with("JoinHandle<") { return field.ty.clone() }
+                    }
+                }
+            }
             // An assignment from an indexed field constrains the accumulator
             // to its element type. Shift counts are independent.
             if (p.at("!") || p.at("-") || p.tokens[p.pos].kind == "num") &&

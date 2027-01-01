@@ -236,7 +236,7 @@ fn Parser.concurrent_call(mut p: Parser, at: lex.Token, base: str, name: str, hi
         code.push("let ns = seconds.to_i64() * 1000000000i64 + d.1.to_i64(); std.sys.Clock.sleep(std.time.Duration { ns: ns }) })")
         return expr(code, "()")
     }
-    if base == "thread" && name == "spawn" { return p.spawn_thread(at)? }
+    if base == "thread" && name == "spawn" { return p.spawn_thread(at, hint)? }
     if base == "mpsc" && name == "channel" {
         let types = type_args(hint)
         if types.len() != 2 || !types[0].starts_with("Sender<") || !types[1].starts_with("Receiver<") {
@@ -366,20 +366,28 @@ priv fn Parser.thread_heap_value(p: Parser, ty: str, seen: Vec<str>) -> bool {
 
 // Native thread entries take their captures by value. A move closure may
 // share an Arc or a channel sender, but never borrows the parent's stack.
-priv fn Parser.spawn_thread(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
+priv fn Parser.spawn_thread(mut p: Parser, at: lex.Token, expected: str) -> Expr fails { Diagnostic } {
     let moved = p.eat("move")
     p.expect("||")?
-    let hint = if p.eat("->") { p.read_type()? } else { "" }
+    let explicit = p.eat("->")
+    let hint = if explicit { p.read_type()? }
+        else if expected.starts_with("JoinHandle<") { type_args(expected)[0].clone() }
+        else { "" }
     let start = p.pos
     let original = [b.ty.clone() for b in p.locals]
     let body = if p.at("{") {
         p.block(hint)?
     } else {
-        if hint != "" { fail p.error("a typed thread closure requires a block body") }
-        let value = p.expression(0, "")?
+        if explicit { fail p.error("a typed thread closure requires a block body") }
+        let value = p.expression(0, hint)?
         expr("{ ${value.code} }", value.ty)
     }
     require_type(at, hint, body.ty)?
+    if body.ty == "!" && hint != "" && hint != "!" && hint != "_" {
+        // A diverging closure can satisfy the required thread result.
+        if hint != "()" { body.code = "{ ${body.code}; tt_uninhabited<${p.storage_type(hint)?}>() }" }
+        body.ty = hint.clone()
+    }
     p.check_thread_type(body.ty, at)?
     p.finish_args()?
     // Match whole identifiers, so text printed by a worker cannot cause

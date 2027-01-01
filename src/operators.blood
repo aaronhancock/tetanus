@@ -217,7 +217,55 @@ fn Parser.tuple_equality(mut p: Parser, lhs: Expr, rhs: Expr, at: lex.Token, neg
     "({ let tuple_left = ${lhs.code}; let tuple_right = ${rhs.code}; $prefix($condition) })"
 }
 
+// Keep a generic operand's origin when it is borrowed from a parameter
+// or from an element of a generic slice. The instantiated type alone
+// does not establish that a comparison was permitted by the signature.
+priv fn generic_comparison_operand(value: Expr, instance: Function, original: Function) -> str {
+    let candidate = ""
+    for i in 0..original.params.len() {
+        let parameter = instance.params[i]
+        if value.code != parameter.code && !value.roots.contains(parameter.code) { continue }
+        let pattern = pointee(original.params[i].ty)
+        let concrete = pointee(parameter.ty)
+        let direct = pointee(value.ty) == concrete
+        let projected = (pattern.starts_with("[") || pattern.starts_with("Vec<")) &&
+            pointee(value.ty) == element(concrete)
+        if !direct && !projected { continue }
+        let name = if direct { pattern.clone() } else { element(pattern) }
+        if candidate != "" && candidate != name { return "" }
+        candidate = name
+    }
+    candidate
+}
+
+priv fn Parser.check_generic_comparison(p: Parser, lhs: Expr, rhs: Expr, op: lex.Token) fails { Diagnostic } {
+    let .Some(index) = p.defining_function else { return }
+    let instance = p.functions[index]
+    if instance.supplied.is_empty() { return }
+    let separator = instance.name.find("::<") ?? instance.name.len()
+    if separator == instance.name.len() { return }
+    let .Some(original) = p.function(instance.name[..separator].clone()) else { return }
+    let template = p.functions[original]
+    if template.params.len() != instance.params.len() { return }
+    let name = generic_comparison_operand(lhs, instance, template)
+    if name == "" || name != generic_comparison_operand(rhs, instance, template) { return }
+    let required = if op.text == "==" || op.text == "!=" { "PartialEq" } else { "PartialOrd" }
+    if !(for parameter in template.generic { if parameter.name == name { break true } } else { false }) { return }
+    let borrowed = lhs.ty.starts_with("&") && rhs.ty.starts_with("&")
+    for parameter in template.generic {
+        for bound in parameter.code.split("+") {
+            let separator = bound.find("=") ?? bound.len()
+            let owner = if separator == bound.len() { parameter.name.clone() } else { bound[..separator].clone() }
+            if owner != name && !(borrowed && (owner == "&$name" || owner == "&mut $name")) { continue }
+            let declared = if separator == bound.len() { bound.clone() } else { bound[separator+1..].clone() }
+            if p.bound_includes(owner, declared, required) || p.bound_includes(owner, declared, "$required<$owner>") { return }
+        }
+    }
+    fail error_at(op, "comparison on '$name' requires a declared $required bound")
+}
+
 fn Parser.overload(mut p: Parser, lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
+    if precedence(op.text) == 3 { p.check_generic_comparison(lhs, rhs, op)? }
     let addresses = p.address_comparison(lhs, op.text, rhs, op)?
     if addresses != "" { return expr(addresses, "bool") }
     if !p.trait_impls.is_empty() && p.custom_operator(lhs, op, rhs)? is .Some(v) { return v.clone() }

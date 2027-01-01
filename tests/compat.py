@@ -35,6 +35,11 @@ if untested:
 
 
 REJECT = {
+    "unbounded_generic_comparison_through_slice": (
+        "fn largest<T>(values: &[T]) -> &T { let mut largest = &values[0]; "
+        "for item in values { if item > largest { largest = item; } } largest } "
+        "fn main() { let values = [1, 2, 3]; let _ = largest(&values); }"
+    ),
     "unconstrained_box_from_slice": (
         "fn main() { let bytes = [1u8]; let slice = &bytes[..]; let _boxed = Box::from(slice); }"
     ),
