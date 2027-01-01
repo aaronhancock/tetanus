@@ -403,6 +403,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         hint = value.ty.clone()
     }
     if value.ty == "#WakerSlotPtr" && hint == "#AddrConst<#Waker>" { hint = value.ty.clone() }
+    if value.ty == "#WakerMutSlotPtr" && hint == "#AddrMut<#Waker>" { hint = value.ty.clone() }
     if byte_slot_pointer(value.ty) && hint.starts_with("#AddrMut<") {
         let item = if value.ty == "#ByteSlotWritePtr" { "u8" } else { "#MaybeUninit<u8>" }
         require_type(at, type_args(hint)[0], item)?
@@ -461,6 +462,9 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         return value.entry_setup.clone()
     }
     if name == "_" && value.cell_owned { return p.discard_cell(value)? }
+    if name == "_" && !value.named_place && !value.indexed && !value.borrowed_place && value.ty == "#MaybeUninit<#Waker>" {
+        return "tt_waker_discard_slot(move (${value.code}))"
+    }
     if name == "_" && value.ty == "#Waker" {
         if for local in p.locals { if local.code == value.code { break true } } else { false } { return "()" }
         p.check_move(value, at)?
@@ -642,8 +646,9 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
             }
         }
     }
-    if value.ty == "#WakerSlotPtr" {
+    if value.ty == "#WakerSlotPtr" || value.ty == "#WakerMutSlotPtr" {
         if writable { fail error_at(at, "cannot reassign a borrowed pointer") }
+        p.locals[p.locals.len()-1].roots = borrow_roots(value)
         return "let $code: view std.sync.Mutex<Option<TtWaker>> = ${value.code}"
     }
     if value.ty == "#IoSlice" {

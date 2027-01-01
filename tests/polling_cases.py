@@ -314,7 +314,48 @@ fn main() {
 }
 """
 
+MUTABLE_WAKER_SLOT = WAKER_SLOT.replace(
+    "    fn with<R>", """    fn with_mut<R>(&self, callback: impl FnOnce(*mut T) -> R) -> R {
+        callback(self.0.get())
+    }
+
+    fn with<R>""",
+).replace(
+    "    unsafe fn with_task", """    unsafe fn set_task(&self, incoming: Waker) {
+        self.0.with_mut(|slot| unsafe {
+            let waker: *mut Waker = (*slot).as_mut_ptr();
+            std::ptr::write(waker, incoming);
+        });
+    }
+
+    unsafe fn take_task(&self) -> Waker {
+        self.0.with_mut(|slot| unsafe {
+            let waker: *mut Waker = (*slot).as_mut_ptr();
+            std::ptr::read(waker)
+        })
+    }
+
+    unsafe fn drop_task(&self) {
+        self.0.with_mut(|slot| {
+            let waker: *mut Waker = unsafe { (*slot).as_mut_ptr() };
+            unsafe { waker.drop_in_place() };
+        });
+    }
+
+    unsafe fn with_task""",
+).replace(
+    "        task.0.0.into_inner().assume_init().wake();",
+    """        task.drop_task();
+        let next = Waker::noop().clone();
+        task.set_task(next);
+        let owned = task.take_task();
+        println!("{}", owned.will_wake(Waker::noop()));
+        owned.wake();
+        let _ = task.0.0.into_inner();""",
+)
+
 PASS = {
+    "mutable_waker_slot_callbacks": (MUTABLE_WAKER_SLOT, "true\nfalse true true\n"),
     "borrowed_waker_slot_callbacks": (WAKER_SLOT, "false true true\n"),
     "borrow_pinned_option": (OPTION_PROJECTION, "true\n"),
     "owned_waker_in_generic_cell": ("""
@@ -628,6 +669,19 @@ fn main() {
 # Some of these are valid Rust that requires an external wake or ownership
 # rules outside the supported subset. They must never become a busy loop.
 REJECT = {
+    "callback_cannot_reuse_waker_written_into_slot": (
+        MUTABLE_WAKER_SLOT.replace("        });\n    }\n\n    unsafe fn take_task",
+                                   "        });\n        incoming.wake();\n    }\n\n    unsafe fn take_task"),
+        "use after drop"),
+    "waker_slot_mutation_requires_unsafe": (
+        MUTABLE_WAKER_SLOT.replace("unsafe { waker.drop_in_place() };", "waker.drop_in_place();")
+        .replace("unsafe fn drop_task", "fn drop_task"),
+        "Waker pointer access requires unsafe"),
+    "waker_slot_mutation_requires_mutable_pointer": (
+        MUTABLE_WAKER_SLOT.replace("self.0.with_mut(|slot| {", "self.0.with(|slot| {")
+        .replace("let waker: *mut Waker = unsafe { (*slot).as_mut_ptr() };",
+                 "let waker: *const Waker = unsafe { (*slot).as_ptr() };"),
+        "waker slot operation requires a mutable pointer"),
     "waker_slot_borrow_cannot_escape": (
         WAKER_SLOT.replace("let again = task.with_task(|w| w.will_wake(Waker::noop()));",
                            "let escaped: &'static Waker = task.with_task(|w| w);\n"
@@ -742,15 +796,21 @@ def main():
             src = root / (name + ".rs")
             src.write_text(source)
             run(tetanus, "check", src, reject=message)
-        # Rust would read an uninitialized waker. Run only the checked translation.
-        uninitialized = root / "uninitialized_waker_slot.rs"
-        uninitialized.write_text(WAKER_SLOT.replace(
-            "MaybeUninit::new(Waker::noop().clone())", "MaybeUninit::<Waker>::uninit()",
-        ))
-        result = subprocess.run([tetanus, "run", uninitialized], cwd=root, capture_output=True, timeout=45)
-        if not result.returncode or b"assertion_failed" not in result.stderr or b"tt_waker_snapshot" not in result.stderr:
-            raise AssertionError(result)
-    print(f"Polling futures: {len(PASS)} Rust runtime matches, {len(REJECT)} rejected cases, 1 guard check")
+        # These operations would use uninitialized storage in Rust.
+        for name, source, guard in (
+            ("uninitialized_waker_slot", WAKER_SLOT.replace(
+                "MaybeUninit::new(Waker::noop().clone())", "MaybeUninit::<Waker>::uninit()",
+            ), b"tt_waker_snapshot"),
+            ("double_drop_waker_slot", MUTABLE_WAKER_SLOT.replace(
+                "task.drop_task();", "task.drop_task();\n        task.drop_task();",
+            ), b"tt_waker_take"),
+        ):
+            src = root / (name + ".rs")
+            src.write_text(source)
+            result = subprocess.run([tetanus, "run", src], cwd=root, capture_output=True, timeout=45)
+            if not result.returncode or b"assertion_failed" not in result.stderr or guard not in result.stderr:
+                raise AssertionError(result)
+    print(f"Polling futures: {len(PASS)} Rust runtime matches, {len(REJECT)} rejected cases, 2 guard checks")
 
 
 if __name__ == "__main__":

@@ -204,6 +204,10 @@ fn Parser.ptr_free_call(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     }
     p.expect("(")?
     let source = p.expression(0, "")?
+    if source.ty == "#WakerMutSlotPtr" {
+        if op.text == "write" || op.text == "write_unaligned" { p.expect(",")? }
+        return p.waker_slot_access(source, op)?
+    }
     if !backed_ptr(source.ty) && !place_ptr(source.ty) {
         fail error_at(op, "expected a pointer backed by a known place")
     }

@@ -57,6 +57,41 @@ fn Parser.waker_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails {
     fail error_at(at, "unsupported Waker operation '${at.text}'")
 }
 
+fn Parser.waker_slot_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    p.pos += 1
+    p.expect("(")?
+    if recv.ty == "#WakerCellPlace" {
+        p.expect(")")?
+        let mutable = at.text == "as_mut_ptr" && recv.writable
+        if at.text != "as_ptr" && !mutable { fail error_at(at, "waker slot needs a pointer with matching mutability") }
+        let ty = if mutable { "#WakerMutSlotPtr" } else { "#WakerSlotPtr" }
+        return Expr { code: recv.code.clone(), ty, roots: borrow_roots(recv) }
+    }
+    if at.text == "cast_const" {
+        p.expect(")")?
+        return Expr { code: recv.code.clone(), ty: "#WakerSlotPtr", roots: borrow_roots(recv) }
+    }
+    if recv.ty != "#WakerMutSlotPtr" { fail error_at(at, "waker slot operation requires a mutable pointer") }
+    p.waker_slot_access(recv, at)?
+}
+
+fn Parser.waker_slot_access(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    if p.unsafe_depth == 0 { fail error_at(at, "Waker pointer access requires unsafe") }
+    if at.text == "write" || at.text == "write_unaligned" {
+        let incoming = p.expression(0, "#Waker")?
+        require_type(at, "#Waker", incoming.ty)?
+        p.finish_args()?
+        p.check_move(incoming, at)?
+        if incoming.named_place { p.transfer_local(incoming.code) }
+        return expr("tt_waker_put(${recv.code}, move (${incoming.code}))", "()")
+    }
+    p.finish_args()?
+    let take = "tt_waker_take(${recv.code})"
+    if at.text == "read" || at.text == "read_unaligned" { return expr(take, "#Waker") }
+    if at.text == "drop_in_place" { return expr("tt_waker_release(move $take)", "()") }
+    fail error_at(at, "unsupported Waker pointer operation '${at.text}'")
+}
+
 fn waker_support() -> str {
     r#"
 struct TtWakeState {
@@ -65,6 +100,24 @@ struct TtWakeState {
     permits: std.sync.Semaphore,
 }
 linear struct TtWaker { state: Option<std.sync.Shared<TtWakeState>> }
+
+// Discard compiler-managed wake state without notifying its driver.
+fn tt_waker_discard_slot(move slot: Option<TtWaker>) {
+    if move slot is .Some(waker) { tt_waker_release(move waker) }
+}
+
+fn tt_waker_put(cell: std.sync.Mutex<Option<TtWaker>>, move waker: TtWaker) {
+    let pending = Option.Some<TtWaker>(move waker)
+    cell.with({ mut slot => std.mem.swap(mut slot, mut pending) })
+    tt_waker_discard_slot(move pending)
+}
+
+fn tt_waker_take(cell: std.sync.Mutex<Option<TtWaker>>) -> TtWaker {
+    cell.with({ mut slot =>
+        let .Some(waker) = slot.take() else { assert false }
+        move waker
+    })
+}
 
 // Keep a private reference to the wake state while invoking the callback.
 // Callbacks may enter the same cell again, so release the lock first.

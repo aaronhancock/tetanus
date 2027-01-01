@@ -106,7 +106,8 @@ fn Parser.unsafe_cell_deref(p: Parser, value: Expr, at: lex.Token) -> Expr fails
     if p.unsafe_depth == 0 { fail error_at(at, "dereferencing a raw pointer requires unsafe") }
     let item = type_args(value.ty)[0]
     if item == "#MaybeUninit<#Waker>" {
-        return Expr { code: value.code.clone(), ty: "#WakerCellPlace", borrowed_place: true, roots: borrow_roots(value) }
+        return Expr { code: value.code.clone(), ty: "#WakerCellPlace", borrowed_place: true,
+            writable: value.ty.starts_with("#CellMut<"), roots: borrow_roots(value) }
     }
     if atomic_type(item) {
         return Expr { code: value.code.clone(), ty: item.clone(), borrowed_place: true, roots: value.roots.clone() }

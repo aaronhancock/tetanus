@@ -3,6 +3,7 @@ namespace tetanus
 // A local closure is specialized at its direct calls. Its body sees names
 // from the definition site. Actuals evaluate once, in caller order.
 struct Closure {
+    moved_wakers: Vec<str> = [],
     unsafe_depth: u64 = 0,
     substitutions: Vec<Binding> = [],
     immutable_fn_mut: bool = false,
@@ -736,9 +737,11 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
             }
         }
         let v = p.expression(0, param.ty)?
-        if param.ty == "#AddrConst<#MaybeUninit<#Waker>>" &&
-            (v.ty == "#CellMut<#MaybeUninit<#Waker>>" || v.ty == "#CellConst<#MaybeUninit<#Waker>>") {
-            param.ty = "#CellConst<#MaybeUninit<#Waker>>"
+        let shared_slot = param.ty == "#AddrConst<#MaybeUninit<#Waker>>" &&
+            (v.ty == "#CellMut<#MaybeUninit<#Waker>>" || v.ty == "#CellConst<#MaybeUninit<#Waker>>")
+        let mutable_slot = param.ty == "#AddrMut<#MaybeUninit<#Waker>>" && v.ty == "#CellMut<#MaybeUninit<#Waker>>"
+        if shared_slot || mutable_slot {
+            param.ty = if shared_slot { "#CellConst<#MaybeUninit<#Waker>>" } else { v.ty.clone() }
             param.roots = borrow_roots(v)
             code.push("let ${param.code}: view std.sync.Mutex<Option<TtWaker>> = ${v.code}; ")
             locals.push(move param)
@@ -908,7 +911,12 @@ fn Parser.inline_closure(mut p: Parser, index: u64, move locals: Vec<Binding>, m
         if f.captures[i].owned_arc && p.locals[i].ty == "#dropped" { break true }
     } else { false })
     if consumed { p.closures[index].taken = true }
+    let moved_wakers: Vec<str> = []
     for i in 0..f.captures.len() {
+        if code != "" && f.captures[i].ty == "#Waker" && !f.captures[i].owned_arc && p.locals[i].ty == "#dropped" {
+            moved_wakers.push(f.captures[i].code.clone())
+            p.closures[index].taken = true
+        }
         if code != "" && p.locals[i].deferred_drop && (p.locals[i].ty == "#dropped" ||
             p.locals[i].moved_fields != f.captures[i].moved_fields) {
             p.closures[index].taken = true
@@ -930,6 +938,10 @@ fn Parser.inline_closure(mut p: Parser, index: u64, move locals: Vec<Binding>, m
         }
     }
     p.locals = move saved
+    for waker in moved_wakers {
+        p.transfer_local(waker)
+        if !p.closures[index].moved_wakers.contains(waker) { p.closures[index].moved_wakers.push(waker.clone()) }
+    }
     p.pos = resume
     if f.propagates { code.push("loop { break (${value.code}); } })") }
     else { code.push("${value.code} })") }
@@ -978,6 +990,7 @@ fn Parser.check_unused_closure(mut p: Parser, index: u64, mutable: bool) fails {
         p.validate_type(b.ty)?
         let abstract = b.clone()
         if b.ty == "#AddrConst<#MaybeUninit<#Waker>>" { abstract.ty = "#CellConst<#MaybeUninit<#Waker>>" }
+        if b.ty == "#AddrMut<#MaybeUninit<#Waker>>" { abstract.ty = "#CellMut<#MaybeUninit<#Waker>>" }
         locals.push(move abstract)
     }
     for b in c.params {
@@ -988,9 +1001,12 @@ fn Parser.check_unused_closure(mut p: Parser, index: u64, mutable: bool) fails {
             }
         }
     }
-    let before = [c.taken for c in p.closures]
+    let before = [(c.taken, c.moved_wakers.clone()) for c in p.closures]
     let _ = p.inline_closure(index, move locals, "", at, "")?
-    for i in 0..before.len() { p.closures[i].taken = before[i] }
+    for i in 0..before.len() {
+        p.closures[i].taken = before[i].0
+        p.closures[i].moved_wakers = before[i].1.clone()
+    }
 }
 
 // Moving a non-Copy capture into an argument, binding or result consumes
@@ -1939,6 +1955,10 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
                 code.push("let $target: view TtWaker = ${value.code}; ")
                 continue
             }
+            if params[i].ty == "#Waker" {
+                p.check_move(value, at)?
+                if value.named_place { p.transfer_local(value.code) }
+            }
             // Retain a shared slice view when the caller reuses its array.
             let input = if shared_slice(params[i].ty) { "(${value.code})[0u64..]" } else { stored_value(value) }
             code.push("let $target = $input; ")
@@ -2145,6 +2165,7 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
     p.locals = move locals
     p.substitutions = move substitutions
     for cb in callbacks {
+        for waker in p.closures[cb.id].moved_wakers.clone() { p.transfer_local(waker) }
         p.restore_callback(cb)
         if !forwarding { p.closures[cb.id].taken = cb.once || !p.closures[cb.id].copyable }
     }
