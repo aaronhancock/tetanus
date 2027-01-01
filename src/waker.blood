@@ -15,6 +15,18 @@ fn Parser.waker_expression(mut p: Parser, at: lex.Token) -> Option<Expr> fails {
     if !sequence_at(p.tokens, after, ["::"]) { return .None }
     p.pos = after
     p.expect("::")?
+    if p.eat("wake_by_ref") {
+        let name = "#Waker::wake_by_ref"
+        let index = if p.function(name) is .Some(i) { i } else {
+            let i = p.functions.len()
+            let param = Binding { name: "waker", ty: "&#Waker", code: "arg_waker" }
+            p.register(Function { name: name.clone(), params: [param], result: "()", start: after, end: p.pos,
+                calls: [], io: false, closure_body: "tt_waker_notify(arg_waker)" })
+            i
+        }
+        if p.at("(") { return .Some(p.invoke(index, at, .None, "()")?) }
+        return .Some(expr("()", "#FnItem$index"))
+    }
     p.expect("noop")?
     p.expect("(")?
     p.expect(")")?

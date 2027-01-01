@@ -431,6 +431,21 @@ fn main() {
 
 PASS = {
     "pinned_projection": (PIN_PROJECTION, "child1 child2 42\n"),
+    "pinned_projection_with_shared_companion": (
+        PIN_PROJECTION.replace("impl<F> Wrap<F> {", """
+struct ProjectionRef<'a, F> { child: Pin<&'a F> }
+impl<F> Wrap<F> {
+    fn project_ref(self: Pin<&Self>) -> ProjectionRef<'_, F> {
+        unsafe {
+            let Self { child } = self.get_ref();
+            ProjectionRef { child: (core::pin::Pin::new_unchecked(child)) }
+        }
+    }
+"""), "child1 child2 42\n"),
+    "wake_by_ref_function_item_notifies_driver": (
+        "use std::task::Waker;\nfn notify(f: impl FnOnce(&Waker), waker: &Waker) { f(waker) }\n"
+        + RECORD.replace("cx.waker().wake_by_ref();", "notify(Waker::wake_by_ref, cx.waker());"),
+        "init before [2][1][0] 42\n"),
     "owned_context_waker_outlives_driver": (OWNED_CONTEXT_WAKER, "true false\n"),
     "owned_waker_returned_from_poll": ("""
 use std::future::poll_fn;

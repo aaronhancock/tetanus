@@ -71,16 +71,27 @@ fn Parser.live_arc(p: Parser) -> bool {
     false
 }
 
-fn Parser.release_handle(p: Parser, local: Binding) -> str {
+fn Parser.release_handle(mut p: Parser, local: Binding) -> str fails { Diagnostic } {
+    if p.shared_drop_record(local.ty) {
+        let at = p.tokens[p.pos].clone()
+        return "{ ${p.drop_shared_record(local, at)?} }"
+    }
     if local.ty == "#Waker" { return "tt_waker_release(move ${local.code})" }
     if local.ty.starts_with("Option<Arc<") {
         let payload = Binding { name: "_", code: "handle", ty: type_args(local.ty)[0].clone() }
-        return "{ if move ${local.code} is .Some(handle) { ${p.release_handle(payload)} } }"
+        return "{ if move ${local.code} is .Some(handle) { ${p.release_handle(payload)?} } }"
     }
     if local.ty == "TcpStream" { return "std.sys.Net.close_quiet(move ${local.code})" }
     if shared_receiver(local.ty) { return "${local.code}.release_mutex_with({ move q => q.release() })" }
     if local.ty.starts_with("Arc<") {
-        let cleanup = p.option_cell_cleanup(type_args(local.ty)[0], "shared_value", 0, true)
+        let inner = type_args(local.ty)[0].clone()
+        let cleanup = ""
+        if p.needs_drop(inner)? {
+            let at = p.tokens[p.pos].clone()
+            cleanup = p.drop_call(inner, "shared_value", at)?
+            cleanup.push("; ")
+        }
+        cleanup.push(p.option_cell_cleanup(inner, "shared_value", 0, true))
         if cleanup != "" { return "${local.code}.release_with({ move shared_value => $cleanup })" }
         let custom = p.shared_cleanup(local.ty)
         if custom != "" { return "$custom(move ${local.code})" }
@@ -99,13 +110,13 @@ fn Parser.drop_handle(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
             p.locals[i].dropped_ty = owner.ty.clone()
             owner.code.push(".take()")
         }
-        let release = p.release_handle(owner)
+        let release = p.release_handle(owner)?
         p.locals[i].ty = "#dropped"
         return expr(release, "()")
     }
     if arc_owner(value.ty) && !value.named_place && !value.borrowed_place {
         let temp = Binding { name: "_", code: "handle", ty: value.ty.clone() }
-        return expr("({ let handle = move ${value.code}; ${p.release_handle(temp)} })", "()")
+        return expr("({ let handle = move ${value.code}; ${p.release_handle(temp)?} })", "()")
     }
     fail p.error("drop requires a local handle")
 }

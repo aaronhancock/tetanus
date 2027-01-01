@@ -1496,7 +1496,7 @@ fn Parser.drop_value(mut p: Parser) -> Expr fails { Diagnostic } {
     }
     if hint == "" && p.closure_id(p.peek()) is .Some(id) && p.tokens[p.pos+1].text == ")" {
         let c = p.closures[id].clone()
-        let cleanup = p.capture_cleanup(c)
+        let cleanup = p.capture_cleanup(c)?
         if cleanup != "" || c.inferred_box {
             if c.taken { fail p.error("use of moved closure") }
             p.closures[id].taken = true
@@ -1529,6 +1529,13 @@ fn Parser.drop_value(mut p: Parser) -> Expr fails { Diagnostic } {
     }
     let _ = p.consume_sequence(v)
     p.consume_opaque_view(v)
+    if p.shared_drop_record(v.ty) {
+        let at = p.tokens[p.pos-1].clone()
+        p.check_move(v, at)?
+        if v.named_place { return p.drop_owned(v, at)? }
+        let temporary = Binding { name: "_", code: "discarded", ty: v.ty.clone() }
+        return expr("({ let discarded = ${stored_value(v)}; ${p.drop_shared_record(temporary, at)?} })", "()")
+    }
     if p.needs_drop(v.ty)? {
         if !v.named_place && !v.borrowed_place && !v.indexed && !p.owns_files(v.ty) {
             return expr(p.discard_temporary(v, p.tokens[p.pos-1])?, "()")
@@ -1539,6 +1546,11 @@ fn Parser.drop_value(mut p: Parser) -> Expr fails { Diagnostic } {
     if p.cell_mode && p.cell_release(v.ty, "value", 0)? != "" { return p.cell_drop(v)? }
     // Closing is observable immediately. The deferred release also covers
     // early exits from fallible operations before the explicit drop.
+    if v.ty == "Option<#Waker>" {
+        p.check_move(v, at)?
+        if v.named_place { p.transfer_local(v.code) }
+        return expr("tt_waker_discard_slot(move (${v.code}))", "()")
+    }
     if oneshot(v.ty) { return expr("${v.code}.close()", "()") }
     if v.ty.starts_with("Sender<") || arc_owner(v.ty) { return p.drop_handle(v)? }
     if v.ty.starts_with("&") {

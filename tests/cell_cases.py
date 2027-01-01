@@ -11,6 +11,62 @@ from textwrap import dedent
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAMS = {
+    "closure_owns_record_with_shared_field_and_destructor": """
+        use std::rc::Rc;
+        struct Guard(Rc<i32>);
+        impl Drop for Guard {
+            fn drop(&mut self) { println!("drop"); }
+        }
+        fn main() {
+            let guard = Guard(Rc::new(42));
+            let show = move || println!("{:?}", guard.0);
+            show();
+            show();
+            println!("end");
+        }
+    """,
+    "arc_last_owner_drops_payload_after_replacing_optional_field": """
+        use std::sync::Arc;
+        struct Guard<T> { value: T }
+        impl<T> Drop for Guard<T> {
+            fn drop(&mut self) { println!("last"); }
+        }
+        struct Envelope<T> { inner: Option<Arc<T>> }
+        impl<T> Envelope<T> {
+            fn clear(&mut self) { self.inner = None; }
+        }
+        fn main() {
+            let payload = Arc::new(Guard { value: 42u32 });
+            let mut envelope = Envelope { inner: Some(payload.clone()) };
+            envelope.clear();
+            println!("{}", payload.value);
+            envelope.inner = Some(payload.clone());
+            drop(payload);
+            println!("held");
+            envelope.clear();
+            println!("end");
+        }
+    """,
+    "generic_enum_takes_drop_obligation": """
+        use std::cell::Cell;
+        use std::marker::PhantomData;
+        struct Guard(Cell<i32>, PhantomData<i32>);
+        impl Drop for Guard {
+            fn drop(&mut self) { println!("drop {}", self.0.get()); }
+        }
+        enum Reply<T> { Ready(T), Empty }
+        fn send(ok: bool) -> Reply<Guard> {
+            let item = Guard(Cell::new(33), PhantomData);
+            item.0.set(42);
+            if ok { Reply::Ready(item) } else { Reply::Empty }
+        }
+        fn main() {
+            let first = send(true);
+            println!("returned");
+            let second = send(false);
+            println!("end");
+        }
+    """,
     "arc_record_field_and_method_order": """
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};

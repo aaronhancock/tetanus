@@ -1059,8 +1059,11 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
         else { expr("{ ${sig.closure_body} }", sig.result) }
     // A by-value argument is owned until its body moves or drops it.
     for i in 0..sig.params.len() {
-        if arc_owner(sig.params[i].ty) && p.locals[i].ty != "#dropped" {
-            prelude.push("defer ${p.release_handle(sig.params[i])}; ")
+        if p.shared_drop_record(sig.params[i].ty) && p.locals[i].ty != "#dropped" {
+            let at = p.tokens[sig.start].clone()
+            prelude.push("defer { ${p.drop_shared_record(sig.params[i], at)?} }; ")
+        } else if arc_owner(sig.params[i].ty) && p.locals[i].ty != "#dropped" {
+            prelude.push("defer ${p.release_handle(sig.params[i])?}; ")
         }
     }
     if prelude != "" { body.code = "{ $prelude${body.code} }" }
@@ -1262,6 +1265,34 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
             if p.tokens[j].kind == "poll_child" && p.tokens[j].async_method != "" {
                 projections.push(p.check_projection_method(f,j)?)
             }
+        }
+    }
+    // Macro expansions can also declare a shared counterpart of a
+    // validated mutable projection. It needs no storage if unreachable.
+    let mutable_count = projections.len()
+    for i in 0..mutable_count {
+        let .Some(index) = p.record(projections[i]) else { continue }
+        let mutable = p.records[index]
+        let field = mutable.fields[0]
+        let child = pointee(pin_reference(field.ty))
+        for record in p.records {
+            if record.fields.len() != 1 || record.lifetimes.len() != 1 ||
+                record.fields[0].type_lifetimes != record.lifetimes ||
+                record.fields[0].name != field.name || record.fields[0].ty != "#Pin<&$child>" ||
+                record.generic.len() != mutable.generic.len() || p.destructors.contains(record.name) { continue }
+            if for n in 0..mutable.generic.len() {
+                if record.generic[n].name != mutable.generic[n].name { break true }
+            } else { false } { continue }
+            for method in p.functions {
+                if type_name(method.result) != record.name || method.params.is_empty() ||
+                    method.params[0].ty != "#Pin<&${method.owner}>" { continue }
+                if method.regions.inputs.len() != 1 || method.regions.output_args.len() != 1 ||
+                    method.regions.inputs[0].1 != method.regions.output_args[0] ||
+                    method.regions.outlives(method.regions.inputs[0].1, "'static") {
+                    fail error_at(p.tokens[method.start], "shared projection lifetime must follow the pinned receiver")
+                }
+            }
+            projections.push(record.name.clone())
         }
     }
     for record in p.records {

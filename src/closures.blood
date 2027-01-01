@@ -59,11 +59,11 @@ fn Parser.grouped_closure(p: Parser, stop: str) -> bool {
     i < end && (p.tokens[i].text == "|" || p.tokens[i].text == "||" || p.tokens[i].text == "move")
 }
 
-fn Parser.capture_cleanup(p: Parser, c: Closure) -> str {
+fn Parser.capture_cleanup(mut p: Parser, c: Closure) -> str fails { Diagnostic } {
     let cleanup = ""
     for capture in c.captures {
         if capture.capture_drop != "" { cleanup.push(capture.capture_drop) }
-        if capture.owned_arc { cleanup.push("defer ${p.release_handle(capture)}; ") }
+        if capture.owned_arc { cleanup.push("defer ${p.release_handle(capture)?}; ") }
     }
     cleanup
 }
@@ -487,10 +487,11 @@ priv fn Parser.capture_environment(mut p: Parser, name: str, writable: bool, sto
             let value = if is_ref(b.ty) && !b.ty.starts_with("&mut ") { b.code.clone() }
                 else { stored_value(expr(b.code, b.ty)) }
             declarations.push("let $code = $value")
-            if move_array || arc_owner(b.ty) {
+            let shared_owner = arc_owner(b.ty) || p.shared_drop_record(b.ty)
+            if move_array || shared_owner {
                 let at = p.tokens[start].clone()
                 p.check_move(p.local(b.name, at)?, at)?
-                bound.owned_arc = arc_owner(b.ty)
+                bound.owned_arc = shared_owner
                 p.locals[i].ty = "#dropped"
             }
             bound.code = code
@@ -975,8 +976,9 @@ fn Parser.inline_closure(mut p: Parser, index: u64, move locals: Vec<Binding>, m
                 if p.locals[i].ty == "#dropped" { saved[j].ty = "#dropped" }
             }
         }
-        if f.captures[i].owned_arc && (f.once || consumed) && arc_owner(p.locals[i].ty) {
-            code.push("defer ${p.release_handle(p.locals[i])}; ")
+        if f.captures[i].owned_arc && (f.once || consumed) &&
+            (arc_owner(p.locals[i].ty) || p.shared_drop_record(p.locals[i].ty)) {
+            code.push("defer ${p.release_handle(p.locals[i].clone())?}; ")
         }
         if f.captures[i].ty == "Vec<_>" && p.locals[i].ty.starts_with("Vec<") {
             for j in 0..saved.len() {
@@ -2001,7 +2003,8 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
                 p.constrain_callback(id, p.concrete_type(signature, types, at)?, at)?
                 p.check_unused_closure(id, false)?
                 expr("Box.new(${marker.code})", "Box<${marker.ty}>")
-            } else { p.expression(0, expected)? }
+            } else if expected == "&#Waker" { p.expression(0, "#WakerBorrowArgument")? }
+            else { p.expression(0, expected)? }
             infer(mut types, pattern, value.ty, at)?
             params[i].ty = if input { value.ty.clone() } else { substitute(pattern, types) }
             require_type(at, params[i].ty, value.ty)?
@@ -2226,7 +2229,7 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
     // A by-value wrapper also destroys its environment if it never
     // calls the callback or only borrows it through Fn or FnMut.
     for cb in callbacks {
-        if !forwarding && !p.closures[cb.id].taken { code.push(p.capture_cleanup(p.closures[cb.id])) }
+        if !forwarding && !p.closures[cb.id].taken { code.push(p.capture_cleanup(p.closures[cb.id].clone())?) }
         p.check_unused_closure(cb.id, p.closures[cb.id].writable)?
     }
     p.pos = resume
@@ -2532,7 +2535,7 @@ fn Parser.factory_value(mut p: Parser, index: u64, at: lex.Token, hint: str) -> 
     let (id, setup, prefix) = p.factory_environment(f, at)?
     if p.at("(") {
         let result = p.call_closure(id, at, hint)?
-        let cleanup = if p.closures[id].taken { "" } else { p.capture_cleanup(p.closures[id]) }
+        let cleanup = if p.closures[id].taken { "" } else { p.capture_cleanup(p.closures[id].clone())? }
         result.code = "({ ${prefix}let factory_$id = $setup; $cleanup${result.code} })"
         return result
     }

@@ -634,7 +634,7 @@ fn Parser.option_cell_cleanup(p: Parser, ty: str, code: str, depth: u64 = 0, sha
     if unsafe_cell(ty) && cell_option(type_args(ty)[0]) {
         return "let _ = std.sync.Mutex.into_inner(move $code); "
     }
-    if is_ref(ty) || depth >= 16 || ty.len() > 4096 || p.destructors.contains(type_name(ty)) { return "" }
+    if is_ref(ty) || depth >= 16 || ty.len() > 4096 || ((!shared || depth > 0) && p.destructors.contains(type_name(ty))) { return "" }
     let .Some(id) = p.record(ty) else { return "" }
     let r = p.records[id]
     let fields: Vec<str> = []

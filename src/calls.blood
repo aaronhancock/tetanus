@@ -449,6 +449,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if ty.starts_with("&mut ") && f.result.starts_with("&") && roots.contains(v.code) {
             exclusive_root = v.code.clone()
         }
+        if v.named_place && p.shared_drop_record(ty) { p.transfer_local(v.code) }
         if at.kind == "poll_value" && !is_ref(ty) && v.named_place {
             if p.cell_mode && p.cell_release(v.ty, v.code, 0)? != "" {
                 v.code = p.move_handle(v)?
@@ -524,7 +525,18 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             p.call_argument(suggestion, ")")?
         } else if stored_fn(expected) && p.choice_value(expected, ")")? is .Some(callback) {
             callback.clone()
-        } else { p.expression(0, suggestion)? }
+        } else if expected == "&#Waker" { p.expression(0, "#WakerBorrowArgument")? }
+        else { p.expression(0, suggestion)? }
+        if expected == "&#Waker" && (value.ty == "#WakerSnapshot" || value.ty == "#NoopWakerRef") {
+            if f.io || !p.region_free_result(f.result) { fail error_at(first, "temporary Waker cannot escape a call") }
+            if value.ty == "#WakerSnapshot" && !args.is_empty() {
+                fail error_at(first, "a temporary Waker snapshot must precede other call arguments")
+            }
+            let temp = "waker_arg_${p.pos}"
+            let owned = if value.ty == "#WakerSnapshot" { value.code.clone() } else { "tt_waker_noop()" }
+            object_setup.push("let $temp = move $owned; defer tt_waker_release(move $temp); ")
+            value = Expr { code: temp.clone(), ty: "&#Waker", roots: ["#statement"] }
+        }
         if value.guard_frozen && expected.starts_with("&mut ") {
             fail error_at(first, "cannot mutably borrow a pattern binding in its guard")
         }
@@ -675,7 +687,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             let taken = p.take_deferred(value)
             if taken != value.code { p.transfer_local(value.code); value.code = taken }
         }
-        if ty == "TcpStream" || arc_owner(ty) { p.transfer_local(value.code) }
+        if ty == "TcpStream" || arc_owner(ty) || p.shared_drop_record(ty) { p.transfer_local(value.code) }
         if p.byte_slice_lender(ty, f.result) && f.regions.outlives(f.regions.inputs[i].1, f.regions.output) {
             let backing = p.byte_record_backing(value, at)?
             slice_origin = byte_backing_root(backing)

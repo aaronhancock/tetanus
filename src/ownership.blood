@@ -88,7 +88,9 @@ fn Parser.needs_drop(p: Parser, ty: str, include_trait_objects: bool = false) ->
 // A structural copy transfers the drop flag without duplicating an
 // allocation or a resource. Keep the old slot available to its defer.
 priv fn Parser.scalar_storage(p: Parser, ty: str, depth: u64 = 0) -> bool {
-    if copy_scalar(ty) { return true }
+    // Copying the heap handle preserves Cell identity. The live flag
+    // transfers responsibility for destruction to the destination.
+    if copy_scalar(ty) || ty.starts_with("#PhantomData<") || (p.cell_mode && ty.starts_with("#Cell<")) { return true }
     if depth >= 32 || ty.len() > 4096 { return false }
     if ty.starts_with("(") {
         for field in type_args(ty) { if !p.scalar_storage(field, depth+1) { return false } }
@@ -299,9 +301,50 @@ fn Parser.consume_opaque_view(mut p: Parser, value: Expr) {
     }
 }
 
+// A Rust destructor may observe its shared fields. Run it before
+// dismantling the record and releasing each remaining owned handle.
+fn Parser.shared_drop_record(p: Parser, ty: str) -> bool {
+    if is_ref(ty) { return false }
+    let .Some(r) = p.record(ty) else { return false }
+    let record = p.records[r]
+    let types = record.types_for(ty)
+    let destructor = p.destructors.contains(record.name)
+    for field in record.fields {
+        let item = substitute(field.ty, types)
+        if item.starts_with("Arc<") || item.starts_with("Option<Arc<") || (destructor && arc_owner(item)) { return true }
+    }
+    false
+}
+
+fn Parser.drop_shared_record(mut p: Parser, local: Binding, at: lex.Token) -> str fails { Diagnostic } {
+    let .Some(r) = p.record(local.ty) else { fail error_at(at, "expected record") }
+    let name = p.records[r].name.clone()
+    let call = if p.destructors.contains(name) { "${p.direct_drop(local.ty, local.code, at)?}; " } else { "" }
+    let fields: Vec<str> = []
+    let release = ""
+    for field in p.drop_parts(local.ty)? {
+        let owner = field.clone()
+        owner.code = "${local.code}_${field.code}"
+        let cleanup = if arc_owner(field.ty) { p.release_handle(owner)? }
+            else if p.needs_drop(field.ty)? { p.drop_call(field.ty, owner.code, at)? }
+            else { "" }
+        if cleanup == "" { fields.push("${field.code}: _") }
+        else {
+            fields.push("${field.code}: ${owner.code}")
+            release.push("; $cleanup")
+        }
+    }
+    "${call}let Rs_$name { ${std.text.join(fields, ", ")} } = move ${local.code}$release"
+}
+
 fn Parser.drop_owned(mut p: Parser, value: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
     let i = for n in 0..p.locals.len() { if p.locals[n].code == value.code { break n } }
         else { fail error_at(at, "drop requires an owned local") }
+    if p.shared_drop_record(value.ty) {
+        let owner = p.locals[i].clone()
+        p.transfer_local(value.code)
+        return expr("({ ${p.drop_shared_record(owner, at)?} })", "()")
+    }
     let call = p.drop_call(value.ty, value.code, at)?
     call.push(p.locals[i].drop_writeback)
     p.locals[i].loan_end = 0

@@ -788,6 +788,7 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let loans: Vec<CaptureLoan> = []
     if is_ref(v.ty) && v.field_loans.len() == 1 { loans.push(v.field_loans[0].clone()) }
     let tuple_roots: Vec<Vec<str>> = [if tracked_reference(v.ty) { borrow_roots(v) } else { v.roots.clone() }]
+    if v.named_place && p.shared_drop_record(v.ty) { p.transfer_local(v.code) }
     let values: Vec<str> = [p.by_value(v)]
     let types: Vec<str> = [v.ty.clone()]
     p.expect(",")?
@@ -812,6 +813,7 @@ fn Parser.tuple_value(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             loans.push(loan.clone())
         }
         tuple_roots.push(if tracked_reference(next.ty) { borrow_roots(next) } else { next.roots.clone() })
+        if next.named_place && p.shared_drop_record(next.ty) { p.transfer_local(next.code) }
         values.push(p.by_value(next))
         types.push(next.ty.clone())
         if !p.eat(",") { p.expect(")")?; break }

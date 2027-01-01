@@ -1584,7 +1584,7 @@ fn Parser.wake_poll_context(mut p: Parser, value: Expr, slot: str, id: str, shar
     p.expect(")")?
     if shared {
         let borrowed = Expr { code: "${value.code}.$slot", ty: "&#Waker", roots: borrow_roots(value) }
-        if hint == "#WakerComparison" && (p.at(")") || p.at(",")) { return borrowed }
+        if (hint == "#WakerComparison" || hint == "#WakerBorrowArgument") && (p.at(")") || p.at(",")) { return borrowed }
         if !p.eat(".") { fail error_at(at, "a poll context cannot escape its callback") }
         let op = p.tokens[p.pos].clone()
         return p.waker_member(borrowed, op)?
@@ -2880,6 +2880,8 @@ fn lower_async(ts: Vec<lex.Token>) -> Vec<lex.Token> fails { Diagnostic } {
         // A clone that is immediately woken can use the local notification
         // bit. Other clones retain the driver's state independently.
         a.shared_wakers = for i in 0..a.ts.len() {
+            if i+4 < a.ts.len() && sequence_at(a.ts, i, [".", "waker", "(", ")"]) &&
+                (a.ts[i+4].text == ")" || a.ts[i+4].text == ",") { break true }
             if sequence_at(a.ts, i, [".", "waker", "(", ")", ".", "clone", "(", ")"]) &&
                 !sequence_at(a.ts, i+8, [".", "wake", "("]) { break true }
         } else { false }

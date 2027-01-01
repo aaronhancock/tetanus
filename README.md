@@ -105,9 +105,9 @@ The [registry suite](tests/registry_cases.py) compares ten pinned callers with C
 | memchr 2.8.4 | First and last byte and substring matches | Blood API |
 | smallvec 1.16.7 | Push, index, reverse, pop and convert to a vector | Blood API |
 | serde_json 1.0.157 | Decode typed data and encode an integer vector | Blood API |
-| tokio 1.55.0 | Send, close and try to receive on a one-shot channel | Blood API |
+| tokio 1.55.0 | Send, close and try to receive on a one-shot channel | Rust source and Blood API |
 
-With `--trusted --reachable`, Tetanus recognizes selected APIs from four pinned crates and implements calls directly in Blood. Generated files identify these calls in comments. The original crates are still checked by Cargo. The tested Blood programs run without linking Rust implementations. These comparisons cover specific operations, with [implementation limits and source translation failures](docs/COMPATIBILITY.md#registry-results) recorded separately. Use `--source-only` to disable these implementations. Running `python3 tests/registry_cases.py --source-only` currently passes six callers and reports four failures.
+With `--trusted --reachable`, Tetanus recognizes selected APIs from four pinned crates and implements calls directly in Blood. Generated files identify these calls in comments. The original crates are still checked by Cargo. The tested Blood programs run without linking Rust implementations. These comparisons cover specific operations, with [implementation limits and source translation failures](docs/COMPATIBILITY.md#registry-results) recorded separately. With API lowering disabled, seven callers pass. Source translation remains incomplete for memchr, smallvec and serde_json.
 
 ### Repeated builds
 

@@ -347,7 +347,7 @@ priv fn Parser.spawn_thread(mut p: Parser, at: lex.Token) -> Expr fails { Diagno
             names.push(local.code.clone())
             if !atomics.is_empty() { types.push(p.storage_type(local.ty)?) }
             captures.push("move ${local.code}")
-            on_failure.push("defer ${p.release_handle(local)}; ")
+            on_failure.push("defer ${p.release_handle(local)?}; ")
             continue
         }
         p.check_thread_type(local.ty, at)?
@@ -359,7 +359,7 @@ priv fn Parser.spawn_thread(mut p: Parser, at: lex.Token) -> Expr fails { Diagno
         if local.ty.starts_with("Arc<") || local.ty.starts_with("Sender<") {
             captures.push("move ${local.code}")
             p.locals[i].ty = "#dropped"
-            cleanup.push("defer ${p.release_handle(local)}; ")
+            cleanup.push("defer ${p.release_handle(local)?}; ")
         } else if local.ty == "&str" { captures.push("${local.code}.clone()") }
         else if copy_scalar(local.ty) { captures.push(local.code.clone()) }
         else { captures.push("move ${local.code}") }

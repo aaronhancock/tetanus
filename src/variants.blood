@@ -347,6 +347,8 @@ priv fn Parser.construct_variant(mut p: Parser, e: Enumeration, move member: Bin
             if p.result_slice_value(value.ty) && value.exclusive_root != "" {
                 exclusive_root = value.exclusive_root.clone()
             }
+            let taken = p.take_deferred(value)
+            if taken != value.code { p.check_move(value, at)?; p.move_deferred(value); value.code = taken }
             values.push(stored_value(value))
         }
         let _ = p.eat(",")
@@ -607,10 +609,10 @@ priv fn Parser.let_guard(mut p: Parser) -> (str, str, str) fails { Diagnostic } 
 
 // Both if-let and while-let own a by-value payload only for the
 // successful block. Install cleanup after lowering any explicit moves.
-priv fn Parser.pattern_cleanup(p: Parser, base: u64) -> str {
+priv fn Parser.pattern_cleanup(mut p: Parser, base: u64) -> str fails { Diagnostic } {
     let cleanup = ""
     for j in base..p.locals.len() {
-        if arc_owner(p.locals[j].ty) { cleanup.push("defer ${p.release_handle(p.locals[j])}; ") }
+        if arc_owner(p.locals[j].ty) { cleanup.push("defer ${p.release_handle(p.locals[j].clone())?}; ") }
     }
     cleanup
 }
@@ -623,7 +625,7 @@ fn Parser.if_let(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     if p.locals.len() > base && p.locals[base].mutable_payload && yes.ty != "!" && !p.region_free_result(yes.ty) {
         fail error_at(at, "mutable option payload cannot escape its branch")
     }
-    prelude.push(p.pattern_cleanup(base))
+    prelude.push(p.pattern_cleanup(base)?)
     p.locals.truncate(base)
     let code = "if $cond {$prelude${yes.code[1..]}"
     let ty = "()"
@@ -656,7 +658,7 @@ fn Parser.while_let(mut p: Parser, at: lex.Token) -> str fails { Diagnostic } {
     p.loops += 1
     p.breaks.push("#statement")
     let body = p.loop_body()?
-    prelude.push(p.pattern_cleanup(base))
+    prelude.push(p.pattern_cleanup(base)?)
     p.breaks.truncate(p.breaks.len()-1)
     p.loops -= 1
     p.locals.truncate(base)
@@ -1359,7 +1361,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
                 let b = p.locals[j]
                 if !b.ty.starts_with("Arc<") || b.ref_pattern { continue }
                 if arm.named_place && arm.code == b.code { arm.code = stored_value(arm) }
-                else { copies.push("defer ${p.release_handle(b)}; ") }
+                else { copies.push("defer ${p.release_handle(b)?}; ") }
             }
         }
         if !loans.is_empty() {

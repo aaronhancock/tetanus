@@ -691,6 +691,10 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         p.locals[p.locals.len()-1].roots = value.roots.clone()
         return "let $code: view ${p.storage_type(value.ty)?} = ${value.code}"
     }
+    if p.shared_drop_record(value.ty) {
+        if value.named_place { p.transfer_local(value.code) }
+        return "let $code = move ${value.code}"
+    }
     if p.needs_drop(value.ty)? {
         if p.owns_files(value.ty) {
             let clean = p.drop_slot(value.ty, code, at)?
@@ -711,23 +715,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
             p.locals[i].drop_writeback = writeback.clone()
             call.push(writeback)
         }
-        // A linear shared handle inside a record must be released after
-        // the Rust destructor has finished using the record.
-        let release = ""
-        if p.record(value.ty) is .Some(r) {
-            let fields: Vec<str> = []
-            for field in p.records[r].fields {
-                if !arc_owner(field.ty) { fields.push("${field.code}: _"); continue }
-                let handle = field.clone()
-                handle.code = "${code}_${field.code}"
-                fields.push("${field.code}: ${handle.code}")
-                release.push("; ${p.release_handle(handle)}")
-            }
-            if release != "" {
-                release = "; let ${blood_type(value.ty)} { ${std.text.join(fields, ", ")} } = move $code$release"
-            }
-        }
-        return "let $code = move ${value.code}; let live_$code = true; ${flags}defer { if live_$code { $call }$release }"
+        return "let $code = move ${value.code}; let live_$code = true; ${flags}defer { if live_$code { $call } }"
     }
     if value.ty == "Result<File, IoError>" && !p.later_use(name) {
         return "let $code = move ${value.code}; defer { if move $code is .Ok(file) { std.sys.Fs.close_quiet(move file) } }"
@@ -981,6 +969,11 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
         clean.push(slot.drop_writeback)
         return "({ let replacement = move ${rhs.code}; $clean; ${lhs.code} = move replacement })"
     }
+    if lhs.ty.starts_with("Option<Arc<") && !lhs.indexed && lhs.projected_slot == "" && lhs.entry_slot == "" {
+        let old = Binding { name: "_", code: "previous", ty: lhs.ty.clone() }
+        if rhs.named_place { p.transfer_local(rhs.code) }
+        return "({ let next = ${stored_value(rhs)}; let previous = std.mem.replace(mut ${lhs.code}, move next); ${p.release_handle(old)?} })"
+    }
     if lhs.cell_guard != "" { return p.assign_cell(lhs, op, rhs)? }
     if cell_type(lhs.ty) { return p.reassign_cell(lhs, op, rhs)? }
     if lhs.projected_slot != "" {
@@ -1018,7 +1011,7 @@ fn Parser.block(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
 // Defer a release at the declaration, except when the handle has already
 // been transferred or explicitly dropped. Retaining a parent-side clone
 // would keep receivers waiting for an extra producer that never sends.
-priv fn Parser.finish_declarations(p: Parser, code: str, declarations: Vec<(u64, u64)>, loans: Vec<VariantLoan>) -> str {
+priv fn Parser.finish_declarations(mut p: Parser, code: str, declarations: Vec<(u64, u64)>, loans: Vec<VariantLoan>) -> str fails { Diagnostic } {
     let out = ""
     let prev = 0u64
     let next_loan = 0u64
@@ -1037,10 +1030,13 @@ priv fn Parser.finish_declarations(p: Parser, code: str, declarations: Vec<(u64,
             local.ty = local.dropped_ty.clone()
         }
         out.push(code[prev..pos])
-        if local.ty.starts_with("#closure") {
+        if p.shared_drop_record(local.ty) {
+            let at = p.tokens[p.pos-1].clone()
+            out.push("; defer { ${p.drop_shared_record(local, at)?} }")
+        } else if local.ty.starts_with("#closure") {
             let id = std.num.parse_u64(local.ty[8..]) ?? std.u64.MAX
             if id < p.closures.len() && !p.closures[id].taken {
-                let cleanup = p.capture_cleanup(p.closures[id])
+                let cleanup = p.capture_cleanup(p.closures[id].clone())?
                 if cleanup != "" { out.push("; $cleanup") }
             }
         } else if local.ty.starts_with("Vec<") {
@@ -1051,7 +1047,7 @@ priv fn Parser.finish_declarations(p: Parser, code: str, declarations: Vec<(u64,
         } else {
             let cleanup = p.option_cell_cleanup(local.ty, local.code)
             if cleanup != "" { out.push("; defer { $cleanup }") }
-            else { out.push("; defer ${p.release_handle(local)}") }
+            else { out.push("; defer ${p.release_handle(local)?}") }
         }
         prev = pos
     }
@@ -1181,7 +1177,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                 } else if p.locals[j].ty.starts_with("Option<Arc<") {
                     p.locals[j].deferred_drop = true
                     declarations.push((j, out.len()))
-                } else if p.locals[j].ty.starts_with("#closure") || oneshot(p.locals[j].ty) || p.locals[j].ty == "TcpStream" || p.locals[j].ty.starts_with("Sender<") || p.locals[j].ty.starts_with("Receiver<") || arc_owner(p.locals[j].ty) || p.option_cell_cleanup(p.locals[j].ty,p.locals[j].code) != "" {
+                } else if p.shared_drop_record(p.locals[j].ty) || p.locals[j].ty.starts_with("#closure") || oneshot(p.locals[j].ty) || p.locals[j].ty == "TcpStream" || p.locals[j].ty.starts_with("Sender<") || p.locals[j].ty.starts_with("Receiver<") || arc_owner(p.locals[j].ty) || p.option_cell_cleanup(p.locals[j].ty,p.locals[j].code) != "" {
                     declarations.push((j, out.len()))
                 }
             }
@@ -1327,7 +1323,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                     for field in value.tuple_roots { for root in field { if !roots.contains(root) { roots.push(root.clone()) } } }
                 }
                 if value.named_place && p.depth == 1 { value.code = p.take_deferred(value) }
-                if arc_owner(value.ty) && value.named_place {
+                if (arc_owner(value.ty) || p.shared_drop_record(value.ty)) && value.named_place {
                     p.transfer_local(value.code)
                     value.code = stored_value(value)
                 }
@@ -1385,7 +1381,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
             fail p.error("could not infer collection type")
         }
     }
-    if !declarations.is_empty() { out = p.finish_declarations(out, declarations, loans) }
+    if !declarations.is_empty() { out = p.finish_declarations(out, declarations, loans)? }
     p.locals.truncate(base)
     p.imported.truncate(imports)
     p.aliases.truncate(aliases)
