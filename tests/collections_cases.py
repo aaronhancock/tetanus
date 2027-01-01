@@ -650,6 +650,37 @@ fn main() {
 }
 """
 
+enum_map_entries = wrapped_map_entries.split("fn main()", 1)[0].replace(
+    "struct Item { value: i32 }", "enum Item { Empty, Num(i32), Object(Store) }"
+) + """fn insert<'a>(key: &str, data: &'a mut Item) -> &'a mut Item {
+    if let Item::Empty = data {
+        *data = Item::Object(Store { map: BTreeMap::new() });
+    }
+    match data {
+        Item::Object(store) => store.entry(key.to_owned()).or_insert(Item::Empty),
+        _ => panic!("bad owner"),
+    }
+}
+fn main() {
+    let mut data = Item::Empty;
+    let first = insert("b", &mut data);
+    *first = Item::Num(42);
+    let second = insert("a", &mut data);
+    *second = Item::Num(43);
+    let _ = insert("b", &mut data);
+    match &data {
+        Item::Object(store) => {
+            println!("{}", store.map.len());
+            match &store.map["b"] {
+                Item::Num(n) => println!("{}", n),
+                _ => panic!("bad value"),
+            }
+        }
+        _ => panic!("bad owner"),
+    }
+}
+"""
+
 owned_and_mutable_map_iterators = """
 use std::collections::{btree_map, BTreeMap};
 
@@ -693,7 +724,7 @@ fn main() {
 }
 """
 
-ACCEPT = [ordered_set, wrapped_map_entries, owned_and_mutable_map_iterators, typed_btree_iterators, btree_method_borrow_predicate, borrowed_key_index_mut, opaque_ordered_range, ordered_range_forward_return, ordered_map, ordered_map_borrow, ordered_map_lookup, nested_reborrow, disjoint_update, heap, temporary_conditions, mutable_callbacks, callback_context, nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
+ACCEPT = [ordered_set, wrapped_map_entries, enum_map_entries, owned_and_mutable_map_iterators, typed_btree_iterators, btree_method_borrow_predicate, borrowed_key_index_mut, opaque_ordered_range, ordered_range_forward_return, ordered_map, ordered_map_borrow, ordered_map_lookup, nested_reborrow, disjoint_update, heap, temporary_conditions, mutable_callbacks, callback_context, nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
           reassign, wrappers, sharing, typed, array_keys, large_keys]
 
 REJECT = {
@@ -722,6 +753,31 @@ fn main() {
     let _: btree_map::Keys<'_, i32, i32> = map.values();
 }
 """
+
+REJECT["enum_entry_alias"] = enum_map_entries.replace(
+    "*first = Item::Num(42);", 'let next = insert("z", &mut data); *first = Item::Num(42);'
+)
+REJECT["enum_entry_replacement_in_rhs"] = enum_map_entries.replace(
+    "*first = Item::Num(42);", "*first = { data = Item::Empty; Item::Num(42) };"
+)
+REJECT["enum_entry_key_borrows_mutable_owner"] = enum_map_entries.split("fn main()", 1)[0].replace(
+    "enum Item { Empty, Num(i32), Object(Store) }",
+    "enum Item { Empty, Num(i32), Text(String), Object(Store) }",
+) + """
+fn text(item: &Item) -> &str {
+    match item { Item::Text(s) => s.as_str(), _ => "" }
+}
+fn main() {
+    let mut data = Item::Text(String::from("key"));
+    let key = text(&data);
+    let value = insert(key, &mut data);
+    *value = Item::Num(42);
+}
+"""
+REJECT["enum_entry_wrong_lifetime"] = enum_map_entries.replace(
+    "fn insert<'a>(key: &str, data: &'a mut Item)",
+    "fn insert<'a, 'b>(key: &str, data: &'b mut Item)",
+)
 
 REJECT["wrapped_map_entry_keeps_exclusive_loan"] = wrapped_map_entries.replace(
     "    let item = entry.or_insert",

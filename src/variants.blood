@@ -1336,11 +1336,28 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
                 }
             }
         }
+        let map_origin = ""
+        let map_setup = ""
         if subject.enum_vector_variant != "" && pattern.contains(".${subject.enum_vector_variant}(") {
-            if p.locals.len()!=base+1 || !p.at("=>") || !p.locals[base].ty.starts_with("Vec<") {
-                fail p.error("expected a simple borrowed vector arm")
+            if p.locals.len()!=base+1 || !p.at("=>") || (!p.locals[base].ty.starts_with("Vec<") && p.record(p.locals[base].ty).is_none()) {
+                fail p.error("expected a simple borrowed collection arm")
             }
-            p.locals[base].enum_vector_variant = subject.enum_vector_variant.clone()
+            if p.result == subject.ty && p.result.starts_with("&mut ") && p.record(p.locals[base].ty).is_some() {
+                let tag = subject.enum_vector_variant
+                let payload = p.locals[base]
+                let item = pointee(p.result)
+                let .Some(field) = p.enum_map_field(payload.ty, item) else { fail p.error("expected map payload") }
+                if !pattern.ends_with("(${payload.code})") || !sequence_at(p.tokens, p.pos, ["=>", payload.name.clone(), ".", "entry", "("]) {
+                    fail p.error("expected a direct entry projection")
+                }
+                let wrapper = p.storage_type(payload.ty)?
+                let empty = "$wrapper { ${field.code}: tt_btree_new<str, ${p.storage_type(item)?}>() }"
+                pattern = ".$tag(_)"
+                let slot = payload.code
+                map_origin = "$slot.${field.code}"
+                map_setup = "let .$tag($slot) = std.mem.replace(mut ${subject.code}, .$tag($empty)) else { assert false }; defer { ${subject.code} = .$tag(move $slot) }; "
+                p.locals[base].writable = true
+            } else { p.locals[base].enum_vector_variant = subject.enum_vector_variant.clone() }
             p.locals[base].roots = [subject.code.clone()]
         }
         if projection is .Some(target) && pattern.contains(".${target.variant}(") {
@@ -1456,7 +1473,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         }
         p.reserve_slice_result_pattern(subject, base)
         let mark = p.reservations.len()
-        if !loans.is_empty() { p.reservations.push("#exclusive:${subject.code}") }
+        if !loans.is_empty() || map_origin != "" { p.reservations.push("#exclusive:${subject.code}") }
         let block_guard = ""
         let guard_setup = ""
         if p.eat("if") {
@@ -1547,9 +1564,17 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
             let physical = if subject.enum_vector_variant != "" && expected_arm.starts_with("&mut ") && p.at("panic") { "usize" } else { expected_arm.clone() }
             p.match_arm_value(physical, initializing, base)?
         }
+        if map_origin != "" {
+            p.reservations.truncate(mark)
+            if arm.ty != p.result || arm.slice_origin != map_origin || arm.element_index == "" {
+                fail p.error("entry must borrow the original enum payload")
+            }
+            arm.code = "{ $map_setup${arm.element_index} }"
+            arm.enum_vector_variant = subject.enum_vector_variant.clone()
+        }
         if subject.enum_vector_variant != "" && arm.ty == p.result {
             if arm.code.starts_with("Option.None<") { arm.code = "Option.None<u64>" }
-            else if arm.enum_vector_variant != subject.enum_vector_variant && arm.slice_origin != "#element:${subject.code}" { fail p.error("enum borrow must select an element of its vector") }
+            else if arm.enum_vector_variant != subject.enum_vector_variant && arm.slice_origin != "#element:${subject.code}" { fail p.error("enum borrow must select an element of its collection") }
             arm.roots = [subject.code.clone()]
         }
         if subject.exclusive_root == "tt_owner" && arm.ty.starts_with("&mut ") {

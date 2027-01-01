@@ -56,6 +56,40 @@ fn main() {
     println!("{}{}", bytes[0], bytes[1]);
 }
 """
+ENUM_MAP_LOAN = """
+use std::collections::BTreeMap;
+struct Table<K, V> { inner: BTreeMap<K, V> }
+impl Table<String, i32> {
+    fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut i32>
+    where String: std::borrow::Borrow<Q>, Q: ?Sized + Ord {
+        self.inner.get_mut(key)
+    }
+}
+enum Data { Empty, Object(Table<String, i32>) }
+fn element<'a>(key: &str, data: &'a mut Data) -> Option<&'a mut i32> {
+    match data {
+        Data::Object(table) => table.get_mut(key),
+        _ => None,
+    }
+}
+fn main() {
+    let mut inner = BTreeMap::new();
+    inner.insert(String::from("b"), 10);
+    inner.insert(String::from("a"), 20);
+    let mut data = Data::Object(Table { inner });
+    let second = element("b", &mut data).unwrap();
+    *second = 42;
+    *second = 43;
+    assert!(element("c", &mut data).is_none());
+    match &data {
+        Data::Object(table) => println!("{} {}", table.inner["a"], table.inner["b"]),
+        _ => panic!("wrong variant"),
+    }
+    data = Data::Empty;
+    assert!(element("a", &mut data).is_none());
+}
+"""
+
 ENUM_VECTOR_LOAN = """
 enum Data { Empty, Numbers(Vec<i32>) }
 
@@ -109,6 +143,24 @@ fn main() {
 }
 """
 CASES = {
+    "trait_receiver_borrows_string_range": """
+        trait Index {
+            fn test(&self) -> usize;
+        }
+        impl Index for str {
+            fn test(&self) -> usize { self.len() }
+        }
+        impl Index for String {
+            fn test(&self) -> usize { self[..].test() }
+        }
+        impl<T: ?Sized + Index> Index for &T {
+            fn test(&self) -> usize { (**self).test() }
+        }
+        fn main() {
+            let text = String::from("rust");
+            println!("{}", text.test());
+        }
+    """,
     "ordered_map_get_mut_preserves_entry_identity": """
         use std::collections::BTreeMap;
         fn main() {
@@ -183,6 +235,7 @@ CASES = {
             data.append(data.count());
         }
     """,
+    "ordered_map_value_borrow_through_enum": ENUM_MAP_LOAN,
     "vector_element_borrow_through_enum": ENUM_VECTOR_LOAN,
     "local_pinned_receiver": LOCAL_PINNED,
     "borrowed_enum_deref_with_distinct_lifetimes": """
@@ -598,6 +651,20 @@ INVALID.update({
         }
         fn main() {}
     """,
+    "cannot_borrow_enum_map_twice": ENUM_MAP_LOAN.replace(
+        "*second = 42;", 'let other = element("a", &mut data).unwrap(); *other = 42;'
+    ),
+    "cannot_replace_enum_map_during_projected_assignment": ENUM_MAP_LOAN.replace(
+        "*second = 42;\n    *second = 43;", "*second = { data = Data::Empty; 43 };"
+    ),
+    "enum_map_value_cannot_outlive_owner": ENUM_MAP_LOAN.replace(
+        "fn element<'a>(key: &str, data: &'a mut Data)",
+        "fn element<'a, 'b>(key: &str, data: &'b mut Data)",
+    ),
+    "enum_map_value_cannot_borrow_key_lifetime": ENUM_MAP_LOAN.replace(
+        "fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut i32>",
+        "fn get_mut<'b, Q>(&mut self, key: &'b Q) -> Option<&'b mut i32>",
+    ),
     "cannot_replace_enum_owner_during_projected_assignment": ENUM_VECTOR_LOAN.replace(
         '*second = { println!("write"); 42 };', '*second = { data = Data::Empty; 42 };'
     ).replace("    *second = 43;\n", ""),

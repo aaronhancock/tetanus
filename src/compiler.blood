@@ -429,16 +429,31 @@ fn Parser.local_access(p: Parser, name: str, at: lex.Token, projecting: bool, re
                 let owner = b.exclusive_root
                 let tag = b.enum_vector_variant
                 let item = pointee(b.ty)
-                if p.needs_drop(item)? { fail error_at(at, "borrowed vector assignment needs to run the element destructor") }
+                if p.needs_drop(item)? { fail error_at(at, "borrowed collection assignment needs to run the element destructor") }
                 let ty = p.storage_type(item)?
                 let slot = "payload_${p.pos}"
                 let place = "$slot[${b.code}]"
-                let setup = "let .$tag($slot) = std.mem.replace(mut $owner, .$tag(Vec.new<$ty>())) else { assert false }; defer { $owner = .$tag(move $slot) }"
+                let empty = "Vec.new<$ty>()"
+                for local in p.locals {
+                    if local.code != owner { continue }
+                    let .Some(e) = p.enum_index(pointee(local.ty)) else { fail error_at(at, "expected enum owner") }
+                    for variant in p.enums[e].variants {
+                        if variant.code != tag { continue }
+                        if p.enum_map_field(variant.ty, item) is .Some(field) {
+                            let wrapper = p.storage_type(variant.ty)?
+                            empty = "$wrapper { ${field.code}: tt_btree_new<str, $ty>() }"
+                            place = "$slot.${field.code}.entries[${b.code}].1"
+                        }
+                    }
+                    break
+                }
+                let setup = "let .$tag($slot) = std.mem.replace(mut $owner, .$tag($empty)) else { assert false }; defer { $owner = .$tag(move $slot) }"
                 return Expr { code:place.clone(),ty:b.ty.clone(),entry_setup: setup, entry_slot: place, roots: b.roots.clone(), enum_vector_variant: tag.clone() }
             }
             let field = if projection != "" { projection.clone() } else { p.capture_field(p.pos) }
             for reservation in p.reservations {
-                if reservation.starts_with("#exclusive:") && overlapping_fields(reservation[11..], "${b.code}$field") {
+                if reservation == "#exclusive:${b.code}" ||
+                    (reservation.starts_with("#exclusive-place:") && overlapping_fields(reservation[17..], "${b.code}$field")) {
                     fail error_at(at, "argument is already exclusively borrowed")
                 }
             }
@@ -1299,12 +1314,13 @@ fn Parser.lower_fn(mut p: Parser, index: u64, output_start: u64 = 0) -> str fail
     if sig.result.starts_with("#Pin<") { fail p.error("returning a pin is unsupported") }
     if pointer_wrapper(sig) { return p.validate_pointer_wrapper(sig)? }
     let args: Vec<str> = []
+    let map_slot = p.map_slot_method(sig)
     if p.cell_mode && sig.name != "main" { args.push("heap: TtHeap") }
     for i in 0..sig.params.len() {
         let b = sig.params[i]
         p.validate_type(b.ty)?
         if b.ty.starts_with("#FnPtr<") && !p.storable_signature(b.ty)? { fail p.error("unsupported stored function signature") }
-        let mode = mode_for(b.ty)
+        let mode = if i == 0 && map_slot { "" } else { mode_for(b.ty) }
         // A Rust array borrow may point into a larger allocation. Use a
         // Blood view for this parameter and enforce its Rust extent.
         let pinned = pin_reference(b.ty)
@@ -1353,7 +1369,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64, output_start: u64 = 0) -> str fail
     let projection = !shared_slots && p.projection_return(sig)
     p.view_result = projection
     let tree_step = p.tree_step_field(sig)
-    if p.enum_vec_projection(sig) is .Some(v) {
+    if p.enum_element_projection(sig) is .Some(v) {
         out.push(if sig.result.starts_with("&mut ") { " -> u64" } else { " -> Option<u64>" })
         p.locals[1].enum_vector_variant = v.code.clone()
         let source = sig.regions.inputs[1].1
@@ -1361,6 +1377,10 @@ fn Parser.lower_fn(mut p: Parser, index: u64, output_start: u64 = 0) -> str fail
                      else if sig.regions.output_args.len() == 1 { sig.regions.output_args[0].clone() }
                      else { "" }
         if !sig.regions.outlives(source, output) { fail p.error("mutable element must borrow its enum input") }
+    }
+    else if map_slot {
+        if !sig.regions.outlives(sig.regions.inputs[0].1, sig.regions.output) { fail p.error("mutable map value must borrow its receiver") }
+        out.push(" -> Option<u64>")
     }
     else if tree_step is .Some(field) {
         if mutable_tree_cursor(field.ty) { out.push(" -> Option<u64>"); p.locals[0].exclusive_root = "#counters" }

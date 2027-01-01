@@ -247,6 +247,11 @@ fn Parser.ordered_map_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr f
         return expr("tt_btree_insert<$types>(mut $code, ${stored_value(key)}, ${stored_value(value)})", "Option<${value.ty}>")
     }
     if unresolved_ordered_map(ty) { fail error_at(at, "add a BTreeMap type annotation or insert an entry first") }
+    if name == "get_mut" && writable && p.defining_function is .Some(id) && p.map_slot_method(p.functions[id]) {
+        let key = p.hash_key(at, args[0])?
+        p.finish_args()?
+        return Expr { code: "tt_btree_slot($code, $key)", ty: p.result.clone(), roots: borrow_roots(recv) }
+    }
     if name == "get_mut" && writable && p.split_origin == code && p.result == "&mut ${args[1]}" {
         if !p.native_ordered_key(args[0]) { fail error_at(at,"BTreeMap key requires supported Ord") }
         let key = p.hash_key(at, args[0])?

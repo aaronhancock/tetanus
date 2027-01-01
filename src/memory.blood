@@ -1015,21 +1015,58 @@ fn enum_access(e: Enumeration, root: str, span: str, index: str, op: str = "", v
     "({ ${head}let offset = tt_index($span, $index); match $mode$root { ${std.text.join(arms, ", ")} } })"
 }
 
-fn Parser.enum_vec_projection(p: Parser, f: Function) -> Option<Binding> {
-    if f.params.len() != 2 || pointee(f.params[0].ty) != "usize" || !f.params[1].ty.starts_with("&mut ") { return .None }
+fn Parser.enum_element_projection(p: Parser, f: Function) -> Option<Binding> {
+    if f.params.len() != 2 || !f.params[1].ty.starts_with("&mut ") { return .None }
     let reference = if f.result.starts_with("Option<") { type_args(f.result)[0].clone() } else { f.result.clone() }
     if !reference.starts_with("&mut ") { return .None }
     let item = pointee(reference)
     let ty = pointee(f.params[1].ty)
     let .Some(e) = p.enum_index(ty) else { return .None }
-    if !sequence_at(p.tokens,f.start,["{","match",f.params[1].name.clone(),"{"]) { return .None }
-    if !(for i in f.start..f.end { if sequence_at(p.tokens,i,[".","get_mut","("]) { break true } } else { false }) { return .None }
+    // An entry projection may initialize a unit variant before matching
+    // the owner. The final match must return the selected slot directly.
+    let entry = false
+    if f.params[0].ty == "&str" && f.result == f.params[1].ty {
+        let start = p.outer_token(f.start+1, f.end, "match")
+        if start < f.end && sequence_at(p.tokens, start, ["match", f.params[1].name.clone(), "{"]) &&
+            p.outer_token(start+3, f.end, "}") == f.end-2 &&
+            !(for i in f.start..f.end { if p.tokens[i].text == "return" { break true } } else { false }) {
+            entry = for i in start..f.end { if sequence_at(p.tokens, i, [".", "entry", "("]) { break true } } else { false }
+        }
+    }
+    if !entry {
+        if !sequence_at(p.tokens,f.start,["{","match",f.params[1].name.clone(),"{"]) { return .None }
+        if !(for i in f.start..f.end { if sequence_at(p.tokens,i,[".","get_mut","("]) { break true } } else { false }) { return .None }
+    }
     let selected: Option<Binding> = .None
     for variant in p.enums[e].variants {
-        if variant.ty == "Vec<$item>" {
+        let vector = pointee(f.params[0].ty) == "usize" && variant.ty == "Vec<$item>"
+        let map = f.params[0].ty == "&str" && (entry || f.result.starts_with("Option<")) &&
+            p.enum_map_field(variant.ty, item).is_some()
+        if vector || map {
             if selected.is_some() { return .None }
             selected = .Some(variant.clone())
         }
     }
     selected
+}
+
+// A one-field wrapper around an ordered map can lend an entry by slot.
+// The payload remains inside the enum throughout the lookup.
+fn Parser.enum_map_field(p: Parser, ty: str, item: str) -> Option<Binding> {
+    let .Some(id) = p.record(ty) else { return .None }
+    let r = p.records[id]
+    if r.fields.len() != 1 || r.tuple { return .None }
+    let field = r.fields[0].clone()
+    field.ty = substitute(field.ty, r.types_for(ty))
+    if field.ty != "#BTreeMap<String, $item>" { return .None }
+    .Some(field)
+}
+
+fn Parser.map_slot_method(p: Parser, f: Function) -> bool {
+    if f.params.len() != 2 || f.params[0].name != "self" || !f.params[0].ty.starts_with("&mut ") ||
+        f.params[1].ty != "&str" || !f.result.starts_with("Option<&mut ") { return false }
+    let item = pointee(type_args(f.result)[0])
+    let .Some(field) = p.enum_map_field(pointee(f.params[0].ty), item) else { return false }
+    f.end == f.start+10 && sequence_at(p.tokens, f.start,
+        ["{", "self", ".", field.name.clone(), ".", "get_mut", "(", f.params[1].name.clone(), ")", "}"])
 }

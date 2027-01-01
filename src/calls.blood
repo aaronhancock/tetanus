@@ -446,6 +446,13 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             fail error_at(at, "expected a method with self")
         }
         let ty = f.params[0].ty
+        // Range indexing yields an unsized str place. Method lookup
+        // can borrow it as a receiver without copying the slice.
+        if ty == "&str" && v.ty == "str" {
+            v.roots = borrow_roots(v)
+            v.ty = "&str"
+            v.borrowed_place = true
+        }
         infer(mut types, pointee(ty), pointee(v.ty), at)?
         require_type(at, substitute(pointee(ty), types), pointee(v.ty))?
         if is_ref(ty) && v.ty.starts_with("&mut ") && v.entry_slot != "" && v.entry_setup != "" {
@@ -458,7 +465,8 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             v.roots.push("#statement")
             v.writable = true
         }
-        if ty.starts_with("&mut ") && (v.guard_frozen || !(v.writable || v.ty.starts_with("&mut "))) {
+        let map_payload = v.enum_vector_variant != "" && p.record(v.ty).is_some() && at.text == "get_mut"
+        if ty.starts_with("&mut ") && (v.guard_frozen || !(v.writable || v.ty.starts_with("&mut ") || map_payload)) {
             fail error_at(at, "method requires mutable self")
         }
         if !is_ref(ty) && is_ref(v.ty) {
@@ -470,7 +478,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if !is_ref(ty) { p.check_move(v, at)? }
         // Shared receivers already borrow the place. A mutable method
         // receiver still allows shared reads while its arguments are evaluated.
-        if !ty.starts_with("&mut ") { p.reserve_enum_argument(ty, v, at)? }
+        if !ty.starts_with("&mut ") { p.reserve_call_borrow(ty, v, at)? }
         if v.exclusive_root != "" && p.entry_map(v.ty) != "" {
             p.reservations.push("#exclusive:${v.exclusive_root.split(".")[0]}")
             if v.named_place { p.reservations.push("#exclusive:${v.code}") }
@@ -759,7 +767,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if !slice_borrow || element(pointee(ty)) != element(pointee(value.ty)) {
             require_type(at, ty, value.ty)?
         }
-        p.reserve_enum_argument(ty, value, first)?
+        p.reserve_call_borrow(ty, value, first)?
         if value.slice_binding != "" && value.ty.starts_with("&mut ") {
             fail error_at(at, "passing a mutable slice binding requires Pin")
         }
@@ -928,7 +936,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if !p.eat(",") { p.expect(")")?; break }
     }
     if receiver is .Some(owner) && f.params[0].ty.starts_with("&mut ") {
-        p.reserve_enum_argument(f.params[0].ty, owner, at)?
+        p.reserve_call_borrow(f.params[0].ty, owner, at)?
     }
     p.reservations.truncate(object_mark)
     if p.tokens[f.start].kind == "manual_poll" && args.len() == 1 && f.params.len() == 2 { args.push("true") }
@@ -1010,7 +1018,16 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     if !shared_views.is_empty() && (f.io || !p.region_free_result(result)) {
         fail error_at(at, "shared field arguments need a non-escaping return value")
     }
-    if p.enum_vec_projection(p.functions[target]) is .Some(variant) {
+    if receiver is .Some(v) && v.enum_vector_variant != "" && p.record(v.ty).is_some() {
+        // Resolve generics and validate the mutable receiver first. The
+        // verified forwarding method only reads the slot during lookup.
+        if !p.map_slot_method(p.functions[target]) || object_setup != "" { fail error_at(at, "expected a direct map lookup") }
+        args[if p.cell_mode { 1u64 } else { 0u64 }] = v.code.clone()
+        return Expr { code: "$code(${std.text.join(args, ", ")})$suffix", ty: result,
+                      roots: v.roots.clone(), enum_vector_variant: v.enum_vector_variant.clone() }
+    }
+    if p.map_slot_method(p.functions[target]) { fail error_at(at, "mutable map slot requires an enum payload") }
+    if p.enum_element_projection(p.functions[target]) is .Some(variant) {
         let i = if p.cell_mode { 2u64 } else { 1u64 }
         if i >= args.len() || !args[i].starts_with("mut ") || object_setup != "" {
             fail error_at(at, "expected a mutable enum owner")
@@ -1348,8 +1365,8 @@ fn Parser.integer_container(p: Parser, start: u64, bound: str, local: str = "") 
 
 // Blood's shared call mode can read a place passed through a mutable Rust
 // reference. Retain that loan until the call ends, including across aliases.
-priv fn Parser.reserve_enum_argument(mut p: Parser, ty: str, value: Expr, at: lex.Token) fails { Diagnostic } {
-    if !is_ref(ty) || p.enum_index(type_name(pointee(ty))).is_none() { return }
+priv fn Parser.reserve_call_borrow(mut p: Parser, ty: str, value: Expr, at: lex.Token) fails { Diagnostic } {
+    if ty != "&str" && (!is_ref(ty) || p.enum_index(type_name(pointee(ty))).is_none()) { return }
     let mutable = ty.starts_with("&mut ")
     let roots = borrow_roots(value)
     // A borrow's lifetime can be tied to the containing local even
@@ -1362,8 +1379,9 @@ priv fn Parser.reserve_enum_argument(mut p: Parser, ty: str, value: Expr, at: le
     for root in roots {
         if root.starts_with("#") { continue }
         for loan in p.reservations {
-            if loan.starts_with("#exclusive:") && overlapping_fields(loan[11..], root) {
-                fail error_at(at, "enum argument is already mutably borrowed")
+            if (loan.starts_with("#exclusive:") && overlapping_fields(loan[11..], root)) ||
+                (loan.starts_with("#exclusive-place:") && overlapping_fields(loan[17..], root)) {
+                fail error_at(at, "call argument is already mutably borrowed")
             }
             if mutable {
                 let shared = if loan.starts_with("#compare:") { loan[9..].clone() } else { loan.clone() }
@@ -1373,7 +1391,7 @@ priv fn Parser.reserve_enum_argument(mut p: Parser, ty: str, value: Expr, at: le
     }
     for root in roots {
         if !root.starts_with("#") {
-            p.reservations.push(if mutable { "#exclusive:$root" } else { "#compare:$root" })
+            p.reservations.push(if mutable { "#exclusive-place:$root" } else { "#compare:$root" })
         }
     }
 }
