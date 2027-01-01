@@ -48,7 +48,37 @@ fn main() {
 }
 """
 
+BOX_OPTION_PATTERN = """
+struct Node(Option<Box<Node>>, Option<Box<Node>>, i32);
+fn edit(root: &mut Node) {
+    match *root {
+        Node(Some(ref mut left), Some(ref mut right), _) => {
+            match **left {
+                Node(Some(ref mut child), _, _) => { (**child).2 += 1; },
+                _ => (),
+            }
+            (**right).2 += 2;
+            root.2 += 3;
+            return;
+        }
+        _ => (),
+    }
+}
+fn main() {
+    let mut root = Node(
+        Some(Box::new(Node(Some(Box::new(Node(None, None, 10))), None, 20))),
+        Some(Box::new(Node(None, None, 30))),
+        40,
+    );
+    edit(&mut root);
+    let left = root.0.unwrap();
+    let right = root.1.unwrap();
+    println!("{} {} {}", left.0.unwrap().2, right.2, root.2);
+}
+"""
+
 POSITIVE = {
+    "nested_box_option_fields": BOX_OPTION_PATTERN,
     "checked_deref": CHECKED_DEREF,
     "zeroed_values": """
 use std::mem::zeroed as zero;
@@ -282,6 +312,9 @@ fn main() {
 }
 
 INVALID = {
+    "extracted_payload_conflicts_with_owner": BOX_OPTION_PATTERN.replace(
+        "root.2 += 3;", "let borrowed = &root.0; println!(\"{}\", (**left).2); let _ = borrowed;"
+    ),
     "immutable_wrapper": CHECKED_DEREF.replace("mut list", "list"),
     "borrowed_wrapper": CHECKED_DEREF.replace(
         "list.push(2);", 'let view = &*list; list.push(2); println!("{}", view.len());'),

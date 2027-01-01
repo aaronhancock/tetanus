@@ -635,11 +635,15 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             return Expr { code: read, ty: item.clone(), roots: borrow_roots(v), borrowed_place: true }
         }
         if v.ty.starts_with("Box<") {
-            if v.projected_slot != "" {
+            let direct = v.writable && (for b in p.locals {
+                if b.code == v.code && b.ty.starts_with("&mut Box<") { break true }
+            } else { false })
+            if v.projected_slot != "" || direct {
                 let slot = "box_inner_${p.pos}"
+                let owner = if direct { v.code.clone() } else { v.projected_slot.clone() }
                 return Expr { code: "(${v.code}).view()", ty: type_args(v.ty)[0].clone(), writable: v.writable,
-                              box_setup: "${v.box_setup}let $slot = ${v.projected_slot}.view_of_mut(); ",
-                              projected_slot: "$slot[0]", roots: borrow_roots(v) }
+                              box_setup: "${v.box_setup}let $slot = $owner.view_of_mut(); ",
+                              projected_slot: "$slot[0]", roots: borrow_roots(v), box_place: v.code.clone() }
             }
             return Expr { code: "(${v.code}).view()", ty: type_args(v.ty)[0].clone(), writable: v.writable,
                           box_place: v.code.clone(), named_place: v.named_place, roots: borrow_roots(v) }

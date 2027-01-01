@@ -358,7 +358,7 @@ priv fn Parser.tail_fields(p: Parser) -> u64 fails { Diagnostic } {
     fail p.error("unterminated tuple pattern")
 }
 
-priv fn Parser.tuple_fields(mut p: Parser, types: Vec<str>, mut checks: Vec<str>) -> Vec<str> fails { Diagnostic } {
+priv fn Parser.tuple_fields(mut p: Parser, types: Vec<str>, mut checks: Vec<str>, names: Vec<str> = []) -> Vec<str> fails { Diagnostic } {
     p.expect("(")?
     let pieces: Vec<str> = []
     let rest = false
@@ -377,6 +377,10 @@ priv fn Parser.tuple_fields(mut p: Parser, types: Vec<str>, mut checks: Vec<str>
             pieces.push(p.match_pattern(types[index], mut checks)?)
             for i in begin..p.locals.len() {
                 if p.locals[i].ref_pattern || types[index] == "Vec<_>" { p.locals[i].pattern_index = index }
+                if p.locals[i].mutable_payload {
+                    let path = if names.is_empty() { "$index" } else { names[index].clone() }
+                    p.locals[i].payload_path = ".$path${p.locals[i].payload_path}"
+                }
             }
         }
         if !p.eat(",") { p.expect(")")?; break }
@@ -454,6 +458,7 @@ fn Parser.match_pattern(mut p: Parser, expected: str, mut checks: Vec<str>, whol
         if p.locals.len() != base + previous.len() { fail p.error("inconsistent or-pattern bindings") }
         for i in 0..previous.len() {
             let next = p.locals[base+i]
+            if previous[i].mutable_payload || next.mutable_payload { fail p.error("mutable payload alternatives require separate match arms") }
             if previous[i].name != next.name || previous[i].ty != next.ty ||
                 previous[i].subpattern != next.subpattern || previous[i].writable != next.writable || previous[i].ref_pattern != next.ref_pattern ||
                 (previous[i].code == whole) != (next.code == whole) {
@@ -650,7 +655,8 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>,
         let mapping = record.types_for(ty)
         let types: Vec<str> = []
         for f in record.fields { types.push(p.concrete_type(f.ty, mapping, at)?) }
-        let pieces = p.tuple_fields(types, mut checks)?
+        let names = [f.code.clone() for f in record.fields]
+        let pieces = p.tuple_fields(types, mut checks, names)?
         let fields: Vec<str> = []
         for i in 0..pieces.len() {
             let field = record.fields[i]
@@ -719,6 +725,7 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>,
             return p.bind(at.text, if tracked_reference(expected) { expected.clone() } else { ty.clone() }, false)
         }
     }
+    let variant_base = p.locals.len()
     if p.named_variant(payload) && p.record(payload) is .Some(r) {
         let fields = p.field_pattern(payload, r, mut checks)?
         pattern.push("($fields)")
@@ -727,10 +734,28 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>,
         pattern.push("($fields)")
     } else if payload != "" {
         p.expect("(")?
+        if pattern == ".Some" && option_type(ty) && p.mutable_patterns &&
+            p.at("ref") && p.tokens[p.pos+1].text == "mut" {
+            if payload.starts_with("&") || p.needs_drop(payload)? {
+                fail error_at(at, "mutable option payload requires owned storage without Drop")
+            }
+            p.pos += 2
+            let name = p.ident()?
+            if name == "_" || option_variant(name) { fail error_at(at, "expected a mutable payload binding") }
+            for item in p.constants { if item.name == name { fail error_at(at, "binding cannot shadow a constant") } }
+            let _ = p.bind(name, "&mut $payload", false)
+            p.locals[p.locals.len()-1].mutable_payload = true
+            let _ = p.eat(",")
+            p.expect(")")?
+            return ".Some(_)"
+        }
         let inner = if p.eat("..") { "_" } else { p.match_pattern(payload, mut checks)? }
         let _ = p.eat(",")
         p.expect(")")?
         pattern.push("($inner)")
+    }
+    for j in variant_base..p.locals.len() {
+        if p.locals[j].mutable_payload { fail error_at(at, "mutable option payload requires a direct storage field") }
     }
     pattern
 }
@@ -1025,6 +1050,9 @@ fn Parser.field_pattern(mut p: Parser, ty: str, r: u64, mut checks: Vec<str>) ->
         for i in first..p.locals.len() {
             if p.locals[i].ref_pattern {
                 p.locals[i].pattern_owner = ".f_$name${p.locals[i].pattern_owner}"
+            }
+            if p.locals[i].mutable_payload {
+                p.locals[i].payload_path = ".f_$name${p.locals[i].payload_path}"
             }
         }
         if pat != "_" { ignored_fields = false }

@@ -595,7 +595,8 @@ priv fn Parser.variant_loans(mut p: Parser, subject: Expr) -> Vec<(str, str)> fa
     if end == p.tokens.len() { return arms }
     let guard = p.outer_token(p.pos, end, "if")
     if !(for j in p.pos..guard { if sequence_at(p.tokens, j, ["ref", "mut"]) { break true } } else { false }) { return arms }
-    if !subject.writable || !p.copy_capture(subject.ty) || !(for local in p.locals { if local.code == subject.code { break true } } else { false }) {
+    if !p.copy_capture(subject.ty) { return arms }
+    if !subject.writable || !(for local in p.locals { if local.code == subject.code { break true } } else { false }) {
         fail p.error("ref mut requires a writable Copy variant place")
     }
     let base = p.locals.len()
@@ -853,6 +854,8 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
     let gaps = p.pair_domain(subject.ty)
     let pair_only = !gaps.is_empty()
     let covered = 0u64
+    let projected_match = false
+    let payload_match = false
     while !p.eat("}") {
         let checks: Vec<str> = []
         let start = p.pos
@@ -871,6 +874,8 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
             if pair_complete { choices.clear() }
         }
         let guarded_prefix = !choices.is_empty() && p.at("if") && code == ""
+        let prior_mutable = p.mutable_patterns
+        p.mutable_patterns = initializing == "" && !singleton
         let pattern = if pair_complete { "_" } else if constant is .Some(c) {
             require_type(p.tokens[start], array_ty, c.ty)?
             if c.immutable_static || c.writable { fail p.error("static variable cannot be used as a pattern") }
@@ -879,6 +884,7 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
             key.clone()
         } else if !loans.is_empty() { "" } else if singleton && !bracket { p.expect("_")?; "_" }
             else if choices.is_empty() { p.match_pattern(subject.ty, mut checks, whole)? } else { key.clone() }
+        p.mutable_patterns = prior_mutable
         if bracket {
             let _ = p.eat(",")
             p.expect("]")?
@@ -953,7 +959,28 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
                 if p.pos == start+2 && p.tokens[start+1].text == ".." && lower <= covered { checks.clear() }
             }
         }
+        let payload_setup = ""
         for i in base..p.locals.len() {
+            if p.locals[i].mutable_payload {
+                if !subject.writable || !p.at("=>") {
+                    fail error_at(p.tokens[start], "mutable payload requires an unguarded match on a writable place")
+                }
+                let owner = if subject.box_place == "" { subject.code.clone() } else { subject.box_place.clone() }
+                let stable = for b in p.locals[..base] { if b.code == owner { break true } } else { false }
+                if !stable { fail error_at(p.tokens[start], "mutable payload requires a stable local owner") }
+                if subject.projected_slot != "" { projected_match = true }
+                let source = if projected_match { subject.projected_slot.clone() } else { subject.code.clone() }
+                let path = p.locals[i].payload_path.clone()
+                let place = "$source$path"
+                let slot = p.locals[i].code.clone()
+                payload_setup.push("let .Some(taken_$slot) = $place.take() else { assert false }; ")
+                payload_setup.push("let $slot = move taken_$slot; defer { $place = .Some(move $slot) }; ")
+                p.locals[i].pattern_owner = "$owner$path"
+                p.locals[i].roots = [owner]
+                // The slot remains extracted until its deferred restoration.
+                p.locals[i].loan_end = std.u64.MAX
+                payload_match = true
+            }
             if is_ref(subject.ty) && cell_type(p.locals[i].ty) {
                 p.locals[i].ty = "&${p.locals[i].ty}"
             }
@@ -1030,7 +1057,8 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         }
         // Rust mut bindings of Copy fields own independent values.
         // A Blood match binding is read-only unless the whole input moves.
-        let copies = ""
+        let has_payload = payload_setup != ""
+        let copies = payload_setup
         if !loans.is_empty() {
             for i in base..p.locals.len() {
                 let original = p.locals[i].code.clone()
@@ -1052,6 +1080,9 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         let expected_arm = if ty != "!" { ty } else if choice != "" { choice } else { hint }
         let arm = if initializing != "" { p.initializing_arm(initializing, expected_arm, base)? }
             else if p.choice_value(expected_arm, "}")? is .Some(v) { v.clone() } else { p.match_arm(expected_arm)? }
+        if has_payload && arm.ty.contains("&") {
+            fail error_at(at, "cannot return a loan of an extracted option payload")
+        }
         // A push in a tuple-pattern arm can resolve an empty vector in
         // the scrutinee. Blood needs that type at the constructor itself.
         if subject.ty.contains("Vec<_>") && !subject.tuple_places.is_empty() {
@@ -1147,6 +1178,13 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         let init = if move_subject { stored_value(subject) } else { subject.code.clone() }
         prefix.push("let $whole = $init; ")
         subject.code = whole
+    }
+    if payload_match && (consume || saved_subject || move_subject) {
+        fail error_at(p.tokens[start], "cannot move the subject of a mutable payload match")
+    }
+    if projected_match {
+        prefix.push(subject.box_setup.clone())
+        subject.code = subject.projected_slot.clone()
     }
     if consume && subject.ty.starts_with("Option<Arc<") {
         p.check_move(subject, p.tokens[start])?

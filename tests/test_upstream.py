@@ -11,7 +11,7 @@ from upstream import RUNTIME, execution_set, regressions, reviewed_entries
 class ReviewedExecution(unittest.TestCase):
     def test_review_manifest(self):
         entries = reviewed_entries()
-        self.assertEqual(len(entries), 548)
+        self.assertEqual(len(entries), 549)
         self.assertEqual(sum(r["entry"] == "body" for r in entries.values()), 488)
         self.assertEqual(execution_set({}, False), RUNTIME)
         with patch("upstream.Path.read_bytes", return_value=b"tampered"):
