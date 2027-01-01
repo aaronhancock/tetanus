@@ -303,12 +303,20 @@ fn Parser.ordered_map_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr f
     }
     p.finish_args()?
     if name == "into_iter" || name == "into_keys" || name == "into_values" {
-        if is_ref(recv.ty) || !recv.named_place || code.contains(".") || unresolved_ordered_map(ty) ||
+        if is_ref(recv.ty) || unresolved_ordered_map(ty) ||
             p.needs_drop(args[0])? || p.needs_drop(args[1])? || p.owns_files(args[1]) {
-            fail error_at(at,"owned iterator requires a local map")
+            fail error_at(at,"owned iterator requires an owned map")
         }
         p.check_move(recv, at)?
-        p.transfer_local(recv.code)
+        if recv.named_place {
+            if code.contains(".") {
+                let owner = for i in 0..p.locals.len() {
+                    if code.starts_with("${p.locals[i].code}.") && !is_ref(p.locals[i].ty) { break i }
+                } else { fail error_at(at, "map field move requires an owned record") }
+                let path = code[p.locals[owner].code.len()..].clone()
+                p.locals[owner].moved_fields.push(path)
+            } else { p.transfer_local(recv.code) }
+        }
         let kind = if name == "into_iter" { "#TreeIntoIter" } else if name == "into_keys" { "#TreeIntoKeys" } else { "#TreeIntoValues" }
         return Expr { code:code.clone(), ty:compound(kind,args), roots:recv.roots.clone() }
     }
@@ -317,17 +325,17 @@ fn Parser.ordered_map_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr f
             let b = p.locals[0]
             if b.name == "self" && b.ty.starts_with("&mut ") && code == p.map_lender(b,args[1],ty) {
                 let kind = if name == "iter_mut" { "#TreeIterMut" } else { "#TreeValuesMut" }
-                let cursor = p.tree_cursor(recv,"$code.entries.len()",kind)
+                let cursor = p.tree_cursor(recv,"(0u64, $code.entries.len())",kind)
                 cursor.exclusive_root = code.clone()
                 cursor.roots = [b.code.clone()]
                 return cursor
             }
         }
-        if !writable || !recv.named_place || unresolved_ordered_map(ty) || code.contains(".") {
-            fail error_at(at,"mutable iterator requires a named mutable map")
+        if !writable || !recv.named_place || unresolved_ordered_map(ty) || code.contains("[") {
+            fail error_at(at, "mutable iterator requires a named mutable map")
         }
         let kind = if name == "iter_mut" { "#TreeIterMut" } else { "#TreeValuesMut" }
-        let cursor = p.tree_cursor(recv,"$code.entries.len()",kind)
+        let cursor = p.tree_cursor(recv,"(0u64, $code.entries.len())",kind)
         cursor.exclusive_root = code.clone()
         return cursor
     }
@@ -408,7 +416,7 @@ fn Parser.tree_step_field(p: Parser, f: Function) -> Option<Binding> {
     let .Some(id) = p.record(pointee(f.params[0].ty)) else { return .None }
     for field in p.records[id].fields {
         if field.name == p.tokens[start+3].text && field.ty.starts_with("#TreeCursor<") &&
-            !mutable_tree_cursor(field.ty) && f.result == "Option<${tree_cursor_item(field.ty)}>" {
+            (!mutable_tree_cursor(field.ty) || p.cursor_map(pointee(f.params[0].ty)) != "") && f.result == "Option<${tree_cursor_item(field.ty)}>" {
             return .Some(field.clone())
         }
     }
@@ -418,6 +426,15 @@ fn Parser.tree_step_field(p: Parser, f: Function) -> Option<Binding> {
 fn tree_step(cursor: Expr, back: bool) -> Expr {
     let args = type_args(cursor.ty)
     let item = tree_cursor_item(cursor.ty)
+    if mutable_tree_cursor(cursor.ty) {
+        // Only the bounds move. A yielded index lends its entry from the map,
+        // independent of later steps on the cursor.
+        let state = if cursor.named_place { cursor.code.clone() } else { "tree_cursor" }
+        let advance = "tt_btree_step(mut $state.0, mut $state.1, $back)"
+        let code = if cursor.named_place { advance.clone() } else { "({ let $state = move ${cursor.code}; $advance })" }
+        return Expr { code, ty: "Option<$item>", roots: cursor.roots.clone(),
+            exclusive_root: cursor.exclusive_root.clone(), tree_index: cursor.exclusive_root != "" }
+    }
     let state = cursor.code
     let helper = if item.starts_with("(") { "pair" }
         else if tree_key_projection(args[2]) { "key" } else { "value" }
@@ -466,12 +483,19 @@ fn Parser.tree_cursor_method(mut p: Parser, cursor: Expr) -> Expr fails { Diagno
         return expr("$entries.len()","usize")
     }
     if mutable_tree_cursor(cursor.ty) {
-        if cursor.exclusive_root == "" || (at.text != "count" && at.text != "len") {
+        if at.text == "next" || at.text == "next_back" {
+            if cursor.named_place && !cursor.writable { fail error_at(at,"mutable cursor required") }
+            p.finish_args()?
+            return tree_step(cursor, at.text == "next_back")
+        }
+        if at.text != "size_hint" && at.text != "count" && at.text != "len" {
             fail error_at(at,"expected a local mutable map iterator")
         }
         p.finish_args()?
         if at.text == "count" && cursor.named_place { p.transfer_local(cursor.code) }
-        return expr(cursor.code,"usize")
+        let n = "({ let (lo, hi) = ${cursor.code}; hi - lo })"
+        if at.text == "size_hint" { return expr("({ let size = $n; (size, Option.Some<u64>(size)) })","(usize, Option<usize>)") }
+        return expr(n,"usize")
     }
     let cursor_args = type_args(cursor.ty)
     let range = cursor_args.len() == 3 && cursor_args[2].starts_with("#TreeRange")
@@ -553,7 +577,7 @@ fn Parser.tree_cursor_loop(mut p: Parser, bindings: Vec<IterPattern>, source: Ex
         if map == "" || pairs != (bindings.len() == 2) { fail error_at(at,"expected a matching mutable map pattern") }
         let base = p.locals.len()
         let index = "entry_${p.pos}"
-        let setup = "for $index in 0u64..${source.code} { "
+        let setup = "let (lo_$index, hi_$index) = move ${source.code}; for $index in lo_$index..hi_$index { "
         for n in 0..bindings.len() {
             let b = bindings[n]
             if b.name == "_" { continue }

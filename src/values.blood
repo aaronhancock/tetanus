@@ -1153,6 +1153,9 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
                             borrowed_place:is_ref(recv.ty) || recv.borrowed_place || p.destructors.contains(type_name(ty)) }
                     }
                     if mutable_tree_cursor(f.ty) && p.cursor_map(ty) != "" {
+                        if recv.exclusive_root == "#counters" || sequence_at(p.tokens,p.pos,[".","len","("]) || sequence_at(p.tokens,p.pos,[".","size_hint","("]) {
+                            return Expr { code:"$code.f_$field", ty:f.ty.clone(),named_place:true,writable,roots }
+                        }
                         if !recv.named_place || recv.exclusive_root == "" || is_ref(recv.ty) || recv.borrowed_place {
                             fail error_at(at,"mutable cursor needs an owned wrapper")
                         }

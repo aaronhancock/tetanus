@@ -240,7 +240,7 @@ fn blood_type(ty: str) -> str {
         if base == "#BTreeSet" { return "TtBTreeMap<${args[0]}, ()>" }
         if base == "#BTreeMap" { return compound("TtBTreeMap", args) }
         if owned_tree_cursor(ty) { return compound("TtBTreeMap", args) }
-        if mutable_tree_cursor(ty) { return "u64" }
+        if mutable_tree_cursor(ty) { return "(u64, u64)" }
         if base == "#TreeCursor" { return "(view TtBTreeMap<${args[0]}, ${args[1]}>, u64, u64)" }
         if hash_name(base) { return compound(hash_target(base), args) }
         if base == "" || base == "Option" || base == "Vec" || base == "Box" || base == "Result" {
@@ -1157,7 +1157,10 @@ fn Parser.tuple_let(mut p: Parser, borrowed: bool = false) -> str fails { Diagno
     if hint == "" && !borrowed && !refs.contains("&") && !refs.contains("&mut ") {
         hint = p.tuple_factory_hint(names)?
     }
+    let old_pair = p.tree_pair_start
+    p.tree_pair_start = p.pos
     let value = p.expression(0, hint)?
+    p.tree_pair_start = old_pair
     require_type(at, hint, value.ty)?
     p.expect(";")?
     if borrowed {
@@ -1185,6 +1188,16 @@ fn Parser.tuple_let(mut p: Parser, borrowed: bool = false) -> str fails { Diagno
     let storage = value.slice_origin != "" && storage_tuple(value.ty)
     let length_slot = std.u64.MAX
     if storage && type_args(value.ty)[1] != "&mut usize" { fail error_at(at,"expected a usize storage length") }
+    if value.tree_index {
+        if types.len()!=2 || refs.contains("&") || refs.contains("&mut ") || writes.contains(true) { fail error_at(at,"expected simple mutable pair bindings") }
+        for j in 0..2 {
+            if names[j]=="_" { continue }
+            let last = p.last_local_use(names[j])
+            p.reserve_slice(value.exclusive_root.split(".")[0],last)
+            p.locals.push(Binding { name:names[j].clone(), ty:types[j].clone(),code:"${value.entry_slot}.$j", roots:value.roots.clone(),loan_end:last })
+        }
+        return value.entry_setup.clone()
+    }
     if split_result(value.ty) { return p.bind_pair(value, names, at)? }
     if !implicit && value.field_loans.len() == types.len() && !writes.contains(true) && !refs.contains("&") && !refs.contains("&mut ") {
         return p.bind_box_fields(value.field_loans, names, types)

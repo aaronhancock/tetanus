@@ -605,6 +605,16 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token, expected: str 
         }
         return expr("($code).$name()", "bool")
     }
+    if recv.tree_index {
+        if recv.named_place { p.transfer_local(recv.code) }
+        if name != "unwrap" { fail error_at(at,"unwrap a mutable tree slot") }
+        p.finish_args()?
+        let pos = "entry_${p.pos}"
+        let setup = "let .Some($pos) = move ($code) else { assert false }"
+        let slot = "${recv.exclusive_root}.entries[$pos]"
+        let item = if types[0].starts_with("(") { slot.clone() } else { "$slot.1" }
+        return Expr { tree_index:true,code:item.clone(),ty:types[0].clone(),entry_setup:setup,entry_slot:item,roots:recv.roots.clone(),exclusive_root:recv.exclusive_root.clone() }
+    }
     if result_slice(ty) && name != "unwrap" && name != "unwrap_err" && name != "err" && name != "map_err" {
         fail error_at(at, "unsupported method '$name' on a borrowed slice result")
     }

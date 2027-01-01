@@ -1002,7 +1002,8 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if !recv.named_place || recv.projected_slot != "" {
             fail error_at(at, "ordered map iterator needs a stable receiver")
         }
-        let cursor = Expr { code:"${recv.code}.${field.code}", ty:field.ty.clone(), roots:borrow_roots(recv), named_place:true }
+        if mutable_tree_cursor(field.ty) && recv.exclusive_root == "" { fail error_at(at,"mutable cursor requires its backing map") }
+        let cursor = Expr { code:"${recv.code}.${field.code}", ty:field.ty.clone(), roots:borrow_roots(recv), named_place:true,exclusive_root:recv.exclusive_root.clone() }
         return tree_step(cursor, p.functions[target].source_name == "next_back")
     }
     if p.shared_entry_map(p.functions[target]) != "" {

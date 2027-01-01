@@ -173,6 +173,57 @@ fn check_ordered_iterators() {
     assert!(values.next().is_none());
 }
 
+struct MutableEntries<'a> { iter: btree_map::IterMut<'a, i32, i32> }
+struct MutableTable { map: BTreeMap<i32, i32> }
+
+impl MutableTable {
+    fn iter_mut(&mut self) -> MutableEntries<'_> {
+        MutableEntries { iter: self.map.iter_mut() }
+    }
+}
+
+impl<'a> Iterator for MutableEntries<'a> {
+    type Item = (&'a i32, &'a mut i32);
+
+    fn next(&mut self) -> Option<Self::Item> { self.iter.next() }
+
+    fn size_hint(&self) -> (usize, Option<usize>) { self.iter.size_hint() }
+}
+
+impl<'a> DoubleEndedIterator for MutableEntries<'a> {
+    fn next_back(&mut self) -> Option<Self::Item> { self.iter.next_back() }
+}
+
+fn check_mutable_iterators() {
+    let mut map = BTreeMap::new();
+    map.insert(2, 20);
+    map.insert(1, 10);
+    map.insert(3, 30);
+    let mut table = MutableTable { map };
+    let mut entries = table.iter_mut();
+    let (first_key, first) = entries.next().unwrap();
+    let (last_key, last) = entries.next_back().unwrap();
+    assert_eq!(entries.size_hint(), (1, Some(1)));
+    *first += 1;
+    *last += 2;
+    assert_eq!((*first_key, *last_key, *first, *last), (1, 3, 11, 32));
+
+    let mut values = table.map.values_mut();
+    let back = values.next_back();
+    let front = values.next();
+    let back_value = back.unwrap();
+    let front_value = front.unwrap();
+    *back_value += 1;
+    *front_value += 2;
+    assert_eq!((*front_value, *back_value), (13, 33));
+
+    let mut owned = table.map.into_iter();
+    assert_eq!(owned.next().unwrap(), (1, 13));
+    assert_eq!(owned.next_back().unwrap(), (3, 33));
+    assert_eq!(owned.next().unwrap(), (2, 20));
+    assert!(owned.next().is_none());
+}
+
 enum Node {
     Empty,
     Name(String),
@@ -348,6 +399,7 @@ fn main() {
     clone_map();
     check_entry_wrappers();
     check_ordered_iterators();
+    check_mutable_iterators();
     compare_maps();
     format_ordered_collections();
     let bytes = [3u8, 6];

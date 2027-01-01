@@ -115,6 +115,15 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
         else { p.prefix(hint, statement)? }
     let compared = false
     while true {
+        if left.tree_index {
+            let optional = left.ty.starts_with("Option<")
+            let method = optional && (sequence_at(p.tokens,p.pos,[".","unwrap","("]) ||
+                sequence_at(p.tokens,p.pos,[".","is_none","("]) || sequence_at(p.tokens,p.pos,[".","is_some","("]))
+            if !method && !(p.at(";") && p.initializer==start && (optional || left.ty.starts_with("&mut "))) &&
+                !(p.at(";") && p.tree_pair_start==start && left.ty.starts_with("(&")) {
+                fail p.error("bind mutable cursor slots directly or inspect the option")
+            }
+        }
         if p.at("(") && left.callable_environment is .Some(id) {
             let at = p.tokens[p.pos].clone()
             let result = p.call_closure(id, at, hint)?

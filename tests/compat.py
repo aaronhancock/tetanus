@@ -35,6 +35,12 @@ if untested:
 
 
 REJECT = {
+    "mutable_tree_item_retains_map_borrow": (
+        "use std::collections::BTreeMap; fn main() { "
+        "let mut map = BTreeMap::new(); map.insert(1, 2); "
+        "let mut iter = map.values_mut(); let value = iter.next().unwrap(); "
+        "map.insert(3, 4); *value = 5; }"
+    ),
     "projected_map_range_is_not_exact_size": (
         "use std::collections::BTreeMap; fn main() { "
         "let mut table = BTreeMap::new(); table.insert(1, 2); "

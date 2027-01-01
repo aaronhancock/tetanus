@@ -512,6 +512,19 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         if hint != "" || by_ref { fail error_at(at, "expected an inferred RefCell guard binding") }
         return p.cell_guard_binding(name, writable, value)?
     }
+    if value.tree_index && value.ty.starts_with("Option<") {
+        if by_ref || writable || delayed || reborrow { fail error_at(at,"bind a unique cursor option") }
+        if value.named_place { p.transfer_local(value.code) }
+        let last = p.last_local_use(name)
+        p.reserve_slice(value.exclusive_root.split(".")[0],last)
+        let slot = p.bind(name,value.ty,false)
+        let i = p.locals.len()-1
+        p.locals[i].tree_index = true
+        p.locals[i].roots = value.roots.clone()
+        p.locals[i].exclusive_root = value.exclusive_root.clone()
+        p.locals[i].loan_end = last
+        return "let $slot = move (${value.code})"
+    }
     if !value.entry_setup.is_empty() && value.ty.starts_with("&mut ") {
         if by_ref { fail error_at(at, "cannot add another borrow to a map entry") }
         if name != "_" {
