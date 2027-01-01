@@ -548,11 +548,12 @@ priv fn Parser.length_expr(mut p: Parser, min_prec: u64, hint: str, depth: u64) 
             lhs.high = 0
             continue
         }
-        require_type(op, "usize", lhs.ty)?
-        let rhs = p.length_expr(precedence(op.text)+1, "usize", depth+1)?
+        let width = if hint == "u64" && lhs.ty == "u64" { "u64" } else { "usize" }
+        require_type(op, width, lhs.ty)?
+        let rhs = p.length_expr(precedence(op.text)+1, width, depth+1)?
         if rhs.opaque != "" { fail error_at(op, "expected a concrete integer") }
         if op.text != "<<" && op.text != ">>" || !integer.valid(rhs.ty) {
-            require_type(op, "usize", rhs.ty)?
+            require_type(op, width, rhs.ty)?
         }
         if rhs.high != 0 { fail error_at(op, "shift overflow in array length") }
         if lhs.dependent || rhs.dependent { lhs.dependent = true }

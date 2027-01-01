@@ -794,8 +794,12 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             return Expr { code: v.code.clone(), ty: "&mut ${v.ty}", slice_origin: v.slice_origin.clone(),
                           slice_span: v.slice_span.clone(), slice_parent: v.slice_parent.clone() }
         }
-        if exclusive && mutable_slice(hint) && element(v.ty) != "" && element(v.ty) == element(pointee(hint)) {
-            return Expr { code: v.code.clone(), ty: hint.clone(), temporary_storage: if temporary { v.ty.clone() } else { "" } }
+        if exclusive && mutable_slice(hint) {
+            let item = element(v.ty)
+            let expected = element(pointee(hint))
+            if item != "" && (item == expected || expected == "_") {
+                return Expr { code: v.code.clone(), ty: "&mut [$item]", temporary_storage: if temporary { v.ty.clone() } else { "" } }
+            }
         }
         // A direct let can extend a temporary vector's lifetime. A call
         // borrowing that temporary can only use it through this statement.

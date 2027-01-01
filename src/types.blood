@@ -130,6 +130,7 @@ fn view_tuple_type(ty: str) -> str {
 }
 
 fn blood_type(ty: str) -> str {
+    if ty.starts_with("#U64V_") { return "u64" }
     if time_type(ty) { return "(u64, u32)" }
     if ty.starts_with("#RwLock<") { return "Box<${blood_type(type_args(ty)[0])}>" }
     if deque_type(ty) { return "std.VecDeque<${deque_payload(type_name(ty),type_args(ty)[0])}>" }
@@ -274,6 +275,21 @@ fn Parser.type_arguments(mut p: Parser, params: Vec<Binding>) -> Vec<str> fails 
     let args: Vec<str> = []
     while !p.peek().starts_with(">") {
         if p.tokens[p.pos].kind == "lifetime" { let _ = p.take()? }
+        else if args.len() < params.len() && params[args.len()].const_u64 {
+            let start = p.pos
+            let name = p.peek()
+            if p.tokens[start].kind == "id" && (integer.valid(name) || scalar_type(name) || name == "bool" ||
+                (for alias in p.aliases { if alias.name == name { break true } } else { false }) || p.record(name).is_some() || p.enum_index(name).is_some() || p.trait_index(name).is_some()) {
+                fail p.error("type provided where a const argument was expected")
+            }
+            if for arg in p.impl_types { if arg.const_u64 && p.at(arg.name) { break true } } else { false } {
+                args.push(p.ident()?)
+            } else {
+                let n = p.integer_constant("u64",11)?
+                if p.tokens[start].text != "{" && p.pos != start+1 { fail p.error("expected braces around const argument") }
+                args.push("#U64V_$n")
+            }
+        }
         else if args.len() < params.len() && params[args.len()].const_usize && !p.at("_") {
             let start = p.pos
             let n = p.array_length()?
@@ -767,7 +783,9 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
         return p.read_borrow_alias(referent)?
     }
     if p.at("<") || p.at("<<") {
-        let args = p.type_list()?
+        let args = if p.record(name) is .Some(i) && p.records[i].generic.len() == 1 && p.records[i].generic[0].const_u64 {
+            p.type_arguments(p.records[i].generic.clone())?
+        } else { p.type_list()? }
         for alias in p.aliases {
             if alias.name == name && args.is_empty() && alias.code.is_empty() { return alias.ty.clone() }
             if alias.name != name || alias.code.is_empty() { continue }
@@ -791,7 +809,7 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
     }
     for arg in p.substitutions {
         if arg.name != name { continue }
-        if arg.const_usize { fail p.error("expected a type, found a const parameter") }
+        if arg.const_usize || arg.const_u64 { fail p.error("expected a type, found a const parameter") }
         // Generic constant initializers are first checked symbolically.
         if arg.ty == "" && p.nesting > 1 && p.owner != "" { return name.clone() }
         return arg.ty.clone()
@@ -801,6 +819,7 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
 }
 
 fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
+    if ty.starts_with("#U64V_") { return }
     if (wrapping_type(ty) || ty.starts_with("#NonZero<")) && integer.valid(type_args(ty)[0]) { return }
     if ty.starts_with("#") && neon_type(ty[1..]) { return }
     if ty == "#OsString" || ty == "&#OsStr" || ty == "Box<#OsStr>" { return }

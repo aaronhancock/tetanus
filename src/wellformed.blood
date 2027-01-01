@@ -146,7 +146,11 @@ fn Parser.declared_type(p: Parser, ty: str, env: Vec<Binding>, interface: str,
     }
     if is_ref(ty) { return p.declared_type(pointee(ty), env, interface, depth+1)? }
     if ty.starts_with("[") { return p.declared_type(element(ty), env, interface, depth+1)? }
-    for t in env { if t.name == ty { return } }
+    for t in env {
+        if t.name != ty { continue }
+        if t.const_u64 { fail p.error("expected a type, found a const parameter") }
+        return
+    }
     if ty.starts_with("Self::") && interface != "" && !p.declares_member(interface, ty[6..]) {
         fail p.error("unknown associated type '$ty' in '$interface'")
     }
@@ -176,6 +180,11 @@ fn Parser.declared_type(p: Parser, ty: str, env: Vec<Binding>, interface: str,
     }
     if p.record(base) is .Some(n) {
         p.application_bounds(base, args, p.records[n].generic, env)?
+        if p.records[n].generic.len() == 1 && p.records[n].generic[0].const_u64 {
+            if args[0].starts_with("#U64V_") { return }
+            for param in env { if param.const_u64 && param.name == args[0] { return } }
+            fail p.error("expected a u64 const argument")
+        }
     } else if p.enum_index(base) is .Some(n) {
         p.application_bounds(base, args, p.enums[n].generic, env)?
     } else if p.trait_index(base) is .Some(n) {

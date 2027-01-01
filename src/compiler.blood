@@ -48,6 +48,7 @@ struct Binding {
     atomic_initializer: str = "",
     const_start: u64 = 0,
     const_usize: bool = false,
+    const_u64: bool = false,
     const_trait: str = "",
     const_impl: Option<u64> = .None,
     cell_lock: bool = false,
@@ -590,6 +591,10 @@ fn Parser.signature(mut p: Parser, inherited: Vec<(str, str)> = [], index_mut: b
         p.trait_output = false
         p.nominal_opaque = false
     }
+    for arg in p.impl_types {
+        if !arg.const_u64 { continue }
+        for b in params { if arg.name == b.name { fail p.error("parameter shadows const argument") } }
+    }
     for arg in p.substitutions {
         for b in params { if arg.name == b.name { fail p.error("parameter shadows const argument") } }
     }
@@ -766,7 +771,7 @@ fn Parser.record_body(mut p: Parser, name: str, derives: Vec<str>, variant: bool
         fail p.error("invalid or duplicate struct '$name'")
     }
     let begin = p.pos
-    let generic = p.type_parameters(.Defaulted)?
+    let generic = p.type_parameters(.Record)?
     let lifetimes = p.declared_lifetimes(begin)
     if p.eat("where") { p.where_bounds(mut generic)? }
     let callback_regions: Vec<u64> = []
@@ -1069,6 +1074,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
         }
     }
     for arg in sig.supplied {
+        if arg.const_u64 { p.locals.push(Binding { name:arg.name.clone(),ty:"u64",code:"${arg.ty[6..]}u64" }) }
         if arg.const_usize { p.locals.push(Binding { name: arg.name.clone(), ty: "usize", code: "${arg.ty}u64" }) }
     }
     p.record_regions()
@@ -1551,6 +1557,19 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
             }
         }
         out.push("}\n")
+    }
+    // Type-check unused const-only impls with a symbolic value distinct
+    // from every concrete argument. No validation instance is emitted.
+    if for f in p.functions { if !f.generic.is_empty() && f.generic[0].const_u64 { break true } } else { false } {
+        let probe = p.clone()
+        for f in p.functions {
+            if f.generic.is_empty() || !f.generic[0].const_u64 { continue }
+            if f.generic.len() != 1 { fail error_at(p.tokens[f.start],"expected a const-only impl method") }
+            let args = f.generic.clone()
+            args[0].ty = "#U64V_symbolic"
+            let index = probe.specialize(f,args,p.tokens[f.start])?
+            let _ = probe.lower_fn(index)?
+        }
     }
     let i = 0u64
     while i < p.functions.len() {

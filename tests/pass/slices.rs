@@ -15,4 +15,9 @@ fn main() {
     let s = String::from("αβγδε");
     println!("{} {} {} {}", n, total(range), mem::size_of_val(&xs), &s[2..6]);
     drop(ys);
+
+    let mut values = [10, 20];
+    let view: &mut [_] = &mut values;
+    view[1] += 5;
+    println!("{} {}", values[0], values[1]);
 }

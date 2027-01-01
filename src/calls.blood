@@ -132,6 +132,10 @@ fn Parser.builtin_bound(p: Parser, ty: str, bound: str) -> bool {
 
 fn Parser.check_bounds(p: Parser, arg: Binding, at: lex.Token) fails { Diagnostic } {
     if arg.ty == "" { fail error_at(at, "cannot infer type parameter '${arg.name}'") }
+    if arg.const_u64 {
+        if !arg.ty.starts_with("#U64V_") { fail error_at(at, "expected u64 const argument") }
+        return
+    }
     if arg.const_usize {
         let n: Option<u64> = try std.num.parse_u64(arg.ty)
         if n.is_none() { fail error_at(at, "expected usize const argument") }

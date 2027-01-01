@@ -364,6 +364,11 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool, pass: ImplPass = .Initial) 
     let mark = p.split_tokens.len()
     p.impl_types = p.type_parameters(.Implementation)?
     for arg in p.impl_types {
+        if arg.const_u64 {
+            let .Some(i) = p.record(p.peek()) else { fail p.error("expected a local record for u64 const impl") }
+            if p.records[i].generic.len() != 1 || !p.records[i].generic[0].const_u64 ||
+                !sequence_at(p.tokens,p.pos+1,["<",arg.name.clone(),">","{"]) { fail p.error("expected a matching const-generic record impl") }
+        }
         if !arg.const_usize { continue }
         if unchecked || !p.at("From") || arg.name == "_" { fail p.error("expected a const array From implementation") }
         p.substitutions.push(arg.clone())
@@ -1032,7 +1037,7 @@ fn Parser.params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
 }
 
 @derive(Copy)
-enum GenericSite { Item, Defaulted, Function, Implementation }
+enum GenericSite { Item, Defaulted, Function, Implementation, Record }
 
 fn Parser.generic_params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
     p.type_parameters(.Item)?
@@ -1059,6 +1064,13 @@ fn Parser.type_parameters(mut p: Parser, site: GenericSite) -> Vec<Binding> fail
                     if !p.eat("+") { break }
                 }
             }
+        } else if (site is .Record || site is .Implementation) && p.at("const") && p.pos+3 < p.tokens.len() && p.tokens[p.pos+3].text == "u64" {
+            p.pos += 1
+            let name = p.ident()?
+            p.expect(":")?
+            p.expect("u64")?
+            if name == "_" || !result.is_empty() || !p.at(">") { fail p.error("expected a single u64 const parameter") }
+            result.push(Binding { name,ty:"",code:"",const_u64:true })
         } else if (site is .Function || site is .Implementation) && p.eat("const") {
             let name = p.ident()?
             for prev in result { if prev.name == name { fail p.error("duplicate generic parameter '$name'") } }
@@ -1097,7 +1109,7 @@ fn Parser.type_parameters(mut p: Parser, site: GenericSite) -> Vec<Binding> fail
                 }
             }
             let ty = ""
-            if site is .Defaulted && p.eat("=") { ty = p.read_type()? }
+            if (site is .Defaulted || site is .Record) && p.eat("=") { ty = p.read_type()? }
             else if !result.is_empty() && result[result.len()-1].ty != "" {
                 fail p.error("type parameters with defaults must be trailing")
             }

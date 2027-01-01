@@ -44,6 +44,10 @@ REJECT = {
     "duplicate_default": "trait T<A=Self> {} impl T for i32 {} impl T<i32> for i32 {} fn main(){}",
     "bad_receiver": "trait T { fn a(self: i32); } fn main() {}",
     "unknown_associated_owner": "trait T { fn a()->i32; } impl T for i32 { fn a()->i32{1} } fn main(){let a=T::a();}",
+    "const_argument_with_ambiguous_namespace": (
+        "type N = u8; const N: u64 = 2; struct Stamp<const V: u64> { value: u64 } "
+        "fn main() { let _ = Stamp::<N> { value: 0 }; }"
+    ),
     "unsafe_function": "unsafe fn danger() {} fn main(){danger();}",
     "unsafe_raw": "fn main(){let n = 2; let r = &raw const n; let x = *r;}",
     "raw_modify": "fn main(){let n = 2; let r = &raw const n; unsafe{ *r = 3; }}",

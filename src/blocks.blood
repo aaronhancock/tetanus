@@ -150,7 +150,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     let async_storage = p.tokens[p.pos].async_storage
     let name = p.ident()?
     for arg in p.substitutions {
-        if arg.const_usize && arg.name == name { fail p.error("constant parameters cannot be pattern bindings") }
+        if (arg.const_usize || arg.const_u64) && arg.name == name { fail p.error("constant parameters cannot be pattern bindings") }
     }
     let lifetime = if p.at(":") && p.tokens[p.pos+1].text == "&" && p.tokens[p.pos+2].kind == "lifetime" {
         p.tokens[p.pos+2].text.clone()
@@ -478,6 +478,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     if hint.starts_with("&") && value.ty.starts_with("&") && hint != value.ty && hint.contains("[") {
         p.array_borrow(mut value, hint)
     }
+    if hint == "&mut [_]" && mutable_slice(value.ty) { hint = value.ty.clone() }
     if shared_slice(hint) && value.ty.starts_with("&[") {
         let item = element(pointee(value.ty))
         if hint == "&[_]" { hint = "&[$item]" }
