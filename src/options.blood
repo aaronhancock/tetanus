@@ -4,6 +4,12 @@ fn option_type(ty: str) -> bool {
     ty.starts_with("Option<") || ty.starts_with("Result<")
 }
 
+fn native_option_view(ty: str) -> bool {
+    if !ty.starts_with("Option<&") || ty.starts_with("Option<&mut ") { return false }
+    let item = pointee(type_args(ty)[0])
+    plain_function_pointer(item) || record_pointer(item) || item.starts_with("Box<dyn ")
+}
+
 // Resolve the same standard enum constructors in types, patterns and
 // expressions. Local modules have already been qualified by the resolver.
 fn Parser.standard_family(mut p: Parser, root: str) -> bool {
@@ -116,13 +122,14 @@ fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fa
             split_origin = value.slice_origin.clone()
             roots = value.roots.clone()
         }
-        args[index] = payload_type
         let _ = p.eat(",")
         p.expect(")")?
         let payload = if item != "" { "tt_vec(${value.code})" }
             else if value.ty.starts_with("&RefCell<") { "(${value.code}).clone()" }
+            else if native_option_view("$family<$payload_type>") { value.code.clone() }
             else if shared { copy_borrow(value) }
             else { stored_value(value) }
+        args[index] = payload_type
         code = "($payload)"
     }
     // An identity cast can resolve the absent variant of a constructor.
@@ -145,6 +152,7 @@ fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fa
         types.push("(TtSpan, TtSpan)")
         if name == "None" { split_origin = p.split_origin.clone() }
     } else if option_slice(ty) { types.push("Vec<${blood_type(option_slice_element(ty))}>") }
+    else if native_option_view(ty) { types.push("view ${blood_type(pointee(args[0]))}") }
     else { for t in args { types.push(blood_type(t)) } }
     Expr { code: "$family.$name<${std.text.join(types, ", ")}>$code", ty, roots, slice_origin: split_origin }
 }
@@ -594,7 +602,7 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token, expected: str 
         if !recv.writable && !recv.ty.starts_with("&mut ") { fail error_at(at, "take requires a mutable option") }
         p.expect(")")?
         let value = expr("$code.take()", ty)
-        if option_slice(ty) { value.roots = borrow_roots(recv) }
+        if option_slice(ty) || native_option_view(ty) { value.roots = borrow_roots(recv) }
         return value
     }
     if name == "unwrap_or" || (!result && name == "ok_or") {

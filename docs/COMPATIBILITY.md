@@ -13,13 +13,13 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 913/987 standalone programs that passed rustc metadata checks (+384 since 0.22), rejected 1,311/1,311 invalid ones and matched 556/572 valid run-pass programs (+213). The [reviewed list](../tests/upstream-runtime.csv) includes 493 nonempty and 63 empty entry points. All earlier compile agreements and runtime matches held. The remaining 74 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 914/987 standalone programs that passed rustc metadata checks (+385 since 0.22), rejected 1,311/1,311 invalid ones and matched 557/572 valid run-pass programs (+214). The [reviewed list](../tests/upstream-runtime.csv) includes 494 nonempty and 63 empty entry points. All earlier compile agreements and runtime matches held. The remaining 73 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
 Four remaining check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
 
 Dynamic dispatch supports owning `self: Box<Self>` receivers with a concrete return type. Higher-ranked object casts check repeated lifetime arguments and impl outlives constraints before dispatch. The [trait tests](../tests/trait_cases.py) exercise destructor order, alpha-renamed binders, and rejection of calls through a borrow or after a move. References tied to the receiver retain its loan. The higher-ranked check covers lifetime arguments of the principal trait. Method calls use the instantiated lifetime arguments to check static inputs and results.
 
-Tetanus supports `Any::is` on an erased box or its borrowed trait object and consuming `Box<dyn Any>::downcast` for supported sized, static payloads. Both downcast outcomes preserve the original payload allocation. The pinned `object-one-type-two-traits.rs` test now matches Rust. Function pointers with lifetime-independent signatures or a supported shared-borrow record result retain their Rust type identity when erased and recovered. The record case distinguishes an input-tied result from a static one and checks coercions and calls against that contract. Optional string results preserve the source of the borrow through construction and mapping. Borrowed downcasts, general higher-ranked function pointer identity and erased user destructors remain open.
+Tetanus supports `Any::is` on an erased box or its borrowed trait object and consuming `Box<dyn Any>::downcast` for supported sized, static payloads. Both downcast outcomes preserve the original payload allocation. The pinned `object-one-type-two-traits.rs` test now matches Rust. Function pointers with lifetime-independent signatures or a supported shared-borrow record result retain their Rust type identity when erased and recovered. The record case distinguishes an input-tied result from a static one and checks coercions and calls against that contract. Optional string results preserve the source of the borrow through construction and mapping. Shared downcasts preserve the original allocation for supported function pointers and boxed higher-ranked trait objects. The pinned `any-lifetime-escape-higher-rank.rs` case matches Rust. Mutable downcasts, borrowed downcasts of other payloads, general higher-ranked function pointer identity and erased user destructors remain open.
 
 The upstream `traits/issue-38033` program now matches rustc. Stored maps over bounded integer ranges can carry a noncapturing callback and its result type through generic calls. The [iterator tests](../tests/iterator_cases.py) cover lazy construction, partial consumption, early exit, drop, collection and callback effects. The [memory tests](../tests/memory_cases.py) cover `std::mem::replace` on owned locals, fields and indexed places, including evaluation and destructor order. Stored maps with captured state and replacement of storage carrying borrows remain open.
 
@@ -862,7 +862,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 35/36 | 35/35 | 33/33 | 1 |
 | impl-trait | 95/116 | 150/150 | 19/19 | 21 |
-| lifetimes | 32/40 | 100/100 | 6/8 | 8 |
+| lifetimes | 33/40 | 100/100 | 7/8 | 7 |
 | match | 26/28 | 40/40 | 21/22 | 2 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
@@ -870,7 +870,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 83/88 | 104/104 | 61/63 | 5 |
 | traits | 198/210 | 189/189 | 137/140 | 12 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 913/987 | 1311/1311 | 556/572 | 74 |
+| Total | 914/987 | 1311/1311 | 557/572 | 73 |
 
 ## Language changes in 0.22
 

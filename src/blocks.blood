@@ -345,11 +345,15 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         value = p.shared_object_cast(value, hint, at)?
     }
     if hint.starts_with("Box<dyn ") && value.ty.starts_with("Box<") && !inferred_type(hint, value.ty) {
-        p.check_move(value, at)?
-        let item = expr("(${value.code}).into_inner()", type_args(value.ty)[0])
-        let roots = value.roots.clone()
-        value = p.box_object(item, type_args(hint)[0], at)?
-        value.roots = roots
+        if any_box_type(hint) && !any_box_type(value.ty) {
+            value = p.any_box(value, type_args(hint)[0], at, true)?
+        } else {
+            p.check_move(value, at)?
+            let item = expr("(${value.code}).into_inner()", type_args(value.ty)[0])
+            let roots = value.roots.clone()
+            value = p.box_object(item, type_args(hint)[0], at)?
+            value.roots = roots
+        }
     }
     if hint.starts_with("&mut dyn ") && value.ty != hint {
         value = p.mutable_object(value, hint, at)?
@@ -1017,6 +1021,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                 fail error_at(at, "cannot return split slices without their backing input")
             }
             if shared_slice(p.result) && mutable_slice(value.ty) { value = value.shared_view() }
+            if p.result == "&str" && value.ty == "&String" { value.ty = "&str" }
             p.check_move(value, at)?
             if p.result.contains("#Return<") && !p.result.starts_with("[") {
                 p.result = merge_payloads(p.result, value.ty, at)?
@@ -1101,6 +1106,7 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                     if value.ty != hint { value = p.borrow_object(value, hint, at)? }
                 }
                 if shared_slice(hint) && mutable_slice(value.ty) { value = value.shared_view() }
+                if hint == "&str" && value.ty == "&String" { value.ty = "&str" }
                 p.check_move(value, at)?
                 if p.depth == 1 { p.require_record(value, at)? }
                 if ty != "!" || labeled { ty = value.ty.clone() }

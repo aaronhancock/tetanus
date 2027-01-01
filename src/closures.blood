@@ -2810,7 +2810,10 @@ fn Parser.call_stored(mut p: Parser, value: Expr) -> Expr fails { Diagnostic } {
     // Dereferencing a Rust Box copies its function pointer for the call.
     let callee = if boxed { "(${value.code}).view().to_owned()" }
         else if value.box_place != "" { "(${value.code}).to_owned()" } else { value.code.clone() }
-    let result = expr("({ let invoke = $callee; invoke(${std.text.join(args, ", ")}) })", signature[signature.len()-1])
+    let annotation = if is_ref(value.ty) && (record_pointer(ty) || plain_function_pointer(ty)) {
+        ": ${blood_type(ty)}"
+    } else { "" }
+    let result = expr("({ let invoke$annotation = $callee; invoke(${std.text.join(args, ", ")}) })", signature[signature.len()-1])
     if ty.starts_with("#FnPtrBound") { result.roots = borrow_roots(value) }
     if record_pointer(ty) {
         result.roots = if ty.starts_with("#FnPtrStatic") { ["#static"] } else { roots.clone() }

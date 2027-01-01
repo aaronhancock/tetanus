@@ -41,6 +41,7 @@ fn Parser.any_box(mut p: Parser, value: Expr, interface: str, at: lex.Token, alr
     if !sized_type(owner) || !p.supports_bound(owner, "#Any") {
         fail error_at(at, "Any payload requires a provably static, sized type")
     }
+    if owner.starts_with("Box<dyn ") { p.regions.require(value, "'static", at)? }
     if p.needs_drop(owner)? || p.owns_files(owner) {
         fail error_at(at, "erasing this value requires dynamic destructor support")
     }
@@ -49,11 +50,13 @@ fn Parser.any_box(mut p: Parser, value: Expr, interface: str, at: lex.Token, alr
     let key = if plain_function_pointer(owner) { compound("#FnPtr", type_args(owner)) } else { owner }
     let slot = p.object_case(path, key)
     let boxed = if already_boxed { stored_value(value) } else { "Box.new(${stored_value(value)})" }
-    expr("Box.new(TtAny.Case$slot($boxed))", "Box<$interface>")
+    expr("Box.new(TtAny { slot$slot: [$boxed] })", "Box<$interface>")
 }
 
 fn Parser.any_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
-    if at.text != "is" && at.text != "downcast" { fail error_at(at, "unsupported Any method '${at.text}'") }
+    if at.text != "is" && at.text != "downcast" && at.text != "downcast_ref" {
+        fail error_at(at, "unsupported Any method '${at.text}'")
+    }
     p.expect("::")?
     let arguments = p.type_list()?
     if arguments.len() != 1 { fail error_at(at, "Any methods require one target type") }
@@ -61,6 +64,10 @@ fn Parser.any_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { D
     p.validate_type(target)?
     if !sized_type(target) || !p.supports_bound(target, "#Any") {
         fail error_at(at, "Any target requires a provably static, sized type")
+    }
+    let output = "Option<&$target>"
+    if at.text == "downcast_ref" && !native_option_view(output) {
+        fail error_at(at, "unsupported borrowed Any payload")
     }
     p.expect("(")?
     p.finish_args()?
@@ -71,12 +78,19 @@ fn Parser.any_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { D
         p.check_move(recv, at)?
         if recv.named_place { p.transfer_local(recv.code) }
     }
-    let query = (target.clone(), take)
+    let query = (target.clone(), at.text.clone())
     let index = for i in 0..p.any_queries.len() { if p.any_queries[i] == query { break i } }
         else { p.any_queries.len() }
     if index == p.any_queries.len() { p.any_queries.push(query) }
     if take { return expr("tt_any_$index(move ${recv.code})", "Result<Box<$target>, ${recv.ty}>") }
     let argument = if boxed { "(${recv.code}).view()" } else { recv.code.clone() }
+    if at.text == "downcast_ref" {
+        let roots = borrow_roots(recv)
+        if boxed && !is_ref(recv.ty) && !recv.borrowed_place && !roots.contains(recv.code) {
+            roots.push(recv.code.clone())
+        }
+        return Expr { code: "tt_any_$index($argument)", ty: output, roots }
+    }
     expr("tt_any_$index($argument)", "bool")
 }
 
@@ -84,29 +98,34 @@ fn Parser.any_code(p: Parser) -> str fails { Diagnostic } {
     let variants: Vec<str> = []
     for i in 0..p.object_cases.len() {
         let (path, ty) = p.object_cases[i]
-        if path == "#Any" { variants.push("Case$i(Box<${p.storage_type(ty)?}>)") }
+        if path == "#Any" { variants.push("slot$i: Vec<Box<${p.storage_type(ty)?}>> = []") }
     }
-    let out = if variants.is_empty() { "\nstruct TtAny {}\n" }
-        else { "\nenum TtAny { ${std.text.join(variants, ", ")} }\n" }
+    let out = "\nstruct TtAny { ${std.text.join(variants, ", ")} }\n"
     for i in 0..p.any_queries.len() {
-        let (target, take) = p.any_queries[i]
+        let (target, method) = p.any_queries[i]
         let case = for j in 0..p.object_cases.len() {
             let (path, item) = p.object_cases[j]
             if path == "#Any" && item == target { break j }
         } else { std.u64.MAX }
-        if !take {
-            let answer = if case == std.u64.MAX { "false" } else { "value is .Case$case(_)" }
+        if method == "is" {
+            let answer = if case == std.u64.MAX { "false" } else { "!value.slot$case.is_empty()" }
             out.push("\nfn tt_any_$i(value: TtAny) -> bool { $answer }\n")
             continue
         }
         let ty = p.storage_type(target)?
+        if method == "downcast_ref" {
+            let answer = if case == std.u64.MAX { ".None" }
+                else { "if value.slot$case.is_empty() { .None } else { .Some(value.slot$case[0].view()) }" }
+            out.push("\nfn tt_any_$i(value: TtAny) -> Option<view $ty> from { value } { $answer }\n")
+            continue
+        }
         out.push("\nfn tt_any_$i(move value: Box<TtAny>) -> Result<Box<$ty>, Box<TtAny>> ")
         if case == std.u64.MAX {
             out.push("{ .Err(move value) }\n")
         } else {
-            out.push("{ if value.view() is .Case$case(_) { ")
-            out.push("let .Case$case(boxed) = move value.into_inner() else { assert false }; .Ok(move boxed) ")
-            out.push("} else { .Err(move value) } }\n")
+            out.push("{ if value.view().slot$case.is_empty() { return .Err(move value) }; ")
+            out.push("let inner = move value.into_inner(); ")
+            out.push("let .Some(boxed) = (try inner.slot$case.pop()).ok() else { assert false }; .Ok(move boxed) }\n")
         }
     }
     out

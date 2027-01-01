@@ -3,12 +3,14 @@ namespace tetanus
 // Keep the marker bounds in the static type. Dispatch only depends on
 // the principal trait, but construction must also prove each marker.
 fn object_bounds(path: str) -> (str, Vec<str>) {
-    if !path.contains("#Auto") && !path.contains("#ObjectRegions<") { return (path.clone(), []) }
+    if !path.contains("#Auto") && !path.contains("#ObjectRegions<") && !path.contains("#ObjectLifetime<") {
+        return (path.clone(), [])
+    }
     let args: Vec<str> = []
     let markers: Vec<str> = []
     for arg in type_args(path) {
         if arg.starts_with("#Auto") { markers.push(arg[5..].clone()) }
-        else if !arg.starts_with("#ObjectRegions<") { args.push(arg.clone()) }
+        else if !arg.starts_with("#ObjectRegions<") && !arg.starts_with("#ObjectLifetime<") { args.push(arg.clone()) }
     }
     let name = type_name(path)
     (if args.is_empty() { name.clone() } else { compound(name, args) }, markers)
@@ -21,6 +23,27 @@ fn object_regions(path: str) -> Vec<str> {
         }
     }
     []
+}
+
+fn object_lifetime_marker(path: str) -> str {
+    if path.contains("#ObjectLifetime<") {
+        for arg in type_args(path) {
+            if arg.starts_with("#ObjectLifetime<") { return type_args(arg)[0].clone() }
+        }
+    }
+    ""
+}
+
+fn Parser.static_ranked_box(p: Parser, ty: str) -> bool {
+    if !ty.starts_with("Box<dyn ") { return false }
+    let path = type_args(ty)[0][4..].clone()
+    if object_lifetime_marker(path) != "" { return false }
+    let (principal, _) = object_bounds(path)
+    let .Some(id) = p.trait_index(principal) else { return false }
+    let slots = object_regions(path)
+    if slots.is_empty() || slots.len() != p.traits[id].lifetimes.len() { return false }
+    for label in slots { if label != "'static" && !label.starts_with("#ObjectRegion") { return false } }
+    true
 }
 
 fn marker_trait(name: str) -> bool {
@@ -120,7 +143,10 @@ fn Parser.object_type(mut p: Parser, binders: Vec<str> = []) -> str fails { Diag
         else { args.push("#Auto$marker") }
     }
     if path == "" { fail p.error("expected at least one trait in trait object") }
-    if !regions.is_empty() { args.push(compound("#ObjectRegions", regions)) }
+    if !regions.is_empty() {
+        args.push(compound("#ObjectRegions", regions))
+        if lifetime != "" && lifetime != "'static" { args.push("#ObjectLifetime<$lifetime>") }
+    }
     if !args.is_empty() && (!markers.is_empty() || !regions.is_empty()) { path = compound(type_name(path), args) }
     "dyn $path"
 }

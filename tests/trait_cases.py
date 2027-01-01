@@ -254,6 +254,40 @@ fn main() {
 """
 
 VALID = {
+    "borrowed_any_ranked_trait_object": """
+use std::any::Any;
+trait AsStr<'a, 'b> { fn get(&'a self) -> &'b str; }
+impl<'a> AsStr<'a, 'a> for String { fn get(&'a self) -> &'a str { self } }
+fn main() {
+    let text: Box<dyn for<'a> AsStr<'a, 'a>> = Box::new(String::from("abc"));
+    let erased: Box<dyn Any> = Box::new(text);
+    let yes = erased.downcast_ref::<Box<dyn for<'b> AsStr<'b, 'b>>>();
+    println!("{}", yes.map(|x| x.get()).unwrap());
+    let no = erased.downcast_ref::<Box<dyn for<'a> AsStr<'a, 'static>>>();
+    assert!(no.is_none());
+}
+""",
+    "borrowed_any_function_pointer": """
+use std::any::Any;
+struct Foo<'a>(&'a str);
+fn good(s: &String) -> Foo<'_> { Foo(s) }
+fn borrow(value: &dyn Any) -> Option<&fn(&String) -> Foo> {
+    value.downcast_ref::<fn(&String) -> Foo>()
+}
+fn main() {
+    let data = String::from("loan");
+    let erased: Box<dyn Any> = Box::new(good as fn(&String) -> Foo);
+    let found = borrow(&*erased);
+    println!("{} {}", found.is_some(), erased.downcast_ref::<fn(&String) -> Foo<'static>>().is_none());
+    let mapped = found.map(|f| f(&data).0);
+    println!("{}", mapped.unwrap());
+    println!("{}", found.unwrap()(&data).0);
+    match erased.downcast::<fn(&String) -> Foo>() {
+        Ok(f) => println!("{}", f(&data).0),
+        _ => panic!("missing callback"),
+    }
+}
+""",
     "optional_record_pointer_result_keeps_borrow": """
 struct Foo<'a>(&'a str);
 fn good(s: &String) -> Foo<'_> { Foo(s) }
@@ -1209,6 +1243,33 @@ fn main() {
 }
 
 INVALID = {
+    "borrowed_any_requires_static_ranked_object": """
+use std::any::Any;
+trait AsStr<'a, 'b> { fn get(&'a self) -> &'b str; }
+fn never_static<'a>(erased: &dyn Any, _: &'a str) -> bool {
+    erased.downcast_ref::<Box<dyn for<'b> AsStr<'b, 'b> + 'a>>().is_some()
+}
+fn main() {}
+""",
+    "borrowed_any_prevents_owning_downcast": """
+use std::any::Any;
+fn inc(x: i32) -> i32 { x + 1 }
+fn main() {
+    let erased: Box<dyn Any> = Box::new(inc as fn(i32) -> i32);
+    let borrow = erased.downcast_ref::<fn(i32) -> i32>();
+    let _owned = erased.downcast::<fn(i32) -> i32>();
+    println!("{}", borrow.unwrap()(2));
+}
+""",
+    "borrowed_any_cannot_escape_owner": """
+use std::any::Any;
+fn inc(x: i32) -> i32 { x + 1 }
+fn bad() -> Option<&'static fn(i32) -> i32> {
+    let erased: Box<dyn Any> = Box::new(inc as fn(i32) -> i32);
+    erased.downcast_ref::<fn(i32) -> i32>()
+}
+fn main() { let _ = bad(); }
+""",
     "option_map_cannot_extend_string_borrow": """
 fn bad(s:String)->Option<&'static str>{ let x=Some(&s); x.map(|v| v.as_str()) }
 fn main(){println!("{}", bad(String::from("hi")).unwrap());}

@@ -158,7 +158,7 @@ struct Parser {
     trait_impls: Vec<TraitImpl> = [],
     concrete_bounds: Vec<(str, str)> = [],
     object_cases: Vec<(str, str)> = [],
-    any_queries: Vec<(str, bool)> = [],
+    any_queries: Vec<(str, str)> = [],
     upcasts: Vec<(str, str)> = [],
     dispatches: Vec<Dispatch> = [],
     inherent_heads: Vec<InherentHead> = [],
@@ -929,7 +929,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
     }
     else if projection { out.push(" -> view ${p.storage_type(pointee(sig.result))?}") }
     else if sig.result != "()" { out.push(" -> ${p.storage_type(sig.result)?}") }
-    if projection || sig.opaque_view_return || (shared_slice(sig.result) && !promoted) {
+    if projection || sig.opaque_view_return || native_option_view(sig.result) || (shared_slice(sig.result) && !promoted) {
         let origins: Vec<str> = []
         for input in sig.regions.inputs {
             if sig.regions.outlives(input.1, sig.regions.output) { origins.push(input.0.clone()) }
