@@ -91,7 +91,7 @@ fn Parser.split_parameter(p: Parser, f: Function, at: lex.Token) -> str fails { 
                     }
                 }
             }
-            if b.ty == f.result || element(pointee(b.ty)) == item {
+            if b.ty == f.result || element(pointee(b.ty)) == item || byte_slot_reborrow(b.ty, f.result) {
                 if origin != "" { fail error_at(at, "ambiguous mutable slice origin") }
                 origin = b.code.clone()
             } else if p.record(pointee(b.ty)) is .Some(index) {
@@ -149,6 +149,17 @@ fn Parser.return_span(p: Parser, value: Expr, at: lex.Token) -> str fails { Diag
 fn slice_root(v: Expr) -> str {
     if v.slice_origin != "" { return v.slice_origin.clone() }
     v.code.clone()
+}
+
+fn byte_slot_reborrow(source: str, target: str) -> bool {
+    source == "&mut [u8]" && target == "&mut [#MaybeUninit<u8>]"
+}
+
+fn Parser.initialized_byte_backing(p: Parser, root: str) -> bool {
+    for b in p.locals {
+        if b.code == root && element(pointee(b.ty)) == "u8" { return true }
+    }
+    false
 }
 
 fn slice_bounds(v: Expr) -> str {
@@ -478,10 +489,12 @@ fn Parser.storage_member(mut p: Parser, value: Expr, at: lex.Token) -> Expr fail
         if !p.at(";") && !(p.at("}") && p.tokens[p.pos+1].text == ";") {
             fail error_at(at, "a reference to the written slot cannot escape")
         }
-        return expr("({ ${value.code} = Option.Some<${blood_type(ty)}>($rhs) })", "()")
+        let stored = if value.initialized_byte { rhs.clone() } else { "Option.Some<${blood_type(ty)}>($rhs)" }
+        return expr("({ ${value.code} = $stored })", "()")
     }
     if at.text != "assume_init" && at.text != "assume_init_read" { fail error_at(at, "unsupported MaybeUninit operation") }
     if p.unsafe_depth == 0 { fail error_at(at, "reading storage requires unsafe") }
     p.expect(")")?
+    if value.initialized_byte { return expr(value.code, ty) }
     expr("({ let .Some(item) = ${value.code} else { assert false }; item })", ty)
 }

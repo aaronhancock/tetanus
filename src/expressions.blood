@@ -1258,6 +1258,13 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str) -> Expr fails { Diagnost
     if close == ")" && first != "" && p.eat(",") && !p.at(")") { fail p.error("expected one index") }
     if p.eat(close) {
         if first == "" { fail error_at(at, "expected an index") }
+        if item == "#MaybeUninit<u8>" && v.slice_span != "" && p.initialized_byte_backing(v.slice_origin) {
+            // This is a byte place with a MaybeUninit view. Keep it a
+            // place until a storage operation selects its representation.
+            if !p.at(".") { fail error_at(at, "initialized byte slots require a storage method") }
+            return Expr { code: "${v.slice_origin}[tt_index(${v.slice_span}, $first)]", ty: item, writable,
+                indexed: true, initialized_byte: true, roots: borrow_roots(v) }
+        }
         if writable && !text && p.result.starts_with("&mut ") && !mutable_slice(p.result) {
             let root = slice_root(v)
             let offset = "tt_index(${slice_bounds(v)}, $first)"

@@ -335,6 +335,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     }
     let args: Vec<str> = []
     let slice_origin = ""
+    let slice_window = ""
     let roots: Vec<str> = []
     let object_mark = p.reservations.len()
     let staged = f.params.len() > 1 && (for param in f.params {
@@ -612,7 +613,13 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
                     if b.code == value.slice_origin { break slice_bounds(expr(b.code, b.ty)) }
                 } else { "" }
                 if value.slice_span != full {
-                    fail error_at(at, "pass a whole mutable local to a slice-returning function")
+                    if f.params.len() != 1 || !byte_slot_reborrow(ty, f.result) {
+                        fail error_at(at, "pass a whole mutable local to a slice-returning function")
+                    }
+                    // The callee reports indices relative to the reborrow.
+                    // Preserve that window to rebase its returned range.
+                    slice_window = "slice_window_${p.pos}"
+                    object_setup.push("let $slice_window = ${value.slice_span}; ")
                 }
                 value.code = value.slice_origin.clone()
             }
@@ -667,6 +674,8 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             let slot = "argument_${p.pos}"
             object_setup.push("let $slot = ${mode_for(ty)}${p.by_value(value)}; ")
             args.push("${mode_for(ty)}$slot")
+        } else if slice_window != "" {
+            args.push("mut $slice_origin[$slice_window.start..$slice_window.end]")
         } else if pinned_slice_binding(ty) { args.push(pinned_slice_argument(value, at)?) }
         else { args.push("${mode_for(ty)}${p.by_value(value)}") }
         if !p.eat(",") { p.expect(")")?; break }
@@ -682,7 +691,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     if p.defining_function != .Some(target) { p.resolve_nested_at(target)? }
     if item != std.u64.MAX { p.fix_function_item(item, target, at)? }
     let suffix = if p.functions[target].io { "?" } else { "" }
-    if p.functions[target].result.starts_with("&mut ") {
+    if p.functions[target].result.starts_with("&mut ") && slice_window == "" {
         let base = p.split_parameter(p.functions[target], at)?
         for i in 0..f.params.len() {
             let local = f.params[i].code
@@ -745,6 +754,9 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             let slot = "$slice_origin[slot_${p.pos}]"
             return Expr { code: "({ let slot_${p.pos} = $span; $slot })", ty: result.clone(), writable: true,
                           entry_setup: "let slot_${p.pos} = $span", entry_slot: slot, exclusive_root: slice_origin }
+        }
+        if slice_window != "" {
+            span = "({ ${object_setup}let result = $span; tt_subrange($slice_window, result.start, result.end) })"
         }
         return Expr { code: "({ let part = $span; tt_view($slice_origin, part) })", ty: result.clone(),
                       slice_origin: slice_origin.clone(), slice_span: span, slice_parent: slice_origin.clone() }

@@ -17,7 +17,9 @@ fn Parser.slice_pointer(p: Parser, source: Expr, target: str, at: lex.Token) -> 
     let item = type_args(target)[0]
     let mutable = target.starts_with("#WideMut<")
     if wide_ptr(source.ty) {
-        require_type(at, item, type_args(source.ty)[0])?
+        let initialized_slots = source.ty == "#WideMut<u8>" && target == "#WideMut<#MaybeUninit<u8>>" &&
+            p.initialized_byte_backing(source.slice_origin)
+        if !initialized_slots { require_type(at, item, type_args(source.ty)[0])? }
         if mutable && !source.ty.starts_with("#WideMut<") { fail error_at(at, "expected writable slice storage") }
         return Expr { code: source.code.clone(), ty: target.clone(), slice_origin: source.slice_origin.clone() }
     }

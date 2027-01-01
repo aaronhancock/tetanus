@@ -89,7 +89,27 @@ fn main() {
 }
 """
 
+INITIALIZED_BYTE_VIEW = """
+use std::mem::MaybeUninit;
+unsafe fn as_slots(slice: &mut [u8]) -> &mut [MaybeUninit<u8>] {
+    unsafe { &mut *(slice as *mut [u8] as *mut [MaybeUninit<u8>]) }
+}
+fn main() {
+    let mut data = [1u8, 2, 3, 4, 5];
+    let slots = unsafe { as_slots(&mut data[1..4]) };
+    let before = unsafe { slots[1].assume_init() };
+    let tail = &mut slots[1..];
+    tail[0].write(42);
+    let after = unsafe { tail[0].assume_init_read() };
+    println!("{} {} {} {}", before, after, data[2], data[4]);
+    let mut new = [MaybeUninit::<u8>::uninit(), MaybeUninit::<u8>::new(11)];
+    new[0].write(17);
+    println!("{} {}", unsafe { new[0].assume_init() }, unsafe { new[1].assume_init() });
+}
+"""
+
 VALID = {
+    "initialized_byte_view_updates_backing": INITIALIZED_BYTE_VIEW,
     "pinned_slice_split": PINNED_SPLIT,
     "borrowed_slice_result": BORROWED_SLICE_RESULT,
     "pinned_slice_binding": PINNED_SLICE,
@@ -491,6 +511,12 @@ fn main() {
 """,
 }
 INVALID = {
+    "initialized_byte_view_blocks_backing_write": INITIALIZED_BYTE_VIEW.replace(
+        "    let before =", "    data[2] = 99;\n    let before =",
+    ),
+    "initialized_byte_view_read_requires_unsafe": INITIALIZED_BYTE_VIEW.replace(
+        "unsafe { tail[0].assume_init_read() }", "tail[0].assume_init_read()",
+    ),
     "pinned_slice_split_borrows_input": PINNED_SPLIT.replace(
         '    println!("{} {}", first.len(), first[0]);',
         '    println!("{}", slot.len());\n    println!("{} {}", first.len(), first[0]);',
