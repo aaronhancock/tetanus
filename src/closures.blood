@@ -665,9 +665,20 @@ priv fn Parser.callback_place(mut p: Parser, value: Expr, at: lex.Token) -> str 
         for root in roots { p.reservations.push("#exclusive:$root") }
         return value.scalar_loan.clone()
     }
-    let stable = for b in p.locals {
-        if b.code == value.code && (b.writable || b.ty.starts_with("&mut ")) { break true }
-    } else { false }
+    let stable = false
+    for b in p.locals {
+        if !(b.writable || b.ty.starts_with("&mut ")) || (is_ref(b.ty) && !b.ty.starts_with("&mut ")) { continue }
+        if value.code == b.code { stable = true; break }
+        if value.indexed || value.guard_frozen { continue }
+        if p.record(pointee(b.ty)) is .Some(r) {
+            for field in p.records[r].fields {
+                if value.code == "${b.code}.${field.code}" && !is_ref(field.ty) {
+                    stable = true
+                    break
+                }
+            }
+        }
+    }
     if !stable || value.projected_slot != "" || value.dynamic_case != std.u64.MAX {
         fail error_at(at, "mutable callback argument requires a stable local")
     }
@@ -720,6 +731,7 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
     }
     let mark = p.reservations.len()
     let temporaries: Vec<str> = []
+    let atomic_temp = ""
     p.expect("(")?
     for i in 0..f.params.len() {
         let param = f.params[i].clone()
@@ -737,6 +749,26 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
             }
         }
         let v = p.expression(0, param.ty)?
+        if v.ty.starts_with("#AtomicMut<") {
+            let item = type_args(v.ty)[0]
+            if param.ref_pattern || param.deref_pattern || f.params.len() != 1 || param.ty != "&mut $item" || v.exclusive_root == "" {
+                fail error_at(at, "atomic borrow requires a single mutable callback input")
+            }
+            let source = v.exclusive_root.clone()
+            let owner = p.atomic_callback_root(source, item)
+            if owner == "" { fail error_at(at, "atomic borrow needs an exclusive place") }
+            for loan in f.loans {
+                if loan.owner == owner { fail error_at(at, "atomic callback captures its exclusively borrowed storage") }
+            }
+            let temp = param.code.clone()
+            atomic_temp = temp.clone()
+            code.push("let $temp = (${v.code}); defer $source.store($temp, .Relaxed); ")
+            param.roots = [temp.clone()]
+            p.closures[index].params[i].roots = [temp.clone()]
+            temporaries.push(temp.clone())
+            locals.push(move param)
+            continue
+        }
         let shared_slot = param.ty == "#AddrConst<#MaybeUninit<#Waker>>" &&
             (v.ty == "#CellMut<#MaybeUninit<#Waker>>" || v.ty == "#CellConst<#MaybeUninit<#Waker>>")
         let mutable_slot = param.ty == "#AddrMut<#MaybeUninit<#Waker>>" && v.ty == "#CellMut<#MaybeUninit<#Waker>>"
@@ -832,6 +864,12 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
         return expr("callback_result", f.result)
     }
     let value = p.inline_closure(index, move locals, move code, at, hint)?
+    if atomic_temp != "" {
+        if value.ty != "!" && !p.region_free_result(value.ty) {
+            fail error_at(at, "atomic callback result must be owned")
+        }
+        value.roots = [root.clone() for root in value.roots if root != atomic_temp]
+    }
     for root in value.roots {
         if temporaries.contains(root) { fail error_at(at, "closure result borrows a temporary argument") }
     }
@@ -1874,23 +1912,36 @@ fn Parser.invoke_callback(mut p: Parser, f: Function, at: lex.Token, receiver: O
     // stays borrowed while the closure runs, including through aliases.
     let first = 0u64
     if receiver is .Some(v) {
-        if params.is_empty() || params[0].name != "self" || params[0].ty.starts_with("&mut ") {
-            fail error_at(at, "expected shared or owned callback receiver")
+        if params.is_empty() || params[0].name != "self" {
+            fail error_at(at, "expected callback method receiver")
         }
         let pattern = params[0].ty.clone()
         infer(mut types, pointee(pattern), pointee(v.ty), at)?
         let ty = substitute(pattern, types)
         require_type(at, pointee(ty), pointee(v.ty))?
-        if is_ref(ty) { add_roots(mut borrowed, v) }
-        else {
-            if is_ref(v.ty) { fail error_at(at, "cannot move self from a borrow") }
-            p.check_move(v, at)?
+        if ty.starts_with("&mut ") {
+            if v.guard_frozen || !(v.writable || v.ty.starts_with("&mut ")) || (is_ref(v.ty) && !v.ty.starts_with("&mut ")) {
+                fail error_at(at, "method requires mutable self")
+            }
+            params[0].code = p.callback_place(v, at)?
+            params[0].roots = borrow_roots(v)
+            add_roots(mut borrowed, v)
+            exclusive.push(v.code.clone())
+            for root in params[0].roots {
+                if root != v.code { p.reservations.push("#exclusive:$root"); exclusive.push(root.clone()) }
+            }
+        } else {
+            if is_ref(ty) { add_roots(mut borrowed, v) }
+            else {
+                if is_ref(v.ty) { fail error_at(at, "cannot move self from a borrow") }
+                p.check_move(v, at)?
+            }
+            let target = "callback_self_${p.pos}"
+            let value = if is_ref(ty) { v.code.clone() } else { stored_value(v) }
+            let annotation = if tracked_reference(ty) && p.record(pointee(ty)).is_some() { ": view ${p.storage_type(pointee(ty))?}" } else { "" }
+            code.push("let $target$annotation = $value; ")
+            params[0].code = target.clone()
         }
-        let target = "callback_self_${p.pos}"
-        let value = if is_ref(ty) { v.code.clone() } else { stored_value(v) }
-        let annotation = if tracked_reference(ty) && p.record(pointee(ty)).is_some() { ": view ${p.storage_type(pointee(ty))?}" } else { "" }
-        code.push("let $target$annotation = $value; ")
-        params[0].code = target.clone()
         params[0].ty = ty.clone()
         first = 1
     }

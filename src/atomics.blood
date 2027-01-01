@@ -143,6 +143,14 @@ fn Parser.atomic_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails 
     let cell = recv.code
     let shared = recv.static_slot != ""
     let ty = type_args(pointee(recv.ty))[0]
+    if name == "get_mut" {
+        p.finish_args()?
+        if shared || recv.guard_frozen || !(recv.writable || recv.ty.starts_with("&mut ")) ||
+            (is_ref(recv.ty) && !recv.ty.starts_with("&mut ")) {
+            fail error_at(at, "get_mut needs an exclusive atomic")
+        }
+        return Expr { code: "($cell).load(.Relaxed)", ty: "#AtomicMut<$ty>", exclusive_root: cell.clone(), roots: borrow_roots(recv) }
+    }
     if name == "fmt" {
         let implicit = p.defining_function is .Some(i) && p.functions[i].name.contains("::debug#fmt")
         let imported = for binding in p.imported {
@@ -190,6 +198,26 @@ fn Parser.atomic_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails 
     p.finish_args()?
     let operation = if shared { "${cell}_$name" } else { "($cell).$name" }
     expr("$operation($value$order)", if name == "store" { "()" } else { ty })
+}
+
+// The scalar temporary is safe only when the source is a stable exclusive
+// place throughout the callback, including its deferred write back.
+fn Parser.atomic_callback_root(p: Parser, source: str, item: str) -> str {
+    let place = if source.starts_with("(") && source.ends_with(")") { source[1..source.len()-1].clone() } else { source.clone() }
+    for b in p.locals {
+        if b.guard_frozen || !(b.writable || b.ty.starts_with("&mut ")) ||
+            (is_ref(b.ty) && !b.ty.starts_with("&mut ")) { continue }
+        if b.code == place && pointee(b.ty) == "#Atomic<$item>" { return b.code.clone() }
+        if p.record(pointee(b.ty)) is .Some(r) {
+            for field in p.records[r].fields {
+                if place == "${b.code}.${field.code}" &&
+                    (field.ty == "#Atomic<$item>" || field.ty == "#UnsafeCell<#Atomic<$item>>") {
+                    return b.code.clone()
+                }
+            }
+        }
+    }
+    ""
 }
 
 fn atomic_debug_load(code: str, shared: bool) -> str {

@@ -371,7 +371,12 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if ty.starts_with("&mut ") && (v.guard_frozen || !(v.writable || v.ty.starts_with("&mut "))) {
             fail error_at(at, "method requires mutable self")
         }
-        if !is_ref(ty) && is_ref(v.ty) { fail error_at(at, "cannot move self from a borrow") }
+        if !is_ref(ty) && is_ref(v.ty) {
+            let owner = pointee(v.ty)
+            if !p.record(owner).is_some() || !p.copy_capture(owner) { fail error_at(at, "cannot move self from a borrow") }
+            let roots = if p.region_free_result(owner) { [] } else { borrow_roots(v) }
+            v = Expr { code: "(${v.code}).clone()", ty: owner, roots }
+        }
         if !is_ref(ty) { p.check_move(v, at)? }
         if f.opaque_view_return && !v.named_place && !v.borrowed_place && !v.indexed &&
             !is_ref(v.ty) && v.roots.is_empty() {

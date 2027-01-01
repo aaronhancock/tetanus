@@ -187,6 +187,53 @@ fn main() {
     println!("{} {} {} {}", slice.len(), slice.is_empty(), first(copy), slice.as_ref()[1]);
 }
 """,
+    "exclusive_atomic_callback": """
+use std::cell::UnsafeCell;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+struct Counter(UnsafeCell<AtomicUsize>);
+
+impl Counter {
+    fn update<R>(&mut self, f: impl FnOnce(&mut usize) -> R) -> R {
+        f(unsafe { (*self.0.get()).get_mut() })
+    }
+}
+
+fn apply<R>(atomic: &mut AtomicUsize, f: impl FnOnce(&mut usize) -> R) -> R {
+    f(atomic.get_mut())
+}
+
+fn main() {
+    let mut counter = Counter(UnsafeCell::new(AtomicUsize::new(40)));
+    let value = counter.update(|n| { *n += 2; *n });
+    let observed = counter.update(|n| *n);
+    let mut direct = AtomicUsize::new(5);
+    let pair = apply(&mut direct, |n| { *n += 3; (*n, true) });
+    println!("{} {} {} {} {}", value, observed, pair.0, pair.1, direct.load(Relaxed));
+}
+""",
+    "mutable_callback_receiver_and_copy_method": """
+#[derive(Clone, Copy)]
+struct Counter { value: usize }
+struct Outer { counter: Counter }
+
+impl Counter {
+    fn update<R>(&mut self, f: impl FnOnce(&mut usize) -> R) -> R {
+        self.value += 1;
+        f(&mut self.value)
+    }
+
+    fn get(self) -> usize { self.value }
+}
+
+fn observe(counter: &Counter) -> usize { counter.get() }
+
+fn main() {
+    let mut outer = Outer { counter: Counter { value: 7 } };
+    let next = outer.counter.update(|value| { *value += 3; *value });
+    println!("{} {}", next, observe(&outer.counter));
+}
+""",
     "atomic_reexports": """
 mod upstream {
     pub(crate) use core::sync::atomic::{self as operations, AtomicBool, AtomicU8 as Count, Ordering};
@@ -526,6 +573,27 @@ fn main() {
 }
 
 INVALID = {
+    "mutable_callback_receiver_cannot_overlap_capture": """
+struct Counter { value: usize }
+impl Counter {
+    fn update<R>(&mut self, f: impl FnOnce(usize) -> R) -> R { f(self.value) }
+}
+fn main() {
+    let mut counter = Counter { value: 1 };
+    counter.update(|value| counter.value + value);
+}
+""",
+    "atomic_callback_cannot_return_mutable_loan": """
+use std::sync::atomic::AtomicUsize;
+fn apply<R>(atomic: &mut AtomicUsize, f: impl FnOnce(&mut usize) -> R) -> R {
+    f(atomic.get_mut())
+}
+fn main() {
+    let mut atomic = AtomicUsize::new(5);
+    let escaped = apply(&mut atomic, |value| value);
+    *escaped = 6;
+}
+""",
     "io_slice_stays_nominal": """
 use std::io::IoSlice;
 fn main() { let data = [4u8]; let _: &[u8] = IoSlice::new(&data); }
