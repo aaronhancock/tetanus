@@ -85,7 +85,31 @@ fn main() {
     assert!(element(0, &mut data).is_none());
 }
 """
+STORED_ENUM_VIEW = """
+use std::fmt::{self, Display, Formatter};
+enum Data { Empty, Numbers(Vec<i32>) }
+struct Label<'a>(&'a Data);
+impl Display for Label<'_> {
+    fn fmt(&self, out: &mut Formatter<'_>) -> fmt::Result {
+        match *self.0 {
+            Data::Empty => out.write_str("empty"),
+            Data::Numbers(_) => out.write_str("numbers"),
+        }
+    }
+}
+fn label(data: &mut Data) -> Label<'_> { Label(data) }
+fn show(data: &mut Data) {
+    println!("{}", label(data));
+    *data = Data::Empty;
+    println!("{}", label(data));
+}
+fn main() {
+    let mut data = Data::Numbers(vec![4]);
+    show(&mut data);
+}
+"""
 CASES = {
+    "returned_enum_view_in_format_wrapper": STORED_ENUM_VIEW,
     "shared_and_mutable_arguments_borrow_different_enum_fields": """
         enum Data { Empty, Numbers(Vec<i32>) }
         struct Pair { left: Data, right: Data }
@@ -487,6 +511,19 @@ BAD_DECL = {
 }
 INVALID = {name: code+" fn main(){}" for name, code in BAD_DECL.items()}
 INVALID.update({
+    "stored_enum_view_blocks_owner_mutation": STORED_ENUM_VIEW.replace(
+        'println!("{}", label(data));\n    *data = Data::Empty;',
+        'let held = label(data);\n    *data = Data::Empty;\n    println!("{}", held);',
+    ),
+    "stored_enum_view_cannot_escape_local": """
+        enum Data { Empty, Numbers(Vec<i32>) }
+        struct Label<'a>(&'a Data);
+        fn invalid<'a>() -> Label<'a> {
+            let data = Data::Numbers(vec![7]);
+            Label(&data)
+        }
+        fn main() {}
+    """,
     "mutable_enum_field_argument_blocks_writing_same_field": """
         enum Data { Empty, Numbers(Vec<i32>) }
         struct Pair { left: Data, right: Data }

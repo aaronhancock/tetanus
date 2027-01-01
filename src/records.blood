@@ -3,6 +3,12 @@ namespace tetanus
 // Keep Rust's generic arguments for nominal identity. Blood also needs
 // the storage type of each field or variant that depends on an associated
 // type or a choice of UnsafeCell representation.
+fn Parser.enum_view_field(p: Parser, record: Record, field: Binding) -> bool {
+    record.tuple && record.fields.len() == 1 && record.generic.is_empty() &&
+        record.derives.is_empty() && is_ref(field.ty) && !field.ty.starts_with("&mut ") &&
+        p.enum_index(type_name(pointee(field.ty))).is_some()
+}
+
 fn Parser.storage_field(p: Parser, ty: str) -> bool {
     if !ty.contains("<") || ty.starts_with("#PhantomData<") || ty.starts_with("#NonNull<") { return false }
     if ty.starts_with("&mut ") && hasher_parameter(pointee(ty)) != "" { return true }
@@ -463,6 +469,12 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
             value.ty = "&mut [${element(pointee(value.ty))}]"
         }
         if field_hint == "&str" && value.ty == "&String" { value.ty = "&str" }
+        let enum_view = p.enum_view_field(record, field)
+        if enum_view && value.ty == "&mut ${pointee(field_hint)}" && value.named_place {
+            value.roots = borrow_roots(value)
+            value.ty = field_hint.clone()
+            value.writable = false
+        }
         infer(mut params, pattern, value.ty, key)?
         require_type(key, p.concrete_type(pattern, params, key)?, value.ty)?
         if !record.lifetimes.is_empty() { p.check_field_regions(field, value, key)? }
@@ -509,7 +521,8 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
         // A Blood field must own its storage. Keep the Rust borrow roots
         // above even when the physical representation is a private copy.
         let byte_field = p.byte_record_field(record.name)
-        let text = if field.code == byte_field { slice_bounds(value) }
+        let text = if enum_view { value.code.clone() }
+            else if field.code == byte_field { slice_bounds(value) }
             else if shared_slice(pattern) || mutable_slice(pattern) { "tt_vec(${value.code})" } else { copy_borrow(value) }
         if value.named_place && !is_ref(value.ty) && p.destructors.contains(type_name(value.ty)) {
             let taken = p.take_deferred(value)
