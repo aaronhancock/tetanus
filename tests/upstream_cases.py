@@ -103,6 +103,10 @@ SLICE_FIELD = ("struct Window<'a>{data:&'a mut [i32]} "
                "fn bad(){let mut a=[1,2];let w=Window{data:&mut a};")
 
 INVALID = {
+    "whole_shared_reference_escape": (
+        "fn f<'a>(_: &'a i32) -> &'a (i32,i32) { let local=(1,2); let a @ &(x,y)=&local; a }",
+        "borrow escapes a local binding",
+    ),
     "explicit_record_pattern_move": ("""
 struct Tuple<T>(T);
 fn bad() {
@@ -795,6 +799,22 @@ fn main() {
 
 def run(driver, work):
     runtime = {"drop_order": DROP, "inference": INFERENCE, "boxed": BOXED}
+    runtime["whole_shared_reference_pattern"] = """
+#[derive(Copy, Clone)]
+struct Field(i32);
+fn check(input: &(Field, &Field)) -> i32 {
+    let whole @ &(Field(left), &Field(right)) = input;
+    assert_eq!(whole.0.0, left);
+    left + right
+}
+fn relay(input: &(i32, i32)) -> &(i32, i32) {
+    let whole @ &(_, _) = input;
+    whole
+}
+fn main() {
+    println!("{} {}", check(&(Field(41), &Field(1))), relay(&(6, 7)).1);
+}
+"""
     runtime["recursive_enum_forward_borrow_alias"] = """
 enum Node<'a> { Link(Link<'a>), End(i32) }
 type Link<'a> = NodeRef<'a>;

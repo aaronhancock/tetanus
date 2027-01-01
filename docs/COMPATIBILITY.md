@@ -13,9 +13,13 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 906/987 standalone programs that passed rustc metadata checks (+377 since 0.22), rejected 1,311/1,311 invalid ones and matched 553/572 valid run-pass programs (+210). The [reviewed list](../tests/upstream-runtime.csv) includes 491 nonempty and 62 empty entry points. All earlier compile agreements and runtime matches held. The remaining 81 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 907/987 standalone programs that passed rustc metadata checks (+378 since 0.22), rejected 1,311/1,311 invalid ones and matched 553/572 valid run-pass programs (+210). The [reviewed list](../tests/upstream-runtime.csv) includes 491 nonempty and 62 empty entry points. All earlier compile agreements and runtime matches held. The remaining 80 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
 Four remaining check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The upstream `lifetimes/elided-lifetime-in-path-in-type-relative-expression` case now passes. Tetanus resolves paths such as `<Owner as Trait>::Item::default()`, including an elided lifetime on the trait. The [resolution tests](../tests/resolution_cases.py) cover calls and constants on the projected type and rejection of missing methods and undeclared lifetimes.
+
+Fixed-array parameters can bind the whole array and its elements with `@`, including named rest patterns and explicit shared reference patterns. The [array tests](../tests/array_cases.py) check copying fields from an owned array, destruction order and rejection of duplicate names or a second move from the same array. The [pattern tests](../tests/upstream_cases.py) also verify that a whole shared reference in a tuple pattern retains the input lifetime.
 
 The upstream `regions/regions-scope-chain-example` program now builds and runs. A forward type alias or chain of aliases can carry the same lifetime on a shared reference and its recursive enum referent. The [region tests](../tests/regions_cases.py) verify elision and outlives bounds, and reject borrows that would escape through a returned reference or a mutable receiver. This path covers aliases that forward one lifetime. General alias substitution and non-lexical lifetime inference remain open.
 
@@ -840,7 +844,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | for-loop-while | 51/51 | 14/14 | 50/50 | 0 |
 | generics | 35/36 | 35/35 | 33/33 | 1 |
 | impl-trait | 95/116 | 150/150 | 19/19 | 21 |
-| lifetimes | 31/40 | 100/100 | 6/8 | 9 |
+| lifetimes | 32/40 | 100/100 | 6/8 | 8 |
 | match | 26/28 | 40/40 | 21/22 | 2 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
@@ -848,7 +852,7 @@ These results cover the current compiler. The runtime denominator includes valid
 | regions | 83/88 | 104/104 | 61/63 | 5 |
 | traits | 195/210 | 189/189 | 134/140 | 15 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 906/987 | 1311/1311 | 553/572 | 81 |
+| Total | 907/987 | 1311/1311 | 553/572 | 80 |
 
 ## Language changes in 0.22
 

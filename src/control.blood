@@ -190,7 +190,8 @@ struct ArrayPattern {
 
 fn Parser.starts_array_pattern(p: Parser) -> bool {
     p.at("[") || sequence_at(p.tokens, p.pos, ["&", "["]) ||
-        (p.tokens[p.pos].kind == "id" && sequence_at(p.tokens, p.pos+1, ["@", "["]))
+        (p.tokens[p.pos].kind == "id" && (sequence_at(p.tokens, p.pos+1, ["@", "["]) ||
+                                        sequence_at(p.tokens, p.pos+1, ["@", "&", "["])))
 }
 
 priv fn Parser.array_bind(mut p: Parser, base: u64, subject: Expr,
@@ -344,11 +345,19 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
     let base = p.locals.len()
     let base_pos = p.pos
     let binds = ""
-    if !p.at("&") && !p.at("[") {
+    let whole = !p.at("&") && !p.at("[")
+    let bound = ""
+    let takes_whole = parameter && whole && !p.copy_capture(subject.ty)
+    if whole {
         let name = p.ident()?
         p.expect("@")?
         if dynamic && !is_ref(subject.ty) { fail p.error("cannot bind an unsized slice by value") }
         binds = p.array_bind(base, subject, Binding { name, ty: "", code: "" }, subject.ty, tmp)?
+        if takes_whole {
+            bound = p.locals[p.locals.len()-1].code.clone()
+            binds = ""
+            if cleanup { p.locals[p.locals.len()-1].deferred_drop = true }
+        }
     }
     let explicit = p.eat("&")
     if explicit && !is_ref(subject.ty) { fail p.error("reference pattern requires a borrowed array or slice") }
@@ -513,7 +522,10 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
     let range_index = 0u64
     for i in 0..fields.len() {
         let f = fields[i]
-        if cleanup && (f.name == "_" || f.ref_pattern || f.ty == "..") {
+        if takes_whole && f.name != "_" {
+            fail p.error("cannot bind both a non-Copy array and its elements")
+        }
+        if cleanup && !takes_whole && (f.name == "_" || f.ref_pattern || f.ty == "..") {
             fail p.error("destructible array parameters require owned bindings for every element")
         }
         let index = if suffix && !dynamic { "${n-(fields.len()-i)}u64" }
@@ -539,6 +551,9 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
                 if group.0 != i { continue }
                 for j in 0..group.1.len() {
                     let b = group.1[j]
+                    if takes_whole && b.name != "_" && (b.ref_pattern || !p.copy_capture(b.ty)) {
+                        fail p.error("cannot bind both a non-Copy array and its elements")
+                    }
                     if f.ty == "record" {
                         if b.name == "_" { continue }
                         if !b.ref_pattern && !p.copy_capture(b.ty) { fail p.error("cannot move a field from an array element") }
@@ -635,6 +650,13 @@ fn Parser.array_pattern(mut p: Parser, subject: Expr, tmp: str, context: ArrayCo
                 binds.push("let live_$code = true; defer { if live_$code { $call } }; ")
             }
             if f.ref_pattern { p.locals[p.locals.len()-1].array_loan = .Some(loan) }
+        }
+    }
+    if takes_whole {
+        binds.push("let $bound = move $tmp; ")
+        if cleanup {
+            let call = p.drop_call(subject.ty, bound, p.tokens[base_pos])?
+            binds.push("let live_$bound = true; defer { if live_$bound { $call } }; ")
         }
     }
     let result = ArrayPattern { condition: std.text.join(checks, " && "), binds, width, rest, literals }

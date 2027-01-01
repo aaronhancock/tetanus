@@ -61,6 +61,20 @@ PATTERN_ERRORS = {
 }
 
 RUNTIME = {
+    "whole_array_parameter": """
+fn sum(a @ [b, mid @ .., c]: [i32; 4]) -> i32 { a[2] + b + mid[0] + c }
+fn shared(a @ &[b, mid @ .., c]: &[i32; 4]) -> i32 { a[2] + b + mid[0] + c }
+struct Field(i32);
+fn owned(all @ [Field(first), ..]: [Field; 2]) -> i32 { first + all[1].0 }
+struct Guard(i32);
+impl Drop for Guard { fn drop(&mut self) { println!("drop {}", self.0); } }
+fn discard(all @ [..]: [Guard; 2]) { println!("{}", all[0].0); }
+fn main() {
+    let values = [1, 2, 3, 4];
+    println!("{} {} {}", sum(values), shared(&values), owned([Field(2), Field(5)]));
+    discard([Guard(1), Guard(2)]);
+}
+""",
     "optional_mutable_split": """
 fn split<'a,T>(items: &'a mut [T]) -> Option<(&'a mut T, &'a mut [T])> {
     match *items {
@@ -523,9 +537,14 @@ fn split(items:&mut [i32])->Option<(&'static mut i32,&'static mut [i32])>{
 }
 fn main(){}
 """, "must borrow its input slice")
+        exercise(driver, work, "whole_array_parameter_moves_twice",
+                 "fn f(a @ [b, ..]: [String; 2]) {} fn main() {}",
+                 "cannot bind both a non-Copy array and its elements")
+        exercise(driver, work, "whole_array_parameter_duplicate_name",
+                 "fn f(a @ [a, ..]: [i32; 2]) {} fn main() {}", "duplicate array binding")
         for name, source in RUNTIME.items():
             exercise(driver, work, name, source, execute=True)
-    print(f"Arrays and patterns matched Rust on {len(VALID)} valid, {2 * len(INVALID) + 28 + len(PATTERN_ERRORS)} invalid "
+    print(f"Arrays and patterns matched Rust on {len(VALID)} valid, {2 * len(INVALID) + 30 + len(PATTERN_ERRORS)} invalid "
           f"and {len(RUNTIME)} executions")
 
 

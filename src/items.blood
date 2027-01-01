@@ -682,10 +682,12 @@ fn Parser.params(mut p: Parser) -> Vec<Binding> fails { Diagnostic } {
             if explicit_lifetime(t) { lifetime = t.text.clone() }
         }
         let writable = p.eat("mut")
-        if !writable && p.at("[") {
+        if !writable && p.starts_array_pattern() {
             if borrow && lifetime != "" { fail p.error("unexpected lifetime in array pattern") }
             let start = if borrow { p.pos-1 } else { p.pos }
-            let end = p.outer_token(p.pos+1, p.tokens.len(), "]")
+            if borrow && !p.at("[") { fail p.error("expected an explicit array reference pattern") }
+            let open = if p.at("[") { p.pos } else if p.tokens[p.pos+2].text == "&" { p.pos+3 } else { p.pos+2 }
+            let end = p.outer_token(open+1, p.tokens.len(), "]")
             if end == p.tokens.len() { fail p.error("unclosed array parameter pattern") }
             p.pos = end+1
             p.expect(":")?

@@ -1012,6 +1012,7 @@ fn Parser.trait_call(mut p: Parser, at: lex.Token, path: str, name: str, hint: s
 }
 
 fn Parser.qualified_call(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let start = p.pos
     let owner = p.read_type()?
     if p.eat(">") {
         p.expect("::")?
@@ -1055,6 +1056,37 @@ fn Parser.qualified_call(mut p: Parser, at: lex.Token, hint: str) -> Expr fails 
     p.close_type()?
     p.expect("::")?
     let name = p.ident()?
+    if p.at("::") && p.tokens[p.pos+1].kind == "id" {
+        p.check_type_regions(p.regions, start, p.pos)?
+        let .Some(id) = p.trait_index(type_name(interface)) else {
+            fail error_at(at, "unknown trait '$interface' in associated type projection")
+        }
+        for family in p.traits[id].families {
+            if family.name == name && !family.lifetimes.is_empty() {
+                fail error_at(at, "associated type requires lifetime arguments")
+            }
+        }
+        let ty = p.concrete_type("#Projection$name<$owner, $interface>", p.substitutions, at)?
+        p.expect("::")?
+        let method = p.take()?
+        if p.function("${type_name(ty)}::${method.text}") is .Some(i) {
+            return p.invoke_owner(i, method, .None, hint, ty)?
+        }
+        if p.template_length(ty, method.text, method, 0)? is .Some(value) {
+            if value.dependent { fail error_at(method, "unresolved associated constant") }
+            return expr("${value.n}${integer.target(value.ty)}", value.ty)
+        }
+        if method.text == "default" && p.trait_index("Default").is_none() && p.supports_bound(ty, "Default") {
+            p.expect("(")?
+            p.expect(")")?
+            return p.entry_default(ty, method)?
+        }
+        if p.constant_index(ty, "", method.text, method)? is .Some(i) {
+            let c = p.constants[i]
+            return Expr { code: c.code.clone(), ty: c.ty.clone(), roots: ["#static"] }
+        }
+        fail error_at(method, "unknown associated item on '$ty'")
+    }
     if p.constant_index(owner, interface, name, at)? is .Some(idx) {
         let c = p.constants[idx]
         return Expr { code: c.code.clone(), ty: c.ty.clone(), roots: ["#static"] }

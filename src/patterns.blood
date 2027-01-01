@@ -504,7 +504,9 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>,
     }
     // Blood binds only the fields of a structural pattern. Keep the whole
     // subject in a separate local, shared by all alternatives of this arm.
-    if binding && !copy_scalar(expected) && !is_ref(expected) {
+    if binding && !copy_scalar(expected) && (!is_ref(expected) ||
+        (expected.starts_with("&") && !expected.starts_with("&mut ") && !p.at("ref") &&
+         p.tokens[p.pos + (if p.at("mut") { 3u64 } else { 2u64 })].text == "&")) {
         let nested = whole == ""
         let key = if nested { "part_${p.pos}" } else { whole.clone() }
         let by_ref = p.eat("ref")
@@ -1055,8 +1057,17 @@ fn Parser.let_pattern(mut p: Parser, eq: u64, unreachable: bool) -> str fails { 
         if p.locals[i].code == whole {
             if p.locals[i].ref_pattern { fail p.error("borrowed whole bindings require a match") }
             p.check_move(value, p.tokens[start])?
-            let init = if p.copy_capture(value.ty) { "(${value.code}).clone()" } else { stored_value(value) }
-            setup = "let $whole = $init; "
+            if is_ref(value.ty) {
+                p.locals[i].roots = borrow_roots(value)
+                let pattern_end = p.pos
+                p.pos = resume
+                p.locals[i].loan_end = p.last_local_use(p.locals[i].name)
+                p.pos = pattern_end
+                setup = "let $whole = ${value.code}; "
+            } else {
+                let init = if p.copy_capture(value.ty) { "(${value.code}).clone()" } else { stored_value(value) }
+                setup = "let $whole = $init; "
+            }
             input = whole.clone()
         }
         for j in base..i {

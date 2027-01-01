@@ -50,6 +50,20 @@ fn run<F: Callback<Out = u32>>(f: F) -> u32 { f.run() }
 """
 
 PAIRS = {
+    "projected_default": (
+        "struct Owner; trait Source<'a>{type Item;} impl<'a> Source<'a> for Owner{type Item=i32;}"
+        "fn f(){let _:i32=<Owner as Source>::Item::default();}",
+        "struct Owner; struct Item; trait Source<'a>{type Item;} impl<'a> Source<'a> for Owner{type Item=Item;}"
+        "fn f(){let _=<Owner as Source>::Item::default();}",
+        "unknown associated item",
+    ),
+    "projected_undeclared_lifetime": (
+        "struct Owner; trait Source<'a>{type Item;} impl<'a> Source<'a> for Owner{type Item=i32;}"
+        "fn f<'a>(){let _:i32=<Owner as Source<'a>>::Item::default();}",
+        "struct Owner; trait Source<'a>{type Item;} impl<'a> Source<'a> for Owner{type Item=i32;}"
+        "fn f(){let _:i32=<Owner as Source<'a>>::Item::default();}",
+        "undeclared lifetime",
+    ),
     "transitive_callback_output": (
         CALLBACK_OUTPUT + "fn check() { let _ = run(factory); }",
         CALLBACK_OUTPUT.replace("u32", "u8", 2) +
@@ -436,6 +450,24 @@ PAIRS = {
 }
 
 RUNTIME = {
+    "projected_associated_items": """
+trait Source<'a> { type Item; }
+struct Owner;
+struct Value<T>(T);
+impl<T> Value<T> {
+    const FLAG: usize = 7;
+    fn get(value: T) -> T { value }
+}
+impl<'a> Source<'a> for Owner { type Item = Value<i32>; }
+trait Defaults { type Item; }
+impl Defaults for Owner { type Item = u32; }
+fn main() {
+    let value = <Owner as Source>::Item::get(42);
+    let flag = <Owner as Source>::Item::FLAG;
+    let zero = <Owner as Defaults>::Item::default();
+    println!("{} {} {}", value, flag, zero);
+}
+""",
     "index_default": INDEX_ROW + """
 impl Read<i32> for Row {}
 fn main(){let row=Row([3,7]);println!("{}",*row.read_at(0));}
