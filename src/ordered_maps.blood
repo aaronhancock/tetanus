@@ -210,6 +210,16 @@ fn Parser.ordered_map_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr f
         return Expr { code:code.clone(), ty:compound(kind,args), roots:recv.roots.clone() }
     }
     if name == "iter_mut" || name == "values_mut" {
+        if writable && !unresolved_ordered_map(ty) && !p.locals.is_empty() && p.cursor_map(p.result) == ty {
+            let b = p.locals[0]
+            if b.name == "self" && b.ty.starts_with("&mut ") && code == p.map_lender(b,args[1],ty) {
+                let kind = if name == "iter_mut" { "#TreeIterMut" } else { "#TreeValuesMut" }
+                let cursor = p.tree_cursor(recv,"$code.entries.len()",kind)
+                cursor.exclusive_root = code.clone()
+                cursor.roots = [b.code.clone()]
+                return cursor
+            }
+        }
         if !writable || !recv.named_place || unresolved_ordered_map(ty) || code.contains(".") {
             fail error_at(at,"mutable iterator requires a named mutable map")
         }
@@ -371,7 +381,7 @@ fn Parser.tree_cursor_loop(mut p: Parser, bindings: Vec<IterPattern>, source: Ex
                                         roots:source.roots.clone(), scope_depth:p.depth })
             }
         }
-        let body = p.iter_body(at,base,["#exclusive:$map"])?
+        let body = p.iter_body(at,base,["#exclusive:${map.split(".")[0]}"])?
         return "$setup$body }"
     }
     let projected = args.len() == 3 && args[2] != "#TreeRange"
@@ -582,7 +592,21 @@ fn Parser.consume_tree_entry(mut p: Parser, code: str) {
 
 // An entry owns its discriminant and possibly the absent key. The
 // exclusive map borrow travels separately through the call boundary.
+fn Parser.cursor_map(p: Parser, ty:str) -> str {
+    if !p.ordered_maps || is_ref(ty) { return "" }
+    let .Some(i) = p.record(ty) else { return "" }
+    let r = p.records[i]
+    if r.lifetimes.len() != 1 || r.fields.len() != 1 || !r.generic.is_empty() || !mutable_tree_cursor(r.fields[0].ty) { return "" }
+    let args = type_args(r.fields[0].ty)
+    args.truncate(2)
+    compound("#BTreeMap",args)
+}
+
 fn Parser.entry_map(p: Parser, ty: str, depth: u64 = 0) -> str {
+    if depth == 0 {
+        let cursor = p.cursor_map(ty)
+        if cursor != "" { return cursor }
+    }
     if !p.ordered_maps || depth > 3 || is_ref(ty) { return "" }
     if tree_slot(ty) { return compound("#BTreeMap",type_args(ty)) }
     if p.record(ty) is .Some(i) {
@@ -607,6 +631,7 @@ fn Parser.entry_map(p: Parser, ty: str, depth: u64 = 0) -> str {
 fn Parser.consumed_map(p: Parser, f: Function) -> str {
     if !p.ordered_maps || !f.result.starts_with("&mut ") || f.params.is_empty() || f.params[0].name != "self" { return "" }
     if f.params[0].ty.starts_with("&") && !f.params[0].ty.starts_with("&mut ") { return "" }
+    if p.cursor_map(pointee(f.params[0].ty)) != "" { return "" }
     let ty = p.entry_map(pointee(f.params[0].ty))
     if ty != "" && type_args(ty)[1] == pointee(f.result) { return ty }
     ""

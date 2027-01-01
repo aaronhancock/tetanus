@@ -275,6 +275,7 @@ priv fn Parser.declared_bounds(p: Parser, env: Vec<Binding>) fails { Diagnostic 
 // Clone's derive adds a bound on the parameters of this item. For concrete
 // payloads, cloneability has to hold already, including inside collections.
 priv fn Parser.clone_payload(p: Parser, ty: str) fails { Diagnostic } {
+    if mutable_tree_cursor(ty) { fail p.error("mutable tree iterators do not implement Clone") }
     if ty.starts_with("&mut ") { fail p.error("mutable references do not implement Clone") }
     if ty == "" || is_ref(ty) { return }
     if ty.starts_with("[") { return p.clone_payload(element(ty))? }

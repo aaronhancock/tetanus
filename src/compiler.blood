@@ -102,6 +102,7 @@ struct Function {
     io: bool = false,
     early_regions: u64 = 0,
     item_target: u64 = std.u64.MAX,
+    deferred_conversion: bool = false,
     item_args: Vec<str> = [],
     owner_params: u64 = 0,
     owner_pattern: str = "",
@@ -185,6 +186,7 @@ struct Parser {
     services: str = "",
     definitions: str = "",
     conversions: Vec<Conversion> = [],
+    used_conversions: Vec<u64> = [],
     conversion_error: str = "",
     iterator_item: str = "",
     aliases: Vec<Binding> = [],
@@ -208,6 +210,7 @@ struct Parser {
     impl_types: Vec<Binding> = [],
     implements: Vec<str> = [],
     error_impls: Vec<u64> = [],
+    error_sources: Vec<u64> = [],
     descriptions: Vec<u64> = [],
     trait_impls: Vec<TraitImpl> = [],
     concrete_bounds: Vec<(str, str)> = [],
@@ -724,6 +727,30 @@ fn Parser.signature(mut p: Parser, inherited: Vec<(str, str)> = [], index_mut: b
             params[j].bounded_input = true
             params[j].range_input = params[j].code.clone()
         }
+        if pointers.len() > 2 {
+            // Group cursor parameters by their same-allocation distance
+            // operations. The caller must supply a backing for every group.
+            let leaders = [j for j in 0..params.len()]
+            let linked = [false for _ in 0..params.len()]
+            for k in start+1..p.pos-6 {
+                if p.tokens[k+1].text != "." || p.tokens[k+3].text != "(" || p.tokens[k+5].text != ")" { continue }
+                let method = p.tokens[k+2].text
+                if method != "offset_from" && method != "distance" { continue }
+                let a = for j in pointers { if params[j].name == p.tokens[k].text { break j } } else { std.u64.MAX }
+                let b = for j in pointers { if params[j].name == p.tokens[k+4].text { break j } } else { std.u64.MAX }
+                if a == b || a == std.u64.MAX || b == std.u64.MAX { continue }
+                let low = std.num.min(leaders[a], leaders[b])
+                let high = std.num.max(leaders[a], leaders[b])
+                for j in pointers { if leaders[j] == high { leaders[j] = low } }
+                linked[a] = true
+                linked[b] = true
+            }
+            for j in pointers {
+                if !linked[j] { continue }
+                params[j].bounded_input = true
+                params[j].range_input = params[leaders[j]].code.clone()
+            }
+        }
         if pointers.len() == 2 && (for k in start+1..p.pos-1 {
             let t = p.tokens[k].text
             if t != params[pointers[0]].name && t != params[pointers[1]].name { continue }
@@ -733,9 +760,14 @@ fn Parser.signature(mut p: Parser, inherited: Vec<(str, str)> = [], index_mut: b
                 (k >= start+4 && p.tokens[k-1].text == "=" && sequence_at(p.tokens,k-4,["let","mut"])) { break true }
         } else { false }) {
             let first = params[pointers[0]].code.clone()
+            let separate_reads = result == "bool" && (for j in pointers {
+                if !(for k in start+1..p.pos-1 {
+                    if sequence_at(p.tokens, k, [params[j].name.clone(), ".", "cast", "::", "<"]) { break true }
+                } else { false }) { break false }
+            } else { true })
             for j in pointers {
                 params[j].bounded_input = true
-                params[j].range_input = first.clone()
+                params[j].range_input = if separate_reads { params[j].code.clone() } else { first.clone() }
             }
         }
     }
@@ -1037,6 +1069,7 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
             if !p.prove_bound(ty, "Copy", rule.generic, []) { fail p.error("Copy requires copyable fields") }
         }
     }
+    p.resolve_byte_forwarders()
     p.resolve_channel_fields()
     p.propagate_io()
     // An indirect call can target a factory defined after the caller.
@@ -1044,6 +1077,69 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
     if p.indirect {
         p.box_io = for f in p.functions { if f.io { break true } } else { false }
         if p.box_io { for j in 0..p.functions.len() { p.functions[j].io = true } }
+    }
+}
+
+priv fn Parser.resolve_byte_forwarders(mut p: Parser) {
+    for _ in 0..p.functions.len() {
+        let changed = false
+        for i in 0..p.functions.len() {
+            let f = p.functions[i]
+            if !f.unsafe_fn || f.result != "bool" || f.params.len() != 3 ||
+                f.params[0].ty != "#Const<u8>" || f.params[1].ty != "#Const<u8>" || f.params[2].ty != "usize" ||
+                f.params[1].range_input == f.params[1].code { continue }
+            let callee = p.tokens[f.start+1].text
+            if f.end != f.start+10 || !sequence_at(p.tokens, f.start+2,
+                ["(", f.params[0].name.clone(), ",", f.params[1].name.clone(), ",", f.params[2].name.clone(), ")", "}"]) { continue }
+            let .Some(j) = p.function(callee) else { continue }
+            let target = p.functions[j]
+            if !target.unsafe_fn || target.params.len() != 3 || target.params[0].range_input != target.params[0].code ||
+                target.params[1].range_input != target.params[1].code { continue }
+            let groups = [f.params[0].code.clone(), f.params[1].code.clone()]
+            for k in 0..2 {
+                p.functions[i].params[k].bounded_input = true
+                p.functions[i].params[k].range_input = groups[k].clone()
+            }
+            changed = true
+        }
+        if !changed { break }
+    }
+}
+
+// A generic helper must preserve provenance when its pointer reaches a
+// trait operation whose implementations all expect a checked byte cursor.
+priv fn Parser.resolve_generic_byte_inputs(mut p: Parser) {
+    for i in 0..p.functions.len() {
+        let f = p.functions[i].clone()
+        if !f.unsafe_fn || f.generic.is_empty() { continue }
+        for j in 0..f.params.len() {
+            let parameter = f.params[j]
+            if parameter.ty != "#Const<u8>" || parameter.bounded_input { continue }
+            for at in f.start+4..f.end {
+                if p.tokens[at].text != parameter.name || p.tokens[at-1].text != "(" ||
+                    p.tokens[at-3].text != "::" { continue }
+                let generic = p.tokens[at-4].text
+                let method = p.tokens[at-2].text
+                let bounds = for arg in f.generic {
+                    if arg.name == generic { break arg.code.split("+") }
+                } else { [] }
+                let backed = false
+                let all_backed = true
+                for rule in p.trait_impls {
+                    if !bounds.contains(rule.name) { continue }
+                    for id in rule.methods {
+                        let target = p.functions[id]
+                        if target.source_name != method { continue }
+                        if target.params.is_empty() || !target.params[0].bounded_input { all_backed = false }
+                        else { backed = true }
+                    }
+                }
+                if backed && all_backed {
+                    p.functions[i].params[j].bounded_input = true
+                    break
+                }
+            }
+        }
     }
 }
 
@@ -1090,10 +1186,18 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
         for i in sig.owner_params..sig.supplied.len() { p.substitutions.push(sig.supplied[i].clone()) }
     }
     p.locals = sig.params.clone()
+    let prelude = ""
     for i in 0..sig.params.len() {
         if p.scalar_loan_param(sig, i) {
             p.locals[i].scalar_loan = sig.params[i].code.clone()
             p.locals[i].roots = [sig.params[i].code.clone()]
+        } else if sig.params[i].ty.starts_with("&mut ") && sig.params[i].name != "self" &&
+                  p.aggregate_loan_target(pointee(sig.params[i].ty)) && p.region_free_result(sig.result) {
+            let arg = sig.params[i].code
+            let cell = "loan_$arg"
+            p.locals[i].scalar_loan = cell.clone()
+            p.locals[i].roots = [arg.clone()]
+            prelude.push("let $cell = std.cell.Cell.new($arg); defer { $arg = $cell.get() }; ")
         }
     }
     for arg in sig.supplied {
@@ -1101,7 +1205,6 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
         if arg.const_usize { p.locals.push(Binding { name: arg.name.clone(), ty: "usize", code: "${arg.ty}u64" }) }
     }
     p.record_regions()
-    let prelude = ""
     for arg in sig.params {
         if arg.name.starts_with("#array:") {
             let resume = p.pos
@@ -1182,7 +1285,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64) -> str fails { Diagnostic } {
             else { args.push("$cursor: TtSpan") }
             p.locals[i].ty = "#BoundConst<u8>"
             p.locals[i].slice_origin = if first { "bytes_${b.code}" } else { "bytes_${b.range_input}" }
-        } else if p.locals[i].scalar_loan != "" {
+        } else if p.locals[i].scalar_loan == b.code {
             args.push("${b.code}: ${scalar_loan_type(b.ty)}")
         } else if hidden_borrow_payload(b.ty) {
             args.push("${b.code}: view ${p.parameter_storage(b.ty)?}")
@@ -1324,20 +1427,20 @@ fn translate_tokens(move tokens: Vec<lex.Token>) -> str fails { Diagnostic } {
     translate_mode(move tokens, false, false)?
 }
 
-priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: bool) -> str fails { Diagnostic } {
+priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: bool, checked_reachable: bool = false) -> str fails { Diagnostic } {
     // Retain the input only when the source or a macro can spell a pointer
     // projection. Add the native capability only if typed lowering used it.
     let may_project = for t in tokens {
         if t.kind == "id" && (t.text == "addr" || t.text == "as" || t.text == "cast") { break true }
     } else { false }
-    if !may_project { return translate_native(move tokens, panic_tests, release, false)?.0 }
-    let (code, used) = translate_native(tokens.clone(), panic_tests, release, false)?
+    if !may_project { return translate_native(move tokens, panic_tests, release, false, checked_reachable)?.0 }
+    let (code, used) = translate_native(tokens.clone(), panic_tests, release, false, checked_reachable)?
     if !used { return move code }
-    translate_native(move tokens, panic_tests, release, true)?.0
+    translate_native(move tokens, panic_tests, release, true, checked_reachable)?.0
 }
 
 priv fn translate_native(move tokens: Vec<lex.Token>, panic_tests: bool, release: bool,
-                         byte_address: bool) -> (str, bool) fails { Diagnostic } {
+                         byte_address: bool, checked_reachable: bool) -> (str, bool) fails { Diagnostic } {
     let cfg = false
     let macros = false
     let asynchronous = false
@@ -1607,18 +1710,40 @@ priv fn translate_native(move tokens: Vec<lex.Token>, panic_tests: bool, release
             let _ = probe.lower_fn(index)?
         }
     }
-    let i = 0u64
-    while i < p.functions.len() {
-        if p.functions[i].item_target != std.u64.MAX { i += 1; continue }
-        if !p.functions[i].generic.is_empty() {
-            p.check_generic_borrows(p.functions[i])?
-            p.check_generic_exit(p.functions[i])?
-        } else {
-            out.push("\n")
-            out.push(p.lower_fn(i)?)
+    // Cargo checked all dependencies before reachable translation. Their
+    // conversion overloads are private to convert_call, so lower only the
+    // selected bodies, including transitive requests and specializations.
+    if checked_reachable {
+        for c in p.conversions {
+            let f = p.functions[c.index]
+            if f.generic.is_empty() && p.tokens[f.start].scope.starts_with("crate::__tetanus_crate_") {
+                p.functions[c.index].deferred_conversion = true
+            }
         }
-        i += 1
-        if i == p.functions.len() && (!p.dispatches.is_empty() || !p.upcasts.is_empty()) { p.resolve_dispatches()? }
+    }
+    let i = 0u64
+    let next_conversion = 0u64
+    while i < p.functions.len() || next_conversion < p.used_conversions.len() {
+        if i == p.functions.len() {
+            let conversion = p.used_conversions[next_conversion]
+            next_conversion += 1
+            out.push("\n")
+            out.push(p.lower_fn(conversion)?)
+        } else {
+            let index = i
+            i += 1
+            if !p.functions[index].deferred_conversion && p.functions[index].item_target == std.u64.MAX {
+                if !p.functions[index].generic.is_empty() {
+                    p.check_generic_borrows(p.functions[index])?
+                    p.check_generic_exit(p.functions[index])?
+                } else {
+                    out.push("\n")
+                    out.push(p.lower_fn(index)?)
+                }
+            }
+        }
+        if i == p.functions.len() && next_conversion == p.used_conversions.len() &&
+            (!p.dispatches.is_empty() || !p.upcasts.is_empty()) { p.resolve_dispatches()? }
     }
     out.push(p.definitions[definitions_emitted..])
     if out.contains("Dyn_") || !p.object_cases.is_empty() || !p.upcasts.is_empty() { out.push(p.object_code(out)?) }

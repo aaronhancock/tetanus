@@ -1278,6 +1278,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
         if part == "fmt" && p.eat("*") {
             let scope = p.tokens[p.pos-1].scope.clone()
             p.expect(";")?
+            p.imported.push(Binding {name:"Display",code:"",ty:"#FmtDisplay",private_scope:scope.clone()})
             p.imported.push(Binding {name:"Write",code:"",ty:"#FmtWrite",private_scope:scope.clone()})
             p.imported.push(Binding { name: "", code: "", ty: "#DebugTrait", private_scope: scope })
             return
@@ -1285,6 +1286,9 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
         if (part == "fmt" || part == "convert" || part == "task") && p.eat("{") {
             while !p.eat("}") {
                 let item = p.take()?
+                if part == "fmt" && item.text == "Display" {
+                    p.imported.push(Binding {name:"Display",code:"",ty:"#FmtDisplay",private_scope:item.scope.clone()})
+                }
                 if part == "fmt" && item.text == "Write" {
                     let local = if p.eat("as") { p.ident()? } else { item.text.clone() }
                     p.imported.push(Binding {name:local,code:"",ty:"#FmtWrite",private_scope:item.scope.clone()})
@@ -1314,6 +1318,9 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             return
         }
         let name = p.ident()?
+        if part == "fmt" && name == "Display" {
+            p.imported.push(Binding {name:"Display",code:"",ty:"#FmtDisplay",private_scope:p.tokens[p.pos-1].scope.clone()})
+        }
         if part == "fmt" && name == "Write" {
             let local = if p.eat("as") { p.ident()? } else { name.clone() }
             p.expect(";")?

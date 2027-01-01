@@ -236,9 +236,17 @@ fn Parser.integer_context(p: Parser, name: str) -> str {
                 return p.tokens[i+2].text.clone()
             }
             if i >= 2 && i+1 < end && p.tokens[i-1].text == "(" && p.tokens[i+1].text == ")" {
-                if p.function(p.tokens[i-2].text) is .Some(f) {
+                let callee = p.tokens[i-2].text
+                if p.function(callee) is .Some(f) {
                     let sig = p.functions[f]
                     if sig.params.len() == 1 && integer.valid(sig.params[0].ty) { return sig.params[0].ty.clone() }
+                }
+                if p.record(callee) is .Some(r) && !(for local in p.locals {
+                    if local.name == callee { break true }
+                } else { false }) {
+                    let record = p.records[r]
+                    if record.tuple && record.generic.is_empty() && record.fields.len() == 1 &&
+                        integer.valid(record.fields[0].ty) { return record.fields[0].ty.clone() }
                 }
             }
         }

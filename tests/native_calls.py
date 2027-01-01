@@ -61,12 +61,28 @@ fn address_delta(bytes: &[u8]) -> (usize, u32) {
     let word = unsafe { second.cast::<u32>().read_unaligned() };
     (second.addr() - first as usize, word)
 }
+unsafe fn prefix_end(
+    left: *const u8, left_end: *const u8, right: *const u8, right_end: *const u8,
+) -> Option<*const u8> {
+    let left_len = unsafe { left_end.offset_from(left) };
+    let right_len = unsafe { right_end.offset_from(right) };
+    if left_len >= right_len { Some(unsafe { left.add(right_len as usize) }) } else { None }
+}
+fn prefix_offset(haystack: &[u8], needle: &[u8]) -> isize {
+    let left = haystack.as_ptr();
+    let right = needle.as_ptr();
+    unsafe {
+        let end = prefix_end(left, left.add(haystack.len()), right, right.add(needle.len()));
+        if let Some(found) = end { found.offset_from(left) } else { -1 }
+    }
+}
 fn main() {
     let worker = std::thread::spawn(|| spin(exported::PhantomData::<u8>));
     std::hint::spin_loop();
     worker.join().unwrap();
     let bytes = [7u8; 8];
-    println!("{:?}", address_delta(&bytes[..]));
+    let prefix = [7u8; 2];
+    println!("{:?} {}", address_delta(&bytes[..]), prefix_offset(&bytes[..], &prefix[..]));
 }
 """
 

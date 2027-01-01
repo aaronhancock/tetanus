@@ -610,6 +610,17 @@ fn Parser.os_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr
         return expr("({ let result = move ($code); let _ = $message; let .$variant(v) = move result else { assert false }; v })", type_args(ty)[0])
     }
     if ty == "DirEntry" && name == "path" { p.expect(")")?; return expr("($code).clone()", "PathBuf") }
+    if ty == "IoError" && name == "source" {
+        let implementing = p.defining_function is .Some(i) && p.error_sources.contains(i)
+        if !implementing && !(for b in p.imported {
+            if b.ty == "#ErrorTrait" && b.private_scope == at.scope { break true }
+        } else { false }) { fail error_at(at,"import std::error::Error to call source") }
+        p.expect(")")?
+        // Only native OS errors inhabit this representation. Custom
+        // boxed errors cannot be constructed here. Evaluate the receiver
+        // once, even when it is a call with observable side effects.
+        return expr("({ let _ = ($code).kind; Option.None<str> })","Option<#Error>")
+    }
     if ty == "IoError" && (name == "to_string" || name == "kind") {
         p.expect(")")?
         return if name == "kind" { expr("tt_kind(($code).kind)", "IoKind") } else { expr("std.text.show($code)", "String") }

@@ -68,6 +68,12 @@ priv fn Parser.call_context(mut p: Parser, open: u64, slot: u64, result: bool, g
     }
     let callee: Option<u64> = if bare { p.function(name) } else { .None }
     let .Some(id) = callee else {
+        if bare && !result && j+1 == open && p.record(name) is .Some(index) {
+            let record = p.records[index]
+            if record.tuple && record.generic.is_empty() && slot < record.fields.len() {
+                return record.fields[slot].ty.clone()
+            }
+        }
         // The prelude drop source has no local signature. An explicit T
         // still supplies exactly the same expected argument type.
         let imported = for b in p.imported {

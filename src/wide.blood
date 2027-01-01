@@ -120,6 +120,22 @@ fn tt_u128_wrapping_mul(a: TtU128, b: TtU128) -> TtU128 {
     TtU128 { hi: std.u64.wrapping_add(low.hi, cross), lo: low.lo }
 }
 
+fn tt_u128_saturating_add(a: TtU128, b: TtU128) -> TtU128 {
+    let result = tt_u128_wrapping_add(a, b)
+    if result < a { TtU128 { hi: std.u64.MAX, lo: std.u64.MAX } } else { result }
+}
+
+fn tt_u128_saturating_sub(a: TtU128, b: TtU128) -> TtU128 {
+    if a < b { TtU128 { hi: 0, lo: 0 } } else { tt_u128_wrapping_sub(a, b) }
+}
+
+fn tt_u128_saturating_mul(a: TtU128, b: TtU128) -> TtU128 {
+    let limit = TtU128 { hi: std.u64.MAX, lo: std.u64.MAX }
+    if b.hi == 0u64 && b.lo == 0u64 { return b }
+    if a > tt_u128_div_rem(limit, b).0 { return limit }
+    tt_u128_wrapping_mul(a, b)
+}
+
 fn tt_u128_count(n: TtU128) -> u64 {
     assert n.hi == 0
     n.lo
@@ -222,6 +238,31 @@ fn tt_i128_signed(a: TtU128, negative: bool) -> TtI128 {
 
 fn tt_i128_mul(a: TtI128, b: TtI128) -> TtI128 {
     tt_i128_signed(tt_u128_mul(tt_i128_abs(a), tt_i128_abs(b)), (a.hi < 0) != (b.hi < 0))
+}
+
+fn tt_i128_saturating_add(a: TtI128, b: TtI128) -> TtI128 {
+    let result = tt_i128_from_bits(tt_u128_wrapping_add(tt_i128_bits(a), tt_i128_bits(b)))
+    if b.hi >= 0 && result < a { return TtI128 { hi: std.i64.MAX, lo: std.u64.MAX } }
+    if b.hi < 0 && result > a { return TtI128 { hi: std.i64.MIN, lo: 0 } }
+    result
+}
+
+fn tt_i128_saturating_sub(a: TtI128, b: TtI128) -> TtI128 {
+    let result = tt_i128_from_bits(tt_u128_wrapping_sub(tt_i128_bits(a), tt_i128_bits(b)))
+    if b.hi < 0 && result < a { return TtI128 { hi: std.i64.MAX, lo: std.u64.MAX } }
+    if b.hi >= 0 && result > a { return TtI128 { hi: std.i64.MIN, lo: 0 } }
+    result
+}
+
+fn tt_i128_saturating_mul(a: TtI128, b: TtI128) -> TtI128 {
+    if b.hi == 0 && b.lo == 0u64 { return b }
+    let negative = (a.hi < 0) != (b.hi < 0)
+    let x = tt_i128_abs(a)
+    let y = tt_i128_abs(b)
+    let bound = if negative { TtU128 { hi: 1u64 << 63, lo: 0 } }
+        else { TtU128 { hi: std.i64.MAX.to_u64(), lo: std.u64.MAX } }
+    if x > tt_u128_div_rem(bound, y).0 { return tt_i128_signed(bound, negative) }
+    tt_i128_signed(tt_u128_wrapping_mul(x, y), negative)
 }
 
 fn tt_i128_div_rem(a: TtI128, b: TtI128) -> (TtI128, TtI128) {

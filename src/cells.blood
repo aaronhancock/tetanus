@@ -323,6 +323,17 @@ fn Parser.cell_render(p: Parser, code: str, ty: str, spec: literal.Spec, depth: 
 // Release the contents of a slot only once, when its last strong owner
 // goes away. The caller has already released the table lock at that point.
 fn Parser.cell_release(mut p: Parser, ty: str, code: str, depth: u64) -> str fails { Diagnostic } {
+    // Vec indirection permits finite recursive values. A repeated vector
+    // contributes no new cell kinds. If cleanup is needed anywhere, the
+    // inline release emitter cannot yet generate that recursive traversal.
+    let vectors: Vec<str> = []
+    let recursive = false
+    let release = p.cell_release_inner(ty,code,depth,mut vectors,mut recursive)?
+    if recursive && release != "" { fail p.error("recursive vector requires cell release") }
+    release
+}
+
+priv fn Parser.cell_release_inner(mut p: Parser, ty:str, code:str, depth:u64, mut vectors:Vec<str>, mut recursive:bool) -> str fails { Diagnostic } {
     if depth > 48 { fail p.error("recursive inline cell payload") }
     if is_ref(ty) || ty == "" { return "" }
     if cell_type(ty) {
@@ -332,19 +343,25 @@ fn Parser.cell_release(mut p: Parser, ty: str, code: str, depth: u64) -> str fai
     let out = ""
     if ty.starts_with("Vec<") || ty.starts_with("Option<") {
         let item = "item$depth"
-        let release = p.cell_release(type_args(ty)[0], item, depth+1)?
+        let size = vectors.len()
+        if ty.starts_with("Vec<") {
+            if vectors.contains(ty) { recursive = true; return "" }
+            vectors.push(ty.clone())
+        }
+        let release = p.cell_release_inner(type_args(ty)[0], item, depth+1,mut vectors,mut recursive)?
+        vectors.truncate(size)
         if release == "" { return "" }
         if ty.starts_with("Vec<") { return "for $item in $code { $release }; " }
         return "if $code is .Some($item) { $release }; "
     }
     if ty.starts_with("(") {
         let fields = type_args(ty)
-        for i in 0..fields.len() { out.push(p.cell_release(fields[i], "($code).$i", depth+1)?) }
+        for i in 0..fields.len() { out.push(p.cell_release_inner(fields[i], "($code).$i", depth+1,mut vectors,mut recursive)?) }
     } else if p.record(ty) is .Some(i) {
         let r = p.records[i]
         for f in r.fields {
             let field = p.concrete_type(f.ty, r.types_for(ty), p.tokens[p.pos])?
-            out.push(p.cell_release(field, "($code).${f.code}", depth+1)?)
+            out.push(p.cell_release_inner(field, "($code).${f.code}", depth+1,mut vectors,mut recursive)?)
         }
     } else if p.enum_index(type_name(ty)) is .Some(i) {
         let item = p.enums[i]
@@ -353,7 +370,7 @@ fn Parser.cell_release(mut p: Parser, ty: str, code: str, depth: u64) -> str fai
         for v in item.variants {
             let binding = "part$depth"
             let args = if v.ty == "" { "" } else { "($binding)" }
-            let release = p.cell_release(p.concrete_type(v.ty, item.arguments(ty), p.tokens[p.pos])?, binding, depth+1)?
+            let release = p.cell_release_inner(p.concrete_type(v.ty, item.arguments(ty), p.tokens[p.pos])?, binding, depth+1,mut vectors,mut recursive)?
             if release != "" { needed = true }
             arms.push(".${v.code}$args => { $release }, ")
         }

@@ -4,11 +4,31 @@ fn scalar_loan_item(ty: str) -> bool {
     ty == "()" || scalar_width(ty).is_some()
 }
 
+fn Parser.aggregate_loan_item(p: Parser, ty: str) -> bool {
+    let .Some(i) = p.record(ty) else { return false }
+    let record = p.records[i]
+    if record.name != ty || !record.generic.is_empty() || !record.lifetimes.is_empty() ||
+        !record.derives.contains("Copy") || !record.union_members.is_empty() { return false }
+    for field in record.fields { if !copy_scalar(field.ty) { return false } }
+    true
+}
+
+fn Parser.aggregate_loan_target(p: Parser, ty: str) -> bool {
+    if !p.aggregate_loan_item(ty) { return false }
+    for record in p.records {
+        for field in record.fields {
+            if field.ty == "&mut $ty" && p.scalar_loan_field(record, field) { return true }
+        }
+    }
+    false
+}
+
 // Blood can carry a view of a Cell in a record. The owning scalar slot
 // stays in the lender's scope. Rust's exclusive loan is checked separately.
 fn Parser.scalar_loan_field(p: Parser, record: Record, field: Binding) -> bool {
     !record.tuple && record.generic.is_empty() && !p.destructors.contains(record.name) &&
-        field.ty.starts_with("&mut ") && scalar_loan_item(pointee(field.ty))
+        field.ty.starts_with("&mut ") &&
+        (scalar_loan_item(pointee(field.ty)) || p.aggregate_loan_item(pointee(field.ty)))
 }
 
 fn Parser.scalar_loan_record(p: Parser, ty: str) -> bool {
@@ -19,7 +39,7 @@ fn Parser.scalar_loan_record(p: Parser, ty: str) -> bool {
 }
 
 fn Parser.scalar_loan_local(p: Parser, name: str, ty: str) -> bool {
-    if !p.scalar_loan_cells || !scalar_loan_item(ty) { return false }
+    if (!p.scalar_loan_cells || !scalar_loan_item(ty)) && !p.aggregate_loan_target(ty) { return false }
     let last = p.last_local_use(name)
     for i in p.pos..last {
         if sequence_at(p.tokens, i, ["&", "mut", name.clone()]) { return true }
@@ -48,7 +68,7 @@ fn Parser.move_scalar_loan(mut p: Parser, value: Expr, at: lex.Token) fails { Di
     if !value.named_place { return }
     for i in 0..p.locals.len() {
         let owner = p.locals[i].code
-        if owner == value.scalar_loan && p.locals[i].ty == value.ty {
+        if p.locals[i].scalar_loan == value.scalar_loan && p.locals[i].ty == value.ty {
             p.locals[i].ty = "#dropped"
             p.locals[i].loan_end = 0
             return

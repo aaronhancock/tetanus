@@ -399,6 +399,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     let value = if delayed { p.first_write(name, hint, 0)? }
         else if hint.starts_with("#UnsafeFn<") && p.choice_value(hint, ";")? is .Some(callback) { callback.clone() }
         else { p.expression(0, context)? }
+    if value.ty == "str" && !reborrow { fail error_at(at,"cannot bind unsized str by value") }
     if async_storage { p.check_async_storage(value.ty, at)? }
     if reborrow && !tracked_reference(value.ty) { fail error_at(at, "expected a shared reference") }
     if delayed { p.locals.truncate(p.locals.len()-1) }
@@ -756,7 +757,10 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         p.locals[i].loan_end = p.last_local_use(name)
         return "let $code: TtStorageCursor = .Inline(${value.code})"
     }
-    if value.ty.starts_with("#SelectedConst<") || value.ty.starts_with("#BoundNonNull<") || value.ty.starts_with("Option<#BoundNonNull<") || value.ty.starts_with("#SlotMut<") || value.ty.starts_with("#SlotConst<") || backed_ptr(value.ty) || wide_ptr(value.ty) || value.ty.starts_with("#ArrayPtr<") || byte_slot_pointer(value.ty) {
+    if value.ty == "Option<#BoundConst<u8>>" {
+        p.check_backing(value.slice_origin, at)?
+    }
+    if value.ty == "Option<#BoundConst<u8>>" || value.ty.starts_with("#SelectedConst<") || value.ty.starts_with("#BoundNonNull<") || value.ty.starts_with("Option<#BoundNonNull<") || value.ty.starts_with("#SlotMut<") || value.ty.starts_with("#SlotConst<") || backed_ptr(value.ty) || wide_ptr(value.ty) || value.ty.starts_with("#ArrayPtr<") || byte_slot_pointer(value.ty) {
         if writable && value.ty != "#BoundConst<u8>" { fail error_at(at, "reassigning collection pointers is unsupported") }
         let i = p.locals.len()-1
         let last = p.last_local_use(name)
@@ -828,7 +832,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     if mutable_tree_cursor(value.ty) {
         if value.exclusive_root == "" { fail error_at(at,"expected a mutable map cursor with a backing place") }
         p.locals[p.locals.len()-1].exclusive_root = value.exclusive_root.clone()
-        p.locals[p.locals.len()-1].range_parent = value.exclusive_root.clone()
+        p.locals[p.locals.len()-1].range_parent = value.exclusive_root.split(".")[0].clone()
     }
     if owned_tree_cursor(value.ty) || tree_cursor_type(value.ty) {
         if value.named_place { p.transfer_local(value.code) }

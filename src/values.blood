@@ -185,6 +185,16 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
     }
     if at.text == "BinaryHeap" && p.heap_imported() { return p.heap_constructor(at, hint)? }
     if at.text == "BTreeSet" && p.ordered_map_imported(at.scope,"#BTreeSet") { return p.ordered_map_constructor(at,hint)? }
+    if p.at("default") || p.at("new") || p.at("<") {
+        for alias in p.aliases {
+            if alias.name != at.text || !(alias.ty.starts_with("#BTreeMap<") || alias.ty.starts_with("#BTreeSet<")) { continue }
+            if alias.code != "" && std.text.join(type_args(alias.ty),",") != alias.code { continue }
+            if alias.code == "" && p.at("<") { fail p.error("unexpected type arguments for alias") }
+            let ctor = at.clone()
+            ctor.text = if alias.ty.starts_with("#BTreeSet<") { "BTreeSet" } else { "BTreeMap" }
+            return p.ordered_map_constructor(ctor,if alias.code == "" { alias.ty.clone() } else { hint.clone() })?
+        }
+    }
     if at.text == "BTreeMap" && p.ordered_map_imported(at.scope) { return p.ordered_map_constructor(at, hint)? }
     if hash_name(at.text) { return p.hash_constructor(at, hint)? }
     let ty_hint = hint.clone()
@@ -311,6 +321,13 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         require_type(at, at.text, recv.ty)?
         if name != "wrapping_neg" { p.expect(",")? }
         return p.wrapping_call(recv, name)?
+    }
+    if saturating_method(at.text, name) {
+        p.expect("(")?
+        let recv = p.expression(0, at.text)?
+        require_type(at, at.text, recv.ty)?
+        p.expect(",")?
+        return p.saturating_call(recv, name)?
     }
     if native_checked_method(at.text, name) {
         p.expect("(")?
@@ -1051,6 +1068,13 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         p.finish_args()?
         return expr("${recv.code}.push_linear(move $arg)", "()")
     }
+    // A range index produces an unsized str place. Only the method
+    // receiver autoref turns it into a shared string slice.
+    if ty == "str" && (p.at("(") || p.at("::")) && standard_method_name("&str",name) {
+        let view = recv.clone()
+        view.ty = "&str"
+        return p.standard_method(view,at,hint)?
+    }
     if (p.at("(") || p.at("::")) && standard_method_name(ty, name) && !(ty == "Vec<_>" && name == "push") {
         return p.standard_method(recv, at, hint)?
     }
@@ -1124,6 +1148,15 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
                         for loan in p.regions.fields { if loan.place == place { roots = [place.clone()]; break } }
                         return Expr { code:place,ty:f.ty.clone(),named_place:recv.named_place,writable,roots,
                             borrowed_place:is_ref(recv.ty) || recv.borrowed_place || p.destructors.contains(type_name(ty)) }
+                    }
+                    if mutable_tree_cursor(f.ty) && p.cursor_map(ty) != "" {
+                        if !recv.named_place || recv.exclusive_root == "" || is_ref(recv.ty) || recv.borrowed_place {
+                            fail error_at(at,"mutable cursor needs an owned wrapper")
+                        }
+                        p.check_move(recv,at)?
+                        p.transfer_local(recv.code)
+                        return Expr { code:"$code.f_$field",ty:f.ty.clone(),exclusive_root:recv.exclusive_root.clone(),
+                            roots:recv.roots.clone(),writable }
                     }
                     if tree_slot(f.ty) && recv.exclusive_root == "tt_owner" {
                         return Expr { code:"$code.f_$field",ty:f.ty.clone(),named_place:true,
@@ -1216,6 +1249,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     }
     if bit_count_method(ty,name) { p.finish_args()?; return bit_count(recv,name) }
     if wrapping_method(ty, name) { return p.wrapping_call(recv, name)? }
+    if saturating_method(ty, name) { return p.saturating_call(recv, name)? }
     if native_checked_method(ty, name) { return p.native_checked_call(recv, at)? }
     p.expect(")")?
     if recv.slice_span != "" && (name == "len" || name == "is_empty") && (p.slot_owner(recv.slice_origin, element(ty)) != "" || p.slice_enum(recv.slice_origin, element(ty), at)?.is_some()) {
@@ -1236,6 +1270,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         return expr("($code).unsigned_abs()", "u${ty[1..]}")
     }
     if name == "clone" {
+        if p.cursor_map(ty) != "" { fail error_at(at,"mutable cursor wrapper does not implement Clone") }
         if p.owns_async_frame(ty) {
             if recv.ty == "&$ty" { return recv.clone() }
             fail error_at(at, "async function futures do not implement Clone")

@@ -517,9 +517,16 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         }
         if p.byte_record_field(ty) != "" || p.byte_slots_input(ty, f.result) { args.push(p.byte_record_argument(v, ty, f.result, at, mut object_setup)?) }
         else if pinned_slice_binding(ty) { args.push(pinned_slice_argument(v, at)?) }
+        else if v.scalar_loan != "" && ty.starts_with("&mut ") {
+            if !p.region_free_result(f.result) { fail error_at(at, "the mutable receiver loan must not escape") }
+            let slot = "loan_self_${p.pos}"
+            object_setup.push("let $slot = ${v.code}; defer { ${v.scalar_loan}.set($slot) }; ")
+            args.push("mut $slot")
+        }
         else { args.push("${mode_for(ty)}${v.code}") }
     }
     let byte_origin = ""
+    let byte_ranges: Vec<(str, str)> = []
     p.expect("(")?
     while !p.eat(")") {
         let i = args.len()
@@ -591,9 +598,14 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
                 fail error_at(first,"expected a pointer into initialized byte storage")
             }
             p.check_backing(value.slice_origin,first)?
-            if f.params[i].range_input != "" {
-                if byte_origin != "" && byte_origin != value.slice_origin { fail error_at(first,"expected pointers into one byte slice") }
-                byte_origin = value.slice_origin.clone()
+            let group = f.params[i].range_input
+            if group != "" {
+                if f.params[i].code == group {
+                    byte_ranges.push((group.clone(), value.slice_origin.clone()))
+                    if byte_origin == "" { byte_origin = value.slice_origin.clone() }
+                } else if !(for range in byte_ranges {
+                    if range.0 == group && range.1 == value.slice_origin { break true }
+                } else { false }) { fail error_at(first, "expected pointers into one byte slice") }
             }
             value.ty = expected.clone()
         }

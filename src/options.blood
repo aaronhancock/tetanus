@@ -624,6 +624,13 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token, expected: str 
         }
         return Expr { code: "($code).clone()", ty: output, roots }
     }
+    if !result && name == "as_mut" {
+        p.finish_args()?
+        if !(recv.writable || recv.ty.starts_with("&mut ")) || recv.guard_frozen {
+            fail error_at(at, "as_mut requires a mutable Option")
+        }
+        return Expr { code: recv.code.clone(), ty: "#OptionMutView<${types[0]}>", writable: true, roots: borrow_roots(recv) }
+    }
     if name == "as_ref" {
         p.expect(")")?
         if ty.starts_with("Option<Arc<") && (recv.named_place || is_ref(recv.ty) || recv.borrowed_place) {

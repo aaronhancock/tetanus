@@ -39,7 +39,19 @@ fn Parser.wrapper_new(mut p: Parser, kind: str, at: lex.Token, hint: str) -> Exp
     expr(value.code,"$kind<${value.ty}>")
 }
 
+fn saturating_method(ty: str, name: str) -> bool {
+    integer.valid(ty) && (name == "saturating_add" || name == "saturating_sub" || name == "saturating_mul")
+}
+
+fn Parser.saturating_call(mut p: Parser, recv: Expr, name: str) -> Expr fails { Diagnostic } {
+    let ty = pointee(recv.ty)
+    let rhs = p.arg_code(ty)?
+    p.finish_args()?
+    saturating_value(ty, recv.code, rhs, name)
+}
+
 fn saturating_value(ty: str, lhs: str, rhs: str, name: str) -> Expr {
+    if integer.wide(ty) { return expr("tt_${ty}_$name($lhs, $rhs)", ty) }
     let target = integer.target(ty)
     let narrow_unsigned = target == "u8" || target == "u16"
     let narrow_signed = target == "i8" || target == "i16"

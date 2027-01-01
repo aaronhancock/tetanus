@@ -131,7 +131,8 @@ priv fn Parser.array_conversion_overlap(p: Parser, c: Conversion, source: str, p
     element(c.source) == element(source)
 }
 
-priv fn Parser.convert_call(p: Parser, index: u64, code: str) -> Expr {
+priv fn Parser.convert_call(mut p: Parser, index: u64, code: str) -> Expr {
+    if p.functions[index].deferred_conversion && !p.used_conversions.contains(index) { p.used_conversions.push(index) }
     let f = p.functions[index]
     let suffix = if f.io { "?" } else { "" }
     let mode = mode_for(f.params[0].ty)
@@ -150,7 +151,7 @@ fn Parser.parse_error_for(p: Parser, ty: str) -> str {
     ""
 }
 
-fn Parser.convert_str(p: Parser, code: str, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
+fn Parser.convert_str(mut p: Parser, code: str, ty: str, at: lex.Token) -> Expr fails { Diagnostic } {
     if network_address(ty) {
         return expr("(try ${network_target(ty)}.parse($code))", "Result<$ty, #AddrParseError>")
     }

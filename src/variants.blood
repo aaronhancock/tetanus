@@ -567,7 +567,14 @@ priv fn Parser.let_guard(mut p: Parser) -> (str, str, str) fails { Diagnostic } 
     // Map lookups match on the slot index. Only borrow the actual value
     // in the successful arm, leaving the map available in the else branch.
     let mutable = subject.ty.starts_with("#get_mut<")
-    let ty = if mutable { "Option<&mut ${type_args(subject.ty)[0]}>" } else { subject.ty.clone() }
+    let option_view = subject.ty.starts_with("#OptionMutView<")
+    if option_view && (eq != begin+4 || !sequence_at(p.tokens, begin, ["Some", "("]) ||
+        p.tokens[begin+2].kind != "id" || p.tokens[begin+3].text != ")") {
+        fail error_at(p.tokens[begin], "as_mut requires a single Some(binding) condition")
+    }
+    let ty = if mutable { "Option<&mut ${type_args(subject.ty)[0]}>" }
+        else if option_view { "&mut Option<${type_args(subject.ty)[0]}>" }
+        else { subject.ty.clone() }
     let base = p.locals.len()
     if p.starts_array_pattern() {
         let tmp = "matched_$begin"
@@ -590,7 +597,8 @@ priv fn Parser.let_guard(mut p: Parser) -> (str, str, str) fails { Diagnostic } 
             fail error_at(p.tokens[begin], "expected a single mutable option binding")
         }
         let item = type_args(pointee(ty))[0]
-        if !p.region_free_result(item) || p.needs_drop(item)? || arc_owner(item) || cell_type(item) {
+        if ((!option_view || !p.scalar_loan_record(item)) && !p.region_free_result(item)) ||
+            p.needs_drop(item)? || arc_owner(item) || cell_type(item) {
             fail error_at(p.tokens[begin], "mutable option payload needs owned storage without Drop")
         }
         let place = subject.code.clone()
@@ -614,6 +622,14 @@ priv fn Parser.let_guard(mut p: Parser) -> (str, str, str) fails { Diagnostic } 
         p.locals[base].mutable_payload = true
         p.expect("=")?
         p.pos = end
+        if p.scalar_loan_record(item) {
+            let owned = for local in p.locals[..base] {
+                if local.code == place && !is_ref(local.ty) { break true }
+            } else { false }
+            if !owned { fail error_at(p.tokens[begin], "borrowed payload needs an owned option binding") }
+            let unpack = "let previous_$slot = move $place; $place = .None; let .Some($slot) = move previous_$slot else { assert false }; "
+            return ("$place is .Some(_)", "$unpack defer { $place = .Some(move $slot) }; ", "")
+        }
         return ("$place is .Some(_)", "let .Some(taken_$slot) = $place.take() else { assert false }; let $slot = move taken_$slot; defer { $place = .Some(move $slot) }; ", "")
     }
     let binding = p.locals.len() == base+1 && pattern == p.locals[base].code && (copy_scalar(ty) || ty == "&str")
@@ -1355,6 +1371,13 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
                 // The slot remains extracted until its deferred restoration.
                 p.locals[i].loan_end = std.u64.MAX
                 payload_match = true
+            }
+            if is_ref(subject.ty) && !subject.ty.starts_with("&mut ") && (p.locals[i].ty == "Box<str>" || p.locals[i].ty == "IoError") {
+                if p.locals[i].writable || p.tokens[start].text == "&" {
+                    fail p.error("cannot move a payload from a shared pattern")
+                }
+                p.locals[i].ty = "&${p.locals[i].ty}"
+                p.locals[i].roots = borrow_roots(subject)
             }
             if is_ref(subject.ty) && cell_type(p.locals[i].ty) {
                 p.locals[i].ty = "&${p.locals[i].ty}"

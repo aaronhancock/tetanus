@@ -214,7 +214,7 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
                 }
                 let next = p.member(left, hint)?
                 if tracked_reference(next.ty) && next.roots.is_empty() &&
-                    (pointee(left.ty) == "String" || left.ty == "&str" || is_ref(left.ty)) {
+                    (pointee(left.ty) == "String" || left.ty == "&str" || left.ty == "str" || is_ref(left.ty)) {
                     next.roots = borrow_roots(left)
                     if next.ty == "&str" && left.ty == "String" && left.roots.is_empty() && !left.indexed {
                         let local = for b in p.locals {
@@ -1209,6 +1209,19 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     }
     if option_variant(name) { return p.option_constructor(t, hint)? }
     if p.at("::") {
+        if name == "Display" && sequence_at(p.tokens,p.pos,["::","fmt","("]) &&
+            p.trait_index(name).is_none() && p.record(name).is_none() && p.enum_index(name).is_none() {
+            let found = for b in p.imported {
+                if b.ty == "#FmtDisplay" && b.private_scope == t.scope { break true }
+            } else { false }
+            if !found { fail error_at(t,"import std::fmt::Display for Display::fmt") }
+            p.pos += 3
+            return p.delegate_display(t)?
+        }
+        if (name == "std" || name == "core") && sequence_at(p.tokens,p.pos,["::","fmt","::","Display","::","fmt","("]) {
+            p.pos += 7
+            return p.delegate_display(t)?
+        }
         if name == "ErrorKind" { return expr(p.io_kind()?, "IoKind") }
         if (name == "std" || name == "core") && sequence_at(p.tokens,p.pos,["::","fmt","::","Error"]) {
             p.pos += 4

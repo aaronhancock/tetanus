@@ -604,6 +604,25 @@ test "format rejects unavailable traits and missing count arguments" {
     for source in cases { assert (try translate(source)).is_err() }
 }
 
+fn Parser.delegate_display(mut p: Parser, at:lex.Token) -> Expr fails { Diagnostic } {
+    let input = p.expression(0,"")?
+    if !is_ref(input.ty) { fail error_at(at,"Display::fmt requires a borrowed value") }
+    p.expect(",")?
+    let name = p.ident()?
+    let dest = p.local(name,at)?
+    require_type(at,"&mut Formatter",dest.ty)?
+    p.finish_args()?
+    let result = if p.result == "FmtResult" && p.eat("?") { "()" } else { "FmtResult" }
+    let ty = pointee(input.ty)
+    if p.implements.contains("$ty:Display") && p.function("$ty::fmt") is .Some(i) {
+        let f = p.functions[i]
+        let suffix = if f.io { "?" } else { "" }
+        return expr("${target_fn(f,i)}(${input.code}, mut ${dest.code})$suffix",result)
+    }
+    let text = p.render_argument(input.code,input,literal.Spec {},at)?
+    expr("${dest.code}.push($text)",result)
+}
+
 fn Parser.display_value(p: Parser, code: str, ty: str, at: lex.Token) -> str fails { Diagnostic } {
     let .Some(i) = p.function("$ty::fmt") else { fail error_at(at, "missing Display::fmt") }
     let f = p.functions[i]

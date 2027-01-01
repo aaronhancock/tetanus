@@ -427,7 +427,16 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
         require_type(key, p.concrete_type(pattern, params, key)?, value.ty)?
         if !record.lifetimes.is_empty() { p.check_field_regions(field, value, key)? }
         if optional_split_item(value.ty) != "" { fail error_at(key, "store optional split results in a local") }
-        if tree_slot(value.ty) && p.entry_map(record.name) != "" {
+        if mutable_tree_cursor(value.ty) {
+            let map = p.cursor_map(record.name)
+            if map == "" || p.result != record.name || value.exclusive_root == "" || p.locals.is_empty() ||
+                p.locals[0].name != "self" || !p.locals[0].ty.starts_with("&mut ") ||
+                value.exclusive_root != p.map_lender(p.locals[0],type_args(value.ty)[1],map) {
+                fail error_at(key,"cursor wrapper must retain its map")
+            }
+            add_roots(mut roots,value)
+            if value.named_place { p.transfer_local(value.code) }
+        } else if tree_slot(value.ty) && p.entry_map(record.name) != "" {
             if !value.named_place || value.exclusive_root == "" || p.entry_map(p.result) != p.entry_map(record.name) ||
                 p.locals.is_empty() || p.locals[0].name != "self" ||
                 value.exclusive_root != p.map_lender(p.locals[0],type_args(value.ty)[1],p.entry_map(record.name)) {
@@ -475,7 +484,8 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
             setup.push("let span = ${value.slice_span}; ")
             text = "tt_vec(tt_view(${value.slice_origin}, span)), tt_offset: span.start"
         }
-        if pattern.starts_with("&mut ") && !copy_scalar(pointee(pattern)) && !mutable_slice(pattern) && !record.tuple {
+        if pattern.starts_with("&mut ") && !copy_scalar(pointee(pattern)) && !mutable_slice(pattern) &&
+            !record.tuple && !p.scalar_loan_field(record, field) {
             if p.record(pointee(value.ty)).is_none() && !value.ty.starts_with("&mut dyn ") {
                 fail error_at(key, "unsupported mutable field target")
             }

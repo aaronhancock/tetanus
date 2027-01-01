@@ -1,10 +1,32 @@
 struct Pair(i32, i32);
 
+#[derive(Clone, Copy)]
+struct Score { value: u32 }
+
+impl Score {
+    fn increment(&mut self) { self.value += 1; }
+}
+
+struct ScoreLoan<'a> { score: &'a mut Score }
+
+impl<'a> ScoreLoan<'a> {
+    fn increment(&mut self) { self.score.increment(); }
+}
+
+fn increment_twice(score: &mut Score) {
+    let mut loan = Some(ScoreLoan { score });
+    if let Some(value) = loan.as_mut() { value.increment(); }
+    if let Some(value) = loan.as_mut() { value.increment(); }
+}
+
 fn even(n: i32) -> Option<i32> {
     if n % 2 == 0 { Some(n) } else { None }
 }
 
 fn main() {
+    let mut score = Score { value: 40 };
+    increment_twice(&mut score);
+    assert_eq!(score.value, 42);
     let a = Some(8).map(even).flatten().map_or(0, |n| n + 1);
     let b = Some(3).and_then(even).or(Some(4)).unwrap();
     let c = None::<i32>.or_else(|| Some(11)).unwrap();
