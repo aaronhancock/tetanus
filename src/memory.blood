@@ -60,6 +60,12 @@ fn optional_split_item(ty: str) -> str {
 
 fn mutable_slice(ty: str) -> bool { ty.starts_with("&mut [") && !ty.contains(";") }
 
+fn Parser.byte_slice_lender(p: Parser, input: str, result: str) -> bool {
+    if !input.starts_with("&mut ") { return false }
+    if result == "&mut [u8]" && borrowed_byte_slots(input) { return true }
+    (result == "&mut [u8]" || result == "&mut [#MaybeUninit<u8>]") && p.byte_record_field(input) != ""
+}
+
 // Returning an entire exclusive input uses the caller's place directly.
 // The body must prove identity before we can omit a Blood return value.
 fn Function.returns_input(f: Function) -> bool {
@@ -91,7 +97,10 @@ fn Parser.split_parameter(p: Parser, f: Function, at: lex.Token) -> str fails { 
                     }
                 }
             }
-            if b.ty == f.result || element(pointee(b.ty)) == item || byte_slot_reborrow(b.ty, f.result) {
+            if p.byte_slice_lender(b.ty, f.result) {
+                if origin != "" { fail error_at(at, "ambiguous mutable slice origin") }
+                origin = "raw_${b.code}"
+            } else if b.ty == f.result || element(pointee(b.ty)) == item || byte_slot_reborrow(b.ty, f.result) {
                 if origin != "" { fail error_at(at, "ambiguous mutable slice origin") }
                 origin = b.code.clone()
             } else if p.record(pointee(b.ty)) is .Some(index) {
@@ -131,6 +140,9 @@ fn Parser.split_parameter(p: Parser, f: Function, at: lex.Token) -> str fails { 
 // Return a checked span into the unique input. A local buffer cannot
 // become the caller's backing storage, even when the element types agree.
 fn Parser.return_span(p: Parser, value: Expr, at: lex.Token) -> str fails { Diagnostic } {
+    if p.result == "&mut [#MaybeUninit<u8>]" && value.byte_backing is .Some(pair) && pair.bytes != "" && pair.bytes == p.split_origin {
+        return slice_bounds(value)
+    }
     if p.split_origin == "" || slice_root(value) != p.split_origin {
         fail error_at(at, "mutable slice must refer to its backing input")
     }
@@ -148,6 +160,11 @@ fn Parser.return_span(p: Parser, value: Expr, at: lex.Token) -> str fails { Diag
 
 fn slice_root(v: Expr) -> str {
     if v.slice_origin != "" { return v.slice_origin.clone() }
+    v.code.clone()
+}
+
+fn slice_lender(v: Expr) -> str {
+    if !v.named_place && v.slice_parent != "" { return v.slice_parent.clone() }
     v.code.clone()
 }
 
@@ -175,6 +192,7 @@ fn Parser.check_backing(p: Parser, root: str, at: lex.Token) fails { Diagnostic 
     for b in p.locals {
         if b.name == "" { continue }
         if b.code == root { return }
+        if b.byte_backing is .Some(pair) && root != "" && byte_backing_root(pair) == root { return }
         if root.starts_with("${b.code}.f_") && p.record(pointee(b.ty)) is .Some(index) {
             for f in p.records[index].fields {
                 if root == "${b.code}.f_${f.name}" && f.ty.starts_with("[") && !slice_type(f.ty) { return }
@@ -222,7 +240,7 @@ fn Parser.slice_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails {
     let mid = p.arg_code("usize")?
     p.finish_args()?
     Expr { code: "tt_split_span(${slice_bounds(recv)}, $mid)", ty: "(&mut [$item], &mut [$item])",
-           slice_origin: root, slice_parent: recv.code.clone() }
+           slice_origin: root, slice_parent: slice_lender(recv) }
 }
 
 fn Parser.raw_slice(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
@@ -283,8 +301,18 @@ fn Parser.optional_split_pair(mut p: Parser, head: Expr, item: str, at: lex.Toke
 // a checked range, reborrowing the root at access time. Named views prohibit
 // access to their parent for the duration of the loan.
 fn Parser.reserve_slice(mut p: Parser, root: str, last: u64) {
-    if root != "" && last != 0 {
-        p.locals.push(Binding { name: "", code: root.clone(), ty: "()", loan_end: last, range_reservation: true })
+    if last == 0 { return }
+    let current = root.clone()
+    let bound = p.locals.len()
+    while current != "" {
+        p.locals.push(Binding { name: "", code: current.clone(), ty: "()", loan_end: last, range_reservation: true })
+        // Follow earlier bindings rather than the temporary reservations.
+        let parent = for i in 0..bound {
+            if p.locals[i].code == current && p.locals[i].range_parent != "" { break i }
+        } else { std.u64.MAX }
+        if parent == std.u64.MAX { break }
+        current = p.locals[parent].range_parent.clone()
+        bound = parent
     }
 }
 
@@ -298,12 +326,16 @@ struct ByteBacking {
     legacy: str = "false",
 }
 
+fn byte_backing_root(backing: ByteBacking) -> str {
+    if backing.bytes != "" { backing.bytes.clone() } else { backing.slots.clone() }
+}
+
 fn borrowed_byte_slots(ty: str) -> bool {
     ty == "&[#MaybeUninit<u8>]" || ty == "&mut [#MaybeUninit<u8>]"
 }
 
 fn byte_slots_view_input(ty: str, result: str) -> bool {
-    borrowed_byte_slots(ty) && result == "&[u8]"
+    borrowed_byte_slots(ty) && (result == "&[u8]" || (ty.starts_with("&mut ") && result == "&mut [u8]"))
 }
 
 fn Parser.byte_slots_input(p: Parser, ty: str, result: str) -> bool {
@@ -364,7 +396,7 @@ fn Parser.byte_record_argument(p: Parser, value: Expr, ty: str, result: str, at:
     let bytes = backing.bytes.clone()
     let slots = backing.slots.clone()
     let valid = backing.valid.clone()
-    if bytes == "" && result == "&[u8]" {
+    if bytes == "" && (result == "&[u8]" || result == "&mut [u8]") {
         fail error_at(at, "a borrowed byte prefix requires contiguous byte backing")
     }
     let empty = "empty_backing_${p.pos}"
@@ -389,7 +421,7 @@ fn Parser.byte_record_slice(p: Parser, recv: Expr, span: str, at: lex.Token) -> 
     let backing = p.byte_record_backing(recv, at)?
     let writable = recv.ty.starts_with("&mut ") || (!is_ref(recv.ty) && recv.writable)
     let ty = if writable { "&mut [#MaybeUninit<u8>]" } else { "&[#MaybeUninit<u8>]" }
-    Expr { code: span.clone(), ty, writable, slice_span: span.clone(),
+    Expr { code: span.clone(), ty, writable, slice_span: span.clone(), slice_parent: recv.code.clone(),
         byte_backing: .Some(move backing), roots: borrow_roots(recv) }
 }
 
@@ -397,7 +429,7 @@ priv fn Parser.bind_range(mut p: Parser, name: str, ty: str, value: Expr, span: 
     if name == "_" { return }
     let root = value.slice_origin
     p.locals.push(Binding { name: name.clone(), ty: ty.clone(), code: "tt_view($root, $span)",
-                            slice_origin: root.clone(), slice_span: span.clone() })
+                            slice_origin: root.clone(), slice_span: span.clone(), range_parent: value.slice_parent.clone() })
 }
 
 fn Parser.bind_slice(mut p: Parser, value: Expr, name: str, at: lex.Token) -> str fails { Diagnostic } {
@@ -426,14 +458,20 @@ fn Parser.bind_pair(mut p: Parser, value: Expr, names: Vec<str>, at: lex.Token) 
 
 fn memory_support(code: str) -> str {
     let out = ""
-    if code.contains("tt_byte_prefix(") {
+    if code.contains("tt_byte_prefix(") || code.contains("tt_checked_prefix(") {
         out.push(r#"
 fn tt_byte_prefix(bytes: [u8], valid: [bool], initialized: bool, legacy: bool, span: TtSpan) -> [u8] from { bytes } {
+    let range = tt_checked_prefix(bytes, valid, initialized, legacy, span)
+    bytes[range.start..range.end]
+}
+
+fn tt_checked_prefix(bytes: [u8], valid: [bool], initialized: bool, legacy: bool, span: TtSpan) -> TtSpan {
+    assert span.start <= span.end && span.end <= bytes.len()
     assert !legacy
     if !initialized {
         for i in span.start..span.end { assert valid[i] }
     }
-    bytes[span.start..span.end]
+    span
 }
 "#)
     }

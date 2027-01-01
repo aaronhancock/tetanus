@@ -186,7 +186,43 @@ struct Buffer<'a>""",
     '    let view = fresh.filled();\n    println!("{} {}", view[0], view[1]);',
 )
 
+BORROWED_BYTE_MUTABLE = BORROWED_BYTE_PREFIX.replace(
+    "struct Buffer<'a>", """unsafe fn mutable_slot_bytes(data: &mut [MaybeUninit<u8>]) -> &mut [u8] {
+    unsafe { &mut *(data as *mut [MaybeUninit<u8>] as *mut [u8]) }
+}
+struct Buffer<'a>""",
+).replace(
+    "    fn remaining", """    fn filled_mut(&mut self) -> &mut [u8] {
+        let prefix = &mut self.data[..self.filled];
+        unsafe { mutable_slot_bytes(prefix) }
+    }
+    fn unfilled_mut(&mut self) -> &mut [MaybeUninit<u8>] {
+        &mut self.data[self.filled..]
+    }
+    fn take(&mut self, n: usize) -> Buffer<'_> {
+        let n = std::cmp::min(self.remaining(), n);
+        Buffer::fresh(&mut self.unfilled_mut()[..n])
+    }
+    fn remaining""",
+).replace(
+    "    let prefix = raw.filled();", """    let whole = raw.filled_mut();
+    let nested = &mut whole[1..];
+    nested[0] = 66;
+    let prefix = raw.filled();""",
+).replace(
+    "    fresh.push(73);", """    let filled = fresh.filled_mut();
+    filled[0] = 73;
+    let mut tail = fresh.take(1);
+    tail.push(92);
+    let mut next = fresh.take(1);
+    next.push(18);""",
+).replace(
+    '    println!("{} {}", view[0], view[1]);',
+    '    println!("{} {}", view[0], view.len());',
+)
+
 VALID = {
+    "mutable_byte_ranges_write_through": BORROWED_BYTE_MUTABLE,
     "checked_byte_prefix_borrows_original_storage": BORROWED_BYTE_PREFIX,
     "borrowed_byte_record_writes_through": BORROWED_BYTE_RECORD,
     "initialized_byte_view_updates_backing": INITIALIZED_BYTE_VIEW,
@@ -591,6 +627,15 @@ fn main() {
 """,
 }
 INVALID = {
+    "nested_byte_range_blocks_receiver_mutation": BORROWED_BYTE_MUTABLE.replace(
+        "    nested[0] = 66;", "    raw.push(9);\n    nested[0] = 66;",
+    ),
+    "nested_byte_range_blocks_parent_mutation": BORROWED_BYTE_MUTABLE.replace(
+        "    nested[0] = 66;", "    whole[0] = 9;\n    nested[0] = 66;",
+    ),
+    "returned_byte_record_blocks_parent_mutation": BORROWED_BYTE_MUTABLE.replace(
+        "    tail.push(92);", "    fresh.push(9);\n    tail.push(92);",
+    ),
     "filled_prefix_blocks_receiver_mutation": BORROWED_BYTE_PREFIX.replace(
         "    let prefix = raw.filled();", "    let prefix = raw.filled();\n    raw.push(9);",
     ),

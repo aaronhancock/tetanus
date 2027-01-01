@@ -482,6 +482,11 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         p.locals[i].slice_span = slot.clone()
         p.locals[i].roots = roots.clone()
         p.locals[i].loan_end = last
+        if mutable_slice(value.ty) {
+            p.locals[i].range_parent = value.slice_parent.clone()
+            p.reserve_slice(value.slice_parent, last)
+            for root in roots { p.reserve_slice(root, last) }
+        }
         return "let $slot = ${slice_bounds(value)}"
     }
     if value.slice_binding != "" && value.ty.starts_with("&mut ") {
@@ -561,6 +566,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         return "let $input: [Option<u8>; $n] = ${value.code}; let $code: [u8; $n] = [0u8; $n]; let $valid: [bool; $n] = [false; $n]; for i in 0..${n}u64 { if $input[i] is .Some(byte) { $code[i] = byte; $valid[i] = true } }"
     }
     p.locals[p.locals.len()-1].native_record_option = value.native_record_option
+    if p.byte_record_field(value.ty) != "" { p.locals[p.locals.len()-1].byte_backing = value.byte_backing.clone() }
     if !writable { p.locals[p.locals.len()-1].pinned_suffix = value.pinned_suffix.clone() }
     if !p.borrow_aliases.is_empty() && p.tokens[type_start-1].text == ":" && p.record(value.ty).is_some() {
         p.locals[p.locals.len()-1].type_lifetimes = p.type_lifetimes(type_start)
@@ -617,6 +623,8 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
             for root in value.roots { p.reserve_slice(root.split(".")[0], last) }
         }
         if !is_ref(value.ty) && p.byte_record_field(value.ty) != "" {
+            p.locals[i].range_parent = value.slice_parent.clone()
+            p.reserve_slice(value.slice_parent, last)
             for root in value.roots { p.reserve_slice(root.split(".")[0], last) }
         }
         if is_ref(value.ty) && value.field_loans.len() == 1 {
@@ -637,6 +645,7 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
         let i = p.locals.len()-1
         let last = p.last_local_use(name)
         p.locals[i].slice_origin = value.slice_origin.clone()
+        if wide_ptr(value.ty) { p.locals[i].byte_backing = value.byte_backing.clone() }
         p.locals[i].shared_owner = value.slice_origin.split(".")[0].clone()
         p.locals[i].loan_end = last
         return "let $code = ${value.code}"
@@ -1038,6 +1047,8 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
     let begin = p.pos
     let exclusive_root = ""
     let returns_span = false
+    let span_parent = ""
+    let span_backing: Option<ByteBacking> = .None
     let moved_place = ""
     let roots: Vec<str> = []
     let loans: Vec<VariantLoan> = []
@@ -1239,13 +1250,15 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
                     exclusive_root = value.exclusive_root.clone()
                 }
                 source = value.slice_origin.clone()
+                span_parent = value.slice_parent.clone()
+                span_backing = value.byte_backing.clone()
                 if !p.copy_capture(value.ty) && !is_ref(value.ty) {
                     for i in 0..base {
                         let b = p.locals[i]
                         if b.code == value.code && !b.writable { moved_place = b.code.clone(); break }
                     }
                 }
-                if tracked_reference(value.ty) {
+                if tracked_reference(value.ty) || (mutable_slice(value.ty) && span_backing.is_some()) {
                     roots = borrow_roots(value)
                     if p.depth == 1 {
                         for field in p.regions.fields {
@@ -1329,15 +1342,20 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
     p.depth -= 1
     out.push("${p.indent()}}")
     if returns_span {
+        if borrowed_byte_slots(ty) && span_backing.is_some() {
+            return Expr { code: "($out)", ty, slice_span: "($out)", block_like: true, writable: true,
+                          roots, byte_backing: span_backing, slice_parent: span_parent }
+        }
         if !mutable_slice(ty) {
             let span = "($out)"
             return Expr { code: fixed_view(source, span, pointee(ty)), ty, slice_origin: source.clone(),
                           slice_span: span, block_like: true, roots: [source.split(".")[0].clone()] }
         }
         return Expr { code: "tt_view($source, ($out))", ty, slice_origin: source,
-                      slice_span: "($out)", block_like: true }
+                      slice_span: "($out)", block_like: true, roots, slice_parent: span_parent }
     }
-    Expr { code: out, ty, block_like: true, slice_origin: source, roots, moved_place, exclusive_root }
+    Expr { code: out, ty, block_like: true, slice_origin: source, roots, moved_place, exclusive_root,
+           byte_backing: span_backing, slice_parent: span_parent }
 }
 
 fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {

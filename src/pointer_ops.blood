@@ -19,6 +19,10 @@ fn Parser.slice_pointer(p: Parser, source: Expr, target: str, at: lex.Token) -> 
     if wide_ptr(source.ty) {
         let initialized_slots = source.ty == "#WideMut<u8>" && target == "#WideMut<#MaybeUninit<u8>>" &&
             p.initialized_byte_backing(source.slice_origin)
+        if source.ty == "#WideMut<#MaybeUninit<u8>>" && target == "#WideMut<u8>" && source.byte_backing is .Some(pair) {
+            return Expr { code: source.code.clone(), ty: target.clone(), slice_origin: pair.bytes.clone(),
+                byte_backing: source.byte_backing.clone(), slice_parent: source.slice_parent.clone(), roots: borrow_roots(source) }
+        }
         if !initialized_slots { require_type(at, item, type_args(source.ty)[0])? }
         if mutable && !source.ty.starts_with("#WideMut<") { fail error_at(at, "expected writable slice storage") }
         return Expr { code: source.code.clone(), ty: target.clone(), slice_origin: source.slice_origin.clone() }
@@ -28,9 +32,10 @@ fn Parser.slice_pointer(p: Parser, source: Expr, target: str, at: lex.Token) -> 
     }
     if mutable && !source.ty.starts_with("&mut ") { fail error_at(at, "mutable pointer requires a mutable reference") }
     require_type(at, item, element(pointee(source.ty)))?
-    let root = slice_root(source)
+    let root = if source.byte_backing is .Some(pair) && pair.bytes != "" { pair.bytes.clone() } else { slice_root(source) }
     p.check_backing(root, at)?
-    Expr { code: "tt_cursor(${slice_bounds(source)})", ty: target.clone(), slice_origin: root }
+    Expr { code: "tt_cursor(${slice_bounds(source)})", ty: target.clone(), slice_origin: root,
+        byte_backing: source.byte_backing.clone(), slice_parent: source.slice_parent.clone(), roots: borrow_roots(source) }
 }
 
 fn thin_pointer(source: Expr, item: str, mutable: bool, at: lex.Token) -> Expr fails { Diagnostic } {

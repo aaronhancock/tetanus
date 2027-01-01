@@ -335,6 +335,8 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     }
     let args: Vec<str> = []
     let slice_origin = ""
+    let byte_parent = ""
+    let slot_result: Option<ByteBacking> = .None
     let slice_window = ""
     let roots: Vec<str> = []
     let object_mark = p.reservations.len()
@@ -379,6 +381,16 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if shared_slice(f.result) && p.byte_record_field(ty) != "" &&
             f.regions.outlives(f.regions.inputs[0].1, f.regions.output) && !roots.contains(v.code) {
             roots.push(v.code.clone())
+        }
+        if p.byte_slice_lender(ty, f.result) && f.regions.outlives(f.regions.inputs[0].1, f.regions.output) {
+            let backing = p.byte_record_backing(v, at)?
+            slice_origin = byte_backing_root(backing)
+            byte_parent = slice_lender(v)
+            if borrowed_byte_slots(f.result) { slot_result = .Some(move backing) }
+        }
+        if p.byte_record_field(f.result) != "" && p.byte_record_field(ty) != "" && ty.starts_with("&mut ") &&
+            !f.regions.output_args.is_empty() && f.regions.outlives(f.regions.inputs[0].1, f.regions.output_args[0]) {
+            byte_parent = slice_lender(v)
         }
         let pinned_exclusive = p.hold_pin_argument(ty, v, f.result, roots)
         if pinned_exclusive != "" { exclusive_root = pinned_exclusive.clone() }
@@ -611,7 +623,12 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             if taken != value.code { p.transfer_local(value.code); value.code = taken }
         }
         if ty == "TcpStream" || arc_owner(ty) { p.transfer_local(value.code) }
-        if ((split_result(f.result) || optional_split_item(f.result) != "") && mutable_slice(ty)) || (mutable_slice(f.result) &&
+        if p.byte_slice_lender(ty, f.result) && f.regions.outlives(f.regions.inputs[i].1, f.regions.output) {
+            let backing = p.byte_record_backing(value, at)?
+            slice_origin = byte_backing_root(backing)
+            byte_parent = slice_lender(value)
+            if borrowed_byte_slots(f.result) { slot_result = .Some(move backing) }
+        } else if ((split_result(f.result) || optional_split_item(f.result) != "") && mutable_slice(ty)) || (mutable_slice(f.result) &&
             ty.starts_with("&mut [") && f.regions.outlives(f.regions.inputs[i].1, f.regions.output)) {
             if value.slice_span != "" {
                 let full = for b in p.locals {
@@ -780,6 +797,16 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             return Expr { code: "({ let slot_${p.pos} = $span; $slot })", ty: result.clone(), writable: true,
                           entry_setup: "let slot_${p.pos} = $span", entry_slot: slot, exclusive_root: slice_origin }
         }
+        if byte_parent != "" {
+            if object_setup != "" { span = "({ ${object_setup}$span })" }
+            if slot_result.is_some() {
+                if !roots.contains(byte_parent) { roots.push(byte_parent.clone()) }
+                return Expr { code: span.clone(), ty: result.clone(), writable: true, slice_span: span,
+                    slice_parent: byte_parent, byte_backing: slot_result, roots }
+            }
+            return Expr { code: "({ let part = $span; tt_view($slice_origin, part) })", ty: result.clone(),
+                slice_origin: slice_origin.clone(), slice_span: span, slice_parent: byte_parent }
+        }
         if slice_window != "" {
             span = "({ ${object_setup}let result = $span; tt_subrange($slice_window, result.start, result.end) })"
         }
@@ -789,7 +816,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     if pointer_contract.starts_with("#FnPtrStatic") || (f.regions.output == "'static" && loan_input == std.u64.MAX) { roots = ["#static"] }
     let invoke = "$code(${std.text.join(args, ", ")})$suffix"
     if object_setup != "" { invoke = "({ ${object_setup}let answer = $invoke; ${restore}answer })" }
-    Expr { code: invoke, ty: result.clone(), roots, slice_origin, exclusive_root,
+    Expr { code: invoke, ty: result.clone(), roots, slice_origin, exclusive_root, slice_parent: byte_parent,
            opaque_iterator: result.starts_with("#Sequence<") && reference_collection(result),
            temporary_callable: result.starts_with("Box<#Callable") }
 }

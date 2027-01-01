@@ -715,6 +715,12 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         if integer_pointer(v.ty) { fail error_at(t, "cannot dereference an integer address without a backing allocation") }
         if wide_ptr(v.ty) {
             if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
+            if v.ty == "#WideMut<u8>" && v.byte_backing is .Some(b) {
+                let span = "tt_checked_prefix(${b.bytes}, ${b.valid}, ${b.initialized}, ${b.legacy}, ${v.code})"
+                return Expr { code: "tt_view(${b.bytes}, $span)", ty: "[u8]", writable: true,
+                    slice_origin: b.bytes.clone(), slice_span: span, slice_parent: slice_lender(v),
+                    roots: borrow_roots(v) }
+            }
             return Expr { code: "tt_view(${v.slice_origin}, ${v.code})", ty: "[${type_args(v.ty)[0]}]",
                           writable: v.ty.starts_with("#WideMut<"), slice_origin: v.slice_origin.clone(),
                           slice_span: v.code.clone(), slice_parent: v.code.clone(), roots: [v.slice_origin.clone()] }
@@ -1326,10 +1332,10 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str) -> Expr fails { Diagnost
         } else if first != "" { span = "tt_advance($span, $first)" }
         if item == "#MaybeUninit<u8>" && v.byte_backing.is_some() && v.slice_span != "" {
             return Expr { code: span.clone(), ty: slice, writable, roots: borrow_roots(v),
-                slice_span: span, byte_backing: v.byte_backing.clone() }
+                slice_span: span, byte_backing: v.byte_backing.clone(), slice_parent: slice_lender(v) }
         }
         return Expr { code: "$source[$first..$last]", ty: slice, writable, roots: borrow_roots(v),
-                      slice_origin: slice_root(v), slice_span: span, slice_parent: v.code.clone() }
+                      slice_origin: slice_root(v), slice_span: span, slice_parent: slice_lender(v) }
     }
     Expr { code: "$source[$first..$last]", ty: slice, roots: borrow_roots(v) }
 }
