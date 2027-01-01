@@ -17,6 +17,40 @@ FACTORY = """
 """
 
 PROGRAMS = {
+    "fuse_stops_polling_after_none": """
+        struct Counter { polls: i32 }
+        impl Iterator for Counter {
+            type Item = i32;
+            fn next(&mut self) -> Option<i32> {
+                self.polls += 1;
+                println!("poll {}", self.polls);
+                if self.polls == 2 { None } else { Some(self.polls) }
+            }
+        }
+        fn main() {
+            let mut iterator: std::iter::Fuse<Counter> = Counter { polls: 0 }.fuse();
+            println!("{}", iterator.next().unwrap());
+            println!("{}", iterator.next().is_none());
+            println!("{}", iterator.next().is_none());
+        }
+    """,
+    "fuse_specializes_for_fused_iterator": """
+        struct Exhausted { polls: i32 }
+        impl Iterator for Exhausted {
+            type Item = i32;
+            fn next(&mut self) -> Option<i32> {
+                self.polls += 1;
+                println!("poll {}", self.polls);
+                None
+            }
+        }
+        impl std::iter::FusedIterator for Exhausted {}
+        fn main() {
+            let mut iterator = Exhausted { polls: 0 }.fuse();
+            let _ = iterator.next();
+            let _ = iterator.next();
+        }
+    """,
     "borrowed_read_bytes_in_generic_record": """
         use std::io::{self, Read};
 

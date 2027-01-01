@@ -299,6 +299,9 @@ fn check_late_bound_arguments(f: Function, at: lex.Token) fails { Diagnostic } {
 fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr>, hint: str,
                            owner: str, interface: str, item: u64 = std.u64.MAX, pointer_contract: str = "") -> Expr fails { Diagnostic } {
     let f = p.functions[index].clone()
+    if p.descriptions.contains(index) && !(for b in p.imported {
+        if b.ty == "#ErrorTrait" && b.private_scope == at.scope { break true }
+    } else { false }) { fail error_at(at,"import std::error::Error to use description") }
     if p.const_context && !f.const_fn { fail error_at(at, "non-const call in const function") }
     if f.unsafe_fn && p.unsafe_depth == 0 { fail error_at(at, "unsafe function call outside unsafe block") }
     if f.private_scope != "" && f.private_scope != "crate" && at.scope != f.private_scope && !at.scope.starts_with("${f.private_scope}::") {

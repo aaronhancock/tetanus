@@ -22,17 +22,26 @@ fn Parser.error_impl(mut p: Parser) fails { Diagnostic } {
     p.error_impls.push(p.implements.len())
     p.implements.push("$owner:Error")
     p.expect("{")?
-    if !p.eat("}") {
+    while !p.eat("}") {
+        let _ = p.attributes()?
         p.expect("fn")?
-        if !p.at("source") { fail p.error("unsupported Error method") }
+        let description = p.at("description")
+        if !description && !p.at("source") { fail p.error("unsupported Error method") }
         p.owner = owner.clone()
         p.signature()?
         p.owner = ""
         let f = p.functions[p.functions.len()-1]
-        if f.params.len() != 1 || f.params[0].ty != "&$owner" || f.result != "Option<#Error>" {
+        if f.params.len() != 1 || f.params[0].name != "self" || f.params[0].ty != "&$owner" || !f.generic.is_empty() {
+            fail p.error("expected an Error method with a shared receiver")
+        }
+        if description {
+            p.descriptions.push(p.functions.len()-1)
+            if f.result != "&str" || (f.regions.output != "'static" && f.regions.output != f.regions.inputs[0].1) {
+                fail p.error("expected description(&self) returning a borrowed str")
+            }
+        } else if f.result != "Option<#Error>" {
             fail p.error("expected source(&self) returning an optional error reference")
         }
-        p.expect("}")?
     }
 }
 

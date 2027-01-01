@@ -674,7 +674,26 @@ fn main() {
 }
 """
 
-ACCEPT = [wrapped_map_entries, owned_and_mutable_map_iterators, typed_btree_iterators, btree_method_borrow_predicate, borrowed_key_index_mut, opaque_ordered_range, ordered_range_forward_return, ordered_map, ordered_map_borrow, ordered_map_lookup, nested_reborrow, disjoint_update, heap, temporary_conditions, mutable_callbacks, callback_context, nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
+ordered_set = """
+use std::collections::BTreeSet;
+fn main() {
+    let mut set = BTreeSet::new();
+    println!("{}", set.insert(String::from("gamma")));
+    println!("{}", set.insert(String::from("alpha")));
+    println!("{}", set.insert(String::from("gamma")));
+    println!("{}", set.insert(String::from("beta")));
+    for key in &set {
+        println!("{}", key);
+    }
+    let key = String::from("beta");
+    println!("{} {} {}", set.len(), set.contains(&key), set.remove(&key));
+    for key in set {
+        println!("owned {}", key);
+    }
+}
+"""
+
+ACCEPT = [ordered_set, wrapped_map_entries, owned_and_mutable_map_iterators, typed_btree_iterators, btree_method_borrow_predicate, borrowed_key_index_mut, opaque_ordered_range, ordered_range_forward_return, ordered_map, ordered_map_borrow, ordered_map_lookup, nested_reborrow, disjoint_update, heap, temporary_conditions, mutable_callbacks, callback_context, nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
           reassign, wrappers, sharing, typed, array_keys, large_keys]
 
 REJECT = {
@@ -752,6 +771,11 @@ fn main(){let m=std::collections::BTreeMap::<String,i32>::new(); for _ in m.rang
 REJECT["ordered_map_float_key"] = """
 use std::collections::BTreeMap;
 fn main() { let mut map = BTreeMap::new(); map.insert(1.0f32, 2i32); }
+"""
+REJECT["ordered_set_key_without_ord"] = """
+use std::collections::BTreeSet;
+struct Key { value: i32 }
+fn main() { let mut set = BTreeSet::new(); set.insert(Key { value: 7 }); }
 """
 REJECT["ordered_map_escaping_value"] = """
 use std::collections::BTreeMap;

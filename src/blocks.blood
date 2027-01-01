@@ -1192,7 +1192,7 @@ priv fn Parser.finish_declarations(mut p: Parser, code: str, declarations: Vec<(
         }
         let local = p.locals[index].clone()
         if local.ty == "#dropped" {
-            if !local.dropped_ty.starts_with("Option<Arc<") && !local.dropped_ty.starts_with("#BTreeMap<") &&
+            if !local.dropped_ty.starts_with("Option<Arc<") && !local.dropped_ty.starts_with("#BTreeMap<") && !local.dropped_ty.starts_with("#BTreeSet<") &&
                 p.option_cell_cleanup(local.dropped_ty, local.code) == "" { continue }
             local.ty = local.dropped_ty.clone()
         }
@@ -1209,6 +1209,8 @@ priv fn Parser.finish_declarations(mut p: Parser, code: str, declarations: Vec<(
         } else if local.ty.starts_with("Vec<") {
             // An unused closure can determine the type without emitting a push.
             out.push("<${blood_type(element(local.ty))}>")
+        } else if local.ty.starts_with("#BTreeSet<") {
+            out.push("<${blood_type(type_args(local.ty)[0])}, ()>")
         } else if local.ty.starts_with("#BTreeMap<") {
             out.push("<${std.text.join([blood_type(item) for item in type_args(local.ty)], ", ")}>")
         } else {
@@ -1674,6 +1676,11 @@ fn Parser.loop_statement(mut p: Parser) -> str fails { Diagnostic } {
         }
         let first = p.expression(0, range_hint)?
         if hidden_iterator(first.ty) { first.ty = type_args(first.ty)[0].clone() }
+        if first.ty.starts_with("&#BTreeSet<") {
+            first = p.tree_cursor(first,"tt_btree_all(${first.code})","#TreeKeys")
+        } else if first.ty.starts_with("#BTreeSet<") {
+            first.ty = compound("#TreeIntoKeys",[type_args(first.ty)[0].clone(),"()"])
+        }
         if owned_tree_cursor(first.ty) || first.ty.starts_with("#TreeCursor<") {
             return p.tree_cursor_loop([IterPattern { name, writable, deref }], first, start)?
         }

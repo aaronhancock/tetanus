@@ -182,6 +182,7 @@ fn blood_type(ty: str) -> str {
         let item = blood_type(type_args(ty)[0])
         return "($item, $item, bool)"
     }
+    if ty.starts_with("#Fuse<") { return "(${blood_type(type_args(ty)[0])}, bool)" }
     if ty.starts_with("#IoBytes<") { return "(${blood_type(type_args(ty)[0])}, u64)" }
     if shared_slice_cursor(ty) { return "([${blood_type(pointee(type_args(ty)[0]))}], u64)" }
     if ty.starts_with("#SliceIter<") { return "(Vec<${blood_type(pointee(type_args(ty)[0]))}>, u64)" }
@@ -220,6 +221,7 @@ fn blood_type(ty: str) -> str {
         if base == "#TreeEntry" { return "TtBTreeEntry<${args[0]}>" }
         if base == "#TreeVacantEntry" { return "(${args[0]}, u64)" }
         if base == "#TreeOccupiedEntry" { return "u64" }
+        if base == "#BTreeSet" { return "TtBTreeMap<${args[0]}, ()>" }
         if base == "#BTreeMap" { return compound("TtBTreeMap", args) }
         if owned_tree_cursor(ty) { return compound("TtBTreeMap", args) }
         if mutable_tree_cursor(ty) { return "u64" }
@@ -363,6 +365,13 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
         if kind == "Range" || kind == "Keys" || kind == "Values" || kind == "ValuesMut" || kind == "IterMut" { args.push("#Tree$kind") }
         else if kind != "Iter" { fail p.error("unsupported btree_map type '$kind'") }
         return compound("#TreeCursor", args)
+    }
+    if (p.at("BTreeSet") && p.ordered_map_imported(p.tokens[p.pos].scope,"#BTreeSet")) ||
+        (p.at("std") && sequence_at(p.tokens,p.pos+1,["::","collections","::","BTreeSet"])) {
+        p.pos += if p.at("std") { 5 } else { 1 }
+        let args = p.type_list()?
+        if args.len() != 1 { fail p.error("BTreeSet requires one key type") }
+        return compound("#BTreeSet",args)
     }
     if (p.at("BTreeMap") && p.ordered_map_imported(p.tokens[p.pos].scope)) ||
         (p.at("std") && sequence_at(p.tokens, p.pos+1, ["::", "collections", "::", "BTreeMap"])) {
@@ -508,6 +517,7 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
         if args.len() != 1 { fail p.error("slice iterator requires one element type") }
         return "#SliceIter<$mode${args[0]}>"
     }
+    if (p.at("std") || p.at("core")) && sequence_at(p.tokens,p.pos+1,["::","iter","::","Fuse"]) { p.pos += 2 }
     if p.at("iter") && p.tokens[p.pos+1].text == "::" { return p.concrete_iterator_type()? }
     if p.eat("(") {
         if p.eat(")") { return "()" }
@@ -726,7 +736,7 @@ fn Parser.type_inner(mut p: Parser, width: u64) -> str fails { Diagnostic } {
 fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
     if ty.starts_with("#uint") && neon_type(ty[1..]) { return }
     if ty == "#RangeFull" || ty == "#BoundConst<u8>" { return }
-    if ty == "#Waker" { return }
+    if ty == "#Waker" || ty == "Box<str>" { return }
     if unsafe_cell(ty) {
         let item = type_args(ty)[0]
         if !atomic_type(item) && !unsafe_cell_scalar(item) && item != "#MaybeUninit<#Waker>" && !cell_option(item) {
@@ -759,7 +769,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
         if arg == "str" || arg.starts_with("#FnPtr<") { return }
         return p.validate_type(arg)?
     }
-    if ty.starts_with("#IoBytes<") || ty.starts_with("#SliceIter<") || ty.starts_with("#Iter<") || ty.starts_with("#Range<") { return p.validate_type(type_args(ty)[0])? }
+    if ty.starts_with("#Fuse<") || ty.starts_with("#IoBytes<") || ty.starts_with("#SliceIter<") || ty.starts_with("#Iter<") || ty.starts_with("#Range<") { return p.validate_type(type_args(ty)[0])? }
     if ty.starts_with("#Sequence<") { return p.validate_type(type_args(ty)[0])? }
     if owned_tree_cursor(ty) || ty.starts_with("#TreeCursor<") || ty.starts_with("#TreeEntry<") || tree_slot(ty) {
         let args = type_args(ty)
@@ -787,6 +797,7 @@ fn Parser.validate_type(p: Parser, ty: str) fails { Diagnostic } {
     }
     if ty.starts_with("#Heap<") { let _ = heap_item(ty, p.tokens[0])?; return }
     if hash_name(type_name(ty)) { return p.validate_hash(ty)? }
+    if ty.starts_with("#BTreeSet<") { return p.validate_type(type_args(ty)[0])? }
     if ty.starts_with("#BTreeMap<") { return p.validate_ordered_map(ty)? }
     if cell_type(ty) {
         if type_args(ty).len() != 1 { fail p.error("expected one type argument") }

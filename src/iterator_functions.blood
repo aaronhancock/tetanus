@@ -111,6 +111,7 @@ fn Parser.concrete_iterator_type(mut p: Parser) -> str fails { Diagnostic } {
     p.expect("::")?
     let name = p.ident()?
     let args = p.type_list()?
+    if name == "Fuse" && args.len() == 1 { return compound("#Fuse",args) }
     if name == "Cycle" && args.len() == 1 && args[0].starts_with("#Sequence<") { return args[0].clone() }
     if name == "Chain" && args.len() == 2 && args[0] == args[1] && args[0].starts_with("#Iter<Vec<") {
         return "#Sequence<${element(type_args(args[0])[0])}>"
@@ -328,6 +329,39 @@ fn Parser.into_iterator(mut p: Parser, source: Expr, at: lex.Token) -> Expr fail
     if taken != source.code { p.move_deferred(source) }
     else if !p.copy_capture(source.ty) { p.transfer_local(source.code) }
     expr("${target_fn(p.functions[idx], idx)}(${prefix}move $taken)$suffix", p.functions[idx].result)
+}
+
+// Fuse remembers exhaustion unless Rust specializes it for FusedIterator.
+fn Parser.fuse_user(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    if p.const_context { fail error_at(at,"non-const iterator operation") }
+    p.expect("(")?
+    p.finish_args()?
+    let make = at.text == "fuse"
+    let owner = if make { recv.ty.clone() } else { type_args(pointee(recv.ty))[0].clone() }
+    if !p.user_iterator(owner) || p.needs_drop(owner)? || !recv.roots.is_empty() && make {
+        fail error_at(at,"fuse requires an owned iterator without Drop")
+    }
+    let idx = p.user_iterator_next(owner,at)?
+    let f = p.functions[idx]
+    let result = f.result.clone()
+    let item = type_args(result)[0]
+    if tracked_reference(item) || p.needs_drop(item)? { fail error_at(at,"fuse requires owned items without Drop") }
+    if make {
+        p.check_move(recv,at)?
+        if !p.copy_capture(recv.ty) { p.transfer_local(recv.code) }
+        return expr("(move ${recv.code},false)","#Fuse<$owner>")
+    }
+    let placed = recv.named_place || recv.borrowed_place
+    if placed && !recv.writable && !recv.ty.starts_with("&mut ") { fail error_at(at,"expected mutable Fuse") }
+    let state = if placed { recv.code.clone() } else { "fused_${p.pos}" }
+    let setup = if placed { "" } else { "let $state = move ${recv.code}; " }
+    let prefix = if p.cell_mode { "heap, " } else { "" }
+    let suffix = if f.io { "?" } else { "" }
+    let call = "${target_fn(f,idx)}(${prefix}mut $state.0)$suffix"
+    if p.trait_index("FusedIterator").is_none() && p.supports_bound(owner, "FusedIterator") {
+        return expr("({ $setup$call })", result)
+    }
+    expr("({ ${setup}let next: ${p.storage_type(result)?} = .None; if !$state.1 { next = $call; if next is .None { $state.1 = true } }; move next })",result)
 }
 
 fn Parser.user_iterator(p: Parser, ty: str) -> bool {

@@ -615,6 +615,9 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         if exclusive { p.mutable_place = start }
         let v = p.expression(11, pointee(hint))?
         p.mutable_place = outer_place
+        if !exclusive && v.ty == "Box<str>" && hint == "&str" {
+            return Expr { code:"(${v.code}).view()",ty:"&str",roots:borrow_roots(v),borrowed_place:true }
+        }
         if !exclusive && v.match_slot != "" && p.pos == start+1 && sequence_at(p.tokens, p.pos, ["as", "*", "const"]) {
             return Expr { code: v.code.clone(), ty: "&&mut ${pointee(v.ty)}", address_place: v.match_slot.clone() }
         }
@@ -1100,7 +1103,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             p.expect("::")?
             let at = p.take()?
             if at.text == "BinaryHeap" { p.expect("::")?; return p.heap_constructor(at, hint)? }
-            if at.text == "BTreeMap" { p.expect("::")?; return p.ordered_map_constructor(at, hint)? }
+            if at.text == "BTreeMap" || at.text == "BTreeSet" { p.expect("::")?; return p.ordered_map_constructor(at, hint)? }
             if !hash_name(at.text) { fail p.error("unknown collection") }
             return p.associated(at, hint)?
         }

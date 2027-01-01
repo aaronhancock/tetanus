@@ -1309,6 +1309,13 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             if local != "_" { p.aliases.push(Binding { name: local, code: "I", ty: "#Rev<I>" }) }
             return
         }
+        if part == "error" && name == "Error" {
+            let scope = p.tokens[p.pos-1].scope.clone()
+            let local = if p.eat("as") { p.ident()? } else { name.clone() }
+            p.expect(";")?
+            p.imported.push(Binding {name:local,code:"",ty:"#ErrorTrait",private_scope:scope})
+            return
+        }
         if part == "pin" && name == "Pin" {
             let local = if p.eat("as") { p.ident()? } else { "Pin" }
             p.expect(";")?
@@ -1319,7 +1326,7 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             (part == "iter" && (name == "FromIterator" || name == "Extend" || name == "IntoIterator" || name == "FusedIterator")) ||
             (part == "ops" && (name == "RangeBounds" || name == "Range")) ||
             (part == "slice" && name == "SliceIndex") ||
-            (part == "arch" && name == "asm") || (part == "error" && name == "Error") ||
+            (part == "arch" && name == "asm") ||
             (part == "convert" && (name == "From" || name == "Into" || name == "TryFrom" || name == "TryInto")) ||
             (part == "str" && name == "FromStr") ||
             (part == "num" && (name == "ParseIntError" || name == "ParseFloatError")) ||

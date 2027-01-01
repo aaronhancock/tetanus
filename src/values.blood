@@ -184,6 +184,7 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         return expr("tt_utf8(${v.code})", "Result<&str, Utf8Error>")
     }
     if at.text == "BinaryHeap" && p.heap_imported() { return p.heap_constructor(at, hint)? }
+    if at.text == "BTreeSet" && p.ordered_map_imported(at.scope,"#BTreeSet") { return p.ordered_map_constructor(at,hint)? }
     if at.text == "BTreeMap" && p.ordered_map_imported(at.scope) { return p.ordered_map_constructor(at, hint)? }
     if hash_name(at.text) { return p.hash_constructor(at, hint)? }
     let ty_hint = hint.clone()
@@ -427,6 +428,14 @@ priv fn Parser.shared_member(mut p: Parser, recv: Expr, target: str, at: lex.Tok
 
 fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
+    if at.text == "into_boxed_str" && recv.ty == "String" && p.tokens[p.pos+1].text == "(" {
+        p.pos += 1
+        p.expect("(")?
+        p.finish_args()?
+        p.check_move(recv,at)?
+        if recv.named_place { p.transfer_local(recv.code) }
+        return expr("Box.new(move ${recv.code})","Box<str>")
+    }
     if at.text == "bytes" && recv.ty == "&[u8]" && p.tokens[p.pos+1].text == "(" {
         let imported = for b in p.imported { if b.ty == "#StdIoRead" && b.private_scope == at.scope { break true } } else { false }
         let param = for b in p.locals { if b.code == recv.code { break b.generic_receiver.clone() } } else { "" }
@@ -843,7 +852,7 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     if ty.starts_with("#Heap<") { return p.heap_member(recv, at)? }
     if hash_name(type_name(ty)) { return p.hash_member(recv, at, hint)? }
     if tree_slot(ty) { return p.tree_entry_member(recv, at)? }
-    if ty.starts_with("#BTreeMap<") { return p.ordered_map_member(recv, at)? }
+    if ty.starts_with("#BTreeMap<") || ty.starts_with("#BTreeSet<") { return p.ordered_map_member(recv, at)? }
     let owner = if ty.starts_with("dyn ") { ty.clone() } else { type_name(ty) }
     let method_call = p.at("(") || sequence_at(p.tokens, p.pos, ["::", "<"])
     if method_call && p.function("$owner::$name") is .Some(i) {
@@ -886,6 +895,9 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         return expr("({ $body; order })", "Option<TtOrdering>")
     }
     if recv.ty == "&mut Formatter" && (name == "debug_tuple" || name == "debug_struct") { return p.debug_builder(recv, at)? }
+    if method_call && ((name == "fuse" && p.user_iterator(ty)) || (ty.starts_with("#Fuse<") && name == "next")) {
+        return p.fuse_user(recv,at)?
+    }
     if method_call && name == "rev" && p.user_iterator(ty) {
         if is_ref(recv.ty) || !p.supports_bound(ty,"DoubleEndedIterator") || p.needs_drop(ty)? {
             fail error_at(at,"rev requires an owned double-ended iterator without custom drop")

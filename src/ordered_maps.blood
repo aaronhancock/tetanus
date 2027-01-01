@@ -1,8 +1,8 @@
 namespace tetanus
 
-fn Parser.ordered_map_imported(p: Parser, scope: str) -> bool {
+fn Parser.ordered_map_imported(p: Parser, scope: str, kind:str = "#BTreeMap") -> bool {
     for b in p.imported {
-        if b.ty == "#BTreeMap" && b.private_scope == scope { return true }
+        if b.ty == kind && b.private_scope == scope { return true }
     }
     false
 }
@@ -20,7 +20,7 @@ fn Parser.tree_module(p: Parser, index: u64) -> bool {
 }
 
 fn unresolved_ordered_map(ty: str) -> bool {
-    ty.starts_with("#BTreeMap<") && type_args(ty).contains("_")
+    (ty.starts_with("#BTreeMap<") || ty.starts_with("#BTreeSet<")) && type_args(ty).contains("_")
 }
 
 // Use native Ord only where Blood's representation has Rust's order.
@@ -49,17 +49,20 @@ fn Parser.validate_ordered_map(p: Parser, ty: str) fails { Diagnostic } {
 }
 
 fn Parser.ordered_map_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
-    let ty = if hint.starts_with("#BTreeMap<") { hint.clone() } else { "#BTreeMap<_, _>" }
+    let set = at.text == "BTreeSet"
+    let kind = if set { "#BTreeSet" } else { "#BTreeMap" }
+    let ty = if hint.starts_with("$kind<") { hint.clone() } else if set { "#BTreeSet<_>" } else { "#BTreeMap<_, _>" }
     if p.at("<") {
-        ty = compound("#BTreeMap", p.type_list()?)
+        ty = compound(kind, p.type_list()?)
         p.expect("::")?
     }
-    if !unresolved_ordered_map(ty) { p.validate_ordered_map(ty)? }
+    if set && type_args(ty).len() != 1 { fail p.error("BTreeSet requires one key type") }
+    if !unresolved_ordered_map(ty) { p.validate_type(ty)? }
     let method = p.ident()?
     if method != "new" && method != "default" { fail error_at(at, "unsupported BTreeMap constructor") }
     p.expect("(")?
     p.finish_args()?
-    let args = if unresolved_ordered_map(ty) { "" } else {
+    let args = if unresolved_ordered_map(ty) { "" } else if set { "<${blood_type(type_args(ty)[0])}, ()>" } else {
         "<${std.text.join([blood_type(item) for item in type_args(ty)], ", ")}>"
     }
     expr("tt_btree_new$args()", ty)
@@ -68,12 +71,21 @@ fn Parser.ordered_map_constructor(mut p: Parser, at: lex.Token, hint: str) -> Ex
 fn Parser.ordered_map_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
     let ty = pointee(recv.ty)
     let args = type_args(ty)
+    // A set shares the ordered key store and carries unit values. Keep
+    // the Rust type and available methods distinct from those of a map.
+    let set = ty.starts_with("#BTreeSet<")
+    if set { args.push("()") }
     if args.len() != 2 { fail error_at(at, "BTreeMap requires a key and value type") }
     let code = recv.code
-    let name = at.text
+    let collection = if set { "BTreeSet" } else { "BTreeMap" }
+    let name = if set { match at.text {
+        "contains" => "contains_key", "into_iter" => if is_ref(recv.ty) { "keys" } else { "into_keys" }, "iter" => "keys",
+        "insert" | "remove" | "len" | "clear" | "is_empty" => at.text.clone(),
+        _ => fail error_at(at,"unsupported BTreeSet method"),
+    } } else { at.text.clone() }
     let writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
     if (name == "insert" || name == "remove" || name == "clear") && !writable {
-        fail error_at(at, "'$name' requires a mutable BTreeMap")
+        fail error_at(at, "'$name' requires a mutable $collection")
     }
     p.expect("(")?
     if name == "entry" {
@@ -107,11 +119,10 @@ fn Parser.ordered_map_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr f
     if name == "insert" {
         let key = p.expression(0, args[0])?
         require_type(at, args[0], key.ty)?
-        p.expect(",")?
-        let value = p.call_argument(args[1], ")")?
+        let value = if set { expr("()","()") } else { p.expect(",")?; p.call_argument(args[1], ")")? }
         require_type(at, args[1], value.ty)?
         p.finish_args()?
-        if !p.native_ordered_key(key.ty) { fail error_at(at, "BTreeMap key requires supported Ord") }
+        if !p.native_ordered_key(key.ty) { fail error_at(at, "$collection key requires supported Ord") }
         if p.needs_drop(key.ty)? || p.needs_drop(value.ty)? || p.owns_files(value.ty) {
             fail error_at(at, "BTreeMap entries with Rust destructors are unsupported")
         }
@@ -129,9 +140,10 @@ fn Parser.ordered_map_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr f
         if unresolved_ordered_map(ty) {
             let local = for i in 0..p.locals.len() { if p.locals[i].code == code { break i } }
                 else { fail error_at(at, "add a BTreeMap type annotation") }
-            p.locals[local].ty = "#BTreeMap<${key.ty}, ${value.ty}>"
+            p.locals[local].ty = if set { "#BTreeSet<${key.ty}>" } else { "#BTreeMap<${key.ty}, ${value.ty}>" }
         }
         let types = "${p.storage_type(key.ty)?}, ${p.storage_type(value.ty)?}"
+        if set { return expr("(tt_btree_insert<$types>(mut $code, ${stored_value(key)}, ()) is .None)","bool") }
         return expr("tt_btree_insert<$types>(mut $code, ${stored_value(key)}, ${stored_value(value)})", "Option<${value.ty}>")
     }
     if unresolved_ordered_map(ty) { fail error_at(at, "add a BTreeMap type annotation or insert an entry first") }
@@ -169,6 +181,7 @@ fn Parser.ordered_map_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr f
             if !native_option_view(result) { fail error_at(at, "unsupported borrowed BTreeMap option") }
             return Expr { code: "tt_btree_get($code, $key)", ty: result, roots: borrow_roots(recv) }
         }
+        if set { return expr("(tt_btree_remove(mut $code, $key) is .Some(_))","bool") }
         return expr("tt_btree_remove(mut $code, $key)", "Option<${args[1]}>")
     }
     if name == "range" {
@@ -237,6 +250,7 @@ priv fn Parser.tree_bound(mut p: Parser, key: str, at: lex.Token, unbounded: boo
 
 fn Parser.tree_cursor(p: Parser, recv: Expr, code: str, kind: str = "") -> Expr {
     let args = type_args(pointee(recv.ty))
+    if pointee(recv.ty).starts_with("#BTreeSet<") { args.push("()") }
     if kind != "" { args.push(kind.clone()) }
     Expr { code: code.clone(), ty: compound("#TreeCursor", args), roots: borrow_roots(recv) }
 }

@@ -46,6 +46,7 @@ fn Parser.hash_import(mut p: Parser) fails { Diagnostic } {
     if p.eat("*") {
         p.imported.push(Binding { name: "btree_map", ty: "#BTreeModule", code: "", private_scope: p.tokens[p.pos-1].scope.clone() })
         p.imported.push(Binding { name: "BinaryHeap", ty: "#Heap", code: "" })
+        p.imported.push(Binding { name: "BTreeSet", ty: "#BTreeSet", code:"", private_scope:p.tokens[p.pos-1].scope.clone() })
         p.imported.push(Binding { name: "BTreeMap", ty: "#BTreeMap", code: "", private_scope: p.tokens[p.pos-1].scope.clone() })
         p.expect(";")?
         return
@@ -56,6 +57,7 @@ fn Parser.hash_import(mut p: Parser) fails { Diagnostic } {
         let at = p.tokens[p.pos].clone()
         let name = p.ident()?
         if name == "BinaryHeap" { p.imported.push(Binding { name: name.clone(), ty: "#Heap", code: "" }) }
+        if name == "BTreeSet" { p.imported.push(Binding { name:name.clone(), ty:"#BTreeSet", code:"", private_scope:at.scope.clone() }) }
         if name == "BTreeMap" { p.imported.push(Binding { name: name.clone(), ty: "#BTreeMap", code: "", private_scope: at.scope.clone() }) }
         if name == "btree_map" {
             let direct = p.eat("::")
@@ -64,7 +66,7 @@ fn Parser.hash_import(mut p: Parser) fails { Diagnostic } {
             let kind = if direct { "#BTreeEntry" } else { "#BTreeModule" }
             p.imported.push(Binding { name: label, ty: kind, code: "", private_scope: at.scope.clone() })
         }
-        if (!hash_name(name) && name != "BinaryHeap" && name != "BTreeMap" && name != "btree_map") || names.contains(name) {
+        if (!hash_name(name) && name != "BinaryHeap" && name != "BTreeMap" && name != "BTreeSet" && name != "btree_map") || names.contains(name) {
             fail p.error("unknown or duplicate collection '$name'")
         }
         names.push(name)

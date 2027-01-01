@@ -184,7 +184,12 @@ priv fn standard_export(module: str, name: str) -> bool {
     }
     if module == "result" { return name == "Result" }
     if module == "hint" { return name == "spin_loop" || name == "black_box" || name == "unreachable_unchecked" }
-    if module == "io" { return io_import(name) || name == "Bytes" }
+    if module == "io" { return io_import(name) }
+    if module == "collections" {
+        return hash_name(name) || name == "BTreeMap" || name == "BTreeSet" ||
+            name == "BinaryHeap" || name == "LinkedList" || name == "VecDeque"
+    }
+    if module == "hash" { return name == "Hash" || name == "Hasher" || name == "BuildHasher" }
     if module == "mem" { return name == "MaybeUninit" }
     if module == "cell" { return name == "UnsafeCell" }
     if module == "panic" { return unwind_marker(name) }
@@ -1074,6 +1079,13 @@ fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.
                 continue
             }
         }
+        if item.kind == "use" && standard_root && root == "std" && item.visible != item.scope &&
+            (standard_module == "collections" || standard_module == "ffi" || standard_module == "hash" || standard_module == "time") &&
+            sequence_at(tokens,item.keyword+2,["::",standard_module.clone(),"::"]) && tokens[item.keyword+6].text != "::" &&
+            (tokens[item.keyword+5].text == "{" || standard_export(standard_module,tokens[item.keyword+5].text)) {
+            m.read_standard_use(tokens,item,standard_module)?
+            continue
+        }
         if item.kind == "use" && standard_root && standard_module == "net" {
             if item.end == item.keyword+5 && sequence_at(tokens, item.keyword+2, ["::", "net", ";"]) {
                 m.register_name(tokens[item.keyword+3], ModuleName { owner: item.scope.clone(),
@@ -1100,6 +1112,7 @@ fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.
         if item.kind == "use" && standard_root && standard_module == "error" &&
             sequence_at(tokens,item.keyword+2,["::","error","::","Error"]) && tokens[item.keyword+6].text != "::" {
             m.read_standard_use(tokens,item,"error",root)?
+            m.items.push(move item)
             continue
         }
         if item.kind == "use" && standard_root && standard_module == "marker" &&

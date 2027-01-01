@@ -357,6 +357,9 @@ fn Parser.iterator(mut p: Parser, recv: Expr, hint: str, statement: bool) -> Exp
     let method = p.take()?
     let base = pointee(recv.ty)
     if method.text == "iter" { while is_ref(base) { base = pointee(base) } }
+    if base.starts_with("#BTreeSet<") && (method.text == "iter" || method.text == "into_iter") {
+        return p.ordered_map_member(recv,method)?
+    }
     if base.starts_with("#BTreeMap<") && (method.text == "iter_mut" || method.text == "into_iter") {
         return p.ordered_map_member(recv,method)?
     }
