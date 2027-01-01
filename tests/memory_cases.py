@@ -187,6 +187,40 @@ fn main() {
     println!("{} {} {} {}", slice.len(), slice.is_empty(), first(copy), slice.as_ref()[1]);
 }
 """,
+    "mutable_option_payload_guards": """
+fn replace<T>(value: &mut Option<T>, next: T) -> bool {
+    if let Some(payload) = value {
+        *payload = next;
+        true
+    } else {
+        false
+    }
+}
+
+fn bump(value: &mut Option<i32>) -> i32 {
+    if let Some(payload) = value {
+        *payload += 1;
+        return *payload;
+    }
+    0
+}
+
+fn main() {
+    let mut value = Some(40);
+    let early = bump(&mut value);
+    while let Some(payload) = &mut value {
+        *payload += 1;
+        if *payload < 43 { continue; }
+        break;
+    }
+    if let Some(43) = &mut value { println!("matched"); }
+    let mut text = Some(String::from("before"));
+    let changed = replace(&mut text, String::from("after"));
+    if let Some(ref mut payload) = text { *payload = String::from("final"); }
+    let mut empty: Option<u8> = None;
+    println!("{} {} {} {} {}", early, value.unwrap(), changed, text.unwrap(), replace(&mut empty, 3));
+}
+""",
     "exclusive_atomic_callback": """
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -573,6 +607,23 @@ fn main() {
 }
 
 INVALID = {
+    "mutable_option_payload_cannot_overlap_owner": """
+fn main() {
+    let mut value = Some(40);
+    if let Some(payload) = &mut value {
+        value = None;
+        *payload += 1;
+    }
+}
+""",
+    "mutable_option_payload_cannot_escape": """
+fn escape(fallback: &mut i32) -> &i32 {
+    let mut value = Some(40);
+    if let Some(payload) = &mut value { return &*payload; }
+    fallback
+}
+fn main() {}
+""",
     "mutable_callback_receiver_cannot_overlap_capture": """
 struct Counter { value: usize }
 impl Counter {

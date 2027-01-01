@@ -506,7 +506,45 @@ priv fn Parser.let_guard(mut p: Parser) -> (str, str, str) fails { Diagnostic } 
         let cond = if pat.condition == "" { "true" } else { pat.condition.clone() }
         return (cond, pat.binds.clone(), "let $tmp = ${subject.code}; ")
     }
+    let prior_mutable = p.mutable_patterns
+    p.mutable_patterns = !mutable && option_type(pointee(ty)) &&
+        (!is_ref(ty) || (ty.starts_with("&mut ") && !p.edition2024))
     let pattern = p.match_pattern(ty, mut checks)?
+    p.mutable_patterns = prior_mutable
+    let explicit_payload = p.locals.len() == base+1 && p.locals[base].mutable_payload
+    let implicit_payload = ty.starts_with("&mut Option<") && p.locals.len() == base+1 && checks.is_empty() &&
+        pattern == ".Some(${p.locals[base].code})" && !p.locals[base].writable && !p.locals[base].ref_pattern
+    if explicit_payload || implicit_payload {
+        if !checks.is_empty() {
+            fail error_at(p.tokens[begin], "expected a single mutable option binding")
+        }
+        let item = type_args(pointee(ty))[0]
+        if !p.region_free_result(item) || p.needs_drop(item)? || arc_owner(item) || cell_type(item) {
+            fail error_at(p.tokens[begin], "mutable option payload needs owned storage without Drop")
+        }
+        let place = subject.code.clone()
+        let stable = false
+        for b in p.locals[..base] {
+            if !(b.writable || b.ty.starts_with("&mut ")) || (is_ref(b.ty) && !b.ty.starts_with("&mut ")) { continue }
+            if b.code == place { stable = true; break }
+            if p.record(pointee(b.ty)) is .Some(r) {
+                for field in p.records[r].fields { if place == "${b.code}.${field.code}" { stable = true } }
+            }
+        }
+        if !stable || !(subject.writable || ty.starts_with("&mut ")) || subject.temporary_storage != "" ||
+            subject.guard_frozen || subject.projected_slot != "" {
+            fail error_at(p.tokens[begin], "mutable option payload requires a stable local or field")
+        }
+        let slot = p.locals[base].code.clone()
+        p.locals[base].ty = "&mut $item"
+        p.locals[base].pattern_owner = place.clone()
+        p.locals[base].roots = [place.clone(), slot.clone()]
+        p.locals[base].loan_end = std.u64.MAX
+        p.locals[base].mutable_payload = true
+        p.expect("=")?
+        p.pos = end
+        return ("$place is .Some(_)", "let .Some(taken_$slot) = $place.take() else { assert false }; let $slot = move taken_$slot; defer { $place = .Some(move $slot) }; ", "")
+    }
     let binding = p.locals.len() == base+1 && pattern == p.locals[base].code && (copy_scalar(ty) || ty == "&str")
     if (binding || pattern.starts_with("range_") || pattern.starts_with("constant_")) && !checks.is_empty() && !mutable {
         p.expect("=")?
@@ -578,6 +616,9 @@ fn Parser.if_let(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let base = p.locals.len()
     let (cond, prelude, setup) = p.let_guard()?
     let yes = p.block(hint)?
+    if p.locals.len() > base && p.locals[base].mutable_payload && yes.ty != "!" && !p.region_free_result(yes.ty) {
+        fail error_at(at, "mutable option payload cannot escape its branch")
+    }
     prelude.push(p.pattern_cleanup(base))
     p.locals.truncate(base)
     let code = "if $cond {$prelude${yes.code[1..]}"
