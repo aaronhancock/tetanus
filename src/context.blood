@@ -36,7 +36,7 @@ fn Parser.match_context(p: Parser, name: str, optional: bool) -> str fails { Dia
 
 // Look up the parameter or result at a direct call. Explicit generic
 // arguments use the ordinary type parser, restoring any split >> tokens.
-priv fn Parser.call_context(mut p: Parser, open: u64, slot: u64, result: bool) -> str {
+priv fn Parser.call_context(mut p: Parser, open: u64, slot: u64, result: bool, generic: bool = false) -> str {
     let j = open-1
     if p.tokens[j].text == ">" || p.tokens[j].text == ">>" {
         let depth = 0u64
@@ -54,17 +54,44 @@ priv fn Parser.call_context(mut p: Parser, open: u64, slot: u64, result: bool) -
         if depth != 0 || j < 2 || p.tokens[j-1].text != "::" { return "" }
         j -= 2
     }
+    if j > 0 && p.tokens[j-1].text == "." { return "" }
     if j+1 == open && p.closure_id(p.tokens[j].text) is .Some(id) {
         let f = p.closures[id]
         if result { return f.result.clone() }
         if slot < f.params.len() { return f.params[slot].ty.clone() }
         return ""
     }
-    let .Some(id) = p.function(p.tokens[j].text) else { return "" }
+    let name = p.tokens[j].text
+    let bare = j == 0 || p.tokens[j-1].text != "::"
+    if bare {
+        for b in p.locals { if b.name == name { return "" } }
+    }
+    let callee: Option<u64> = if bare { p.function(name) } else { .None }
+    let .Some(id) = callee else {
+        // The prelude drop source has no local signature. An explicit T
+        // still supplies exactly the same expected argument type.
+        let imported = for b in p.imported {
+            if b.name == name && b.ty == "#StandardFn" && b.code == "drop" { break true }
+        } else { false }
+        let qualified = j >= 4 && sequence_at(p.tokens, j-4, ["std", "::", "mem", "::", "drop"])
+        if slot == 0 && !result && j+1 != open &&
+            (qualified || (bare && (name == "drop" || imported))) {
+            let resume = p.pos
+            let mark = p.split_tokens.len()
+            p.pos = j+2
+            let args = try p.type_list()
+            let end = p.pos
+            p.restore_tokens(mark)
+            p.pos = resume
+            if args is .Ok(types) && types.len() == 1 && end == open { return types[0].clone() }
+        }
+        return ""
+    }
     let f = p.functions[id].clone()
     if !result && slot >= f.params.len() { return "" }
     let ty = if result { f.result.clone() } else { f.params[slot].ty.clone() }
     if j+1 == open {
+        if generic { return ty }
         for param in f.generic {
             if mentions_parameter(ty, param.name) { return "" }
         }
@@ -82,6 +109,24 @@ priv fn Parser.call_context(mut p: Parser, open: u64, slot: u64, result: bool) -
     if end != open || types.len() != args.len() { return "" }
     for k in 0..types.len() { args[k].ty = types[k].clone() }
     substitute(ty, args)
+}
+
+fn Parser.call_reborrows(p: Parser, pos: u64, start: u64, ty: str) -> bool {
+    if !ty.starts_with("&mut ") || pos <= start ||
+        (p.tokens[pos-1].text != "(" && p.tokens[pos-1].text != ",") ||
+        (p.tokens[pos+1].text != "," && p.tokens[pos+1].text != ")") { return false }
+    let (open, slot) = p.argument_position(pos, start)
+    if open <= start || p.tokens[open].text != "(" || p.tokens[open-1].text == "!" { return false }
+    // A comma inside a preceding turbofish is not an argument boundary.
+    // Only use this lookahead where the argument position is unambiguous.
+    if slot != 0 {
+        for i in open+1..pos {
+            if p.tokens[i].text == "<" || p.tokens[i].text == "<<" { return false }
+        }
+    }
+    let probe = p.clone()
+    probe.pos = start
+    probe.call_context(open, slot, false, true).starts_with("&mut ")
 }
 
 // A direct cast to a trait object can fix the tuple's unsuffixed
@@ -584,11 +629,12 @@ fn Parser.cell_context(p: Parser, name: str) -> str {
     ""
 }
 
-fn Parser.argument_position(p: Parser, start: u64) -> (u64, u64) {
+fn Parser.argument_position(p: Parser, start: u64, floor: u64 = std.u64.MAX) -> (u64, u64) {
     let slot = 0u64
     let level = 0u64
     let j = start
-    while j > p.pos {
+    let begin = if floor == std.u64.MAX { p.pos } else { floor }
+    while j > begin {
         j -= 1
         let text = p.tokens[j].text
         if closing(text) { level += 1 }

@@ -430,7 +430,7 @@ priv fn Parser.capture_environment(mut p: Parser, name: str, writable: bool, sto
                         continue
                     }
                     let loan = p.capture_loan(b.code, start, j+1)
-                    if borrow_array { loan.exclusive = true }
+                    if borrow_array || p.call_reborrows(j, start, b.ty) { loan.exclusive = true }
                     if whole_capture { loan.field = "" }
                     if j+3 < end && p.tokens[j+1].text == "." && p.tokens[j+3].text == "(" &&
                         (b.ty.starts_with("Vec<") || b.ty == "String") {
@@ -701,11 +701,15 @@ fn Parser.call_closure(mut p: Parser, index: u64, at: lex.Token, hint: str) -> E
     } else if f.inferred_box || (!f.writable && !(f.once && f.owned)) {
         for i in 0..locals.len() {
             locals[i].writable = false
-            // Reborrowing a captured &mut slice needs a mutable closure
+            // Reborrowing a captured &mut place needs a mutable closure
             // receiver even though the reference binding itself is immutable.
-            if locals[i].ty.starts_with("&mut [") {
+            if locals[i].ty.starts_with("&mut ") {
                 for loan in f.loans {
-                    if loan.owner == locals[i].code && loan.exclusive { fail error_at(at, "slice pattern requires a mutable closure") }
+                    if loan.owner == locals[i].code && loan.exclusive {
+                        let message = if locals[i].ty.starts_with("&mut [") { "slice pattern requires a mutable closure" }
+                            else { "reborrow requires a mutable closure" }
+                        fail error_at(at, message)
+                    }
                 }
             }
         }
@@ -967,7 +971,7 @@ fn Parser.check_unused_closure(mut p: Parser, index: u64, mutable: bool) fails {
 
 // Moving a non-Copy capture into an argument, binding or result consumes
 // the environment. A reusable callback must preserve it for the next call.
-fn Parser.reusable_captures(p: Parser, c: Closure) fails { Diagnostic } {
+fn Parser.reusable_captures(p: Parser, c: Closure, shared: bool = false) fails { Diagnostic } {
     if c.once && c.owned { fail error_at(p.tokens[c.start], "reusable callback cannot move a captured value") }
     for b in c.captures {
         if p.reusable_copy(b.ty, c.substitutions) { continue }
@@ -999,6 +1003,10 @@ fn Parser.reusable_captures(p: Parser, c: Closure) fails { Diagnostic } {
             let next = p.tokens[after].text
             let argument = (before == "(" || before == ",") && (next == ")" || next == ",") &&
                 !(j >= 2 && before == "(" && p.tokens[j-2].text == "!")
+            if argument && after == j+1 && p.call_reborrows(j, c.start, b.ty) {
+                if shared { fail error_at(p.tokens[j], "reborrow requires a mutable closure") }
+                continue
+            }
             // A destructuring or-pattern reads the discriminant and
             // selected scalar fields. or_let rejects moving payloads.
             if before == "=" && next == ";" && j >= 4 && p.tokens[j-2].text == ")" {
@@ -1607,7 +1615,7 @@ priv fn Parser.prepare_callback(mut p: Parser, cb: CallbackArgument, f: Function
     // First infer wrapper type arguments from the ordinary arguments and
     // explicit closure annotations. Then constrain the callback's inputs.
     // An output-only parameter can be inferred from the typed closure body.
-    if type_name(bound.code) != "FnOnce" { p.reusable_captures(p.closures[call])? }
+    if type_name(bound.code) != "FnOnce" { p.reusable_captures(p.closures[call], type_name(bound.code) == "Fn")? }
     let signature = type_args(bound.code)
     let arity = p.closures[call].params.len()
     if signature.len() != arity+1 { fail error_at(at, "callback argument count mismatch") }
@@ -2273,7 +2281,7 @@ fn Parser.factory_environment(mut p: Parser, f: Function, at: lex.Token, stored:
     p.constrain_callback(closure, result, at)?
     p.closures[closure].substitutions = p.substitutions.clone()
     let kind = type_name(result)
-    if kind != "FnOnce" { p.reusable_captures(p.closures[closure])? }
+    if kind != "FnOnce" { p.reusable_captures(p.closures[closure], kind == "Fn")? }
     // An opaque impl Fn return type does not expose Copy.
     p.closures[closure].copyable = false
     p.closures[closure].once = kind == "FnOnce"

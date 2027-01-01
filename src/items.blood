@@ -1304,14 +1304,29 @@ fn Parser.memory_function(mut p: Parser, at: lex.Token, name: str, hint: str = "
 }
 
 fn Parser.drop_value(mut p: Parser) -> Expr fails { Diagnostic } {
+    let at = p.tokens[p.pos].clone()
+    let hint = ""
+    let lifetime = ""
+    let labels: Vec<str> = []
+    if p.eat("::") {
+        let start = p.pos+1
+        labels = p.type_lifetimes(start)
+        if p.tokens[start].text == "&" && explicit_lifetime(p.tokens[start+1]) {
+            lifetime = p.tokens[start+1].text.clone()
+        } else if p.borrow_alias_region(start) is .Some(label) { lifetime = label.clone() }
+        let args = p.type_list()?
+        if args.len() != 1 { fail error_at(at, "drop requires one type argument") }
+        p.check_type_regions(p.regions, start, p.pos)?
+        if args[0] != "_" { hint = args[0].clone() }
+    }
     p.expect("(")?
-    if p.at("|") || p.at("||") || p.at("move") {
+    if hint == "" && (p.at("|") || p.at("||") || p.at("move")) {
         p.discard_closure(")")?
         let _ = p.eat(",")
         p.expect(")")?
         return expr("()", "()")
     }
-    if p.closure_id(p.peek()) is .Some(id) && p.tokens[p.pos+1].text == ")" {
+    if hint == "" && p.closure_id(p.peek()) is .Some(id) && p.tokens[p.pos+1].text == ")" {
         let c = p.closures[id].clone()
         let cleanup = p.capture_cleanup(c)
         if cleanup != "" || c.inferred_box {
@@ -1321,8 +1336,17 @@ fn Parser.drop_value(mut p: Parser) -> Expr fails { Diagnostic } {
             return expr("({ ${cleanup}() })", "()")
         }
     }
-    let v = p.expression(0, "")?
-    p.expect(")")?
+    let argument = p.pos
+    let v = p.expression(0, hint)?
+    let direct = p.pos == argument+1 && p.tokens[argument].kind == "id"
+    p.finish_args()?
+    require_type(at, hint, v.ty)?
+    if lifetime != "" {
+        let loan = v.clone()
+        loan.roots = borrow_roots(v)
+        p.regions.require(loan, lifetime, at)?
+    }
+    if !labels.is_empty() { p.check_fields(v, labels, at)? }
     if !p.copy_capture(v.ty) {
         for owner in p.locals {
             if owner.loan_end >= p.pos && owner.roots.contains(v.code) {
@@ -1344,7 +1368,19 @@ fn Parser.drop_value(mut p: Parser) -> Expr fails { Diagnostic } {
     // early exits from fallible operations before the explicit drop.
     if oneshot(v.ty) { return expr("${v.code}.close()", "()") }
     if v.ty.starts_with("Sender<") || arc_owner(v.ty) { return p.drop_handle(v)? }
-    if v.ty.starts_with("&") { return expr("({ let _ = ${v.code} })", "()") }
+    if v.ty.starts_with("&") {
+        if direct && hint == "" && v.ty.starts_with("&mut ") {
+            let i = p.locals.len()
+            while i > 0 {
+                i -= 1
+                if p.locals[i].name != p.tokens[argument].text { continue }
+                p.locals[i].ty = "#dropped"
+                p.locals[i].loan_end = 0
+                break
+            }
+        }
+        return expr("({ let _ = ${v.code} })", "()")
+    }
     expr("tt_drop(move ${v.code})", "()")
 }
 

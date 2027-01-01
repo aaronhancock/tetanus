@@ -13,9 +13,11 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 909/987 standalone programs that passed rustc metadata checks (+380 since 0.22), rejected 1,311/1,311 invalid ones and matched 553/572 valid run-pass programs (+210). The [reviewed list](../tests/upstream-runtime.csv) includes 491 nonempty and 62 empty entry points. All earlier compile agreements and runtime matches held. The remaining 78 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 910/987 standalone programs that passed rustc metadata checks (+381 since 0.22), rejected 1,311/1,311 invalid ones and matched 553/572 valid run-pass programs (+210). The [reviewed list](../tests/upstream-runtime.csv) includes 491 nonempty and 62 empty entry points. All earlier compile agreements and runtime matches held. The remaining 77 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
 Four remaining check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
+
+The upstream `pattern/move-ref-patterns/move-ref-patterns-closure-captures-pass` case now passes. A closure can repeatedly reborrow a captured mutable reference when a direct call expects `&mut T`, including explicitly typed `drop::<&mut T>`. The [differential tests](../tests/upstream_cases.py) verify repeated calls on a tuple field and reject an `Fn` bound on the reborrow, a move from a reusable closure, use after dropping an inferred mutable reference, and invalid types or lifetimes on typed drops.
 
 The upstream `pattern/bindings-after-at/borrowck-pat-ref-both-sides` program now passes. Shared `@` bindings in local and parameter patterns can project into tuples and fixed arrays, including a borrowed rest range. The [pattern tests](../tests/upstream_cases.py) cover non-Copy elements, destructor order and the rejection of conflicting moves, mutations and escaping references.
 
@@ -854,11 +856,11 @@ These results cover the current compiler. The runtime denominator includes valid
 | match | 26/28 | 40/40 | 21/22 | 2 |
 | moves | 15/15 | 33/33 | 15/15 | 0 |
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
-| pattern | 58/60 | 133/133 | 31/32 | 2 |
+| pattern | 59/60 | 133/133 | 31/32 | 1 |
 | regions | 83/88 | 104/104 | 61/63 | 5 |
 | traits | 195/210 | 189/189 | 134/140 | 15 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 909/987 | 1311/1311 | 553/572 | 78 |
+| Total | 910/987 | 1311/1311 | 553/572 | 77 |
 
 ## Language changes in 0.22
 

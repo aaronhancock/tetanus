@@ -103,6 +103,28 @@ SLICE_FIELD = ("struct Window<'a>{data:&'a mut [i32]} "
                "fn bad(){let mut a=[1,2];let w=Window{data:&mut a};")
 
 INVALID = {
+    "reborrow_capture_requires_fnmut": (
+        "struct Value(i32);fn accept(_:impl Fn()){}"
+        "fn f(){let mut v=Value(1);let r=&mut v;accept(|| drop::<&mut Value>(r));}",
+        "reborrow requires a mutable closure",
+    ),
+    "inferred_drop_moves_mutable_capture": (
+        "struct Value(i32);fn accept(_:impl FnMut()){}"
+        "fn f(){let mut v=Value(1);let r=&mut v;accept(|| drop::<_>(r));}",
+        "reusable callback cannot move a captured value",
+    ),
+    "use_after_dropping_mutable_reference": (
+        "fn f(){let mut value=1;let reference=&mut value;drop(reference);*reference=2;}",
+        "use after drop",
+    ),
+    "typed_drop_static_input": (
+        "fn f(x:&mut i32){drop::<&'static mut i32>(x);}",
+        "does not live long enough",
+    ),
+    "typed_drop_wrong_type": (
+        'fn f(){std::mem::drop::<i32>("bad");}',
+        "expected i32",
+    ),
     "projected_return_wrong_input": (
         "struct V(i32); fn pick<'a,'b>(a:&'a (V,i32),b:&'b (V,i32))->&'a V{&b.0}",
         "does not live long enough",
@@ -847,6 +869,30 @@ fn main() {
 
 def run(driver, work):
     runtime = {"drop_order": DROP, "inference": INFERENCE, "boxed": BOXED}
+    runtime["reborrow_mutable_capture"] = """
+struct Value(i32);
+fn reborrow<T>(_: &mut T) {}
+fn bump(value: &mut Value) { value.0 += 21; }
+fn twice(mut work: impl FnMut()) { work(); work(); }
+fn main() {
+    let mut pair = (Value(3), Value(0));
+    let (ref first, ref mut second) = pair;
+    let callback = || {
+        drop::<&Value>(first);
+        std::mem::drop::<&mut Value>(second);
+        reborrow(second);
+        bump(second);
+    };
+    twice(callback);
+    println!("{} {}", first.0, pair.1.0);
+    let mut last = 7;
+    let reference = &mut last;
+    drop::<&mut i32>(reference);
+    *reference = 11;
+    drop(reference);
+    println!("{}", last);
+}
+"""
     runtime["borrowed_projection_abi"] = """
 use std::cell::Cell;
 struct Slot(Cell<i32>);
