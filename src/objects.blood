@@ -605,16 +605,16 @@ fn Parser.dynamic_call(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails {
     p.dynamic_invoke(recv, at, false)?
 }
 
-priv fn Parser.object_same_region(p: Parser, name: str, interface: str, first: str, second: str) -> bool {
-    if first == "" || second == "" { return false }
-    if first == second { return true }
-    if type_name(name) != type_name(interface) { return false }
-    let .Some(index) = p.trait_index(type_name(interface)) else { return false }
+priv fn Parser.object_method_region(p: Parser, name: str, interface: str, label: str) -> str {
+    if label == "" { return "" }
+    if type_name(name) != type_name(interface) { return label.clone() }
+    let .Some(index) = p.trait_index(type_name(interface)) else { return label.clone() }
     let slots = object_regions(name)
     let lifetimes = p.traits[index].lifetimes
-    let a = for i in 0..lifetimes.len() { if lifetimes[i] == first { break i } } else { slots.len() }
-    let b = for i in 0..lifetimes.len() { if lifetimes[i] == second { break i } } else { slots.len() }
-    a < slots.len() && b < slots.len() && slots[a] == slots[b]
+    for i in 0..std.num.min(lifetimes.len(), slots.len()) {
+        if lifetimes[i] == label { return slots[i].clone() }
+    }
+    label.clone()
 }
 
 fn Parser.dynamic_invoke(mut p: Parser, recv: Expr, at: lex.Token, ufcs: bool) -> Expr fails { Diagnostic } {
@@ -624,11 +624,21 @@ fn Parser.dynamic_invoke(mut p: Parser, recv: Expr, at: lex.Token, ufcs: bool) -
     let (name, _) = object_bounds(inner[4..].clone())
     let (interface, signature) = p.dynamic_signature(name, at)?
     let roots: Vec<str> = []
-    let result_region = signature.result_lifetime
+    let region_path = inner[4..]
+    let result_region = p.object_method_region(region_path, interface, signature.result_lifetime)
+    let receiver_region = p.object_method_region(region_path, interface, signature.params[0].lifetime)
     let reference = signature.name != "#call" && tracked_reference(signature.result)
     if reference && result_region == "'static" { roots.push("#static") }
+    if is_ref(signature.params[0].ty) && receiver_region == "'static" {
+        if boxed && !is_ref(recv.ty) && !recv.borrowed_place {
+            fail error_at(at, "a locally owned box cannot supply a static receiver")
+        }
+        let loan = recv.clone()
+        loan.roots = borrow_roots(recv)
+        p.regions.require(loan, "'static", at)?
+    }
     if reference && is_ref(signature.params[0].ty) && (result_region == "" || result_region == "'_" ||
-        p.object_same_region(inner[4..].clone(), interface, signature.params[0].lifetime, result_region)) {
+        (result_region == receiver_region && result_region != "'static")) {
         add_roots(mut roots, recv)
         if boxed && !is_ref(recv.ty) {
             // A Box's object lifetime describes the payload. Its local
@@ -672,9 +682,14 @@ fn Parser.dynamic_invoke(mut p: Parser, recv: Expr, at: lex.Token, ufcs: bool) -
         if param.contains("Self") { fail error_at(at, "non-object-safe method argument") }
         let v = p.expression(0, param)?
         require_type(at, param, v.ty)?
-        if reference && result_region != "'static" && is_ref(param) &&
-            p.object_same_region(inner[4..].clone(), interface, signature.params[i].lifetime, result_region) {
-            add_roots(mut roots, v)
+        if is_ref(param) || param == "&str" {
+            let label = p.object_method_region(region_path, interface, signature.params[i].lifetime)
+            if label == "'static" {
+                let loan = v.clone()
+                loan.roots = borrow_roots(v)
+                p.regions.require(loan, "'static", at)?
+            }
+            if reference && result_region != "'static" && label != "" && label == result_region { add_roots(mut roots, v) }
         }
         args.push("${mode_for(param)}${v.code}")
     }

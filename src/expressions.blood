@@ -126,7 +126,10 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
             left = p.call_field_closure(left, hint)?
             continue
         }
-        if p.at("(") && indirect_callable(pointee(left.ty)) { left = p.call_stored(left)?; continue }
+        if p.at("(") && (indirect_callable(pointee(left.ty)) || boxed_pointer(pointee(left.ty))) {
+            left = p.call_stored(left)?
+            continue
+        }
         if p.at("(") && shared_fn_id(left.ty) is .Some(id) {
             left = p.call_boxed(left, id)?
             continue
@@ -571,6 +574,9 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             v.roots = borrow_roots(v)
             v.roots.push("#binding:${v.code}")
         }
+        if !exclusive && v.ty.starts_with("Box<dyn ") && !v.borrowed_place {
+            v.roots = [v.code.clone()]
+        }
         if !exclusive && hint.starts_with("&") && !hint.starts_with("&mut ") {
             let result = p.deref_coercion(v, hint, t)?
             if tracked_reference(result.ty) {
@@ -657,6 +663,9 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             return Expr { code: read, ty: item.clone(), roots: borrow_roots(v), borrowed_place: true }
         }
         if v.ty.starts_with("Box<") {
+            let roots: Vec<str> = if v.ty.starts_with("Box<dyn ") && !v.borrowed_place {
+                [v.code.clone()]
+            } else { borrow_roots(v) }
             let direct = v.writable && (for b in p.locals {
                 if b.code == v.code && b.ty.starts_with("&mut Box<") { break true }
             } else { false })
@@ -665,10 +674,10 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
                 let owner = if direct { v.code.clone() } else { v.projected_slot.clone() }
                 return Expr { code: "(${v.code}).view()", ty: type_args(v.ty)[0].clone(), writable: v.writable,
                               box_setup: "${v.box_setup}let $slot = $owner.view_of_mut(); ",
-                              projected_slot: "$slot[0]", roots: borrow_roots(v), box_place: v.code.clone() }
+                              projected_slot: "$slot[0]", roots, box_place: v.code.clone() }
             }
             return Expr { code: "(${v.code}).view()", ty: type_args(v.ty)[0].clone(), writable: v.writable,
-                          box_place: v.code.clone(), named_place: v.named_place, roots: borrow_roots(v) }
+                          box_place: v.code.clone(), named_place: v.named_place, roots }
         }
         if !is_ref(v.ty) && p.project_deref(v, t, assignment(p.peek()))? is .Some(inner) { return inner }
         if v.ty == "&&str" && p.owner == "&str" && p.regions.owner_args.contains("'static") &&
@@ -796,7 +805,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             if p.locals[i].ty.starts_with("Box<#FnItem") { return p.local(name, t)? }
             if pointee(p.locals[i].ty).starts_with("Box<dyn ") { return p.local(name, t)? }
             if pointee(p.locals[i].ty).starts_with("#FieldFn") { return p.local(name, t)? }
-            if indirect_callable(pointee(p.locals[i].ty)) { return p.local(name, t)? }
+            if indirect_callable(pointee(p.locals[i].ty)) || boxed_pointer(pointee(p.locals[i].ty)) { return p.local(name, t)? }
             break
         }
     }

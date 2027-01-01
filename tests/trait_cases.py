@@ -254,6 +254,35 @@ fn main() {
 """
 
 VALID = {
+    "ranked_object_static_result": """
+trait AsStr<'a, 'b> {
+    fn get(&'a self) -> &'b str;
+}
+impl<'a> AsStr<'a, 'static> for String {
+    fn get(&'a self) -> &'static str { "static text" }
+}
+fn get<'b>(x: &'b Box<dyn for<'a> AsStr<'a, 'static>>) -> &'static str { x.get() }
+fn main() {
+    let s: Box<dyn for<'a> AsStr<'a, 'static>> = Box::new(String::new());
+    println!("{}", get(&s));
+}
+""",
+    "any_plain_function_pointer_identity": """
+use std::any::Any;
+fn plus(n: isize) -> isize { n + 1 }
+fn main() {
+    let x: Box<dyn Any> = Box::new(plus as fn(isize) -> isize);
+    println!("{} {}", x.is::<fn(isize) -> isize>(), x.is::<fn(i64) -> i64>());
+    let x = match x.downcast::<fn(i64) -> i64>() {
+        Err(v) => v,
+        _ => panic!("different Rust type"),
+    };
+    match x.downcast::<fn(isize) -> isize>() {
+        Ok(f) => println!("{} {}", (*f)(41), f(42)),
+        _ => panic!("missing function pointer"),
+    }
+}
+""",
     "any_type_identity_and_owned_downcast": ANY_CAST,
     "ranked_object_alpha_renaming": RANKED_OBJECT,
     "boxed_consuming_receiver": BOX_RECEIVER,
@@ -1142,6 +1171,17 @@ fn main() {
 }
 
 INVALID = {
+    "ranked_object_static_argument_rejects_local": """
+trait Need<'a, 'b> { fn len(&'a self, s: &'b str) -> usize; }
+impl<'a> Need<'a, 'static> for String {
+    fn len(&'a self, s: &'static str) -> usize { s.len() }
+}
+fn main() {
+    let val: Box<dyn for<'a> Need<'a, 'static>> = Box::new(String::new());
+    let local = String::from("local");
+    val.len(local.as_str());
+}
+""",
     "any_requires_static_return": ANY_CAST.replace("fn erase<T: Erased>", "fn erase<T>"),
     "any_requires_static_local": """
 use core::any::Any as Erased;

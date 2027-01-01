@@ -46,7 +46,8 @@ fn Parser.any_box(mut p: Parser, value: Expr, interface: str, at: lex.Token, alr
     }
     p.check_move(value, at)?
     if value.named_place && !p.copy_capture(value.ty) { p.transfer_local(value.code) }
-    let slot = p.object_case(path, owner)
+    let key = if plain_function_pointer(owner) { compound("#FnPtr", type_args(owner)) } else { owner }
+    let slot = p.object_case(path, key)
     let boxed = if already_boxed { stored_value(value) } else { "Box.new(${stored_value(value)})" }
     expr("Box.new(TtAny.Case$slot($boxed))", "Box<$interface>")
 }
