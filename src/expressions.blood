@@ -220,6 +220,11 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
             }
             if ty.starts_with("Box<dyn ") && left.ty.starts_with("Box<") {
                 if !inferred_type(ty, left.ty) {
+                    let target = type_args(ty)[0]
+                    if type_name(target) == "dyn #Any" && type_name(type_args(left.ty)[0]) != "dyn #Any" {
+                        left = p.any_box(left, target, op, true)?
+                        continue
+                    }
                     let value = expr("(${left.code}).into_inner()", type_args(left.ty)[0])
                     value.roots = left.roots.clone()
                     left = p.box_object(value, type_args(ty)[0], op)?

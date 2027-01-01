@@ -1,0 +1,112 @@
+namespace tetanus
+
+// Keep the standard trait identity separate from any local trait named Any.
+fn Parser.eat_any(mut p: Parser) -> bool {
+    if (p.at("std") || p.at("core")) && sequence_at(p.tokens, p.pos+1, ["::", "any", "::", "Any"]) {
+        p.pos += 5
+        return true
+    }
+    for binding in p.imported {
+        if binding.ty == "#AnyTrait" && p.at(binding.name) { p.pos += 1; return true }
+    }
+    false
+}
+
+fn any_box_type(ty: str) -> bool {
+    ty.starts_with("Box<dyn ") && type_name(type_args(ty)[0]) == "dyn #Any"
+}
+
+// Generic returns are checked before a concrete caller exists. A direct
+// constructor still needs a static bound on its input in that context.
+fn Parser.check_any_box_input(p: Parser, f: Function, start: u64, end: u64) fails { Diagnostic } {
+    if end != start+6 || !sequence_at(p.tokens, start, ["Box", "::", "new", "("]) ||
+        p.tokens[start+4].kind != "id" || p.tokens[start+5].text != ")" { return }
+    let argument = p.tokens[start+4]
+    for i in f.start+1..start {
+        if sequence_at(p.tokens, i, ["let", argument.text.clone()]) ||
+            sequence_at(p.tokens, i, ["let", "mut", argument.text.clone()]) { return }
+    }
+    for input in f.params {
+        if input.name == argument.text && !p.prove_bound(input.ty, "#Any", f.generic, []) {
+            fail error_at(argument, "Any payload requires a provably static type")
+        }
+    }
+}
+
+// Preserve the allocation carrying the concrete value. The erased box
+// owns a tagged holder whose payload is the original typed box.
+fn Parser.any_box(mut p: Parser, value: Expr, interface: str, at: lex.Token, already_boxed: bool) -> Expr fails { Diagnostic } {
+    let owner = if already_boxed { type_args(value.ty)[0].clone() } else { value.ty.clone() }
+    let path = p.checked_object_path(owner, interface[4..].clone(), at)?
+    if !sized_type(owner) || !p.supports_bound(owner, "#Any") {
+        fail error_at(at, "Any payload requires a provably static, sized type")
+    }
+    if p.needs_drop(owner)? || p.owns_files(owner) {
+        fail error_at(at, "erasing this value requires dynamic destructor support")
+    }
+    p.check_move(value, at)?
+    if value.named_place && !p.copy_capture(value.ty) { p.transfer_local(value.code) }
+    let slot = p.object_case(path, owner)
+    let boxed = if already_boxed { stored_value(value) } else { "Box.new(${stored_value(value)})" }
+    expr("Box.new(TtAny.Case$slot($boxed))", "Box<$interface>")
+}
+
+fn Parser.any_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Diagnostic } {
+    if at.text != "is" && at.text != "downcast" { fail error_at(at, "unsupported Any method '${at.text}'") }
+    p.expect("::")?
+    let arguments = p.type_list()?
+    if arguments.len() != 1 { fail error_at(at, "Any methods require one target type") }
+    let target = arguments[0]
+    p.validate_type(target)?
+    if !sized_type(target) || !p.supports_bound(target, "#Any") {
+        fail error_at(at, "Any target requires a provably static, sized type")
+    }
+    p.expect("(")?
+    p.finish_args()?
+    let boxed = pointee(recv.ty).starts_with("Box<")
+    let take = at.text == "downcast"
+    if take {
+        if !boxed || is_ref(recv.ty) { fail error_at(at, "downcast consumes an owned Box<dyn Any>") }
+        p.check_move(recv, at)?
+        if recv.named_place { p.transfer_local(recv.code) }
+    }
+    let query = (target.clone(), take)
+    let index = for i in 0..p.any_queries.len() { if p.any_queries[i] == query { break i } }
+        else { p.any_queries.len() }
+    if index == p.any_queries.len() { p.any_queries.push(query) }
+    if take { return expr("tt_any_$index(move ${recv.code})", "Result<Box<$target>, ${recv.ty}>") }
+    let argument = if boxed { "(${recv.code}).view()" } else { recv.code.clone() }
+    expr("tt_any_$index($argument)", "bool")
+}
+
+fn Parser.any_code(p: Parser) -> str fails { Diagnostic } {
+    let variants: Vec<str> = []
+    for i in 0..p.object_cases.len() {
+        let (path, ty) = p.object_cases[i]
+        if path == "#Any" { variants.push("Case$i(Box<${p.storage_type(ty)?}>)") }
+    }
+    let out = if variants.is_empty() { "\nstruct TtAny {}\n" }
+        else { "\nenum TtAny { ${std.text.join(variants, ", ")} }\n" }
+    for i in 0..p.any_queries.len() {
+        let (target, take) = p.any_queries[i]
+        let case = for j in 0..p.object_cases.len() {
+            let (path, item) = p.object_cases[j]
+            if path == "#Any" && item == target { break j }
+        } else { std.u64.MAX }
+        if !take {
+            let answer = if case == std.u64.MAX { "false" } else { "value is .Case$case(_)" }
+            out.push("\nfn tt_any_$i(value: TtAny) -> bool { $answer }\n")
+            continue
+        }
+        let ty = p.storage_type(target)?
+        out.push("\nfn tt_any_$i(move value: Box<TtAny>) -> Result<Box<$ty>, Box<TtAny>> ")
+        if case == std.u64.MAX {
+            out.push("{ .Err(move value) }\n")
+        } else {
+            out.push("{ if value.view() is .Case$case(_) { ")
+            out.push("let .Case$case(boxed) = move value.into_inner() else { assert false }; .Ok(move boxed) ")
+            out.push("} else { .Err(move value) } }\n")
+        }
+    }
+    out
+}

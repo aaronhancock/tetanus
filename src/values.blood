@@ -465,6 +465,9 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         fail error_at(at, "invalid tuple field")
     }
     let name = p.ident()?
+    if type_name(ty) == "dyn #Any" || (ty.starts_with("Box<dyn ") && type_name(type_args(ty)[0]) == "dyn #Any") {
+        return p.any_method(recv, at)?
+    }
     if name == "clone" && recv.reference_bounds.split("+").contains("Clone") && p.eat("(") {
         p.expect(")")?
         return Expr { code: recv.code.clone(), ty: recv.ty.clone(), roots: borrow_roots(recv) }

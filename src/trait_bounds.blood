@@ -192,6 +192,7 @@ priv fn Parser.associated_static(p: Parser, ty: str, field: Binding, depth: u64)
     }
     if copy_scalar(ty) { return !ty.contains("&") && !stored_fn(ty) }
     if ty == "String" || ty == "str" { return true }
+    if type_name(ty) == "dyn #Any" { return true }
     if ty.starts_with("[") { return p.associated_static(element(ty), field, depth+1) }
     if p.record(ty) is .Some(i) {
         let record = p.records[i]
@@ -202,6 +203,15 @@ priv fn Parser.associated_static(p: Parser, ty: str, field: Binding, depth: u64)
         }
         return true
     }
+    if p.enum_index(type_name(ty)) is .Some(i) {
+        let item = p.enums[i]
+        if !item.lifetimes.is_empty() { return false }
+        let args = item.arguments(ty)
+        for variant in item.variants {
+            if variant.ty != "" && !p.associated_static(substitute(variant.ty, args), variant, depth+1) { return false }
+        }
+        return true
+    }
     if ty.starts_with("Vec<") || ty.starts_with("Box<") || ty.starts_with("(") || option_type(ty) {
         for item in type_args(ty) {
             if !p.associated_static(item, Binding { name: "", ty: "", code: "" }, depth+1) { return false }
@@ -209,6 +219,10 @@ priv fn Parser.associated_static(p: Parser, ty: str, field: Binding, depth: u64)
         return true
     }
     false
+}
+
+fn Parser.any_static_type(p: Parser, ty: str) -> bool {
+    p.associated_static(ty, Binding { name: "", code: "", ty: "" }, 0)
 }
 
 priv fn Parser.matches_associated(p: Parser, expected: str, actual: str, assumptions: Vec<Binding>, path: Vec<str>) -> bool {
@@ -386,6 +400,7 @@ fn Parser.bound_includes(p: Parser, owner: str, given: str, need: str) -> bool {
         seen.push(step.clone())
         let (plain, fields) = trait_parts(step)
         if step == need { return true }
+        if need == "'static" && plain == "#Any" { return true }
         if !ranked && p.trait_path(owner, plain) == required_path {
             let complete = for alias in aliases {
                 if !(for field in fields {
@@ -525,6 +540,10 @@ fn Parser.prove_bound(p: Parser, ty: str, bound: str, assumptions: Vec<Binding>,
     if ty.starts_with("dyn ") {
         let (principal, markers) = object_bounds(ty[4..].clone())
         if markers.contains(bound) || p.bound_includes(ty, principal, bound) { return true }
+    }
+    if bound == "#Any" {
+        for arg in assumptions { if arg.name == ty && arg.static_bound { return true } }
+        return p.any_static_type(ty)
     }
     if p.trait_index(type_name(bound)).is_none() {
         if bound.starts_with("From<") || bound.starts_with("Into<") {

@@ -228,7 +228,33 @@ fn main() {
 }
 """
 
+ANY_CAST = """
+use core::any::Any as Erased;
+fn is<T: Erased>(x: &dyn Erased) -> bool { x.is::<T>() }
+fn erase<T: Erased>(x: T) -> Box<dyn Erased> { Box::new(x) }
+fn main() {
+    let original = Box::new(4isize);
+    let value = original as Box<dyn Erased>;
+    let other: Box<dyn std::any::Any> = erase(4i64);
+    println!("{} {} {}", is::<isize>(&*value), is::<i64>(&*value), other.is::<i64>());
+    let value = match value.downcast::<i64>() {
+        Err(v) => v,
+        _ => panic!("different Rust type"),
+    };
+    match value.downcast::<isize>() {
+        Ok(n) => println!("{}", *n),
+        _ => panic!("missing original value"),
+    }
+    let text: Box<dyn std::any::Any + Send> = Box::new(String::from("owned"));
+    match text.downcast::<String>() {
+        Ok(s) => println!("{}", *s),
+        _ => panic!("missing owned value"),
+    }
+}
+"""
+
 VALID = {
+    "any_type_identity_and_owned_downcast": ANY_CAST,
     "ranked_object_alpha_renaming": RANKED_OBJECT,
     "boxed_consuming_receiver": BOX_RECEIVER,
     "assumed_callback_output": CALLBACK_OUTPUT,
@@ -1116,6 +1142,32 @@ fn main() {
 }
 
 INVALID = {
+    "any_requires_static_return": ANY_CAST.replace("fn erase<T: Erased>", "fn erase<T>"),
+    "any_requires_static_local": """
+use core::any::Any as Erased;
+fn erase<T>(value: T) { let _boxed: Box<dyn Erased> = Box::new(value); }
+fn main() {}
+""",
+    "any_rejects_nonstatic_reference": """
+fn main() {
+    let value = String::from("hello");
+    let _boxed: Box<dyn std::any::Any> = Box::new(&value);
+}
+""",
+    "any_downcast_moves_receiver": """
+fn main() {
+    let boxed: Box<dyn std::any::Any> = Box::new(4i32);
+    let _ = boxed.downcast::<i32>();
+    println!("{}", boxed.is::<i32>());
+}
+""",
+    "any_downcast_requires_owned_receiver": """
+fn main() {
+    let boxed: Box<dyn core::any::Any> = Box::new(4i32);
+    let loan = &boxed;
+    let _ = loan.downcast::<i32>();
+}
+""",
     "ranked_object_fixed_lifetime": RANKED_OBJECT.replace(
         "BorrowText<'z, 'z>", "BorrowText<'z, 'static>").replace("read(text);", "println!(\"{}\", text.get());"),
     "ranked_object_distinct_lifetimes": RANKED_OBJECT.replace(

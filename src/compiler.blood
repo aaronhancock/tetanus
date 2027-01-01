@@ -158,6 +158,7 @@ struct Parser {
     trait_impls: Vec<TraitImpl> = [],
     concrete_bounds: Vec<(str, str)> = [],
     object_cases: Vec<(str, str)> = [],
+    any_queries: Vec<(str, bool)> = [],
     upcasts: Vec<(str, str)> = [],
     dispatches: Vec<Dispatch> = [],
     inherent_heads: Vec<InherentHead> = [],
@@ -1183,6 +1184,7 @@ priv fn translate_mode(move tokens: Vec<lex.Token>, panic_tests: bool, release: 
     }
     out.push(p.definitions[definitions_emitted..])
     if out.contains("Dyn_") || !p.object_cases.is_empty() || !p.upcasts.is_empty() { out.push(p.object_code(out)?) }
+    if out.contains("TtAny") || !p.any_queries.is_empty() { out.push(p.any_code()?) }
     if out.contains("tt_uninhabited") {
         out.push("\nfn tt_uninhabited<T>() -> T {\n    let empty: Option<T> = .None\n")
         out.push("    let .Some(v) = move empty else { assert false }\n    v\n}\n")

@@ -984,6 +984,12 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             return
         }
         let name = p.ident()?
+        if part == "any" && name == "Any" {
+            let local = if p.eat("as") { p.ident()? } else { name.clone() }
+            p.imported.push(Binding { name: local, ty: "#AnyTrait", code: "#Any" })
+            p.expect(";")?
+            return
+        }
         if (part == "iter" && (name == "repeat" || name == "once")) || (part == "hint" && (name == "unreachable_unchecked" || name == "black_box")) ||
             (part == "cmp" && (name == "min" || name == "max")) ||
             (part == "mem" && (name == "swap" || name == "replace" || name == "drop" || name == "zeroed" || name == "transmute" || name == "size_of" ||

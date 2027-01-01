@@ -28,7 +28,7 @@ fn marker_trait(name: str) -> bool {
 }
 
 fn builtin_object(name: str) -> bool {
-    name == "Debug" || name == "Display" || marker_trait(name)
+    name == "Debug" || name == "Display" || name == "#Any" || marker_trait(name)
 }
 
 // Normalize only the standard trait paths whose bare names we implement.
@@ -67,7 +67,7 @@ fn Parser.object_type(mut p: Parser, binders: Vec<str> = []) -> str fails { Diag
             if p.eat("::") && !p.at("std") && !p.at("core") { fail p.error("expected a standard trait path") }
             p.standard_bound_path()?
             let at = p.tokens[p.pos].clone()
-            let name = p.ident()?
+            let name = if p.eat_any() { "#Any" } else { p.ident()? }
             for b in p.imported {
                 if b.ty == "#MarkerTrait" && b.name == name { name = b.code.clone(); break }
             }
@@ -102,6 +102,9 @@ fn Parser.object_type(mut p: Parser, binders: Vec<str> = []) -> str fails { Diag
             if grouped { p.expect(")")? }
         }
         if !p.eat("+") { break }
+    }
+    if path == "#Any" && lifetime != "" && lifetime != "'static" {
+        fail p.error("Any requires a static object lifetime")
     }
     if lifetime != "" && lifetime != "'_" {
         for label in required {
@@ -346,7 +349,7 @@ fn Parser.borrow_object(mut p: Parser, value: Expr, ty: str, at: lex.Token) -> E
     Expr { code: target, ty: ty.clone(), roots }
 }
 
-priv fn Parser.object_case(mut p: Parser, path: str, ty: str) -> u64 {
+fn Parser.object_case(mut p: Parser, path: str, ty: str) -> u64 {
     for i in 0..p.object_cases.len() {
         let item = p.object_cases[i]
         if item.0 == path && item.1 == ty { return i }
@@ -355,7 +358,7 @@ priv fn Parser.object_case(mut p: Parser, path: str, ty: str) -> u64 {
     p.object_cases.len()-1
 }
 
-priv fn Parser.checked_object_path(p: Parser, owner: str, name: str, at: lex.Token) -> str fails { Diagnostic } {
+fn Parser.checked_object_path(p: Parser, owner: str, name: str, at: lex.Token) -> str fails { Diagnostic } {
     let (path, markers) = object_bounds(name)
     p.object_context(path, [], true)?
     let requested = object_regions(name)
@@ -423,6 +426,7 @@ priv fn mapped_object_region(label: str, mappings: Vec<(str, str)>) -> str {
 
 fn Parser.object_value(mut p: Parser, value: Expr, name: str, at: lex.Token) -> str fails { Diagnostic } {
     let path = p.checked_object_path(value.ty, name, at)?
+    if path == "#Any" { fail error_at(at, "coercion to Any requires an owned Box") }
     if value.ty.starts_with("dyn ") {
         let (source, _) = object_bounds(value.ty[4..].clone())
         if source == path { return value.code.clone() }
@@ -464,6 +468,7 @@ fn Parser.shared_object_cast(mut p: Parser, value: Expr, target: str, at: lex.To
     let inner = type_args(value.ty)[0]
     let name = type_args(target)[0][4..]
     let path = p.checked_object_path(inner, name, at)?
+    if path == "#Any" { fail error_at(at, "shared-owner Any objects are unsupported") }
     let concrete = inner.clone()
     if inner.starts_with("dyn ") {
         if value.dynamic_case >= p.object_cases.len() { fail error_at(at, "unknown shared object representation") }
@@ -490,6 +495,7 @@ fn Parser.shared_object_read(p: Parser, value: Expr, at: lex.Token) -> Expr fail
 }
 
 fn Parser.box_object(mut p: Parser, value: Expr, inner: str, at: lex.Token) -> Expr fails { Diagnostic } {
+    if type_name(inner) == "dyn #Any" { return p.any_box(value, inner, at, false)? }
     let object = p.object_value(value, inner[4..inner.len()], at)?
     let roots = p.box_roots(value)
     Expr { code: "Box.new($object)", ty: "Box<$inner>", roots }
@@ -796,6 +802,7 @@ fn Parser.object_code(p: Parser, code: str) -> str fails { Diagnostic } {
     }
     for entry in p.object_cases {
         let name = type_name(entry.0)
+        if name == "#Any" { continue }
         if !used.contains(name) { used.push(name.clone()) }
     }
     for cast in p.upcasts {

@@ -13,11 +13,13 @@
 
 ## Progress since 0.22
 
-Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 912/987 standalone programs that passed rustc metadata checks (+383 since 0.22), rejected 1,311/1,311 invalid ones and matched 555/572 valid run-pass programs (+212). The [reviewed list](../tests/upstream-runtime.csv) includes 492 nonempty and 63 empty entry points. All earlier compile agreements and runtime matches held. The remaining 75 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
+Against rustc 1.94.1 on Apple Silicon, Tetanus accepted 913/987 standalone programs that passed rustc metadata checks (+384 since 0.22), rejected 1,311/1,311 invalid ones and matched 556/572 valid run-pass programs (+213). The [reviewed list](../tests/upstream-runtime.csv) includes 493 nonempty and 63 empty entry points. All earlier compile agreements and runtime matches held. The remaining 74 programs failed translation or validation. The [performance rerun](#performance-at-810-valid-programs) covers commit `e370531` and passed all seven targets.
 
 Four remaining check-stage disagreements are upstream `build-fail` programs. All four pass `rustc --emit=metadata` and fail full rustc builds. Tetanus rejects them during checking. They remain in the denominator because the stage and diagnostics differ.
 
-Dynamic dispatch supports owning `self: Box<Self>` receivers with a concrete return type. Higher-ranked object casts check repeated lifetime arguments and impl outlives constraints before dispatch. The [trait tests](../tests/trait_cases.py) exercise destructor order, alpha-renamed binders, and rejection of calls through a borrow or after a move. References tied to the receiver retain its loan. The higher-ranked check covers lifetime arguments of the principal trait. General `Any` downcasting remains open.
+Dynamic dispatch supports owning `self: Box<Self>` receivers with a concrete return type. Higher-ranked object casts check repeated lifetime arguments and impl outlives constraints before dispatch. The [trait tests](../tests/trait_cases.py) exercise destructor order, alpha-renamed binders, and rejection of calls through a borrow or after a move. References tied to the receiver retain its loan. The higher-ranked check covers lifetime arguments of the principal trait.
+
+Tetanus supports `Any::is` on an erased box or its borrowed trait object and consuming `Box<dyn Any>::downcast` for supported sized, static payloads. Both downcast outcomes preserve the original payload allocation. The pinned `object-one-type-two-traits.rs` test now matches Rust. Borrowed downcasts, higher-ranked function pointer identity and erased user destructors remain open.
 
 The upstream `traits/issue-38033` program now matches rustc. Stored maps over bounded integer ranges can carry a noncapturing callback and its result type through generic calls. The [iterator tests](../tests/iterator_cases.py) cover lazy construction, partial consumption, early exit, drop, collection and callback effects. The [memory tests](../tests/memory_cases.py) cover `std::mem::replace` on owned locals, fields and indexed places, including evaluation and destructor order. Stored maps with captured state and replacement of storage carrying borrows remain open.
 
@@ -866,9 +868,9 @@ These results cover the current compiler. The runtime denominator includes valid
 | numbers-arithmetic | 27/27 | 2/2 | 27/27 | 0 |
 | pattern | 59/60 | 133/133 | 31/32 | 1 |
 | regions | 83/88 | 104/104 | 61/63 | 5 |
-| traits | 197/210 | 189/189 | 136/140 | 13 |
+| traits | 198/210 | 189/189 | 137/140 | 12 |
 | unsafe | 12/12 | 21/21 | 6/6 | 0 |
-| Total | 912/987 | 1311/1311 | 555/572 | 75 |
+| Total | 913/987 | 1311/1311 | 556/572 | 74 |
 
 ## Language changes in 0.22
 
