@@ -305,7 +305,8 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool, pass: ImplPass = .Initial) 
     if !unchecked && (p.at("std") || p.at("core")) && sequence_at(p.tokens, p.pos+1, ["::", "iter", "::", "FusedIterator"]) {
         p.pos += 4
     }
-    if sequence_at(p.tokens, p.pos+1, ["::", "ops"]) { p.standard_bound_path()? }
+    if sequence_at(p.tokens, p.pos+1, ["::", "ops"]) ||
+        sequence_at(p.tokens, p.pos+1, ["::", "marker", "::", "Unpin"]) { p.standard_bound_path()? }
     if p.eat("ops") { p.expect("::")? }
     let unwind = p.unwind_path()
     let first = if unwind is .Some((name, after)) {
@@ -313,6 +314,11 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool, pass: ImplPass = .Initial) 
         p.pos = after
         name.clone()
     } else { p.read_type()? }
+    if p.at("for") && p.trait_index(first).is_none() {
+        for b in p.imported {
+            if b.name == first && b.ty == "#MarkerTrait" && b.code == "Unpin" { first = b.code.clone(); break }
+        }
+    }
     let trait_name = if p.eat("for") { first.clone() } else { "" }
     if unwind.is_some() && trait_name == "" { fail p.error("expected 'for' in unwind-safety trait implementation") }
     let owner_start = if trait_name == "" { head } else { p.pos }
@@ -368,7 +374,8 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool, pass: ImplPass = .Initial) 
         p.inherent_heads.push(InherentHead { owner: owner.clone(), generic: p.impl_types.clone() })
     }
     let unsafe_marker = (trait_name == "Send" || trait_name == "Sync") && p.trait_index(trait_name).is_none()
-    if unsafe_marker || unwind.is_some() {
+    let safe_marker = unwind.is_some() || (trait_name == "Unpin" && p.trait_index(trait_name).is_none())
+    if unsafe_marker || safe_marker {
         if unsafe_marker && !unchecked { fail p.error("implementing $trait_name requires unsafe impl") }
         if !unsafe_marker && unchecked { fail p.error("implementing $trait_name does not allow unsafe impl") }
         if p.implements.contains("$owner:$trait_name") { fail p.error("duplicate marker impl") }

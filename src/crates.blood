@@ -253,6 +253,7 @@ fn cargo_tokens(nodes: Vec<CrateNode>, target: CargoTarget, mode: CargoMode, fil
     if !exports.is_empty() {
         out = expand_exports(out, exports)?
         if mode.reachable && !mode.expanded {
+            out = checked_expanded_lints(move out)
             for i in 1..nodes.len() {
                 let name = "__tetanus_crate_$i"
                 if direct_import(nodes, name) != "" { continue }
@@ -260,6 +261,24 @@ fn cargo_tokens(nodes: Vec<CrateNode>, target: CargoTarget, mode: CargoMode, fil
                 out = project_macro_dependency(move out, name)?
             }
         }
+    }
+    out
+}
+
+// Cargo has checked both the macro expansion's packed-field accesses and
+// the diagnostics for these removed lint names.
+priv fn checked_expanded_lints(move ts: Vec<lex.Token>) -> Vec<lex.Token> {
+    let pattern: Vec<str> = ["#", "[", "forbid", "(", "unaligned_references", ",", "safe_packed_borrows", ")", "]"]
+    let first = for i in 0..ts.len() {
+        if ts[i].text == "#" && sequence_at(ts, i, pattern) { break i }
+    } else { ts.len() }
+    if first == ts.len() { return move ts }
+    let out = [ts[i].clone() for i in 0..first]
+    let i = first + pattern.len()
+    while i < ts.len() {
+        if ts[i].text == "#" && sequence_at(ts, i, pattern) { i += pattern.len(); continue }
+        out.push(ts[i].clone())
+        i += 1
     }
     out
 }

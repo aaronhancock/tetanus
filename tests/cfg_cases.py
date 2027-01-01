@@ -594,7 +594,11 @@ pub fn value() -> u32 {
 #![no_std]
 #[macro_export]
 macro_rules! choose {
-    (live) => { $crate::support::Answer(42).get() };
+    (live) => {{
+        #[forbid(unaligned_references, safe_packed_borrows)]
+        fn get_answer() -> u32 { $crate::support::Answer(42).get() }
+        get_answer()
+    }};
     (other) => { $crate::unused::answer() };
 }
 pub mod support {
@@ -619,6 +623,10 @@ pub mod unused {
           .replace("ManuallyDrop::into_inner(ManuallyDrop::new(7))", "7"))
     expected = call("cargo", "run", "--offline", "--quiet", "--manifest-path", manifest)
     assert expected == b"7\n" and call(*run, "--manifest-path", manifest) == expected
+    write(outer, "pub fn value() -> u32 { inner::choose!(live) }")
+    write(inner, source.replace("    pub struct Answer(pub u32);", "    #[repr(packed)]\n    pub struct Answer(pub u32);")
+          .replace("pub fn get(&self) -> u32 { self.0 }", "pub fn get(&self) -> u32 { *(&self.0) }"))
+    call(*run, "--manifest-path", manifest, reject=b"cargo check failed")
     print("ok transitive exported macro projects selected arms and preserves hidden methods")
 
 

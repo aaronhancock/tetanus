@@ -49,7 +49,44 @@ fn factory() -> Middle { Middle(42) }
 fn run<F: Callback<Out = u32>>(f: F) -> u32 { f.run() }
 """
 
+CONDITIONAL_UNPIN = """
+struct Wrap<T>(T);
+struct Origin<T>(T);
+impl<T: Copy> Unpin for Origin<T> {}
+trait Pick { type Actual; }
+struct Helper<T>(T);
+impl<T> Pick for Helper<T> { type Actual = T; }
+impl<T> Unpin for Wrap<T> where <Helper<Origin<T>> as Pick>::Actual: Unpin {}
+fn need<T: Unpin>(_: T) {}
+"""
+
+SHARED_UNPIN = """
+use std::sync::Arc;
+struct Origin<T>(T);
+impl<T: Copy> Unpin for Origin<T> {}
+"""
+
 PAIRS = {
+    "conditional_unpin": (
+        CONDITIONAL_UNPIN + "fn check() { need(Wrap(42u32)); }",
+        CONDITIONAL_UNPIN + "fn check() { need(Wrap(String::new())); }",
+        "Unpin",
+    ),
+    "unpin_owner": (
+        "struct Local; impl core::marker::Unpin for Local {}",
+        "impl core::marker::Unpin for i32 {}",
+        "expected local type",
+    ),
+    "unpin_safety": (
+        "struct Local; impl Unpin for Local {}",
+        "struct Local; unsafe impl Unpin for Local {}",
+        "does not allow unsafe impl",
+    ),
+    "unpin_shared_owner": (
+        SHARED_UNPIN + "fn check() where Arc<Origin<String>>: Unpin {}",
+        SHARED_UNPIN + "fn check() where Vec<Origin<String>>: Unpin {}",
+        "unsatisfied where clause",
+    ),
     "projected_default": (
         "struct Owner; trait Source<'a>{type Item;} impl<'a> Source<'a> for Owner{type Item=i32;}"
         "fn f(){let _:i32=<Owner as Source>::Item::default();}",
