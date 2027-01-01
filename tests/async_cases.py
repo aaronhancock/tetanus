@@ -104,6 +104,18 @@ fn main() {
     println!("done");
 }
 """, "built\nfirst\ndrop second\ndrop awaited drop done\n"),
+    "scoped_async_destructor": ("""
+mod cleanup { pub fn report() { print!("drop "); } }
+async fn run() {
+    struct Guard<T>(T);
+    impl<T> Drop for Guard<T> { fn drop(&mut self) { cleanup::report(); } }
+    let guard = Guard(42i32);
+    println!("{}", guard.0);
+    drop(guard);
+    println!("done");
+}
+fn main() { pollster::block_on(run()); }
+""", "42\ndrop done\n"),
     "qualified_future_arguments": ("""
 async fn leaf(n: i32) -> i32 { print!("leaf "); n + 1 }
 async fn next(input: impl core::future::Future<Output = i32>) -> i32 {
@@ -293,6 +305,54 @@ fn main() {
     println!("{} {}", Now::value(&n), pollster::block_on(Later::value(&n)));
 }
 """, "4 5\n"),
+    "mixed_method_receivers": ("""
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+trait SyncSend { fn send(&self, value: i32) -> i32; }
+struct Mutable;
+impl SyncSend for Mutable {
+    fn send(&self, value: i32) -> i32 { print!("sync "); value + 1 }
+}
+impl Mutable {
+    async fn send(&mut self, value: i32) -> i32 { print!("wrong "); value }
+}
+struct Shared;
+impl SyncSend for Shared {
+    fn send(&self, value: i32) -> i32 { print!("wrong "); value }
+}
+impl Shared {
+    async fn send(&self, value: i32) -> i32 { print!("async "); value + 2 }
+}
+struct Permit(i32);
+impl Permit {
+    fn send(self, value: i32) -> i32 { print!("permit "); self.0 + value }
+}
+struct Builder;
+struct Ready(i32);
+impl Builder {
+    fn send(&self, value: i32) -> Ready { print!("ready "); Ready(value) }
+}
+impl Future for Ready {
+    type Output = i32;
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<i32> {
+        print!("poll ");
+        Poll::Ready(self.0)
+    }
+}
+fn make_permit() -> Permit { print!("receiver "); Permit(10) }
+fn argument(n: i32) -> i32 { print!("argument "); n }
+async fn run() -> i32 {
+    let mut borrower = Mutable;
+    let a = borrower.send(argument(1));
+    let shared = Shared;
+    let b = shared.send(argument(2)).await;
+    let c = make_permit().send(argument(3));
+    let builder = Builder;
+    a + b + c + builder.send(argument(4)).await
+}
+fn main() { println!("{}", pollster::block_on(run())); }
+""", "argument sync argument async receiver argument permit argument ready poll 23\n"),
     "lending_future": ("""
 trait Read {
     type Item<'a> where Self: 'a;
@@ -729,6 +789,15 @@ fn main() { println!("{}", futures::executor::block_on(count())); }
 }
 
 REJECT = {
+    "mixed_trait_ambiguity": ("""
+trait Now { fn read(&self) -> i32; }
+trait Later { async fn read(&self) -> i32; }
+struct Data;
+impl Now for Data { fn read(&self) -> i32 { 1 } }
+impl Later for Data { async fn read(&self) -> i32 { 2 } }
+async fn run() -> i32 { Data.read().await }
+fn main() { pollster::block_on(run()); }
+""", "ambiguous method"),
     "eager_factory_send_capture": ("""
 use std::future::Future;
 use std::rc::Rc;

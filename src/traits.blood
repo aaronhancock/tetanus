@@ -775,6 +775,107 @@ fn Parser.resolve_method(p: Parser, owner: str, interface: str, name: str, at: l
     p.resolve_call(owner, interface, name, at, "", false)?
 }
 
+priv struct MixedMethod {
+    id: u64,
+    receiver: str,
+    owner: str = "",
+    interface: str = "",
+    inherent: bool = false,
+}
+
+// Rust compares receiver adjustments before using inherent-vs-trait
+// precedence. Keep both spellings in the same candidate set.
+fn Parser.mixed_method(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Option<Expr> fails { Diagnostic } {
+    let owners: Vec<str> = []
+    let receivers: Vec<str> = []
+    let ty = recv.ty.clone()
+    while true {
+        owners.push(ty.clone())
+        for form in [ty.clone(), "&$ty", "&mut $ty"] {
+            if !receivers.contains(form) { receivers.push(form.clone()) }
+        }
+        if !is_ref(ty) { break }
+        ty = pointee(ty)
+    }
+    let candidates: Vec<MixedMethod> = []
+    for name in [at.text.clone(), at.async_method.clone()] {
+        let .Some(id) = p.function("${type_name(ty)}::$name") else { continue }
+        let f = p.functions[id]
+        if f.params.is_empty() || f.params[0].name != "self" { continue }
+        let args = f.generic.clone()
+        if (try infer(mut args, f.owner, ty, at)).is_err() { continue }
+        if substitute(f.owner, args) != ty { continue }
+        let viable = for i in 0..f.owner_params {
+            let arg = args[i].clone()
+            arg.code = substitute(arg.code, args)
+            if (try p.check_bounds(arg, at)).is_err() { break false }
+        } else { true }
+        if viable { candidates.push(MixedMethod { id, receiver: substitute(f.params[0].ty, args), inherent: true }) }
+    }
+    for j in 0..p.trait_impls.len() {
+        let entry = p.trait_impls[j]
+        for id in entry.methods {
+            let f = p.functions[id]
+            if (f.source_name != at.text && f.source_name != at.async_method) ||
+                f.params.is_empty() || f.params[0].name != "self" { continue }
+            for owner in owners {
+                let .Some(args) = p.match_impl(j, owner, "", [], []) else { continue }
+                let interface = substitute(entry.name, args)
+                if p.trait_index(type_name(entry.name)) is .Some(n) {
+                    let associated = entry.associated.clone()
+                    for k in 0..associated.len() { associated[k].ty = substitute(associated[k].ty, args) }
+                    let allowed = for method in p.traits[n].methods {
+                        if method.name == f.source_name { break p.method_predicates(owner, interface, method, associated) }
+                    } else { true }
+                    if !allowed { continue }
+                }
+                candidates.push(MixedMethod { id, receiver: substitute(f.params[0].ty, args),
+                    owner: owner.clone(), interface })
+            }
+        }
+    }
+    for receiver in receivers {
+        for inherent in [true, false] {
+            let selected: Option<MixedMethod> = .None
+            for method in candidates {
+                if method.receiver != receiver || method.inherent != inherent { continue }
+                if selected.is_some() { fail error_at(at, "ambiguous method '${at.text}'") }
+                selected = .Some(method.clone())
+            }
+            if selected is .Some(method) {
+                return .Some(p.call_mixed_method(recv, method, at, hint)?)
+            }
+        }
+    }
+    .None
+}
+
+priv fn Parser.call_mixed_method(mut p: Parser, recv: Expr, method: MixedMethod, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
+    let asynchronous = p.functions[method.id].source_name == at.async_method
+    if asynchronous && at.kind != "mixed_await" {
+        fail error_at(at, "storing a future selected from mixed methods is unsupported")
+    }
+    if asynchronous && at.async_storage { p.check_async_drop(at)? }
+    let value = recv.clone()
+    if is_ref(method.receiver) && pointee(method.receiver) != pointee(value.ty) {
+        if method.receiver.starts_with("&mut ") && (!value.writable || value.guard_frozen) {
+            fail error_at(at, "method requires mutable self")
+        }
+        value.roots = borrow_roots(value)
+        value.ty = method.receiver.clone()
+    }
+    let output = p.invoke_interface(method.id, at, .Some(move value), hint, method.owner, method.interface)?
+    if asynchronous {
+        p.expect(".")?
+        let poll = p.take()?
+        if poll.kind != "poll_value" { fail error_at(at, "expected a polling context") }
+        if poll.async_send_checked { fail error_at(at, "cannot establish Send for a mixed async method call") }
+        p.expect("(")?
+        p.expect(")")?
+    }
+    output
+}
+
 priv fn Parser.resolve_call(p: Parser, owner: str, interface: str, name: str, at: lex.Token, arg: str, infer_interface: bool) -> u64 fails { Diagnostic } {
     let result: Option<u64> = .None
     let preferred = false

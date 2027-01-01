@@ -1033,11 +1033,10 @@ priv fn AsyncPass.future(a: AsyncPass, i: u64, limit: u64) -> Option<AsyncValue>
         if a.sync_methods.contains(method) {
             let path = "$name::$method"
             if a.ts[i+1].text == "::" && a.sync_methods.contains(path) { return .None }
-            if a.ts[i+1].text != "::" || !a.async_traits.contains(path) {
-                fail error_at(t, "ambiguous synchronous and async method '$method'")
-            }
+            if a.ts[i+1].text == "." { kind = "mixed_method" }
+            else if !a.async_traits.contains(path) { return .None }
         }
-        kind = "method"
+        if kind != "mixed_method" { kind = "method" }
         open = i+3
         index = f
     } else if a.lookup.lookup(name) is .Some(f) {
@@ -1046,8 +1045,8 @@ priv fn AsyncPass.future(a: AsyncPass, i: u64, limit: u64) -> Option<AsyncValue>
         open = i+1
         index = f
     }
-    if kind != "ready" && kind != "call" && kind != "method" && kind != "poll_fn" { return .None }
-    if (kind == "call" || kind == "method") && open+1 < limit &&
+    if kind != "ready" && kind != "call" && kind != "method" && kind != "mixed_method" && kind != "poll_fn" { return .None }
+    if (kind == "call" || kind == "method" || kind == "mixed_method") && open+1 < limit &&
         a.ts[open].text == "::" && a.ts[open+1].text == "<" {
         let depth = 1u64
         open += 2
@@ -1346,6 +1345,24 @@ priv fn AsyncPass.emit_poll_value(mut a: AsyncPass, at: u64, suspension: bool) {
     a.output[id].async_storage = a.custom_drop && suspension
 }
 
+// Keep the receiver and arguments in their original order. The expression
+// parser selects the method once it knows the receiver's type.
+priv fn AsyncPass.emit_mixed_method(mut a: AsyncPass, dot: u64, open: u64, awaiting: bool, suspension: bool) fails { Diagnostic } {
+    a.forward(dot, dot+1)
+    let method = a.ts[dot+1].clone()
+    method.kind = if awaiting { "mixed_await" } else { "mixed_method" }
+    method.async_method = "${a.prefix}method_${method.text}"
+    method.async_storage = awaiting && suspension && a.custom_drop
+    a.output.push(move method)
+    a.forward(dot+2, open)
+    let stop = a.mates[open]+1
+    a.span(open, stop)?
+    if awaiting {
+        a.emit(stop-1, ".")
+        a.emit_poll_value(stop-1, suspension)
+    }
+}
+
 // Select a manual driver's specialization from the evaluated record. A
 // synthesized async frame already carries its own typed poll method.
 fn Parser.poll_value(mut p: Parser, move value: Expr, at: lex.Token, hint: str) -> Expr fails { Diagnostic } {
@@ -1585,6 +1602,9 @@ priv fn AsyncPass.sync_task_call(mut a: AsyncPass, start: u64, end: u64, index: 
 priv fn AsyncPass.task_argument(mut a: AsyncPass, source: AsyncValue) -> str fails { Diagnostic } {
     let item = a.unpin(source)?
     a.require_future(item)?
+    if item.kind == "mixed_method" {
+        fail error_at(a.ts[item.start], "storing a future selected from mixed methods is unsupported")
+    }
     let poll = ""
     let block = item.kind == "block" || item.kind == "poll_fn"
     if item.kind == "local" {
@@ -1724,6 +1744,13 @@ priv fn AsyncPass.can_suspend(a: AsyncPass, item: AsyncValue) -> bool {
 priv fn AsyncPass.consume(mut a: AsyncPass, source: AsyncValue, discard: bool) fails { Diagnostic } {
     let item = a.unpin(source)?
     if !discard { a.require_future(item)? }
+    if item.kind == "mixed_method" {
+        if discard { a.emit(item.start, "drop(") }
+        a.forward(item.start, item.start+1)
+        a.emit_mixed_method(item.start+1, item.open, !discard, a.current != std.u64.MAX || a.blocks != 0)?
+        if discard { a.emit(item.start, ")") }
+        return
+    }
     if !discard && (a.send_owner != std.u64.MAX || a.blocks != 0) {
         if a.send_owner != std.u64.MAX { a.send_edges.push((a.send_owner, a.send_id(item))) }
         a.send_check(item.start, "#await", a.custom_drop && a.can_suspend(item))
@@ -2047,7 +2074,7 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
                 let after = a.closure_item(id+2, end, a.ts[id].text.clone(), id == i+2, false)?
                 if after != id+2 { i = after; continue }
                 if a.future(id+2, end)? is .Some(v) {
-                    if v.end < end && a.ts[v.end].text == ";" {
+                    if v.kind != "mixed_method" && v.end < end && a.ts[v.end].text == ";" {
                         let binding = a.ts[id].text.clone()
                         a.bind(v, binding, id != i+1)?
                         if a.ts[id].text != "_" {
@@ -2172,11 +2199,27 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
                 continue
             }
         }
+        if name == "." && i+2 < end && a.sync_methods.contains(a.ts[i+1].text) && a.methods.contains(a.ts[i+1].text) {
+            let args = if a.has_path(i+2, end, ["::", "<"]) { a.after_generics(i+3, end) } else { i+2 }
+            if args < end && a.ts[args].text == "(" {
+                let after = a.mates[args]+1
+                let awaiting = a.has_path(after, end, [".", "await"])
+                if awaiting && !inside { fail error_at(t, "await outside an async function or block") }
+                a.emit_mixed_method(i, args, awaiting, awaiting)?
+                i = if awaiting { after+2 } else { after }
+                continue
+            }
+        }
         if a.future(i, end)? is .Some(v) {
             if v.end+1 < end && a.ts[v.end].text == "." && a.ts[v.end+1].text == "await" {
                 if !inside { fail error_at(t, "await outside an async function or block") }
                 a.consume(v, false)?
                 i = v.end+2
+                continue
+            }
+            if v.kind == "mixed_method" {
+                a.forward(i, i+1)
+                i += 1
                 continue
             }
             if v.kind == "local" && a.locals[v.index].manual.is_some() {
@@ -2231,9 +2274,25 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
             }
             fail error_at(t, "await requires a known future (non-suspending or locally self-waking)")
         }
-        if name == "fn" && (inside || a.aliases.contains(a.ts[i+1].text) ||
-            (a.ts[i+1].text == "drop" && !a.drop_methods.contains(i))) {
-            fail error_at(t, "nested or ambiguous function in async code")
+        if name == "fn" {
+            let destructor = a.drop_methods.contains(i)
+            if inside && destructor {
+                // Module builds lift local items after async lowering. A
+                // destructor body has its own synchronous scope and locals.
+                let body = i+2
+                while body < end && a.ts[body].text != "{" && a.ts[body].text != ";" {
+                    body = if a.mates[body] != 0 { a.mates[body]+1 } else { body+1 }
+                }
+                if body < end && a.ts[body].text == "{" {
+                    let after = a.mates[body]+1
+                    a.forward(i, after)
+                    i = after
+                    continue
+                }
+            }
+            if inside || a.aliases.contains(a.ts[i+1].text) || (a.ts[i+1].text == "drop" && !destructor) {
+                fail error_at(t, "nested or ambiguous function in async code")
+            }
         }
         if name == "mod" && (a.ts[i+1].text == "futures" || a.ts[i+1].text == "pollster" ||
                 a.ts[i+1].text == "futures_lite") { fail error_at(t, "ambiguous executor path") }
@@ -2248,6 +2307,7 @@ priv fn AsyncPass.span(mut a: AsyncPass, start: u64, end: u64) fails { Diagnosti
             // The receiver is already emitted up to its closing parenthesis.
             // Consume that token with the method so it is evaluated only once.
             if name == "(" && close+3 < end && a.ts[close+1].text == "." && a.ts[close+3].text == "(" &&
+                !a.sync_methods.contains(a.ts[close+2].text) &&
                 a.methods.lookup(a.ts[close+2].text) is .Some(index) {
                 let after = a.mates[close+3]+1
                 if after+1 < end && sequence_at(a.ts, after, [".", "await"]) {

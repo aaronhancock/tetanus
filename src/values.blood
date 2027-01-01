@@ -361,6 +361,11 @@ priv fn Expr.box_field(v: Expr, field: str) -> str {
 fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
     if at.kind == "poll_value" { return p.poll_value(recv.clone(), at, hint)? }
+    if at.async_method != "" {
+        p.pos += 1
+        if p.mixed_method(recv, at, hint)? is .Some(value) { return value }
+        p.pos -= 1
+    }
     let ty = pointee(recv.ty)
     if at.text == "waker" && (p.record(ty) is .Some(i) && p.records[i].poll_context) {
         return p.wake_poll_context(recv, p.records[i].fields[0].code, at)?
