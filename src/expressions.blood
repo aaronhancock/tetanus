@@ -105,6 +105,9 @@ fn binary(lhs: Expr, op: lex.Token, rhs: Expr) -> Expr fails { Diagnostic } {
 }
 
 fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = false) -> Expr fails { Diagnostic } {
+    if statement && (p.at("(") || p.at("[")) && p.scalar_destructure_assignment()? is .Some(value) {
+        return value
+    }
     let initial_refs = p.symbolic_constants
     if p.nesting >= 96 { fail p.error("expression nesting limit reached") }
     let start = p.pos

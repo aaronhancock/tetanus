@@ -2,21 +2,45 @@ namespace tetanus
 
 // This pass runs after cfg filtering and relative to the physical source
 // containing the invocation. No shell expansion or environment inheritance.
-priv fn source_arg(ts: Vec<lex.Token>, mut i: u64, env: Vec<Binding>, depth: u64) -> str fails { Diagnostic } {
+priv fn source_arg(ts: Vec<lex.Token>, mut i: u64, env: Vec<Binding>, depth: u64, literals: bool = false) -> str fails { Diagnostic } {
     let t = ts[i]
     if depth > 64 { fail error_at(t, "source macro nesting limit reached") }
     if t.kind == "str" {
         i += 1
         return literal.decode(t.text) catch { literal.Invalid { message } => fail error_at(t, message) }
     }
-    if (t.text != "env" && t.text != "concat") || ts[i+1].text != "!" || ts[i+2].text != "(" {
+    if literals {
+        if t.kind == "group" && t.text == "(" {
+            i += 1
+            let value = source_arg(ts,mut i,env,depth+1,true)?
+            if ts[i].kind != "group" || ts[i].text != ")" { fail error_at(t,"expected a literal in concat!") }
+            i += 1
+            return value
+        }
+        if t.kind == "char" {
+            i += 1
+            let c = literal.character(t.text,false) catch { literal.Invalid { message } => fail error_at(t,message) }
+            return std.text.from_scalar(c)
+        }
+        if t.text == "true" || t.text == "false" { i += 1; return t.text.clone() }
+        if t.kind == "num" || (t.text == "-" && i+1 < ts.len() && ts[i+1].kind == "num") {
+            let sign = if t.text == "-" { i += 1; "-" } else { "" }
+            let n = integer.parse(ts[i].text,"u64",false) catch {
+                integer.Invalid { message } => fail error_at(t,message),
+            }
+            if n.high != 0 { fail error_at(t,"wide concat! literal is unsupported") }
+            i += 1
+            return "$sign${n.magnitude}"
+        }
+    }
+    if i+2 >= ts.len() || (t.text != "env" && t.text != "concat") || ts[i+1].text != "!" || ts[i+2].text != "(" {
         fail error_at(t, "expected a string, env! or concat! argument")
     }
     i += 3
     let value = ""
     let count = 0u64
     while ts[i].text != ")" {
-        value.push(source_arg(ts, mut i, env, depth+1)?)
+        value.push(source_arg(ts, mut i, env, depth+1,literals && t.text == "concat")?)
         count += 1
         if ts[i].text != "," { break }
         i += 1
@@ -39,11 +63,35 @@ priv fn source_string(t: lex.Token, value: str) -> lex.Token {
     lex.Token { kind: "str", text, line: t.line, col: t.col }
 }
 
+// Delay expression concat! until macro_rules! and stringify! have
+// expanded. A user-defined concat must win before this builtin runs.
+// File includes still evaluate paths in their physical source context.
+fn fold_concat(move ts: Vec<lex.Token>, env: Vec<Binding>) -> Vec<lex.Token> fails { Diagnostic } {
+    if ts.len() < 2 || !(for i in 0..ts.len()-1 { if ts[i].text == "concat" && ts[i+1].text == "!" { break true } } else { false }) {
+        return move ts
+    }
+    let out: Vec<lex.Token> = []
+    let i = 0u64
+    while i < ts.len() {
+        if ts[i].text == "concat" && i+1 < ts.len() && ts[i+1].text == "!" && (i == 0 || ts[i-1].text != "::") {
+            let at = ts[i].clone()
+            let value = source_arg(ts,mut i,env,0,true)?
+            let text = source_string(at,value)
+            text.expanded_string = true
+            out.push(move text)
+        } else {
+            out.push(ts[i].clone())
+            i += 1
+        }
+    }
+    out
+}
+
 fn Sources.include_macro(mut tree: Sources, ts: Vec<lex.Token>, mut i: u64, base: str,
                          mut features: Vec<str>, depth: u64)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Diagnostic, std.sys.IoError } {
     let t = ts[i].clone()
-    if t.text == "concat" || t.text == "env" {
+    if t.text == "env" {
         let value = source_arg(ts, mut i, tree.env, 0)?
         tree.output.push(source_string(t, value))
         return

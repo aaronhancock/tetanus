@@ -106,6 +106,7 @@ priv fn index_arg(p: Parser, mut args: Vec<FormatArg>, explicit: u64, mut next: 
     } else {
         while index < args.len() && args[index].name != text { index += 1 }
         if index == args.len() {
+            if at.expanded_string { fail error_at(at,"implicit format captures require a source literal") }
             let value = p.local_access(text, at, false, [], "", true)?
             args.push(FormatArg { name: text.clone(), value })
         }
@@ -373,6 +374,11 @@ fn Parser.render(p: Parser, code: str, source: str, spec: literal.Spec,
         return "tt_message_debug($code)"
     }
     if ty == "IoError" { return "std.text.show($code)" }
+    if p.cow_str != "" && ty == p.cow_str {
+        let borrowed = if p.cow_bytes { "std.text.from_utf8_lossy(text)" } else { "text.to_owned()" }
+        let text = "(match ($code) { .V_Borrowed(text) => $borrowed, .V_Owned(text) => text.clone() })"
+        return p.render(text, "&str", spec, depth + 1, at)?
+    }
     if ty == "PathBuf" || ty == "Path" { return p.render(code, "&str", spec, depth + 1, at)? }
     if ty.starts_with("Arc<") || ty.starts_with("Rc<") {
         return p.render("($code).with({ v => v.clone() })", type_args(ty)[0], spec, depth + 1, at)?
@@ -490,7 +496,8 @@ priv fn Parser.format_value(mut p: Parser, parts: Vec<literal.Part>, move args: 
         if !args[i].used { fail error_at(at, "unused format argument $i") }
         let ty = pointee(args[i].value.ty)
         if atomic_format_place(args[i].value) { continue }
-        let view_type = if (ty == "#MessageError" && args[i].value.named_place) || boxed_error(ty) || mutex_item(ty) != "" { ": view ${blood_type(ty)}" } else { "" }
+        let view_named = ty == "#MessageError" || (p.cow_str != "" && ty == p.cow_str)
+        let view_type = if (view_named && args[i].value.named_place) || boxed_error(ty) || mutex_item(ty) != "" { ": view ${blood_type(ty)}" } else { "" }
         let code = if ty == "#FmtArguments" { "(${args[i].value.code}).clone()" } else { args[i].value.code.clone() }
         out.push("${pad}let arg$i$view_type = $code\n")
     }

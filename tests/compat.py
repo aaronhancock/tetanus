@@ -35,6 +35,13 @@ if untested:
 
 
 REJECT = {
+    "borrowed_destructuring_destination": (
+        "fn main() { let mut value = 1; let mut other = 2; let alias = &value; "
+        "(value, other) = (other, value); println!(\"{alias}\"); }"
+    ),
+    "implicit_capture_in_concatenated_format": (
+        "fn main() { let size = 12; println!(concat!(\"size \", \"{size}\")); }"
+    ),
     "aliased_formatter_arguments": (
         "use std::fmt::Formatter; "
         "struct Writer<'a, 'b> { inner: &'a mut Formatter<'b> } "

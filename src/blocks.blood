@@ -1006,6 +1006,72 @@ fn assignment(op: str) -> bool {
     }
 }
 
+priv fn destructure_scalar(ty: str) -> bool {
+    integer.valid(ty) || is_float(ty) || ty == "char" || ty == "bool"
+}
+
+fn Parser.scalar_destructure_assignment(mut p: Parser) -> Option<Expr> fails { Diagnostic } {
+    let start = p.pos
+    let array = p.at("[")
+    let close = if array { "]" } else { ")" }
+    let end = p.outer_token(start+1, p.tokens.len(), close)
+    if end+1 >= p.tokens.len() || p.tokens[end+1].text != "=" { return .None }
+    if !array && p.outer_token(start+1, end, ",") == end { return .None }
+    let bindings: Vec<Binding> = []
+    p.pos += 1
+    while p.pos < end {
+        let place = p.take()?
+        let binding = if place.text == "_" { Binding { name: "_", ty: "_", code: "" } }
+            else { for index in 0..p.locals.len() {
+                let b = p.locals[p.locals.len()-1-index]
+                if b.name == place.text { break b.clone() }
+            } else { fail error_at(place,"destructuring assignment requires scalar local destinations") } }
+        if binding.ty != "_" && !destructure_scalar(binding.ty) {
+            fail error_at(place, "destructuring assignment requires scalar local destinations")
+        }
+        bindings.push(move binding)
+        if p.pos < end { p.expect(",")? }
+    }
+    p.expect(close)?
+    let at = p.tokens[p.pos].clone()
+    p.expect("=")?
+    let types = [b.ty.clone() for b in bindings]
+    let item = for ty in types { if ty != "_" { break ty.clone() } } else { "_" }
+    let hint = if array { "[${item}; ${bindings.len()}]" } else { compound("", types) }
+    let value = p.expression(0,hint)?
+    require_type(at,hint,value.ty)?
+    p.check_move(value,at)?
+    let parts: Vec<str> = if value.ty == "!" { [] } else if array { [element(value.ty)] } else { type_args(value.ty) }
+    if value.ty != "!" {
+        for part in parts {
+            if !destructure_scalar(part) { fail error_at(at,"destructuring assignment requires scalar components") }
+        }
+    }
+    let name = "assignment_$start"
+    let code = if value.ty == "!" { value.code.clone() } else { "({ let $name = ${value.code}; " }
+    for i in 0..bindings.len() {
+        let b = bindings[i]
+        if b.name == "_" { continue }
+        let target = p.local(b.name,at)?
+        if !target.writable || target.code != b.code || target.scalar_loan != "" {
+            fail error_at(at, "destructuring assignment requires a mutable scalar binding")
+        }
+        for loan in p.locals {
+            if loan.ref_pattern && loan.loan_end > p.pos && overlapping_fields(loan.pattern_owner, target.code) {
+                fail error_at(at, "cannot assign to a value borrowed by a pattern")
+            }
+        }
+        if value.ty != "!" {
+            require_type(at,target.ty,parts[if array { 0 } else { i }])?
+            let component = if array { "$name[${i}u64]" } else { "$name.$i" }
+            code.push("${target.code} = $component; ")
+        }
+    }
+    if value.ty == "!" { return .Some(value) }
+    code.push("() })")
+    .Some(expr(code,"()"))
+}
+
 fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
     let op = p.take()?
     if !lhs.writable { fail error_at(op, "assignment requires a mutable binding or field") }

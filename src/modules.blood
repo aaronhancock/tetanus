@@ -1084,8 +1084,18 @@ priv fn lift_block_modules(mut ts: Vec<lex.Token>, mut mates: Vec<u64>) fails { 
     }
 }
 
+fn relative_module_path(tokens: Vec<lex.Token>, i: u64) -> bool {
+    let token = tokens[i]
+    token.kind == "id" && (token.text == "self" || token.text == "super") &&
+        i+1 < tokens.len() && tokens[i+1].text == "::"
+}
+
 fn resolve_modules(input: Vec<lex.Token>, async_early: bool = false) -> Vec<lex.Token> fails { Diagnostic } {
-    let active = for t in input { if t.text == "mod" || t.text == "crate" || t.kind == "dependency" { break true } } else { false }
+    let active = for i in 0..input.len() {
+        let t = input[i]
+        if t.text == "mod" || t.text == "crate" || t.kind == "dependency" ||
+            relative_module_path(input, i) { break true }
+    } else { false }
     if !active { return input.clone() }
     let mates = local_delimiters(input)?
     let tokens = input.clone()

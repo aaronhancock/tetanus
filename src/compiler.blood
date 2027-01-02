@@ -1628,7 +1628,8 @@ priv fn translate_native(move tokens: Vec<lex.Token>, panic_tests: bool, release
     let nested = false
     let braces = 0u64
     let after_use = false
-    for t in tokens {
+    for i in 0..tokens.len() {
+        let t = tokens[i]
         if t.kind == "error" { fail error_at(t, t.text) }
         if t.text == "{" { braces += 1 }
         if t.text == "}" && braces > 0 { braces -= 1 }
@@ -1644,7 +1645,8 @@ priv fn translate_native(move tokens: Vec<lex.Token>, panic_tests: bool, release
         if t.kind == "id" && (t.text == "Future" || t.text == "Ready") { future_name = true }
         // Flat imports such as use crate::Enum::* belong to the enum
         // parser. Qualified expressions also need the module resolver.
-        if t.text == "mod" || (t.text == "crate" && !after_use) || t.kind == "dependency" { modules = true }
+        if t.text == "mod" || (t.text == "crate" && !after_use) || t.kind == "dependency" ||
+            relative_module_path(tokens, i) { modules = true }
         after_use = t.text == "use"
         if t.text == "deny" || t.text == "deref_nullptr" { deny = true }
         if t.text == "elided_lifetimes_in_paths" { lifetime_lint = true }
@@ -1667,6 +1669,7 @@ priv fn translate_native(move tokens: Vec<lex.Token>, panic_tests: bool, release
             }
         }
     }
+    tokens = fold_concat(move tokens,[])?
     let resolve_future_scope = false
     if !asynchronous && future_name && mentions_standard_future(tokens)? {
         if !shadows_async_namespace(tokens) { asynchronous = true }

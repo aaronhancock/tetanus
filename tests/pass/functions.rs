@@ -1,6 +1,8 @@
+use self::report as show_result;
+
 fn main() {
     let n = 10;
-    report(n, fibonacci(n));
+    show_result(n, self::fibonacci(n));
 }
 
 fn fibonacci(n: i32) -> i32 {
