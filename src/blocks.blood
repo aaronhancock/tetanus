@@ -1020,7 +1020,7 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
         require_type(op, lhs.ty, rhs.ty)?
         return "({ let _ = ${rhs.code}; assert false })"
     }
-    if lhs.ty.starts_with("#BoundConst<") {
+    if lhs.ty.starts_with("#BoundConst<") || lhs.ty == "#ByteSlotWritePtr" {
         if op.text != "=" { fail error_at(op,"expected a byte pointer assignment") }
         let next = p.expression(0,lhs.ty)?
         if next.ty != lhs.ty || next.slice_origin != lhs.slice_origin || lhs.slice_origin == "" {
@@ -1521,6 +1521,9 @@ fn Parser.block_tail(mut p: Parser, hint: str, labeled: bool = false, write_slot
             if p.defining_function is .Some(index) && p.scalar_source(p.functions[index]).is_some() {
                 fail error_at(at, "tuple loan requires a checked tail match")
             }
+            if p.result == "#ByteSlotWritePtr" && value.ty != "!" && value.slice_origin != p.byte_output {
+                fail error_at(at,"returned byte cursor must use the destination backing")
+            }
             if p.result.starts_with("#NonNull<") && p.split_origin != "" && value.ty != "!" && value.slice_origin != p.split_origin {
                 fail error_at(at, "pointer must borrow the input array")
             }
@@ -1955,6 +1958,8 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     let ty = "()"
     let roots: Vec<str> = []
     let field_borrows: Vec<(u64,str)> = []
+    let destination = ""
+    let backing: Option<ByteBacking> = .None
     let exclusive_root = ""
     if p.eat("else") {
         let expected = if hint == "" && yes.ty != "!" { yes.ty.clone() } else { hint.clone() }
@@ -1995,6 +2000,14 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             if yes.ty != "!" { require_type(at, yes.ty, other.ty)? }
             ty = if yes.ty == "!" { other.ty.clone() } else { yes.ty.clone() }
         }
+        if ty == "#ByteSlotWritePtr" {
+            if p.byte_output == "" || (yes.ty != "!" && yes.slice_origin != p.byte_output) ||
+                (other.ty != "!" && other.slice_origin != p.byte_output) {
+                fail error_at(at,"byte cursor branches must use the destination backing")
+            }
+            destination = p.byte_output.clone()
+            backing = if yes.ty == "!" { other.byte_backing.clone() } else { yes.byte_backing.clone() }
+        }
         if tracked_reference(ty) { add_roots(mut roots, yes); add_roots(mut roots, other) }
         else if p.result_slice_value(ty) || p.slice_enum_view(ty) || option_slice(ty) {
             if p.slice_enum_view(ty) {
@@ -2023,7 +2036,7 @@ fn Parser.conditional(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
             p.locals[i].drop_depth = p.depth+1
         }
     }
-    Expr { code, ty, block_like: true, roots, exclusive_root, field_borrows }
+    Expr { code, ty, block_like: true, roots, exclusive_root, field_borrows, slice_origin:destination, byte_backing:backing }
 }
 
 priv fn Parser.after_loop(p: Parser) -> str {

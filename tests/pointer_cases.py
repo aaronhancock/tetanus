@@ -1071,18 +1071,29 @@ fn main() {
 use core::arch::aarch64::*;
 use core::mem::MaybeUninit;
 
+unsafe fn store(dst: *mut u8, value: u8) -> *mut u8 {
+    unsafe {
+        vst1q_u8(dst, vdupq_n_u8(value));
+        dst.add(16)
+    }
+}
+
+unsafe fn relay_store(dst: *mut u8) -> *mut u8 { unsafe { store(dst, 77) } }
+
 fn main() {
     let source = [0u8, 1, 127, 128, 255, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
     let mut destination = [0u8; 17];
-    let mut slots = [MaybeUninit::<u8>::uninit(); 16];
+    let mut slots = [MaybeUninit::<u8>::uninit(); 18];
     unsafe {
         let values = vld1q_u8(source.as_ptr());
         let table = vqtbl1q_u8(vrev64q_u8(values), values);
         let signed = vreinterpretq_s8_u8(table);
         vst1q_u8(destination.as_mut_ptr().add(1), vcgtzq_s8(signed));
         println!("{:?}", destination);
-        vst1q_u8(slots.as_mut_ptr().cast::<u8>(), vdupq_n_u8(77));
+        let end = relay_store(slots.as_mut_ptr().cast::<u8>());
+        end.cast::<u16>().write_unaligned(0x3344);
         assert_eq!(slots[15].assume_init(), 77);
+        assert_eq!(slots[17].assume_init(), 0x33);
 
         let input = vdup_n_s32(i32::MIN);
         let product = vqdmulh_n_s32(input, i32::MIN);

@@ -1144,6 +1144,7 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
     }
     p.resolve_generic_byte_inputs()
     p.resolve_byte_forwarders()
+    p.resolve_byte_writers()
     p.resolve_channel_fields()
     p.prepare_array_cursors()
     p.prepare_dispatch()
@@ -1153,6 +1154,28 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
     if p.indirect {
         p.box_io = for f in p.functions { if f.io { break true } } else { false }
         if p.box_io { for j in 0..p.functions.len() { p.functions[j].io = true } }
+    }
+}
+
+// Follow single-destination byte stores through direct and trait
+// forwarding calls. This pass only chooses a checked calling convention.
+// Lowering still verifies the backing of every argument and every exit.
+priv fn Parser.resolve_byte_writers(mut p: Parser) {
+    let writers: Vec<str> = ["vst1q_u8","write_unaligned"]
+    for _ in 0..p.functions.len() {
+        let before = writers.len()
+        for i in 0..p.functions.len() {
+            let f = p.functions[i]
+            if f.end <= f.start || !f.unsafe_fn || f.result != "#AddrMut<u8>" { continue }
+            let outputs = [k for k in 0..f.params.len() if f.params[k].ty == "#AddrMut<u8>"]
+            if outputs.len() != 1 || f.params[outputs[0]].bounded_input { continue }
+            if !(for k in f.start..f.end-1 {
+                if writers.contains(p.tokens[k].text) && (p.tokens[k+1].text == "(" || p.tokens[k+1].text == "::") { break true }
+            } else { false }) { continue }
+            writers.push(f.source_name.clone())
+            p.functions[i].params[outputs[0]].bounded_input = true
+        }
+        if writers.len() == before { break }
     }
 }
 
@@ -1360,7 +1383,19 @@ fn Parser.lower_fn(mut p: Parser, index: u64, output_start: u64 = 0) -> str fail
         if b.ty.starts_with("#Pin<") && pinned == "" { fail p.error("pinned parameters need borrowed storage") }
         let pointer = if pinned != "" { pinned } else { b.ty.clone() }
         let ty = pointee(pointer)
-        if b.bounded_input {
+        if b.bounded_input && b.ty == "#AddrMut<u8>" {
+            let cursor = if b.writable { "input_${b.code}" } else { b.code.clone() }
+            if b.writable { prelude.push("let ${b.code} = $cursor; ") }
+            let backing = ByteBacking { bytes:"raw_${b.code}", slots:"slots_${b.code}", valid:"valid_${b.code}",
+                initialized:"raw_kind_${b.code}", legacy:"legacy_${b.code}" }
+            args.push("$cursor: TtSpan, mut ${backing.bytes}: [u8], mut ${backing.slots}: [Option<u8>], mut ${backing.valid}: [bool], ${backing.initialized}: bool, ${backing.legacy}: bool")
+            p.byte_output = backing.bytes.clone()
+            p.locals[i].ty = "#ByteSlotWritePtr"
+            p.locals[i].slice_origin = backing.bytes.clone()
+            p.locals[i].byte_backing = .Some(move backing)
+            sig.result = "#ByteSlotWritePtr"
+            p.result = sig.result.clone()
+        } else if b.bounded_input {
             let first = b.range_input == "" || b.range_input == b.code
             let cursor = if b.writable { "input_${b.code}" } else { b.code.clone() }
             if b.writable { prelude.push("let ${b.code} = $cursor; ") }
@@ -1420,7 +1455,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64, output_start: u64 = 0) -> str fail
         else { out.push(" -> ${tree_step_result(field.ty)} from { ${sig.params[0].code} }") }
     }
     else if promoted { out.push(" -> Vec<${blood_type(element(pointee(sig.result)))}>") }
-    else if shared_slots || mutable_slice(sig.result) || p.slot_provider(sig) { out.push(" -> TtSpan") }
+    else if sig.result == "#ByteSlotWritePtr" || shared_slots || mutable_slice(sig.result) || p.slot_provider(sig) { out.push(" -> TtSpan") }
     else if sig.result.starts_with("&mut ") { if !sig.returns_input() { out.push(" -> u64") } }
     else if sig.opaque_view_return { out.push(" -> ${view_tuple_type(sig.result)}") }
     else if shared_slice(sig.result) && (for b in sig.params { if p.parameter_view(b.ty) { break true } } else { false }) {
@@ -1508,6 +1543,9 @@ fn Parser.lower_fn(mut p: Parser, index: u64, output_start: u64 = 0) -> str fail
     if shared_slots && body.ty != "!" && body.slice_origin != p.split_origin { fail error_at(p.tokens[sig.start], "shared slice requires the input storage") }
     if (split_result(body.ty) || optional_split_item(body.ty) != "") && body.slice_origin != p.split_origin {
         fail error_at(p.tokens[sig.start], "cannot return split slices without their backing input")
+    }
+    if sig.result == "#ByteSlotWritePtr" && body.ty != "!" && body.slice_origin != p.byte_output {
+        fail error_at(p.tokens[sig.start],"returned byte cursor must use the destination backing")
     }
     require_type(p.tokens[sig.end - 1], sig.result, body.ty)?
     p.regions.require(body, p.regions.output, p.tokens[sig.end-1])?

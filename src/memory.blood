@@ -688,7 +688,8 @@ fn Parser.byte_record_backing(p: Parser, value: Expr, at: lex.Token) -> ByteBack
 }
 
 fn Parser.byte_record_argument(p: Parser, value: Expr, ty: str, result: str, at: lex.Token, mut setup: str) -> str fails { Diagnostic } {
-    if !is_ref(ty) { fail error_at(at, "pass a byte slice or byte slice record by reference") }
+    let cursor = ty == "#AddrMut<u8>"
+    if !cursor && !is_ref(ty) { fail error_at(at, "pass a byte slice or byte slice record by reference") }
     let backing = p.byte_record_backing(value, at)?
     let bytes = backing.bytes.clone()
     let slots = backing.slots.clone()
@@ -709,8 +710,8 @@ fn Parser.byte_record_argument(p: Parser, value: Expr, ty: str, result: str, at:
         valid = "valid_$empty"
         setup.push("let $valid: [bool; 0] = []; ")
     }
-    let mode = mode_for(ty)
-    let input = if borrowed_byte_slots(ty) { slice_bounds(value) } else { "$mode${value.code}" }
+    let mode = if cursor { "mut " } else { mode_for(ty) }
+    let input = if cursor { value.code.clone() } else if borrowed_byte_slots(ty) { slice_bounds(value) } else { "$mode${value.code}" }
     "$input, $mode$bytes, $mode$slots, $mode$valid, ${backing.initialized}, ${backing.legacy}"
 }
 

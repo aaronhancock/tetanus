@@ -564,6 +564,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         else { args.push("${mode_for(ty)}${v.code}") }
     }
     let byte_origin = ""
+    let destination: Option<Expr> = .None
     let byte_ranges: Vec<(str, str)> = []
     p.expect("(")?
     while !p.eat(")") {
@@ -630,7 +631,19 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             callback.clone()
         } else if expected == "&#Waker" { p.expression(0, "#WakerBorrowArgument")? }
         else { p.expression(0, suggestion)? }
-        if f.params[i].bounded_input {
+        if f.params[i].bounded_input && expected == "#AddrMut<u8>" {
+            let root = value.slice_origin
+            if (value.ty != "#BoundMut<u8>" && value.ty != "#ByteSlotWritePtr") || root == "" ||
+                p.slot_owner(root,"u8") != "" { fail error_at(first,"expected a mutable byte destination") }
+            p.check_backing(root,first)?
+            destination = .Some(value.clone())
+            if value.ty == "#BoundMut<u8>" {
+                let mask = p.inline_mask(root)
+                value.byte_backing = .Some(ByteBacking { bytes:root.clone(), slots:"", valid:mask.clone(),
+                    initialized:if mask == "" { "true" } else { "false" } })
+            }
+            value.ty = expected.clone()
+        } else if f.params[i].bounded_input {
             if !backed_ptr(value.ty) || type_args(value.ty)[0] != "u8" || value.slice_origin == "" ||
                 p.slot_owner(value.slice_origin,"u8") != "" || p.inline_mask(value.slice_origin) != "" {
                 fail error_at(first,"expected a pointer into initialized byte storage")
@@ -966,6 +979,9 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             args.push("mut $slice_origin[$slice_window.start..$slice_window.end]")
         } else if p.byte_record_field(ty) != "" || p.byte_slots_input(ty, f.result) { args.push(p.byte_record_argument(value, ty, f.result, at, mut object_setup)?) }
         else if f.params[i].range_input != "" && f.params[i].range_input != f.params[i].code { args.push(value.code.clone()) }
+        else if f.params[i].bounded_input && ty == "#AddrMut<u8>" {
+            args.push(p.byte_record_argument(value,ty,f.result,at,mut object_setup)?)
+        }
         else if f.params[i].bounded_input { args.push("${value.code}, ${value.slice_origin}") }
         else if pinned_slice_binding(ty) { args.push(pinned_slice_argument(value, at)?) }
         else { args.push("${mode_for(ty)}${p.by_value(value)}") }
@@ -979,7 +995,19 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
     if args.len() < f.params.len() { fail error_at(at, "too few arguments to '${at.text}'") }
     let needs_hint = false
     for param in types { if param.ty == "" { needs_hint = true } }
-    if needs_hint && hint != "" && hint != "()" { infer(mut types, f.result, hint, at)? }
+    if needs_hint && hint != "" && hint != "()" && hint != "_" {
+        let result = f.result.clone()
+        // A terminal unwrap constrains the success value, leaving errors
+        // and every other generic parameter to ordinary inference.
+        if (option_type(result) || result.starts_with("Result<")) &&
+            sequence_at(p.tokens,p.pos,[".","unwrap","(",")"]) {
+            let next = p.tokens[p.pos+4].text
+            if next == ";" || next == "}" || next == "," || next == ")" || next == "]" {
+                result = type_args(result)[0].clone()
+            }
+        }
+        infer(mut types, result, hint, at)?
+    }
     if !types.is_empty() { p.resolve_bounds(mut types, at)? }
     let target = if f.item_target != std.u64.MAX { f.item_target }
         else if types.is_empty() { index } else { p.specialize(f, types, at)? }
@@ -1178,6 +1206,10 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         n -= 1
         let (handle, view) = shared_views[n]
         invoke = "($handle).with({ $view => $invoke })"
+    }
+    if destination is .Some(dst) {
+        return Expr { code:invoke, ty:dst.ty.clone(), slice_origin:dst.slice_origin.clone(),
+            byte_backing:dst.byte_backing.clone(), roots:borrow_roots(dst) }
     }
     let map_type = p.entry_map(result)
     if map_type != "" {

@@ -42,6 +42,9 @@ trait FloatLike {
 impl FloatLike for f32 { type Bits = u32; const OFFSET: i32 = 22; }
 impl FloatLike for f64 { type Bits = u64; const OFFSET: i32 = 51; }
 
+fn default_result<T: Default>() -> Result<T, u8> { Ok(T::default()) }
+fn default_option<T: Default>() -> Option<T> { Some(T::default()) }
+
 fn main() {
     let level = Level(21);
     report(&level);
@@ -50,4 +53,8 @@ fn main() {
     assert!(<f64 as FloatLike>::different(2u64));
     assert_eq!(<f32 as FloatLike>::leading(0x3f800000u32), 254);
     assert_eq!(<f64 as FloatLike>::leading(0x3ff0000000000000u64), 2046);
+    let empty: Vec<i32> = default_result().unwrap();
+    let zero: u8 = default_option().unwrap();
+    assert!(empty.is_empty());
+    assert_eq!(zero, 0);
 }
