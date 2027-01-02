@@ -399,6 +399,19 @@ fn slice_bounds(v: Expr) -> str {
 
 // Span operations may revisit their backing place. Reject computed
 // expressions that could evaluate a call or index more than once.
+fn Parser.split_byte_field(p: Parser, record: Record, field: Binding) -> bool {
+    if !field.ty.starts_with("[#MaybeUninit<u8>; ") || record.tuple || record.fields.len() != 1 ||
+        !record.generic.is_empty() || !record.lifetimes.is_empty() || !record.union_members.is_empty() ||
+        record.native_union_payload || record.derives.contains("repr(C)") || p.destructors.contains(record.name) { return false }
+    for f in p.functions {
+        if f.owner != record.name { continue }
+        for i in f.start..f.end {
+            if sequence_at(p.tokens,i,["from_raw_parts","(","self",".",field.name.clone(),".","as_ptr","("]) { return true }
+        }
+    }
+    false
+}
+
 fn Parser.check_backing(p: Parser, root: str, at: lex.Token) fails { Diagnostic } {
     if p.allocations && p.slot_owner(root,"") != "" { return }
     for b in p.locals {
@@ -410,6 +423,7 @@ fn Parser.check_backing(p: Parser, root: str, at: lex.Token) fails { Diagnostic 
         if root.starts_with("${b.code}.f_") && p.record(pointee(b.ty)) is .Some(index) {
             let record = p.records[index]
             for f in record.fields {
+                if root == "${b.code}.${f.code}.0" && p.split_byte_field(record,f) { return }
                 if f.bounded_input && root == "${b.code}.${f.code}.0" { return }
                 if root != "${b.code}.${f.code}" { continue }
                 let ty = p.concrete_type(f.ty, record.types_for(pointee(b.ty)), at)?
@@ -515,7 +529,8 @@ fn Parser.slice_method(mut p: Parser, recv: Expr, at: lex.Token) -> Expr fails {
         p.expect(")")?
         let tag = if mutable { "#BoundMut" } else { "#BoundConst" }
         let field = if shared && root == "${recv.shared_field}.view_of()" { recv.shared_field.clone() } else { "" }
-        return Expr { code: "tt_cursor(${slice_bounds(recv)})", ty: "$tag<$item>", slice_origin: root, shared_field: field }
+        return Expr { code: "tt_cursor(${slice_bounds(recv)})", ty: "$tag<$item>", slice_origin: root, shared_field: field,
+            roots: if recv.byte_backing.is_some() { borrow_roots(recv) } else { [] }, byte_backing: recv.byte_backing.clone() }
     }
     let writable = if is_ref(recv.ty) { recv.ty.starts_with("&mut ") } else { recv.writable }
     if !writable { fail error_at(at, "'$name' requires a mutable collection") }

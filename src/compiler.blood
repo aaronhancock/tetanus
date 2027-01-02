@@ -1902,6 +1902,10 @@ priv fn translate_native(move tokens: Vec<lex.Token>, panic_tests: bool, release
                 else if pointee(field.ty) == "Formatter" && is_ref(field.ty) { "view TtFormatter" }
                 else if p.scalar_loan_field(record, field) { scalar_loan_type(field.ty) }
                 else if field.bounded_input { "([u8], TtSpan)" }
+                else if p.split_byte_field(record,field) {
+                    let n = array_extent(field.ty)
+                    "([u8; $n], [bool; $n])"
+                }
                 else if field.code == byte_field { "TtSpan" }
                 else if field.ranged_slice { "TtShared<${blood_type(element(pointee(field.ty)))}>" }
                 else if shared_slice(field.ty) || mutable_slice(field.ty) { "Vec<${blood_type(element(pointee(field.ty)))}>" }

@@ -191,7 +191,16 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
     if at.text == "slice" && p.eat("from_raw_parts") {
         if p.unsafe_depth == 0 { fail error_at(at, "from_raw_parts requires unsafe") }
         p.expect("(")?
-        let base = p.expression(0, "")?
+        let base = p.expression(0, "#ByteSlotBase")?
+        if base.ty == "#ByteSlotBase" && base.byte_backing is .Some(pair) && pair.bytes != "" &&
+            pair.valid != "" && pair.slots == "" && pair.bytes == base.slice_origin {
+            p.expect(",")?
+            let len = p.arg_code("usize")?
+            p.finish_args()?
+            let span = "tt_take(${base.code}, $len)"
+            return Expr { code:"tt_byte_prefix(${pair.bytes}, ${pair.valid}, false, false, $span)", ty:"&[u8]",
+                roots:borrow_roots(base) }
+        }
         if p.allocations && integer_pointer(base.ty) && shared_slice(p.result) && p.split_origin != "" { return p.storage_raw(base, at, false)? }
         if !backed_ptr(base.ty) { fail error_at(at, "from_raw_parts requires a bounded collection pointer") }
         p.expect(",")?
@@ -496,6 +505,14 @@ priv fn Parser.shared_member(mut p: Parser, recv: Expr, target: str, at: lex.Tok
 
 fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnostic } {
     let at = p.tokens[p.pos].clone()
+    if pointee(recv.ty) == "Utf8Error" && (at.text == "valid_up_to" || at.text == "error_len") {
+        p.pos += 1
+        p.expect("(")?
+        p.finish_args()?
+        if at.text == "valid_up_to" { return expr("(${recv.code}).0", "usize") }
+        return expr("({ let length = (${recv.code}).1; if length == 0u64 { Option.None<u64> } else { Option.Some(length) } })",
+            "Option<usize>")
+    }
     if recv.enum_vector_variant != "" && at.text == "get_mut" && recv.ty.starts_with("Vec<") {
         p.pos += 1
         p.expect("(")?
@@ -811,7 +828,8 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
     if hint == "#ByteSlotBase" && recv.ty == "#BoundConst<#MaybeUninit<u8>>" && name == "cast" &&
         sequence_at(p.tokens, p.pos, ["::", "<", "u8", ">", "(", ")"]) {
         p.pos += 6
-        return Expr { code: recv.code.clone(), ty: "#ByteSlotBase", slice_origin: recv.slice_origin.clone() }
+        return Expr { code: recv.code.clone(), ty: "#ByteSlotBase", slice_origin: recv.slice_origin.clone(),
+            roots: recv.roots.clone(), byte_backing:recv.byte_backing.clone() }
     }
     if wide_ptr(recv.ty) {
         if name == "cast" && p.eat("::") {
@@ -1315,6 +1333,16 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
                             if member.bounded_input { break "$code.${member.code}.0" }
                         } else { fail error_at(at,"missing byte cursor storage") }
                         return Expr { code:"$code.f_$field.1", ty:"#BoundConst<u8>", slice_origin:origin, roots, writable }
+                    }
+                    if p.split_byte_field(p.records[i],f) {
+                        if !recv.named_place || !(p.at("[") || sequence_at(p.tokens,p.pos,[".","as_ptr","("]) ||
+                            sequence_at(p.tokens,p.pos,[".","as_mut_ptr","("]) || sequence_at(p.tokens,p.pos,[".","len","("])) {
+                            fail error_at(at,"expected direct access to byte storage")
+                        }
+                        let root = "$code.f_$field"
+                        let pair = ByteBacking { bytes:"$root.0", slots:"", valid:"$root.1", initialized:"false" }
+                        return Expr { code:"$root.0", ty:f.ty.clone(), named_place:true, writable, roots,
+                            slice_origin:"$root.0", byte_backing:.Some(move pair) }
                     }
                     if f.code == p.byte_record_field(ty) {
                         return p.byte_record_slice(recv, "$code.f_$field", at)?

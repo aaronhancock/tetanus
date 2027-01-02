@@ -1165,6 +1165,54 @@ fn main() {
 }
 """
 
+VALID["initialized_record_byte_prefix"] = """
+use std::{mem::MaybeUninit, slice};
+struct Buffer { bytes: [MaybeUninit<u8>; 8] }
+
+unsafe fn write(dst: *mut u8, first: u8) -> *mut u8 {
+    unsafe {
+        *dst = first;
+        dst.add(1).cast::<u16>().write_unaligned(0x4342);
+        dst.add(3)
+    }
+}
+
+impl Buffer {
+    fn fill(&mut self, first: u8) -> &str {
+        unsafe {
+            let end = write(self.bytes.as_mut_ptr().cast::<u8>(), first);
+            let len = end.offset_from(self.bytes.as_ptr().cast::<u8>()) as usize;
+            let bytes = slice::from_raw_parts(self.bytes.as_ptr().cast::<u8>(), len);
+            str::from_utf8_unchecked(bytes)
+        }
+    }
+}
+
+fn main() {
+    let mut buffer = Buffer { bytes: [MaybeUninit::<u8>::uninit(); 8] };
+    let first = buffer.fill(b'A');
+    assert_eq!(first, "ABC");
+    let second = buffer.fill(b'H');
+    assert_eq!(second, "HBC");
+}
+"""
+
+INVALID["live_record_byte_prefix"] = VALID["initialized_record_byte_prefix"].replace(
+    '    assert_eq!(second, "HBC");',
+    '    assert_eq!(first, "ABC");\n    assert_eq!(second, "HBC");',
+)
+
+GUARDS["uninitialized_record_byte_prefix"] = (
+    VALID["initialized_record_byte_prefix"].split("fn main()", 1)[0]
+    .replace("dst.add(3)", "dst.add(4)")
+    + """
+fn main() {
+    let mut buffer = Buffer { bytes: [MaybeUninit::<u8>::uninit(); 8] };
+    println!("{}", buffer.fill(b'A'));
+}
+"""
+)
+
 GUARDS["byte_cursor_scalar_store_cannot_cross_window"] = """
 let mut slots = [std::mem::MaybeUninit::<u8>::uninit(); 1];
 unsafe { *slots.as_mut_ptr().cast::<u8>().add(1) = 42; }
@@ -1193,7 +1241,7 @@ def check(driver, work):
                 raise AssertionError((name, ref, result))
     for name, body in GUARDS.items():
         path = work / f"guard_{name}.rs"
-        path.write_text("fn main() {" + body + "}")
+        path.write_text(body if "fn main()" in body else "fn main() {" + body + "}")
         result = call(driver, "run", path)
         if not result.returncode or b"assertion_failed" not in result.stderr:
             raise AssertionError((name, result))

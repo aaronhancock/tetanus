@@ -647,6 +647,10 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
         // above even when the physical representation is a private copy.
         let byte_field = p.byte_record_field(record.name)
         let text = if enum_view { value.code.clone() }
+            else if p.split_byte_field(record,field) {
+                let n = array_extent(field.ty)
+                "({ let input: [Option<u8>; $n] = ${value.code}; let bytes = [0u8; $n]; let valid = [false; $n]; for i in 0u64..${n}u64 { if input[i] is .Some(byte) { bytes[i] = byte; valid[i] = true } }; (bytes,valid) })"
+            }
             else if field.code == byte_field { slice_bounds(value) }
             else if field.ranged_slice { "tt_shared(${value.code})" }
             else if shared_slice(pattern) || mutable_slice(pattern) { "tt_vec(${value.code})" } else { copy_borrow(value) }
