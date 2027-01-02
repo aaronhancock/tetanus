@@ -1230,6 +1230,21 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
         return p.import_variants(i)?
     }
     let standard = origin == "std" || origin == "core"
+    if standard && sequence_at(p.tokens,p.pos,["arch","::","asm"]) {
+        let scope = p.tokens[p.pos].scope.clone()
+        p.pos += 3
+        let name = if p.eat("as") { p.ident()? } else { "asm" }
+        p.expect(";")?
+        if name != "_" {
+            for b in p.imported {
+                if b.ty == "#Asm" && b.name == name && b.private_scope == scope && b.scope_depth == p.depth {
+                    fail p.error("duplicate asm import")
+                }
+            }
+            p.imported.push(Binding { name, ty:"#Asm", code:"asm", private_scope:scope, scope_depth:p.depth })
+        }
+        return
+    }
     if standard && sequence_at(p.tokens, p.pos, ["arch","::","aarch64","::"]) { return p.neon_import()? }
     if standard && sequence_at(p.tokens, p.pos, ["sync", "::", "atomic", "::", "{"]) { return p.standard_group()? }
     if standard && sequence_at(p.tokens, p.pos, ["sync", "::", "atomic"]) { return p.atomic_import()? }
@@ -1586,7 +1601,6 @@ fn Parser.import_item(mut p: Parser) fails { Diagnostic } {
             (part == "iter" && (name == "FromIterator" || name == "Extend" || name == "IntoIterator" || name == "FusedIterator")) ||
             (part == "ops" && name == "RangeBounds") ||
             (part == "slice" && name == "SliceIndex") ||
-            (part == "arch" && name == "asm") ||
             (part == "convert" && (name == "From" || name == "Into" || name == "TryFrom" || name == "TryInto")) ||
             (part == "num" && (name == "ParseIntError" || name == "ParseFloatError")) ||
             (part == "str" && name == "ParseBoolError") ||

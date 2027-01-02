@@ -27,7 +27,12 @@ macro_rules! scale {
 
 define_square!(square, i32);
 
+macro_rules! identity_underscore { ($_:tt) => { $_ }; }
+macro_rules! discard_tokens { ($($_:tt)*) => {}; }
+
 fn main() {
+    assert_eq!(identity_underscore!(17u8), 17);
+    discard_tokens!(r#let#tag);
     let a = 2 * add!(1, 2);
     let b = square_sum![1, 1 + 2, add!(3, 1),];
     let c = scale!(2, 1, 2 + 1, add!());

@@ -478,6 +478,51 @@ fn number(t: lex.Token, hint: str, negative: bool) -> Expr fails { Diagnostic } 
            literal_num: if negative { "" } else { t.text.clone() } }
 }
 
+// Only a single operand placeholder inside a comment is an identity.
+// Blood's integer black_box emits an opaque register and memory clobber.
+priv fn Parser.identity_asm(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
+    if p.unsafe_depth == 0 { fail error_at(at, "inline assembly requires unsafe") }
+    if p.const_context { fail error_at(at, "inline assembly is not allowed in a const context") }
+    p.expect("(")?
+    let template = p.take()?
+    p.expect(",")?
+    p.expect("inout")?
+    p.expect("(")?
+    let class = p.ident()?
+    p.expect(")")?
+    let arg = p.tokens[p.pos].clone()
+    let name = p.ident()?
+    let value = p.local(name,arg)?
+    p.finish_args()?
+    let code = value.code
+    if !value.named_place || !value.writable || value.guard_frozen || value.borrowed_place ||
+        !(for b in p.locals { if b.name == name && b.code == code && b.writable { break true } } else { false }) {
+        fail error_at(arg,"asm inout requires a writable local")
+    }
+    let ty = value.ty
+    let arm = native_neon()
+    let plain = template.text == "\"/*{0}*/\"" || template.text == "\"/*{}*/\""
+    if class == "reg" && (plain || (arm && template.text == "\"/*{0:w}*/\"") ||
+                         (!arm && template.text == "\"/*{0:e}*/\"")) {
+        if integer.valid(ty) && !integer.wide(ty) && (arm || (ty != "u8" && ty != "i8")) {
+            return expr("({ $code = $code.black_box() })", "()")
+        }
+        if backed_ptr(ty) {
+            return expr("({ $code.start = $code.start.black_box() })", "()")
+        }
+        if (integer_pointer(ty) || place_ptr(ty)) && sized_type(type_args(ty)[0]) {
+            // An abstract backing place has no exposed machine address.
+            // Keep the memory clobber without reading its pointee.
+            return expr("({ let _ = 0u64.black_box(); () })", "()")
+        }
+    }
+    if arm && class == "vreg" && template.text == "\"/*{:v}*/\"" && ty.starts_with("#") && neon_type(ty[1..]) {
+        if neon_half(ty) { return expr("({ $code = $code.black_box() })", "()") }
+        return expr("({ let bytes = std.simd.u8x16.to_array($code); for i in 0u64..16u64 { bytes[i] = bytes[i].black_box() }; $code = std.simd.u8x16.from_array(bytes) })","()")
+    }
+    fail error_at(template,"unsupported inline assembly template, register class or operand")
+}
+
 priv fn Parser.spin_loop_hint(mut p: Parser, at: lex.Token) -> Expr fails { Diagnostic } {
     if p.const_context { fail error_at(at, "spin_loop is not a const function") }
     p.expect("(")?
@@ -1104,7 +1149,14 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         return body
     }
     if t.kind != "id" || reserved(name) { fail error_at(t, "expected expression, found '$name'") }
+    if (name == "core" || name == "std") && sequence_at(p.tokens,p.pos,["::","arch","::","asm","!"]) {
+        p.pos += 5
+        return p.identity_asm(t)?
+    }
     if p.eat("!") {
+        for b in p.imported {
+            if b.ty == "#Asm" && b.name == name && b.private_scope == t.scope { return p.identity_asm(t)? }
+        }
         if name == "panic" || name == "unreachable" || name == "unimplemented" || name == "todo" {
             let prefix = match name {
                 "unreachable" => "internal error: entered unreachable code",

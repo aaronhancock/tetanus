@@ -1532,8 +1532,12 @@ fn Parser.match_expr(mut p: Parser, hint: str, initializing: str = "") -> Expr f
         if p.eat("if") {
             let at = p.tokens[p.pos].clone()
             let before = p.pos
+            // Pattern bindings become writable only after a successful guard.
+            let frozen = [i for i in base..p.locals.len() if p.locals[i].writable && !p.locals[i].guard_frozen]
+            for i in frozen { p.locals[i].guard_frozen = true }
             if whole_mut { guard_setup = p.guard_first_write(start, base)? }
             let guard = if p.pos != before { p.block_tail("bool")? } else { p.expression(0, "bool")? }
+            for i in frozen { p.locals[i].guard_frozen = false }
             require_type(at, "bool", guard.ty)?
             let copies = ""
             for i in base..p.locals.len() {

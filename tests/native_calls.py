@@ -13,6 +13,16 @@ SAFE = 'unsafe extern "C" { safe fn abs(input: i32) -> i32; }'
 UNGUARDED = 'fn main() { let n = abs(-2); }'
 
 REJECT = {
+    "unguarded_inline_asm": (
+        'use std::arch::asm; fn main() { let mut word = 42u64; '
+        'asm!("/*{0}*/", inout(reg) word); println!("{}", word); }',
+        "inline assembly requires unsafe",
+    ),
+    "inline_asm_instruction": (
+        'use std::arch::asm; fn main() { let mut word = 42u64; '
+        'unsafe { asm!("/*{0}*/ nop", inout(reg) word); } println!("{}", word); }',
+        "unsupported inline assembly template",
+    ),
     "unguarded_constant_array_read": (
         "const WORDS: [u64; 2] = [11, 42]; "
         "fn main() { let value = *WORDS.as_ptr(); println!(\"{}\", value); }",
@@ -80,6 +90,7 @@ REJECT = {
 }
 
 NATIVE_PACKAGE = """
+use std::arch::asm;
 mod exported {
     pub use core::hint as hints;
     pub use core::marker::{PhantomData, Unpin};
@@ -106,6 +117,7 @@ const LOOKUP_WORDS: [LookupWord; 2] = [LookupWord { hi: 3, lo: 5 }, LookupWord {
 fn lookup_word(index: usize) -> u64 {
     let mut cursor = LOOKUP_WORDS.as_ptr();
     cursor = unsafe { cursor.add(index) };
+    unsafe { asm!("/*{0}*/", inout(reg) cursor); }
     let word = unsafe { *cursor };
     word.hi + word.lo
 }
