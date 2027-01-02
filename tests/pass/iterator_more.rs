@@ -6,13 +6,31 @@ fn maybe(n: i32) -> Option<i32> {
     Some(n * 2)
 }
 
+struct Window<'a> { cursor: std::slice::Iter<'a, u8> }
+
+impl<'a> Window<'a> {
+    fn remaining(&self) -> (usize, Option<usize>) { self.cursor.size_hint() }
+}
+
 fn main() {
+    let bytes = [1u8, 2, 3];
+    let mut window = Window { cursor: bytes.iter() };
+    assert_eq!(window.remaining(), (3, Some(3)));
+    assert_eq!(window.cursor.next().copied(), Some(1));
+    assert_eq!(window.remaining(), (2, Some(2)));
+
+    let mut owned = vec![1u8, 2, 3].into_iter();
+    assert_eq!(owned.next().unwrap(), 1);
+    assert_eq!(owned.next_back().unwrap(), 3);
+    assert_eq!(owned.size_hint(), (1, Some(1)));
+
     let values = vec![1, 9, 3, 8];
     let pos = values.iter().filter(|&&x| x > 1).position(|&x| x == 8);
     let found = values.iter().find(|&&x| x > 3).copied();
     println!("{pos:?} {found:?}");
 
     let mut cursor = values.iter();
+    assert_eq!(cursor.size_hint(), (4, Some(4)));
     let first = cursor.next().copied();
     let offset = cursor.position(|&x| x == 3);
     let last = cursor.find(|&&x| x > 5).copied();

@@ -35,6 +35,13 @@ if untested:
 
 
 REJECT = {
+    "trait_static_inference_preserves_associated_error": (
+        "trait Source { type Error; } struct Token; impl Source for Token { type Error = u8; } "
+        "trait Decode: Sized { fn decode<T: Source>(input: T) -> Result<Self, T::Error>; } "
+        "impl Decode for u8 { fn decode<T: Source>(_: T) -> Result<Self, T::Error> { Ok(1) } } "
+        "impl Decode for u32 { fn decode<T: Source>(_: T) -> Result<Self, T::Error> { Ok(2) } } "
+        "fn main() { let _: Result<u8, u32> = Decode::decode(Token); }"
+    ),
     "deferred_format_borrow_conflict": (
         "use std::fmt::Display; fn render<T: Display>(value: T) -> String { value.to_string() } "
         "fn main() { let mut n = 1; let _ = render(format_args!(\"{} {}\", n, { n = 2; n })); }"

@@ -1294,6 +1294,19 @@ priv fn mentions_self(ty: str) -> bool {
     false
 }
 
+// In Result<Self, D::Error>, the first position can identify the impl
+// before call arguments determine D. Treat each projection as opaque here.
+// Its temporary binding never enters the call's actual substitutions.
+priv fn return_projections(pattern: str, mut slots: Vec<Binding>) {
+    if !pattern.contains("#Projection") { return }
+    if pattern.starts_with("#Projection") {
+        for slot in slots { if slot.name == pattern { return } }
+        slots.push(Binding { name: pattern.clone(), ty: "", code: "" })
+    } else if is_ref(pattern) { return_projections(pointee(pattern), mut slots) }
+    else if pattern.starts_with("[") { return_projections(element(pattern), mut slots) }
+    else { for part in type_args(pattern) { return_projections(part, mut slots) } }
+}
+
 fn Parser.trait_call(mut p: Parser, at: lex.Token, path: str, name: str, hint: str, item: u64 = std.u64.MAX) -> Expr fails { Diagnostic } {
     let owner = ""
     let arg = ""
@@ -1321,7 +1334,12 @@ fn Parser.trait_call(mut p: Parser, at: lex.Token, path: str, name: str, hint: s
                     pattern = type_args(pattern)[0].clone()
                 }
                 let self_type: Vec<Binding> = [Binding { name: "Self", ty: "", code: "" }]
-                if (try infer(mut self_type, pattern, hint, at)).is_ok() && substitute(pattern, self_type) == hint {
+                let next = if end+1 < p.tokens.len() { p.tokens[end+1].text.clone() } else { "" }
+                if next == ";" || next == "}" || next == "," || next == ")" || next == "]" {
+                    return_projections(pattern, mut self_type)
+                }
+                if (try infer(mut self_type, pattern, hint, at)).is_ok() && self_type[0].ty != "_" &&
+                    substitute(pattern, self_type) == hint {
                     owner = self_type[0].ty.clone()
                 }
             }

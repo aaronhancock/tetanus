@@ -45,6 +45,27 @@ impl FloatLike for f64 { type Bits = u64; const OFFSET: i32 = 51; }
 fn default_result<T: Default>() -> Result<T, u8> { Ok(T::default()) }
 fn default_option<T: Default>() -> Option<T> { Some(T::default()) }
 
+trait DecodeSource { type Error; }
+struct DecodeToken;
+impl DecodeSource for DecodeToken { type Error = u8; }
+
+trait Decode: Sized {
+    fn decode<T: DecodeSource>(input: T) -> Result<Self, T::Error>;
+}
+impl Decode for () {
+    fn decode<T: DecodeSource>(_: T) -> Result<Self, T::Error> { Ok(()) }
+}
+impl Decode for u8 {
+    fn decode<T: DecodeSource>(_: T) -> Result<Self, T::Error> { Ok(42) }
+}
+
+fn decode_unit(input: Option<DecodeToken>) -> Result<(), u8> {
+    match input {
+        Some(token) => Decode::decode(token),
+        None => Ok(()),
+    }
+}
+
 fn main() {
     let level = Level(21);
     report(&level);
@@ -57,4 +78,7 @@ fn main() {
     let zero: u8 = default_option().unwrap();
     assert!(empty.is_empty());
     assert_eq!(zero, 0);
+    let decoded: Result<u8, u8> = Decode::decode(DecodeToken);
+    assert_eq!(decoded.unwrap(), 42);
+    assert!(decode_unit(Some(DecodeToken)).is_ok());
 }

@@ -285,11 +285,16 @@ fn Parser.resume_iterator(mut p: Parser, recv: Expr, hint: str) -> Expr fails { 
                 ty:"Option<$item>",roots:recv.roots.clone() }
         }
     }
-    if recv.ty.starts_with("#Iter<Vec<") && p.eat("len") {
+    if recv.ty.starts_with("#Iter<") && (p.at("len") || p.at("size_hint")) {
+        let name = p.take()?.text
         p.expect("(")?
         p.finish_args()?
-        if recv.named_place { return expr("(${recv.code}.0.len() - ${recv.code}.1)", "usize") }
-        return expr("({ let cursor = move ${recv.code}; cursor.0.len() - cursor.1 })", "usize")
+        let count = if recv.named_place { "(${recv.code}.0.len() - ${recv.code}.1)" }
+            else { "({ let cursor = move ${recv.code}; cursor.0.len() - cursor.1 })" }
+        if name == "size_hint" {
+            return expr("({ let size = $count; (size, Option.Some<u64>(size)) })", "(usize, Option<usize>)")
+        }
+        return expr(count, "usize")
     }
     if !recv.writable { fail p.error("consuming an iterator by mutable reference requires 'let mut'") }
     let name = p.peek()
@@ -566,6 +571,15 @@ fn Parser.iterator(mut p: Parser, recv: Expr, hint: str, statement: bool) -> Exp
 // Read it only after advancing the disjoint counter.
 priv fn Parser.resume_slice_cursor(mut p: Parser, cursor: Expr, hint: str) -> Expr fails { Diagnostic } {
     let at = p.take()?
+    if at.text == "len" || at.text == "size_hint" {
+        p.expect("(")?
+        p.finish_args()?
+        let count = "({ let (data, index) = ${slice_cursor_value(cursor)}; data.len() - index })"
+        if at.text == "size_hint" {
+            return expr("({ let size = $count; (size, Option.Some<u64>(size)) })", "(usize, Option<usize>)")
+        }
+        return expr(count, "usize")
+    }
     if at.text == "next" {
         if cursor.named_place && !cursor.writable { fail error_at(at, "expected a mutable slice iterator") }
         p.expect("(")?
