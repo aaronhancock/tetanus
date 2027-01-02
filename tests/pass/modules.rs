@@ -4,8 +4,17 @@ mod math {
     fn adjust(n: i32) -> i32 { n + self::OFFSET }
 
     pub mod inner {
+        mod nested {
+            use self::super::super::adjust as from_parent;
+
+            pub fn adjustment(n: i32) -> i32 {
+                assert_eq!(super::super::adjust(n), self::super::super::adjust(n));
+                from_parent(n)
+            }
+        }
+
         pub fn square(n: i32) -> i32 {
-            let v = super::adjust(n);
+            let v = nested::adjustment(n);
             v * v
         }
     }

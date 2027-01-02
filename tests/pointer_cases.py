@@ -1115,6 +1115,30 @@ unsafe { let _ = std::arch::aarch64::vld1q_u8(bytes.as_ptr().add(1)); }
 """
 
 
+VALID["byte_cursor_scalar_store"] = """
+use std::mem::MaybeUninit;
+
+unsafe fn store(dst: *mut u8, value: u8) {
+    unsafe { *dst.add(1) = value; }
+}
+
+fn main() {
+    let mut slots = [MaybeUninit::<u8>::uninit(); 3];
+    let mut bytes = [17u8; 3];
+    unsafe {
+        store(slots.as_mut_ptr().cast::<u8>(), 72);
+        store(bytes.as_mut_ptr(), 81);
+        println!("{} {:?}", slots[1].assume_init(), bytes);
+    }
+}
+"""
+
+GUARDS["byte_cursor_scalar_store_cannot_cross_window"] = """
+let mut slots = [std::mem::MaybeUninit::<u8>::uninit(); 1];
+unsafe { *slots.as_mut_ptr().cast::<u8>().add(1) = 42; }
+"""
+
+
 def check(driver, work):
     def call(*args):
         return subprocess.run(args, cwd=work, capture_output=True, timeout=45)

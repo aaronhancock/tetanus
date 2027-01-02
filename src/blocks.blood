@@ -1028,6 +1028,12 @@ fn Parser.assign(mut p: Parser, lhs: Expr) -> str fails { Diagnostic } {
         }
         return "${lhs.code} = ${next.code}"
     }
+    if lhs.ty == "#ByteCursorPlace" {
+        let .Some(backing) = lhs.byte_backing else { fail error_at(op, "missing byte slot backing") }
+        let rhs = p.arg_code("u8")?
+        let copy = slot_copy_code("data[..]", backing, false, false)
+        return "({ let data: [u8; 1] = [${rhs}]; let to = ${lhs.code}; let count = 1u64; let source = tt_full(count); $copy })"
+    }
     if lhs.ty == "#MaybeUninit<u8>" && lhs.byte_backing is .Some(backing) {
         if op.text != "=" || backing.initialized != "false" || backing.legacy != "false" || backing.valid == "" {
             fail error_at(op, "use write to update a borrowed byte slot")

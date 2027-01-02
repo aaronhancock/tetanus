@@ -714,6 +714,10 @@ priv fn Parser.pattern_inner(mut p: Parser, expected: str, mut checks: Vec<str>,
         p.expect(")")?
         return ".$kind($local)"
     }
+    if ty == "IoKind" && at.text == "std" && sequence_at(p.tokens,p.pos,["::","io","::","ErrorKind","::"]) {
+        p.pos += 4
+        return p.io_kind()?
+    }
     if ty == "IoKind" && at.text == "ErrorKind" { return p.io_kind()? }
     if p.record(at.text) is .Some(i) && p.at("::") &&
         (p.tokens[p.pos+1].text == "<" || p.tokens[p.pos+1].text == "<<") {

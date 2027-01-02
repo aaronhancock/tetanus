@@ -1005,6 +1005,12 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             return Expr { code: fixed_view(v.slice_origin, span, array), ty: array, writable: true,
                           slice_origin: v.slice_origin.clone(), slice_span: span, slice_parent: v.code.clone() }
         }
+        if v.ty == "#ByteSlotWritePtr" && p.at("=") {
+            if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
+            p.check_backing(v.slice_origin, t)?
+            return Expr { code: v.code.clone(), ty: "#ByteCursorPlace", writable: true,
+                          byte_backing: v.byte_backing.clone() }
+        }
         if backed_ptr(v.ty) {
             if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
             let tag = p.slot_owner(v.slice_origin, type_args(v.ty)[0])

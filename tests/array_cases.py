@@ -471,6 +471,10 @@ fn main() {
         fn main() {
             let a = fill::<{ BASE + 1 }>(7);
             let b: [u8; 4] = fill(5);
+            let c: [_; 2] = fill::<_>(9);
+            assert_eq!(c, [9u8; 2]);
+            let d: [_; 2] = fill::<(((_)))>(8);
+            assert_eq!(d, [8u8; 2]);
             println!("{} {} {} {}", width(&a), width::<u8, 4>(&b), a[2], b[3]);
         }
     """,

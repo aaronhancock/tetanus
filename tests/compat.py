@@ -35,6 +35,13 @@ if untested:
 
 
 REJECT = {
+    "aliased_formatter_arguments": (
+        "use std::fmt::Formatter; "
+        "struct Writer<'a, 'b> { inner: &'a mut Formatter<'b> } "
+        "fn emit(_: &mut Formatter<'_>, _: &mut Formatter<'_>) {} "
+        "fn write(writer: &mut Writer<'_, '_>) { emit(writer.inner, writer.inner); } "
+        "fn main() {}"
+    ),
     "unbounded_generic_comparison_through_slice": (
         "fn largest<T>(values: &[T]) -> &T { let mut largest = &values[0]; "
         "for item in values { if item > largest { largest = item; } } largest } "

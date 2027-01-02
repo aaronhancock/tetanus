@@ -269,9 +269,9 @@ fn Parser.os_import(mut p: Parser) fails { Diagnostic } {
             } else if t.text == "IoSlice" {
                 if local != "_" { p.aliases.push(Binding { name: local, code: "", ty: "#IoSlice" }) }
             } else if t.text == "Error" {
-                p.aliases.push(Binding { name: local, code: "", ty: "IoError" })
+                p.aliases.push(Binding { name: local, code: "", ty: p.io_error_type.clone() })
             } else {
-                p.aliases.push(Binding { name: local, code: "T", ty: "Result<T, IoError>" })
+                p.aliases.push(Binding { name: local, code: "T", ty: "Result<T, ${p.io_error_type}>" })
             }
         }
         if module == "time" && t.text != "self" {
@@ -331,12 +331,12 @@ fn Parser.os_read_type(mut p: Parser) -> str fails { Diagnostic } {
     }
     p.expect("io")?
     p.expect("::")?
-    if p.eat("Error") { return "IoError" }
+    if p.eat("Error") { return p.io_error_type.clone() }
     if p.eat("SeekFrom") { return p.seek_type.clone() }
     let name = p.ident()?
     let args = p.type_list()?
     if args.len() != 1 { fail p.error("expected one type argument") }
-    if name == "Result" { return "Result<${args[0]}, IoError>" }
+    if name == "Result" { return "Result<${args[0]}, ${p.io_error_type}>" }
     if name == "Bytes" { return compound("#IoBytes",args) }
     if name == "Lines" || name == "BufReader" { return compound(name, args) }
     fail p.error("unsupported std::io type")
@@ -346,7 +346,7 @@ fn os_type(ty: str) -> bool {
     if atomic_type(ty) || ty == "#AtomicOrdering" { return true }
     if network_type(ty) { return true }
     match ty {
-        "Path" | "PathBuf" | "IoError" | "RecvError" | "File" | "Command" | "Output" | "ExitStatus" |
+        "Path" | "PathBuf" | "#MessageError" | "IoError" | "RecvError" | "File" | "Command" | "Output" | "ExitStatus" |
         "PipedChild" | "IoKind" | "Child" | "DirEntry" | "BufReader<File>" | "Lines<BufReader<File>>" => true,
         _ => (cell_type(ty) || ty.starts_with("Arc<") || ty.starts_with("Rc<") || ty.starts_with("JoinHandle<") || ty.starts_with("Mutex<") ||
               ty.starts_with("Sender<") || ty.starts_with("Receiver<")) && type_args(ty).len() == 1,
@@ -360,7 +360,7 @@ fn os_target(ty: str) -> str {
     if network_type(ty) { return network_target(ty) }
     match ty {
         "Path" | "PathBuf" | "DirEntry" => "str",
-        "RecvError" => "std.sync.ChannelClosed", "IoError" => "std.sys.IoError",
+        "RecvError" => "std.sync.ChannelClosed", "IoError" => "std.sys.IoError", "#MessageError" => "TtMessageError",
         "File" | "BufReader<File>" | "Lines<BufReader<File>>" => "std.os.Fd",
         "Command" => "std.sys.Command",
         "Output" => "std.sys.BytesOutput",
@@ -436,6 +436,28 @@ fn Parser.os_expression(mut p: Parser, at: lex.Token, hint: str) -> Expr fails {
             base = name.clone()
             name = p.ident()?
         }
+    }
+    if base == "io" && name == "ErrorKind" {
+        if at.text != "std" && !(for b in p.imported {
+            if b.ty == "#StdIoModule" && b.private_scope == at.scope { break true }
+        } else { false }) { fail error_at(at,"import std::io to use io::ErrorKind") }
+        return expr(p.io_kind()?, "IoKind")
+    }
+    if base == "io" && name == "Error" && at.text == "std" && p.io_error_type == "#MessageError" {
+        p.expect("::")?
+        p.expect("new")?
+        p.expect("(")?
+        if p.const_context { fail error_at(at,"I/O error construction is not const") }
+        if !sequence_at(p.tokens,p.pos,["std","::","io","::","ErrorKind","::"]) {
+            fail p.error("expected a qualified I/O error kind")
+        }
+        let kind = p.arg_code("IoKind")?
+        p.expect(",")?
+        let message = p.take()?
+        if message.kind != "str" { fail error_at(message,"expected a literal I/O error message") }
+        let text = literal.decode(message.text) catch { literal.Invalid { message: reason } => fail error_at(at,reason) }
+        p.finish_args()?
+        return expr("TtMessageError { kind: $kind, message: ${literal.quote(text)} }","#MessageError")
     }
     p.expect("(")?
     if p.cell_mode && (base == "Rc" || base == "Cell" || base == "RefCell" || base == "Weak") {
@@ -616,16 +638,21 @@ fn Parser.os_member(mut p: Parser, recv: Expr, at: lex.Token, hint: str) -> Expr
         return expr("({ let result = move ($code); let _ = $message; let .$variant(v) = move result else { assert false }; v })", type_args(ty)[0])
     }
     if ty == "DirEntry" && name == "path" { p.expect(")")?; return expr("($code).clone()", "PathBuf") }
-    if ty == "IoError" && name == "source" {
+    if (ty == "IoError" || ty == "#MessageError") && name == "source" {
         let implementing = p.defining_function is .Some(i) && p.error_sources.contains(i)
         if !implementing && !(for b in p.imported {
             if b.ty == "#ErrorTrait" && b.private_scope == at.scope { break true }
         } else { false }) { fail error_at(at,"import std::error::Error to call source") }
         p.expect(")")?
-        // Only native OS errors inhabit this representation. Custom
-        // boxed errors cannot be constructed here. Evaluate the receiver
+        // Neither OS errors nor literal message errors have nested
+        // source errors. Evaluate the receiver
         // once, even when it is a call with observable side effects.
+        if ty == "#MessageError" { return expr("({ let _ = ($code).kind.clone(); Option.None<str> })","Option<#Error>") }
         return expr("({ let _ = ($code).kind; Option.None<str> })","Option<#Error>")
+    }
+    if ty == "#MessageError" && (name == "to_string" || name == "kind") {
+        p.expect(")")?
+        return if name == "kind" { expr("($code).kind.clone()", "IoKind") } else { expr("($code).message.clone()", "String") }
     }
     if ty == "IoError" && (name == "to_string" || name == "kind") {
         p.expect(")")?

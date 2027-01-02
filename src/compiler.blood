@@ -159,6 +159,7 @@ struct Record {
 }
 
 struct Parser {
+    io_error_type: str = "IoError",
     cursor_load: u64 = std.u64.MAX,
     tagged_records: Vec<str> = [],
     early_layouts: Vec<(str, lex.Token)> = [],
@@ -721,6 +722,17 @@ fn Parser.signature(mut p: Parser, inherited: Vec<(str, str)> = [], index_mut: b
         let t = p.take()?
         if t.text == "{" { balance += 1 }
         if t.text == "}" { balance -= 1 }
+        // Module paths have already been resolved. Constructing a standard
+        // I/O error is pure. Do not attach calls to unrelated functions
+        // named new, Error or io. Still scan both argument expressions.
+        if t.text == "std" && sequence_at(p.tokens,p.pos,["::","io","::","Error","::","new","("]) {
+            p.pos += 6
+            continue
+        }
+        if t.text == "std" && sequence_at(p.tokens,p.pos,["::","io","::","ErrorKind","::"]) {
+            p.pos += 4
+            continue
+        }
         // Overloaded operators can call effectful implementations too.
         if t.text.len() <= 3 && t.kind != "id" {
             let operator = arithmetic_trait(t.text)
@@ -1166,11 +1178,15 @@ priv fn Parser.resolve_byte_writers(mut p: Parser) {
         let before = writers.len()
         for i in 0..p.functions.len() {
             let f = p.functions[i]
-            if f.end <= f.start || !f.unsafe_fn || f.result != "#AddrMut<u8>" { continue }
+            if f.end <= f.start || !f.unsafe_fn || (f.result != "#AddrMut<u8>" && f.result != "()") { continue }
             let outputs = [k for k in 0..f.params.len() if f.params[k].ty == "#AddrMut<u8>"]
             if outputs.len() != 1 || f.params[outputs[0]].bounded_input { continue }
+            let output = f.params[outputs[0]].name
             if !(for k in f.start..f.end-1 {
                 if writers.contains(p.tokens[k].text) && (p.tokens[k+1].text == "(" || p.tokens[k+1].text == "::") { break true }
+                if sequence_at(p.tokens,k,["*",output.clone(),"="]) ||
+                    (sequence_at(p.tokens,k,["*",output.clone(),"."]) &&
+                     (p.tokens[k+3].text == "add" || p.tokens[k+3].text == "sub" || p.tokens[k+3].text == "offset")) { break true }
             } else { false }) { continue }
             writers.push(f.source_name.clone())
             p.functions[i].params[outputs[0]].bounded_input = true
@@ -1393,8 +1409,10 @@ fn Parser.lower_fn(mut p: Parser, index: u64, output_start: u64 = 0) -> str fail
             p.locals[i].ty = "#ByteSlotWritePtr"
             p.locals[i].slice_origin = backing.bytes.clone()
             p.locals[i].byte_backing = .Some(move backing)
-            sig.result = "#ByteSlotWritePtr"
-            p.result = sig.result.clone()
+            if sig.result == "#AddrMut<u8>" {
+                sig.result = "#ByteSlotWritePtr"
+                p.result = sig.result.clone()
+            }
         } else if b.bounded_input {
             let first = b.range_input == "" || b.range_input == b.code
             let cursor = if b.writable { "input_${b.code}" } else { b.code.clone() }
@@ -1724,6 +1742,15 @@ priv fn translate_native(move tokens: Vec<lex.Token>, panic_tests: bool, release
         }
     }
     if fp_category { p.install_fp_category() }
+    // Keep string-backed errors distinct from native system errors.
+    // A native operation still produces IoError, so crossings that lack
+    // an explicit conversion fail during Rust type checking.
+    for i in 0..p.tokens.len() {
+        if p.tokens[i].text == "std" && sequence_at(p.tokens,i+1,["::","io","::","Error","::","new","("]) {
+            p.io_error_type = "#MessageError"
+            break
+        }
+    }
     p.install_seek_from()
     if release { p.features.push("#release") }
     p.collect()?
@@ -1964,6 +1991,21 @@ priv fn translate_native(move tokens: Vec<lex.Token>, panic_tests: bool, release
         }
     }
     if modules { let apis = library_runtime(out); out.push(apis) }
+    if p.io_error_type == "#MessageError" {
+        out.push("\nstruct TtMessageError { kind: str, message: str }\n")
+        if out.contains("tt_message_debug(") {
+            out.push(r#"
+fn tt_message_debug(e: TtMessageError) -> str {
+    let text = "Custom { kind: "
+    text.push(e.kind)
+    text.push(", error: ")
+    text.push(tt_debug_string(e.message))
+    text.push(" }")
+    text
+}
+"#)
+        }
+    }
     let system = os_support(out)
     out.push(system)
     if out.contains("tt_seek_fd(") && p.seek_type != "" { out.push(seek_support(p.seek_type)) }

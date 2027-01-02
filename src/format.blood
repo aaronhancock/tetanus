@@ -367,6 +367,11 @@ fn Parser.render(p: Parser, code: str, source: str, spec: literal.Spec,
     if cell_type(ty) { return p.cell_render(code, ty, spec, depth, at)? }
     if ty == "RecvError" { return literal.quote("RecvError") }
     if ty == "IoKind" { return code.clone() }
+    if ty == "#MessageError" {
+        if spec.mode == "" { return p.render("($code).message.clone()", "&str", spec, depth + 1, at)? }
+        if spec.mode != "?" || spec.alternate { fail error_at(at,"unsupported I/O error format") }
+        return "tt_message_debug($code)"
+    }
     if ty == "IoError" { return "std.text.show($code)" }
     if ty == "PathBuf" || ty == "Path" { return p.render(code, "&str", spec, depth + 1, at)? }
     if ty.starts_with("Arc<") || ty.starts_with("Rc<") {
@@ -485,7 +490,7 @@ priv fn Parser.format_value(mut p: Parser, parts: Vec<literal.Part>, move args: 
         if !args[i].used { fail error_at(at, "unused format argument $i") }
         let ty = pointee(args[i].value.ty)
         if atomic_format_place(args[i].value) { continue }
-        let view_type = if boxed_error(ty) || mutex_item(ty) != "" { ": view ${blood_type(ty)}" } else { "" }
+        let view_type = if (ty == "#MessageError" && args[i].value.named_place) || boxed_error(ty) || mutex_item(ty) != "" { ": view ${blood_type(ty)}" } else { "" }
         let code = if ty == "#FmtArguments" { "(${args[i].value.code}).clone()" } else { args[i].value.code.clone() }
         out.push("${pad}let arg$i$view_type = $code\n")
     }

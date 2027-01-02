@@ -90,9 +90,9 @@ fn Parser.builtin_bound(p: Parser, ty: str, bound: str) -> bool {
             ty == "BufReader<File>" || ty == "BufReader<&TcpStream>"
     }
     if bound == "#StdError" {
-        return parse_error_type(ty) || ty == "IoError" || ty == "#FmtError" || p.implements.contains("$ty:Error")
+        return parse_error_type(ty) || ty == "IoError" || ty == "#MessageError" || ty == "#FmtError" || p.implements.contains("$ty:Error")
     }
-    if parse_error_type(ty) || ty == "IoError" || ty == "#FmtError" {
+    if parse_error_type(ty) || ty == "IoError" || ty == "#MessageError" || ty == "#FmtError" {
         if bound == "Error" || bound == "Display" || bound == "Debug" { return true }
     }
     if ty == "#TryFromSliceError" {
@@ -816,7 +816,14 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if !slice_borrow || element(pointee(ty)) != element(pointee(value.ty)) {
             require_type(at, ty, value.ty)?
         }
-        p.reserve_call_borrow(ty, value, first, shared_record)?
+        // A direct &mut Formatter field is a reborrow for this call.
+        // The view in the wrapper remains in place. Keep its exclusive
+        // reservation until all subsequent arguments have been checked.
+        let formatter_field = pattern == "&mut Formatter" && value.ty == pattern &&
+            value.named_place && value.borrowed_place && !value.indexed && value.code.contains(".f_") &&
+            (p.region_free_result(f.result) || f.result == "Result<(), #FmtError>" ||
+             f.result == "Result<(), ${p.io_error_type}>")
+        p.reserve_call_borrow(ty, value, first, shared_record || formatter_field)?
         if value.slice_binding != "" && value.ty.starts_with("&mut ") {
             fail error_at(at, "passing a mutable slice binding requires Pin")
         }
@@ -824,7 +831,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
             // Built-in indexing reborrows the pointee. A second argument
             // cannot borrow the array again before this call returns.
             for root in value.roots { p.reservations.push("#exclusive:$root") }
-        } else { p.check_move(value, at)? }
+        } else if !formatter_field { p.check_move(value, at)? }
         // An unconstrained by-value parameter consumes an exclusive
         // reference. A known &mut parameter instead creates a reborrow.
         if unresolved && value.named_place && value.ty.starts_with("&mut ") &&
@@ -1208,6 +1215,7 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         invoke = "($handle).with({ $view => $invoke })"
     }
     if destination is .Some(dst) {
+        if result == "()" { return expr(invoke, result) }
         return Expr { code:invoke, ty:dst.ty.clone(), slice_origin:dst.slice_origin.clone(),
             byte_backing:dst.byte_backing.clone(), roots:borrow_roots(dst) }
     }

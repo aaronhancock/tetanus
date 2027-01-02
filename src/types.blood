@@ -295,11 +295,25 @@ fn Parser.type_arguments(mut p: Parser, params: Vec<Binding>) -> Vec<str> fails 
                 args.push("#U64V_$n")
             }
         }
-        else if args.len() < params.len() && params[args.len()].const_usize && !p.at("_") {
+        else if args.len() < params.len() && params[args.len()].const_usize {
             let start = p.pos
-            let n = p.array_length()?
-            if p.tokens[start].text != "{" && p.pos != start+1 { fail p.error("expected braces around const argument") }
-            args.push("$n")
+            let inner = start
+            while p.tokens[inner].text == "(" && inner-start < 96 { inner += 1 }
+            let inferred = false
+            if p.tokens[inner].text == "_" {
+                let end = inner+1
+                while end-inner <= inner-start && p.tokens[end].text == ")" { end += 1 }
+                if end-inner == inner-start+1 && (p.tokens[end].text.starts_with(">") || p.tokens[end].text == ",") {
+                    p.pos = end
+                    inferred = true
+                }
+            }
+            if inferred { args.push("_") }
+            else {
+                let n = p.array_length()?
+                if p.tokens[start].text != "{" && p.pos != start+1 { fail p.error("expected braces around const argument") }
+                args.push("$n")
+            }
         } else { args.push(p.read_type()?) }
         if !p.eat(",") { break }
     }
