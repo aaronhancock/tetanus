@@ -217,7 +217,7 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
                 (type_args(left.ty)[1] == "Iterator" || type_args(left.ty)[1].starts_with("#Sequence<"))) {
                 left.ty = type_args(left.ty)[0].clone()
             }
-            if (p.at("start") || p.at("end")) && range_value(pointee(left.ty)) {
+            if (p.at("start") || p.at("end") || p.at("contains")) && range_value(pointee(left.ty)) {
                 left = p.range_member(left)?
                 continue
             }
@@ -791,19 +791,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         if p.at("raw") && (p.tokens[p.pos+1].text == "const" || p.tokens[p.pos+1].text == "mut") {
             p.pos += 1
             let mutable = p.take()?.text == "mut"
-            if p.eat("*") {
-                // Taking the address of a dereferenced pointer performs no
-                // load. A null pointer or a one-past cursor is valid here.
-                let ptr = p.expression(11, "")?
-                return p.raw_reborrow(ptr, mutable, t)?
-            }
-            let place = p.take()?
-            let local = p.raw_place(place)?
-            if !copy_scalar(local.ty) || (mutable && !local.writable) || p.at(".") || p.at("[") {
-                fail error_at(place, "raw borrows require a scalar local with the requested access")
-            }
-            let tag = if mutable { "#RawMut" } else { "#RawConst" }
-            return Expr { code: local.code.clone(), ty: "$tag<${local.ty}>", static_slot: local.static_slot.clone() }
+            return p.raw_address(mutable, t)?
         }
         let exclusive = p.eat("mut")
         if !exclusive && hint.starts_with("#Const<") {
@@ -1068,7 +1056,7 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             if p.unsafe_depth == 0 { fail error_at(t, "dereferencing a raw pointer requires unsafe") }
             // A reference obtained through the pointer borrows the
             // pointee, even if the pointer slot is reassigned later.
-            return Expr { code: v.code.clone(), ty: type_args(v.ty)[0].clone(), roots: v.roots.clone(),
+            return Expr { code: v.code.clone(), ty: type_args(v.ty)[0].clone(), roots: v.roots.clone(), borrowed_place: true,
                           shared_owner: if v.roots.is_empty() { "" } else { v.roots[0].clone() } }
         }
         if v.ty == "String" || v.ty == "&str" {

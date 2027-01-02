@@ -439,6 +439,27 @@ fn Parser.range_member(mut p: Parser, recv: Expr) -> Expr fails { Diagnostic } {
     let item = type_args(ty)[0]
     let start = at.text == "start"
     if !integer.valid(item) { fail error_at(at,"expected integer range bound") }
+    if at.text == "contains" {
+        p.expect("(")?
+        let mark = p.reservations.len()
+        for root in borrow_roots(recv) { p.reservations.push(root.clone()) }
+        let input = p.arg_code("&$item")?
+        p.reservations.truncate(mark)
+        p.finish_args()?
+        let upper = at.clone()
+        upper.text = if ty.starts_with("#RangeInclusive<") { "<=" } else { "<" }
+        let lower = at.clone()
+        lower.text = "<="
+        let key = expr("item", item)
+        let inside = if ty.starts_with("#RangeTo<") { binary(key, upper, expr("bounds", item))?.code }
+            else if ty.starts_with("#RangeFrom<") { binary(expr("bounds", item), lower, key)?.code }
+            else {
+                let first = binary(expr("bounds.0", item), lower, key)?.code
+                let last = binary(key, upper, expr("bounds.1", item))?.code
+                "$first && $last"
+            }
+        return expr("({ let bounds = ${recv.code}; let item = $input; $inside })", "bool")
+    }
     if start && ty.starts_with("#RangeTo<") || !start && ty.starts_with("#RangeFrom<") {
         fail error_at(at,"no such range bound")
     }

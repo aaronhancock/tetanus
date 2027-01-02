@@ -45,6 +45,8 @@ impl FloatLike for f64 { type Bits = u64; const OFFSET: i32 = 51; }
 fn default_result<T: Default>() -> Result<T, u8> { Ok(T::default()) }
 fn default_option<T: Default>() -> Option<T> { Some(T::default()) }
 
+fn projected_literal<T: FloatLike>() -> T::Bits { T::Bits::from(7) }
+
 trait DecodeSource { type Error; }
 struct DecodeToken;
 impl DecodeSource for DecodeToken { type Error = u8; }
@@ -78,6 +80,8 @@ fn main() {
     let zero: u8 = default_option().unwrap();
     assert!(empty.is_empty());
     assert_eq!(zero, 0);
+    assert_eq!(projected_literal::<f32>(), 7u32);
+    assert_eq!(projected_literal::<f64>(), 7u64);
     let decoded: Result<u8, u8> = Decode::decode(DecodeToken);
     assert_eq!(decoded.unwrap(), 42);
     assert!(decode_unit(Some(DecodeToken)).is_ok());

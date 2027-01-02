@@ -1202,6 +1202,28 @@ INVALID["live_record_byte_prefix"] = VALID["initialized_record_byte_prefix"].rep
     '    assert_eq!(first, "ABC");\n    assert_eq!(second, "HBC");',
 )
 
+VALID["raw_address_macros"] = """
+use core::ptr;
+struct Pair { first: u64, bytes: [u8; 2] }
+static TABLE: Pair = Pair { first: 42, bytes: [3, 7] };
+
+fn main() {
+    let mut dst: usize = 1;
+    let writable = core::ptr::addr_of_mut![dst];
+    unsafe { *writable = 18; }
+    let shared = ptr::addr_of!(TABLE);
+    unsafe {
+        let data = &*shared;
+        println!("{} {} {}", dst, data.first, data.bytes[1]);
+    }
+}
+"""
+
+INVALID["raw_address_of_constant"] = """
+const NUMBER: usize = 1;
+fn main() { let _ = core::ptr::addr_of!(NUMBER); }
+"""
+
 GUARDS["uninitialized_record_byte_prefix"] = (
     VALID["initialized_record_byte_prefix"].split("fn main()", 1)[0]
     .replace("dst.add(3)", "dst.add(4)")

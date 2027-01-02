@@ -202,10 +202,44 @@ fn Parser.non_null(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     expr(code, "Option<#NonNull<$item>>")
 }
 
+fn Parser.raw_address(mut p: Parser, mutable: bool, at: lex.Token) -> Expr fails { Diagnostic } {
+    // Addressing a dereferenced raw pointer does not load its pointee.
+    if p.eat("*") {
+        let ptr = p.expression(11, "")?
+        return p.raw_reborrow(ptr, mutable, at)?
+    }
+    let place = p.take()?
+    let local = p.raw_place(place)?
+    let static_place = for b in p.constants {
+        if b.immutable_static && b.name == place.text && b.code == local.code { break true }
+    } else { false }
+    if !mutable && static_place && !p.at(".") && !p.at("[") && (p.record(local.ty).is_some() ||
+        p.enum_index(type_name(local.ty)).is_some()) {
+        return Expr { code: local.code.clone(), ty: "#Const<${local.ty}>", roots: ["#static"] }
+    }
+    if local.roots.contains("#static") && local.static_slot == "" && !static_place && !local.named_place {
+        fail error_at(place, "raw borrow requires an addressable place")
+    }
+    if !copy_scalar(local.ty) || (mutable && !local.writable) || p.at(".") || p.at("[") {
+        fail error_at(place, "raw borrows require a supported place with the requested access")
+    }
+    let tag = if mutable { "#RawMut" } else { "#RawConst" }
+    Expr { code: local.code.clone(), ty: "$tag<${local.ty}>", static_slot: local.static_slot.clone() }
+}
+
 fn Parser.ptr_free_call(mut p: Parser, hint: str) -> Expr fails { Diagnostic } {
     p.expect("::")?
     if p.eat("NonNull") { return p.non_null(hint)? }
     let op = p.take()?
+    if (op.text == "addr_of" || op.text == "addr_of_mut") && p.eat("!") {
+        let delimiter = p.take()?
+        let end = closer(delimiter.text)
+        if end == "" { fail error_at(delimiter, "expected a raw address macro delimiter") }
+        let address = p.raw_address(op.text == "addr_of_mut", op)?
+        let _ = p.eat(",")
+        p.expect(end)?
+        return address
+    }
     if op.text == "null" || op.text == "null_mut" {
         let item = ""
         if p.eat("::") {

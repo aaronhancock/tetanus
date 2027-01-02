@@ -260,6 +260,26 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
         p.expect("::")?
     }
     let name = p.ident()?
+    if sequence_at(p.tokens, p.pos, ["::", "from", "("]) &&
+        (for param in p.substitutions { if param.name == owner && param.code != "" { break true } } else { false }) {
+        let projection = "#Projection$name<$owner>"
+        let target = p.concrete_type(projection, p.substitutions, at)?
+        p.pos += 3
+        let inferred = ""
+        if p.tokens[p.pos].kind == "num" {
+            for ty in ["u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize"] {
+                if !p.prove_bound(projection, "From<$ty>", p.substitutions, []) { continue }
+                if inferred != "" { inferred = ""; break }
+                inferred = ty.clone()
+            }
+        }
+        let source = p.expression(0, inferred)?
+        p.finish_args()?
+        if !p.prove_bound(projection, "From<${source.ty}>", p.substitutions, []) {
+            fail error_at(at, "the associated type does not declare From<${source.ty}>")
+        }
+        return p.convert_value(source, target, "from", at)?
+    }
     if p.trait_index(at.text).is_some() { return p.trait_call(at, owner, name, hint)? }
     if at.text == "Box" && name == "new" {
         p.expect("(")?
