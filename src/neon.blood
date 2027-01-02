@@ -106,7 +106,10 @@ fn Parser.neon_call(mut p: Parser, op:str, at:lex.Token) -> Expr fails { Diagnos
         return expr("({ let part = tt_take(${ptr.code},16u64); let data = std.simd.u8x16.to_array($a); for i in 0u64..16u64 { $root[part.start+i] = data[i] } })","()")
     }
     if op == "vld1q_u8" {
+        let saved = p.cursor_load
+        p.cursor_load = p.pos
         let ptr = p.expression(0,"")?
+        p.cursor_load = saved
         p.finish_args()?
         if !backed_ptr(ptr.ty) || type_args(ptr.ty)[0] != "u8" || ptr.slice_origin == "" { fail error_at(at,"expected a bounded byte pointer") }
         let root = ptr.slice_origin

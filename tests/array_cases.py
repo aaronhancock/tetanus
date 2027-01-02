@@ -71,6 +71,28 @@ PATTERN_ERRORS = {
 }
 
 RUNTIME = {
+    "integer_inferred_from_indexed_assignment": """
+        struct Lookup;
+        impl Lookup {
+            const BIAS: u8 = 12;
+            const fn shuffle(extra: bool) -> [u8; 4] {
+                let mut data = [0u8; 4];
+                let index = 1usize;
+                let leading = if extra { 7 } else { 6 };
+                data[index + 1] = leading;
+                let trailing = leading - 1;
+                data[index] = trailing;
+                let mut count = 0;
+                while count < 2 {
+                    data[3] = Self::BIAS + count;
+                    count += 1;
+                }
+                data
+            }
+        }
+        const TABLE: [u8; 4] = Lookup::shuffle(true);
+        fn main() { println!("{:?} {:?}", TABLE, Lookup::shuffle(false)); }
+    """,
     "array_element_inferred_from_return_field": """
         struct Lookup { values: [u64; 3] }
         impl Lookup {

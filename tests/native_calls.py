@@ -12,7 +12,27 @@ UNSAFE = 'unsafe extern "C" { fn abs(input: i32) -> i32; }'
 SAFE = 'unsafe extern "C" { safe fn abs(input: i32) -> i32; }'
 UNGUARDED = 'fn main() { let n = abs(-2); }'
 
+ARRAY_CURSOR = """
+struct ByteTable { data: [u8; 4] }
+struct ArrayCursor { pointer: *const u8, length: u8 }
+impl ByteTable {
+    unsafe fn select(&self, index: usize) -> ArrayCursor {
+        ArrayCursor { pointer: unsafe { self.data.as_ptr().add(index) }, length: 2 }
+    }
+}
+"""
+
 REJECT = {
+    "array_cursor_layout": (
+        ARRAY_CURSOR + "fn main() { println!(\"{}\", std::mem::size_of::<ArrayCursor>()); }",
+        "unsupported dispatch layout query",
+    ),
+    "borrowed_array_cursor_field": (
+        ARRAY_CURSOR + "fn main() { let table = ByteTable { data: [1, 2, 3, 4] }; "
+        "let cursor = unsafe { table.select(1) }; let length = &(cursor.length); "
+        "println!(\"{}\", *length); }",
+        "expected a direct array cursor read",
+    ),
     "unguarded_inline_asm": (
         'use std::arch::asm; fn main() { let mut word = 42u64; '
         'asm!("/*{0}*/", inout(reg) word); println!("{}", word); }',
@@ -89,7 +109,7 @@ REJECT = {
     ),
 }
 
-NATIVE_PACKAGE = """
+NATIVE_PACKAGE = ARRAY_CURSOR + """
 use std::arch::asm;
 mod exported {
     pub use core::hint as hints;
@@ -248,6 +268,10 @@ fn main() {
     println!("{:?}", wrapped_union());
     println!("{:?}", enum_layouts());
     assert_eq!(lookup_word(1), 18);
+    let table = ByteTable { data: [1, 3, 7, 9] };
+    let cursor = unsafe { table.select(2) };
+    assert_eq!(unsafe { *cursor.pointer }, 7);
+    assert_eq!(cursor.length, 2);
 }
 """
 

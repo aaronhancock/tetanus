@@ -131,6 +131,7 @@ struct Function {
 }
 
 struct Record {
+    cursor_factory: Option<u64> = .None,
     tagged: bool = false,
     dispatch: Option<DispatchSites> = .None,
     ranged_record: bool = false,
@@ -158,6 +159,7 @@ struct Record {
 }
 
 struct Parser {
+    cursor_load: u64 = std.u64.MAX,
     tagged_records: Vec<str> = [],
     early_layouts: Vec<(str, lex.Token)> = [],
     dispatch_bindings: Vec<u64> = [],
@@ -1143,6 +1145,7 @@ fn Parser.collect(mut p: Parser) fails { Diagnostic } {
     p.resolve_generic_byte_inputs()
     p.resolve_byte_forwarders()
     p.resolve_channel_fields()
+    p.prepare_array_cursors()
     p.prepare_dispatch()
     p.propagate_io()
     // An indirect call can target a factory defined after the caller.

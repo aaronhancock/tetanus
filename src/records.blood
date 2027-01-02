@@ -129,6 +129,48 @@ priv fn Parser.storage_args(p: Parser, ty: str, depth: u64) -> str fails { Diagn
     compound(type_name(ty), args)
 }
 
+// A nongeneric receiver may lend its byte array through a returned raw
+// cursor. Only admit a single immutable input and one pointer field.
+// The constructor rechecks the actual root after type checking the offset.
+fn Parser.prepare_array_cursors(mut p: Parser) {
+    for i in 0..p.functions.len() {
+        let f = p.functions[i]
+        if f.owner == "" || !f.generic.is_empty() || f.params.is_empty() ||
+            f.params[0].name != "self" || f.params[0].ty != "&${f.owner}" ||
+            f.regions.inputs.is_empty() || !(for b in f.params[1..] {
+                if !integer.valid(b.ty) && b.ty != "bool" { break false }
+            } else { true }) { continue }
+        let .Some(id) = p.record(f.result) else { continue }
+        let r = p.records[id]
+        if r.tuple || !r.derives.is_empty() || !r.lifetimes.is_empty() || !r.generic.is_empty() ||
+            !r.union_members.is_empty() || p.destructors.contains(r.name) { continue }
+        let pointers = [k for k in 0..r.fields.len() if r.fields[k].ty == "#AddrConst<u8>"]
+        if pointers.len() != 1 || (for b in r.fields {
+            if b.ty != "#AddrConst<u8>" && !integer.valid(b.ty) && b.ty != "bool" { break true }
+        } else { false }) { continue }
+        let .Some(owner) = p.record(f.owner) else { continue }
+        let array = for field in p.records[owner].fields {
+            if !field.ty.starts_with("[u8; ") { continue }
+            if for k in f.start..f.end {
+                if p.tokens[k].text == "self" && sequence_at(p.tokens,k+1,
+                    [".",field.name.clone(),".","as_ptr","(",")",".","add","("]) { break true }
+            } else { false } { break field.code.clone() }
+        } else { "" }
+        if array == "" { continue }
+        let slot = pointers[0]
+        let origin = "${f.params[0].code}.$array"
+        let lifetime = f.regions.inputs[0].1.clone()
+        let name = r.name.clone()
+        p.records[id].cursor_factory = .Some(i)
+        p.records[id].fields[slot].bounded_input = true
+        p.records[id].fields[slot].range_input = origin
+        p.functions[i].regions.output_args = [lifetime]
+        // Include nested containers in the same layout and raw alias
+        // restrictions as records whose union storage changed.
+        p.tagged_records.push(name)
+    }
+}
+
 // Lower named slice fields that can be narrowed through a record input
 // to a borrowed backing plus absolute bounds. Keep unrelated layouts intact.
 fn Parser.prepare_ranged_fields(mut p: Parser) {
@@ -516,7 +558,15 @@ fn Parser.construct(mut p: Parser, at: lex.Token, hint: str, lifetime_args: Vec<
             (p.tokens[p.pos+1].text == close || p.tokens[p.pos+1].text == ",") {
             p.closure_marker(id, p.take()?)?
         } else { p.expression(0, field_hint)? }
-        if field.bounded_input {
+        if field.bounded_input && record.cursor_factory is .Some(factory) {
+            let root = value.slice_origin
+            if p.defining_function != .Some(factory) || value.ty != "#BoundConst<u8>" || root != field.range_input {
+                fail error_at(key,"expected a cursor into the receiver byte array")
+            }
+            roots.push(p.locals[0].code.clone())
+            value.ty = field.ty.clone()
+            value.code = "($root[..],${value.code})"
+        } else if field.bounded_input {
             let root = value.slice_origin
             if value.ty != "#BoundConst<u8>" || !(for b in p.locals {
                 if b.code == root && b.ty == "&[u8]" { break true }

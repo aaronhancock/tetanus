@@ -635,6 +635,7 @@ fn Parser.field_bindings(mut p: Parser, subject: Option<Expr> = .None) -> str fa
     } else {
         require_type(at, at.text, type_name(source.ty))?
         let .Some(index) = p.record(source.ty) else { fail error_at(at, "unknown record") }
+        if p.records[index].cursor_factory.is_some() { fail p.error("cannot destructure an array cursor") }
         if p.records[index].dispatch.is_some() { fail error_at(at,"unsupported dispatch pattern") }
         if !p.records[index].union_members.is_empty() { fail error_at(at, "borrowing union pattern fields is unsupported") }
         fields = p.records[index].fields.clone()

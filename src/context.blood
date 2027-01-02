@@ -158,6 +158,37 @@ priv fn Parser.tuple_cast_hint(p: Parser, use_at: u64) -> str {
     candidate
 }
 
+// Use the type of a plain indexed assignment's destination for a bare
+// local on the right. The index expression has a separate integer type.
+priv fn Parser.indexed_assignment_context(p: Parser, use_at: u64) -> str {
+    if use_at < p.pos+5 || p.tokens[use_at+1].text != ";" ||
+        !sequence_at(p.tokens,use_at-2,["]", "="]) { return "" }
+    let open = use_at-3
+    let depth = 1u64
+    while open > p.pos && depth != 0 {
+        let text = p.tokens[open].text
+        if text == "]" { depth += 1 }
+        if text == "[" { depth -= 1 }
+        if depth == 0 { break }
+        open -= 1
+    }
+    if depth != 0 || open <= p.pos+1 || p.tokens[open-1].kind != "id" { return "" }
+    let boundary = p.tokens[open-2].text
+    if boundary != "{" && boundary != ";" && boundary != "}" { return "" }
+    let receiver = p.tokens[open-1]
+    if receiver.text == p.tokens[use_at].text { return "" }
+    for i in p.pos+1..open-1 {
+        if p.tokens[i].text != "let" { continue }
+        let start = if p.tokens[i+1].text == "mut" { i+2 } else { i+1 }
+        if p.tokens[start].text == receiver.text || closer(p.tokens[start].text) != "" { return "" }
+    }
+    let .Ok(value) = try p.local(receiver.text,receiver) else { return "" }
+    let ty = pointee(value.ty)
+    if !ty.starts_with("[") && !ty.starts_with("Vec<") { return "" }
+    let item = element(ty)
+    if integer.valid(item) { item } else { "" }
+}
+
 // Infer the type of an otherwise unconstrained literal from its first direct
 // use. Stop at the end of the block, a shadow or a more complex use.
 fn Parser.next_context(mut p: Parser, name: str) -> str {
@@ -169,6 +200,23 @@ fn Parser.next_context(mut p: Parser, name: str) -> str {
         if t == "}" { depth -= 1 }
         if t == "{" { depth += 1 }
         if t == name {
+            if p.tokens[p.pos].kind == "num" || p.at("if") || p.at("match") {
+                let item = p.indexed_assignment_context(i)
+                if item != "" { return item }
+            }
+            // A concrete associated integer constant constrains the other
+            // operand of primitive arithmetic independently of index types.
+            if p.tokens[p.pos].kind == "num" && i >= 4 && p.tokens[i+1].text == ";" &&
+                (p.tokens[i-1].text == "+" || p.tokens[i-1].text == "-" || p.tokens[i-1].text == "*" ||
+                 p.tokens[i-1].text == "/" || p.tokens[i-1].text == "%" || p.tokens[i-1].text == "|" ||
+                 p.tokens[i-1].text == "&" || p.tokens[i-1].text == "^") &&
+                sequence_at(p.tokens,i-4,["Self","::"]) && p.owner != "" {
+                let label = p.tokens[i-2]
+                if (try p.constant_index(p.owner,p.default_interface,label.text,label)) is .Ok(.Some(index)) {
+                    let ty = p.constants[index].ty
+                    if integer.valid(ty) { return ty.clone() }
+                }
+            }
             if p.at("(") && p.tokens[p.pos+1].kind == "num" {
                 let inferred = p.tuple_cast_hint(i)
                 if inferred != "" { return inferred }

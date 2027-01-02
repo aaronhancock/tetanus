@@ -1229,6 +1229,23 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
             }
             for f in p.records[i].fields {
                 if f.name == field {
+                    if p.records[i].cursor_factory.is_some() {
+                        let start = p.pos-3
+                        while start > 0 && p.tokens[start-1].text == "(" { start -= 1 }
+                        let borrowed = start > 0 && (p.tokens[start-1].text == "&" || p.tokens[start-1].text == "mut")
+                        if borrowed || !(for b in p.locals {
+                            if b.code == code && b.name == p.tokens[p.pos-3].text && b.ty == ty { break true }
+                        } else { false }) || assignment(p.peek()) {
+                            fail error_at(at,"expected a direct array cursor read")
+                        }
+                        if f.bounded_input {
+                            let load = p.cursor_load == p.pos-3 && (p.at(")") || p.at(","))
+                            let read = p.pos >= 4 && p.tokens[p.pos-4].text == "*" && !p.at(".") && !p.at("[")
+                            if p.unsafe_depth == 0 || (!read && !load) {
+                                fail error_at(at,"expected an immediate array cursor load")
+                            }
+                        }
+                    }
                     if p.records[i].native_union() && f.ty == "()" {
                         if p.at("=") { return Expr { code: code.clone(), ty: "()", union_unit: true, writable } }
                         return Expr { code: "({ let _ = $code; () })", ty: "()", union_unit: true }

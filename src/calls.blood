@@ -336,6 +336,13 @@ fn check_late_bound_arguments(f: Function, at: lex.Token) fails { Diagnostic } {
 fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: Option<Expr>, hint: str,
                            owner: str, interface: str, item: u64 = std.u64.MAX, pointer_contract: str = "") -> Expr fails { Diagnostic } {
     let f = p.functions[index].clone()
+    if p.record(f.result) is .Some(id) && p.records[id].cursor_factory is .Some(factory) {
+        let .Some(v) = receiver else { fail error_at(at,"expected an array cursor receiver") }
+        if index != factory || !v.named_place || v.indexed || v.temporary_storage != "" ||
+            !(for b in p.locals {
+                if v.code == b.code || v.code.starts_with("${b.code}.f_") { break true }
+            } else { false }) { fail error_at(at,"expected a named array cursor owner") }
+    }
     if p.descriptions.contains(index) && !(for b in p.imported {
         if b.ty == "#ErrorTrait" && b.private_scope == at.scope { break true }
     } else { false }) { fail error_at(at,"import std::error::Error to use description") }
