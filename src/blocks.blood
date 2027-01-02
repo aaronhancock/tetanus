@@ -40,6 +40,9 @@ priv fn Parser.copy_return(mut p: Parser, v: Expr) -> str {
 // An indexed place may be borrowed, assigned to or projected. Moving the
 // element out would leave an uninitialized hole, even for owned arrays.
 fn Parser.check_move(p: Parser, value: Expr, at: lex.Token) fails { Diagnostic } {
+    if value.through_shared_reference && value.ty.starts_with("&mut ") {
+        fail error_at(at, "cannot move a mutable reference through a shared reference")
+    }
     if tree_slot(value.ty) { fail error_at(at,"entry cannot escape the map match") }
     if value.borrowed_place && !p.copy_capture(value.ty) {
         fail error_at(at, "cannot move a non-Copy value out of a static, borrow or field protected by Drop")
@@ -404,6 +407,15 @@ fn Parser.let_statement(mut p: Parser, mut loans: Vec<VariantLoan>, unreachable:
     }
     if hint == "" && p.trait_index(p.peek()).is_some() && p.tokens[p.pos+1].text == "::" {
         hint = p.next_context(name)
+    }
+    if hint == "" && at.kind == "id" && !by_ref && !delayed && name != "_" &&
+        (p.tokens[p.pos+1].text == "." || p.tokens[p.pos+1].text == "!" ||
+         p.tokens[p.pos+1].text == "(" || p.tokens[p.pos+1].text == "::") {
+        let end = p.outer_token(p.pos,p.tokens.len(),";")
+        if (end >= p.pos+4 && sequence_at(p.tokens,end-4,[".","collect","(",")",";"])) ||
+            (end >= p.pos+8 && sequence_at(p.tokens,end-8,[".","collect","::","<","_",">","(",")",";"])) {
+            hint = p.next_context(name,end+1)
+        }
     }
     if hint == "" && p.at("(") && p.tokens[p.pos+1].kind == "num" {
         let inferred = p.next_context(name)

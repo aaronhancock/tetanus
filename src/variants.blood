@@ -324,6 +324,14 @@ priv fn Parser.variant_args(mut p: Parser, e: Enumeration, at: lex.Token) -> (st
 // and the payloads. Never guess a type for a missing alternative.
 fn Parser.variant(mut p: Parser, at: lex.Token, hint: str, supplied: Option<Expr> = .None) -> Expr fails { Diagnostic } {
     let .Some(index) = p.enum_index(at.text) else { fail error_at(at, "unknown enum") }
+    // Tuple and unit variants occupy the value namespace and shadow
+    // associated functions. A braced variant does not bind a value.
+    if supplied.is_none() && sequence_at(p.tokens, p.pos, ["::", "from", "("]) {
+        let shadowed = for member in p.enums[index].variants {
+            if member.name == "from" && !p.named_variant(member.ty) { break true }
+        } else { false }
+        if !shadowed { return p.associated(at, hint)? }
+    }
     if p.at("::") && p.tokens[p.pos+1].kind == "id" && !p.variant_name(at.text, p.tokens[p.pos+1].text) &&
         p.constant_index(at.text, "", p.tokens[p.pos+1].text, at)?.is_some() {
         return p.associated(at, hint)?

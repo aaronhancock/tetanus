@@ -12,7 +12,24 @@ impl<'a> Window<'a> {
     fn remaining(&self) -> (usize, Option<usize>) { self.cursor.size_hint() }
 }
 
+#[derive(Debug, PartialEq)]
+enum CollectedItem { Value(u64) }
+
+impl From<u8> for CollectedItem {
+    fn from(value: u8) -> Self { Self::Value(value as u64) }
+}
+
+enum Packet { Items(Vec<CollectedItem>) }
+
+fn packet(bytes: &[u8]) -> Packet {
+    let items = bytes.iter().map(|&value| CollectedItem::from(value)).collect();
+    Packet::Items(items)
+}
+
 fn main() {
+    match packet(&[1, 42, 3]) {
+        Packet::Items(items) => assert_eq!(items[1], CollectedItem::Value(42)),
+    }
     let bytes = [1u8, 2, 3];
     let mut window = Window { cursor: bytes.iter() };
     assert_eq!(window.remaining(), (3, Some(3)));

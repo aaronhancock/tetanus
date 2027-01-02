@@ -3,7 +3,16 @@ fn mark(n: i32) -> i32 {
     n
 }
 
+struct Label;
+
+impl std::fmt::Display for Label {
+    fn fmt(&self, target: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt("literal", target)
+    }
+}
+
 fn main() {
+    assert_eq!(format!("{}", Label), "literal");
     macro_rules! label {
         ($kind:ident, $size:expr) => { concat!("kind=", stringify!($kind), ":", $size) };
     }

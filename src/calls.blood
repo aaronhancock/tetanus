@@ -701,6 +701,9 @@ fn Parser.invoke_interface(mut p: Parser, index: u64, at: lex.Token, receiver: O
         if value.guard_frozen && expected.starts_with("&mut ") {
             fail error_at(first, "cannot mutably borrow a pattern binding in its guard")
         }
+        if value.through_shared_reference && expected.starts_with("&mut ") {
+            fail error_at(first, "cannot reborrow mutably through a shared reference")
+        }
         if optional_split_item(value.ty) != "" { fail error_at(at, "match the optional split before passing its parts") }
         if p.at("..") || p.at("..=") { value = p.stored_range(value, first)? }
         // With an unresolved element type there was no expression hint.

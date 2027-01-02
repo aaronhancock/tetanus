@@ -1,4 +1,7 @@
 fn main() {
+    let mut number = 39;
+    let borrowed = &&&& mut number;
+    assert_eq!(****borrowed, 39);
     let x: i32 = 2;
     let x = x + 3 * 4;
     let mut y = {

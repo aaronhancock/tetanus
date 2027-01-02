@@ -74,6 +74,17 @@ priv fn Parser.call_context(mut p: Parser, open: u64, slot: u64, result: bool, g
                 return record.fields[slot].ty.clone()
             }
         }
+        if !bare && !result && j >= 2 && j+1 == open && p.enum_index(p.tokens[j-2].text) is .Some(index) {
+            let enumeration = p.enums[index]
+            if enumeration.generic.is_empty() {
+                for variant in enumeration.variants {
+                    if variant.name != name || variant.ty == "" || variant.ty.starts_with("__variant_") { continue }
+                    let fields: Vec<str> = if enumeration.multi.contains(name) { type_args(variant.ty) }
+                        else { [variant.ty.clone()] }
+                    if slot < fields.len() { return fields[slot].clone() }
+                }
+            }
+        }
         // The prelude drop source has no local signature. An explicit T
         // still supplies exactly the same expected argument type.
         let imported = for b in p.imported {
@@ -191,9 +202,9 @@ priv fn Parser.indexed_assignment_context(p: Parser, use_at: u64) -> str {
 
 // Infer the type of an otherwise unconstrained literal from its first direct
 // use. Stop at the end of the block, a shadow or a more complex use.
-fn Parser.next_context(mut p: Parser, name: str) -> str {
+fn Parser.next_context(mut p: Parser, name: str, after: u64 = 0) -> str {
     let depth = 0u64
-    let i = p.pos + 2
+    let i = if after == 0 { p.pos+2 } else { after }
     while i < p.tokens.len() {
         let t = p.tokens[i].text
         if t == "}" && depth == 0 { break }

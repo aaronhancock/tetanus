@@ -789,15 +789,17 @@ priv fn Parser.iter_closure(mut p: Parser, parameter: str, code: str, expected: 
         // Shared scalar references use a copied value in Blood. Keep the
         // source loan when the adapter forwards its argument unchanged.
         body.roots = [code.clone()]
-    } else if map_record && p.record(body.ty).is_some() {
+    } else if map_record && (p.record(body.ty).is_some() ||
+        (p.enum_index(type_name(body.ty)).is_some() && p.region_free_result(body.ty))) {
+        let kind = if p.record(body.ty).is_some() { "record" } else { "enum" }
         p.check_move(body, p.tokens[start])?
         if p.needs_drop(body.ty, true)? || (p.cell_mode && p.cell_release(body.ty, "record", 0)? != "") {
-            fail error_at(p.tokens[start], "mapped record needs explicit destruction")
+            fail error_at(p.tokens[start], "mapped $kind needs explicit destruction")
         }
         if !p.copy_capture(body.ty) {
             for b in p.locals {
                 if body.code == b.code || body.code.starts_with("${b.code}.") {
-                    fail error_at(p.tokens[start], "cannot move a captured record from an iterator closure")
+                    fail error_at(p.tokens[start], "cannot move a captured $kind from an iterator closure")
                 }
             }
         }
@@ -1200,7 +1202,9 @@ priv fn Parser.chain_body(mut p: Parser, source: str, initial: str, hint: str,
             if name == "map" {
                 let record = p.record(ty).is_some()
                 if record && !p.region_free_result(ty) { borrowed_record = true }
-                let mapped = if ty == "String" || record { stored_value(body) } else { body.code.clone() }
+                let mapped = if ty == "String" || record || p.enum_index(type_name(ty)).is_some() {
+                    stored_value(body)
+                } else { body.code.clone() }
                 steps.push("${inner}let $value = $mapped\n")
                 continue
             }

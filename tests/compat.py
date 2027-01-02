@@ -35,6 +35,13 @@ if untested:
 
 
 REJECT = {
+    "write_through_shared_reference_to_mutable_reference": (
+        "fn main() { let mut value = 1; let shared = &&mut value; **shared = 5; }"
+    ),
+    "move_captured_enum_from_iterator_closure": (
+        "enum Item { Text(String) } fn main() { let item = Item::Text(String::from(\"owned\")); "
+        "let _: Vec<Item> = (0..2).map(|_| item).collect(); }"
+    ),
     "trait_static_inference_preserves_associated_error": (
         "trait Source { type Error; } struct Token; impl Source for Token { type Error = u8; } "
         "trait Decode: Sized { fn decode<T: Source>(input: T) -> Result<Self, T::Error>; } "

@@ -818,9 +818,9 @@ fn Parser.delegate_debug(mut p: Parser, at: lex.Token) -> Expr fails { Diagnosti
 
 fn Parser.delegate_display(mut p: Parser, at:lex.Token) -> Expr fails { Diagnostic } {
     let input = p.expression(0,"")?
-    if !is_ref(input.ty) { fail error_at(at,"Display::fmt requires a borrowed value") }
+    if !is_ref(input.ty) && input.ty != "&str" { fail error_at(at,"Display::fmt requires a borrowed value") }
     p.expect(",")?
-    let name = p.ident()?
+    let name = if p.eat("self") { "self" } else { p.ident()? }
     let dest = p.local(name,at)?
     require_type(at,"&mut Formatter",dest.ty)?
     p.finish_args()?

@@ -195,6 +195,10 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
         if p.at("?") { left = p.propagate(left)?; continue }
         if p.eat(".") {
             if left.tuple_target.is_some() { fail p.error("destructure the borrowed tuple before accessing its fields") }
+            let method = p.tokens[p.pos+1].text == "(" || p.tokens[p.pos+1].text == "::"
+            if method && left.through_shared_reference && left.ty.starts_with("&mut ") {
+                fail p.error("reborrow as a shared reference before calling a method through this place")
+            }
             if p.custom_iterator(left) { left = p.adapt_iterator(left)?; continue }
             if p.at("into_iter") && p.record(pointee(left.ty)).is_some() && p.supports_bound(left.ty, "IntoIterator") &&
                 p.function("${type_name(pointee(left.ty))}::into_iter").is_none() {
@@ -243,6 +247,10 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
                     }
                 }
                 let next = p.member(left, hint)?
+                if !method && left.through_shared_reference {
+                    next.through_shared_reference = true
+                    next.writable = false
+                }
                 if tracked_reference(next.ty) && next.roots.is_empty() &&
                     (pointee(left.ty) == "String" || left.ty == "&str" || left.ty == "str" || is_ref(left.ty)) {
                     next.roots = borrow_roots(left)
@@ -260,7 +268,9 @@ fn Parser.expression(mut p: Parser, min_prec: u64, hint: str, statement: bool = 
         }
         if p.eat("[") {
             if pointee(left.ty) == "#IoSlice" { left = io_slice_view(left) }
+            let through_shared_reference = left.through_shared_reference
             left = p.subscript(left, "]", start == p.mutable_place)?
+            left.through_shared_reference = through_shared_reference
             continue
         }
         // At a statement boundary a complete block can be followed by
@@ -760,6 +770,16 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
     }
     if name == "&&" {
         let start = p.pos
+        if p.at("mut") || sequence_at(p.tokens,start,["raw","mut"]) || sequence_at(p.tokens,start,["raw","const"]) {
+            // A borrow prefix uses the joint token as two ampersands.
+            // The modifier belongs to the inner borrow.
+            p.pos = start-1
+            p.tokens[start-1].text = "&"
+            let inner = p.expression(11, pointee(hint))?
+            p.tokens[start-1] = t.clone()
+            return Expr { code: inner.code.clone(), ty: "&${inner.ty}",
+                roots: borrow_roots(inner), temporary_storage: inner.temporary_storage.clone() }
+        }
         let v = p.expression(11, pointee(pointee(hint)))?
         let roots: Vec<str> = if v.literal_num != "" { ["#static"] } else { borrow_roots(v) }
         let storage = if copy_scalar(v.ty) && p.tokens[start].kind == "id" &&
@@ -1108,8 +1128,9 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
         }
         let item = pointee(v.ty)
         if tracked_reference(item) && v.temporary_storage != "" { v.roots.push("#temporary") }
-        return Expr { code: v.code.clone(), ty: item,
-                      writable: v.ty.starts_with("&mut ") && !v.guard_frozen && !(v.scalar_loan != "" && v.borrowed_place),
+        return Expr { code: v.code.clone(), ty: item, through_shared_reference: v.through_shared_reference || shared_mutable,
+                      writable: v.ty.starts_with("&mut ") && !v.through_shared_reference && !v.guard_frozen &&
+                          !(v.scalar_loan != "" && v.borrowed_place),
                       scalar_loan: v.scalar_loan.clone(), selector: v.selector.clone(),
                       roots: v.roots.clone(), borrowed_place: true, entry_setup: v.entry_setup.clone(), entry_slot: v.entry_slot.clone(),
                       enum_vector_variant: v.enum_vector_variant.clone(), exclusive_root: v.exclusive_root.clone(),
@@ -1497,7 +1518,8 @@ fn Parser.prefix(mut p: Parser, expected: str, statement: bool = false) -> Expr 
             p.pos += 3
             return p.construct(t, hint)?
         }
-        if p.enum_index(name).is_some() && p.function("$name::${p.tokens[p.pos+1].text}").is_none() { return p.variant(t, hint)? }
+        if p.enum_index(name).is_some() && (sequence_at(p.tokens, p.pos, ["::", "from", "("]) ||
+            p.function("$name::${p.tokens[p.pos+1].text}").is_none()) { return p.variant(t, hint)? }
         return p.associated(t, hint)?
     }
     if p.record(name) is .Some(i) && (p.records[i].tuple || p.records[i].unit) {
@@ -1634,7 +1656,7 @@ fn Parser.subscript(mut p: Parser, v: Expr, close: str, mut_place: bool = false)
     if p.const_context && is_ref(ty) && shared_slice(ty) {
         fail error_at(at, "constant indexing through nested slice references is unsupported")
     }
-    let writable = if is_ref(v.ty) { v.ty.starts_with("&mut ") } else { v.writable }
+    let writable = !v.through_shared_reference && (if is_ref(v.ty) { v.ty.starts_with("&mut ") } else { v.writable })
     while is_ref(ty) {
         writable = writable && ty.starts_with("&mut ")
         ty = pointee(ty)
