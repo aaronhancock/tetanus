@@ -722,6 +722,12 @@ fn Parser.impl_block(mut p: Parser, unchecked: bool, pass: ImplPass = .Initial) 
             f.params[1].ty != "&mut Formatter" || f.result != "Result<(), #FmtError>" {
             fail p.error("expected fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result")
         }
+        // An explicit anonymous object lifetime also covers borrowed
+        // trait objects. An unqualified impl owner defaults to 'static.
+        if trait_name == "Display" && owner.starts_with("dyn ") && !marker &&
+            head_end >= owner_start+4 && sequence_at(p.tokens,head_end-2,["+", "'_"]) {
+            p.functions[idx].display_for_borrowed_object = true
+        }
         if marker {
             p.trait_impls.push(TraitImpl { name: trait_name.clone(), owner: owner.clone(), generic: parameters.clone(), associated: [], methods: [idx] })
         } else { p.implements.push("$owner:$trait_name") }

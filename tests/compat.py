@@ -35,6 +35,15 @@ if untested:
 
 
 REJECT = {
+    "deferred_format_borrow_conflict": (
+        "use std::fmt::Display; fn render<T: Display>(value: T) -> String { value.to_string() } "
+        "fn main() { let mut n = 1; let _ = render(format_args!(\"{} {}\", n, { n = 2; n })); }"
+    ),
+    "generic_move_in_fallthrough_guard": (
+        "fn consume<T>(_: T) -> bool { true } "
+        "fn choose<T>(value: T, flag: bool) -> bool { "
+        "match flag { true if consume(value) => false, _ => consume(value) } } fn main() {}"
+    ),
     "borrowed_destructuring_destination": (
         "fn main() { let mut value = 1; let mut other = 2; let alias = &value; "
         "(value, other) = (other, value); println!(\"{alias}\"); }"

@@ -96,7 +96,10 @@ struct Binding {
     private_scope: str = "",
 }
 
+fn deferred_formatter(f:Function) -> bool { f.params.len() == 1 && f.params[0].ty == "#DeferredFormat" }
+
 struct Function {
+    display_for_borrowed_object: bool = false,
     async_output: u64 = std.u64.MAX,
     closure_body: str = "",
     name: str,
@@ -758,7 +761,7 @@ fn Parser.signature(mut p: Parser, inherited: Vec<(str, str)> = [], index_mut: b
         }
         // Formatting syntax implicitly invokes Display and Debug. Keep
         // errors and panic output on the original formatter call edge.
-        if p.at("!") && (t.text == "format" || t.text == "write" || t.text == "writeln") {
+        if p.at("!") && (t.text == "format" || t.text == "format_args" || t.text == "write" || t.text == "writeln") {
             calls.push("fmt")
             calls.push("debug_fmt")
             if t.text == "write" { calls.push("write_str") }
@@ -1390,6 +1393,7 @@ fn Parser.lower_fn(mut p: Parser, index: u64, output_start: u64 = 0) -> str fail
     if p.cell_mode && sig.name != "main" { args.push("heap: TtHeap") }
     for i in 0..sig.params.len() {
         let b = sig.params[i]
+        if b.ty == "#DeferredFormat" { args.push("${b.code}: () -> str fails E"); continue }
         p.validate_type(b.ty)?
         if b.ty.starts_with("#FnPtr<") && !p.storable_signature(b.ty)? { fail p.error("unsupported stored function signature") }
         let mode = if i == 0 && map_slot { "" } else { mode_for(b.ty) }
@@ -1527,8 +1531,10 @@ fn Parser.lower_fn(mut p: Parser, index: u64, output_start: u64 = 0) -> str fail
     let storage = p.has_statics()
     if storage && sig.name != "main" { services.push(", TtStatics") }
     let effect_position = output_start + out.len()
-    if sig.io { out.push(" needs { std.sys.Stdio$services } fails { std.sys.IoError }") }
+    if sig.io && deferred_formatter(sig) { out.push(" needs { std.sys.Stdio$services } fails { std.sys.IoError, E }") }
+    else if sig.io { out.push(" needs { std.sys.Stdio$services } fails { std.sys.IoError }") }
     else if services != "" { out.push(" needs { ${services[2..services.len()]} }") }
+    if !sig.io && deferred_formatter(sig) { out.push(" fails { E }") }
     let mark = p.split_tokens.len()
     if p.tokens[sig.start].deny_unused_mut && sig.closure_body == "" { p.unused_mut(sig)? }
     p.reads_union = false

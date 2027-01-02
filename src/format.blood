@@ -61,7 +61,7 @@ priv fn Parser.format_operand(mut p: Parser) -> Expr fails { Diagnostic } {
     p.expression(0, "")?
 }
 
-priv fn Parser.format_args(mut p: Parser) -> Vec<FormatArg> fails { Diagnostic } {
+priv fn Parser.format_args(mut p: Parser, deferred:bool) -> Vec<FormatArg> fails { Diagnostic } {
     let args: Vec<FormatArg> = []
     let base = p.reservations.len()
     let named = false
@@ -81,6 +81,9 @@ priv fn Parser.format_args(mut p: Parser) -> Vec<FormatArg> fails { Diagnostic }
         }
         let value = p.format_operand()?
         // References in earlier format arguments stay live until formatting.
+        if deferred && (value.named_place || value.borrowed_place) {
+            for root in borrow_roots(value) { p.reservations.push("#compare:$root") }
+        }
         if tracked_reference(value.ty) {
             for owner in value.roots { p.reservations.push(owner.clone()) }
         }
@@ -337,6 +340,11 @@ fn Parser.render(p: Parser, code: str, source: str, spec: literal.Spec,
     if depth > 32 { fail error_at(at, "format nesting limit reached") }
     let ty = pointee(source)
     if ty.starts_with("dyn ") {
+        if spec.mode == "" && !spec.plus && !spec.zero && spec.align == "" && spec.precision == "" && spec.width == "" &&
+            p.implements.contains("$ty:Display") && p.function("$ty::fmt") is .Some(i) &&
+            p.functions[i].display_for_borrowed_object {
+            return p.display_value(code, ty, at, spec.alternate, spec.capture_error)?
+        }
         let name = type_name(ty[4..])
         let bound = if spec.mode == "?" { "Debug" } else { "Display" }
         if name != bound || p.trait_index(name).is_some() || spec.alternate || spec.plus ||
@@ -442,7 +450,7 @@ fn Parser.instantiate_builtin(mut p: Parser, ty: str, interface: str, method: st
 }
 
 priv fn Parser.format_value(mut p: Parser, parts: Vec<literal.Part>, move args: Vec<FormatArg>,
-                            newline: bool, at: lex.Token, capture:bool) -> str fails { Diagnostic } {
+                            newline: bool, at: lex.Token, capture:bool, mut setup:str, deferred:bool = false) -> str fails { Diagnostic } {
     let pad = "${p.indent()}    "
     let explicit = args.len()
     let next = 0u64
@@ -458,6 +466,7 @@ priv fn Parser.format_value(mut p: Parser, parts: Vec<literal.Part>, move args: 
             continue
         }
         let spec = part.options.clone()
+        if deferred && spec.mode != "" { fail error_at(at, "deferred arguments require Display") }
         spec.capture_error = capture
         spec.width = count_code(p, mut args, explicit, mut next, part.options.width, at)?
         spec.precision = count_code(p, mut args, explicit, mut next, part.options.precision, at)?
@@ -491,16 +500,22 @@ priv fn Parser.format_value(mut p: Parser, parts: Vec<literal.Part>, move args: 
         if newline { text.push("\n") }
         return literal.quote(text)
     }
-    let out = "({\n"
+    let out = if deferred { "" } else { "({\n" }
     for i in 0..args.len() {
         if !args[i].used { fail error_at(at, "unused format argument $i") }
         let ty = pointee(args[i].value.ty)
+        if deferred && (atomic_format_place(args[i].value) || args[i].value.cell_owned ||
+            p.needs_drop(args[i].value.ty)? || args[i].value.ty.starts_with("&mut ")) {
+            fail error_at(at, "deferred formatting requires stable shared operands")
+        }
         if atomic_format_place(args[i].value) { continue }
-        let view_named = ty == "#MessageError" || (p.cow_str != "" && ty == p.cow_str)
+        let view_named = ty == "#MessageError" || (p.cow_str != "" && ty == p.cow_str) ||
+            (deferred && !copy_scalar(ty) && !is_ref(args[i].value.ty))
         let view_type = if (view_named && args[i].value.named_place) || boxed_error(ty) || mutex_item(ty) != "" { ": view ${blood_type(ty)}" } else { "" }
         let code = if ty == "#FmtArguments" { "(${args[i].value.code}).clone()" } else { args[i].value.code.clone() }
         out.push("${pad}let arg$i$view_type = $code\n")
     }
+    if deferred { setup.push(out); out = "({\n" }
     if p.cell_mode {
         for i in 0..args.len() {
             if args[i].value.cell_owned {
@@ -556,7 +571,12 @@ priv fn Parser.render_argument(p: Parser, slot: str, value: Expr, spec: literal.
         let rendered = p.custom_debug(input, ty, at, spec.alternate, spec.capture_error)?
         return padded("({ ${setup}$rendered })", false, spec)
     }
-    p.render(slot, value.ty, spec, 0, at)?
+    let object_slot = if ty.starts_with("dyn ") && value.dynamic_case != std.u64.MAX {
+        let object = value.clone()
+        object.code = slot.clone()
+        p.tagged(object)
+    } else { slot.clone() }
+    p.render(object_slot, value.ty, spec, 0, at)?
 }
 
 // A builder held until the block's tail keeps its formatter exclusively
@@ -665,15 +685,26 @@ fn Parser.debug_builder(mut p: Parser, recv: Expr, at: lex.Token, binding: str =
 }
 
 fn Parser.format_message(mut p: Parser, newline: bool, capture:bool = false) -> str fails { Diagnostic } {
+    let setup = ""
+    p.format_body(newline,capture,mut setup,false)?
+}
+
+fn Parser.deferred_format(mut p:Parser, mut setup:str) -> Expr fails { Diagnostic } {
+    p.pos += 3
+    let body = p.format_body(false,false,mut setup,true)?
+    expr("{ => $body }", "#DeferredFormat")
+}
+
+priv fn Parser.format_body(mut p:Parser, newline:bool, capture:bool, mut setup:str, deferred:bool) -> str fails { Diagnostic } {
     let t = p.take()?
     if t.kind != "str" { fail error_at(t, "expected a format string literal") }
     let parts = try { literal.format(literal.decode(t.text)?)? } catch {
         literal.Invalid { message } => fail error_at(t, message)
     }
     p.depth += 1
-    let args = p.format_args()?
+    let args = p.format_args(deferred)?
     p.depth -= 1
-    p.format_value(parts, move args, newline, t,capture)?
+    p.format_value(parts, move args, newline, t,capture,mut setup,deferred)?
 }
 
 // The default fmt::Write::write_fmt forwards a float as several write_str
