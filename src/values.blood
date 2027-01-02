@@ -341,6 +341,16 @@ fn Parser.associated(mut p: Parser, at: lex.Token, hint: str) -> Expr fails { Di
     if integer.valid(concrete) && (name == "from_le_bytes" || name == "from_be_bytes") {
         return p.integer_from_bytes(at, concrete, name == "from_be_bytes")?
     }
+    if integer.valid(at.text) && (name == "swap_bytes" || name == "from_le" ||
+        name == "from_be" || name == "to_le" || name == "to_be") {
+        p.expect("(")?
+        let value = p.expression(0, at.text)?
+        require_type(at, at.text, value.ty)?
+        p.finish_args()?
+        // Both supported native architectures are little-endian.
+        if name == "to_le" || name == "from_le" { return value }
+        return integer_swap_bytes(value)
+    }
     if bit_count_method(at.text,name) {
         p.expect("(")?
         let recv = p.expression(0,at.text)?
@@ -822,6 +832,9 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         if recv.ty.starts_with("#BoundMut<") && target.starts_with("[") && !slice_type(target) {
             require_type(at, element(target), type_args(recv.ty)[0])?
             return Expr { code: recv.code.clone(), ty: "#ArrayPtr<$target>", slice_origin: recv.slice_origin.clone() }
+        }
+        if byte_cursor(recv.ty) && sequence_at(p.tokens,p.pos,[".","write_unaligned","("]) {
+            return p.byte_cursor_write(recv,at,target)?
         }
         if byte_cursor(recv.ty) { return p.byte_cursor_read(recv, at, target)? }
         fail error_at(at, "expected a fixed array pointee, got $target")
@@ -1382,6 +1395,11 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         let pattern = p.needle()?
         p.finish_args()?
         return expr("($code).$name($pattern)", "bool")
+    }
+    if integer.valid(ty) && (name == "swap_bytes" || name == "to_le" || name == "to_be") {
+        p.finish_args()?
+        if name == "to_le" { return expr(recv.code, ty) }
+        return integer_swap_bytes(recv)
     }
     if bit_count_method(ty,name) { p.finish_args()?; return bit_count(recv,name) }
     if wrapping_method(ty, name) { return p.wrapping_call(recv, name)? }

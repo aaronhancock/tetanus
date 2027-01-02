@@ -22,7 +22,21 @@ impl ByteTable {
 }
 """
 
+STATIC_WORD_LOOKUP = """
+#[repr(C, align(2))]
+struct AlignedLookup([u8; 6]);
+static ALIGNED_LOOKUP: AlignedLookup = AlignedLookup(*b"ABCDEF");
+unsafe fn lookup_static_word(index: usize) -> &'static u16 {
+    unsafe { &*ALIGNED_LOOKUP.0.as_ptr().cast::<u16>().add(index) }
+}
+"""
+
 REJECT = {
+    "static_word_reference_escape": (
+        STATIC_WORD_LOOKUP + "fn main() { let held = unsafe { lookup_static_word(0) }; "
+        "println!(\"{}\", *held); }",
+        "expected an immediate static word copy",
+    ),
     "array_cursor_layout": (
         ARRAY_CURSOR + "fn main() { println!(\"{}\", std::mem::size_of::<ArrayCursor>()); }",
         "unsupported dispatch layout query",
@@ -109,7 +123,7 @@ REJECT = {
     ),
 }
 
-NATIVE_PACKAGE = ARRAY_CURSOR + """
+NATIVE_PACKAGE = ARRAY_CURSOR + STATIC_WORD_LOOKUP + """
 use std::arch::asm;
 mod exported {
     pub use core::hint as hints;
@@ -272,6 +286,17 @@ fn main() {
     let cursor = unsafe { table.select(2) };
     assert_eq!(unsafe { *cursor.pointer }, 7);
     assert_eq!(cursor.length, 2);
+    unsafe {
+        let first = *lookup_static_word(0);
+        let last = *lookup_static_word(2);
+        assert_eq!((first, last), (0x4241u16, 0x4645u16));
+    }
+    let mut destination = [0u8; 6];
+    unsafe {
+        destination.as_mut_ptr().add(1).cast::<u16>().write_unaligned(*lookup_static_word(1));
+        destination.as_mut_ptr().add(3).cast::<u16>().write_unaligned(0x0403u16);
+    }
+    assert_eq!(destination, [0u8, 67, 68, 3, 4, 0]);
 }
 """
 

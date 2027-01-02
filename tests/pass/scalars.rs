@@ -20,6 +20,12 @@ fn main() {
     assert_eq!(((base + halfway + 1) as f32).to_bits(), (base as f32).to_bits() + 1);
     assert_eq!(u128::MAX as f32, f32::INFINITY);
     assert_eq!(i128::MIN as f64, -170141183460469231731687303715884105728.0f64);
+    assert_eq!(u16::swap_bytes(0x1234), 0x3412);
+    assert_eq!(0x1234u16.to_be(), u16::from_be(0x1234u16));
+    assert_eq!(0x1234u16.to_le(), u16::from_le(0x1234u16));
+    assert_eq!((-128i16).swap_bytes(), 0x80ffu16 as i16);
+    assert_eq!(0x00112233445566778899aabbccddeeffu128.swap_bytes(),
+               0xffeeddccbbaa99887766554433221100u128);
     assert!(::std::cmp::PartialEq::eq(&1, &1));
     assert!(core::cmp::PartialEq::ne(&1.0f64, &f64::NAN));
     assert!(!std::cmp::PartialEq::eq(&true, &false));

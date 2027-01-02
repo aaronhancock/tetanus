@@ -298,6 +298,23 @@ fn Parser.scalar_method(p: Parser, recv: Expr, at: lex.Token) -> Expr fails { Di
     }
 }
 
+fn integer_swap_bytes(recv: Expr) -> Expr {
+    let ty = pointee(recv.ty)
+    if integer.wide(ty) {
+        let source = if ty == "i128" { "tt_i128_bits(${recv.code})" } else { recv.code.clone() }
+        let swapped = "TtU128 { hi: std.u64.swap_bytes(n.lo), lo: std.u64.swap_bytes(n.hi) }"
+        if ty == "i128" { swapped = "tt_i128_from_bits($swapped)" }
+        return expr("({ let n = $source; $swapped })", ty)
+    }
+    let native = integer.target(ty)
+    let unsigned = native.replace("i", "u")
+    if unsigned == "u8" { return expr(recv.code, ty) }
+    let bits = if native == unsigned { recv.code.clone() } else { "(${recv.code}).to_$unsigned()" }
+    let swapped = "std.$unsigned.swap_bytes($bits)"
+    if native != unsigned { swapped.push(".to_$native()") }
+    expr(swapped, ty)
+}
+
 fn bit_count_method(ty: str, name: str) -> bool {
     integer.valid(ty) && (name == "count_ones" || name == "count_zeros" ||
         name == "leading_ones" || name == "leading_zeros" || name == "trailing_ones" || name == "trailing_zeros")

@@ -1069,16 +1069,20 @@ fn main() {
 """
     VALID["neon_table_store_and_saturating_multiply"] = """
 use core::arch::aarch64::*;
+use core::mem::MaybeUninit;
 
 fn main() {
     let source = [0u8, 1, 127, 128, 255, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
     let mut destination = [0u8; 17];
+    let mut slots = [MaybeUninit::<u8>::uninit(); 16];
     unsafe {
         let values = vld1q_u8(source.as_ptr());
         let table = vqtbl1q_u8(vrev64q_u8(values), values);
         let signed = vreinterpretq_s8_u8(table);
         vst1q_u8(destination.as_mut_ptr().add(1), vcgtzq_s8(signed));
         println!("{:?}", destination);
+        vst1q_u8(slots.as_mut_ptr().cast::<u8>(), vdupq_n_u8(77));
+        assert_eq!(slots[15].assume_init(), 77);
 
         let input = vdup_n_s32(i32::MIN);
         let product = vqdmulh_n_s32(input, i32::MIN);
