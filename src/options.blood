@@ -10,9 +10,11 @@ fn native_option_view(ty: str) -> bool {
     plain_function_pointer(item) || record_pointer(item) || item.starts_with("Box<dyn ")
 }
 
-fn Parser.record_option_view(p: Parser, ty: str) -> bool {
+fn Parser.aggregate_option_view(p: Parser, ty: str) -> bool {
     if !ty.starts_with("Option<&") || ty.starts_with("Option<&mut ") { return false }
-    let .Some(id) = p.record(pointee(type_args(ty)[0])) else { return false }
+    let item = pointee(type_args(ty)[0])
+    if p.enum_index(type_name(item)).is_some() { return true }
+    let .Some(id) = p.record(item) else { return false }
     // A recursive named record must not contain an inline copy of its
     // own layout. Other options retain their established representation.
     let record = p.records[id]
@@ -166,7 +168,7 @@ fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fa
         p.expect(")")?
         let payload = if item != "" { "tt_vec(${value.code})" }
             else if value.ty.starts_with("&RefCell<") { "(${value.code}).clone()" }
-            else if native_option_view("$family<$payload_type>") || p.record_option_view("$family<$payload_type>") { value.code.clone() }
+            else if native_option_view("$family<$payload_type>") || p.aggregate_option_view("$family<$payload_type>") { value.code.clone() }
             else if shared { copy_borrow(value) }
             else { stored_value(value) }
         args[index] = payload_type
@@ -192,7 +194,7 @@ fn Parser.option_constructor(mut p: Parser, at: lex.Token, hint: str) -> Expr fa
         types.push("(TtSpan, TtSpan)")
         if name == "None" { split_origin = p.split_origin.clone() }
     } else if option_slice(ty) { types.push("Vec<${blood_type(option_slice_element(ty))}>") }
-    else if native_option_view(ty) || p.record_option_view(ty) { types.push("view ${p.storage_type(pointee(args[0]))?}") }
+    else if native_option_view(ty) || p.aggregate_option_view(ty) { types.push("view ${p.storage_type(pointee(args[0]))?}") }
     else { for t in args { types.push(p.storage_type(t)?) } }
     Expr { code: "$family.$name<${std.text.join(types, ", ")}>$code", ty, roots, slice_origin: split_origin, exclusive_root, field_borrows, error_variant: name == "Err" }
 }
@@ -686,7 +688,7 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token, expected: str 
         if result && !p.copy_capture(types[1]) { fail error_at(at, "non-Copy error requires an owned result") }
         let output = if result { "Result<$item, ${types[1]}>" } else { "Option<$item>" }
         let roots = if tracked_reference(item) { recv.roots.clone() } else { [] }
-        if !result && (recv.native_record_option || p.record_option_view(ty)) {
+        if !result && (recv.native_record_option || p.aggregate_option_view(ty)) {
             return Expr { code: "match $code { .Some(value) => .Some(value.to_owned()), .None => .None }", ty: output, roots }
         }
         return Expr { code: "($code).clone()", ty: output, roots }
@@ -720,7 +722,7 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token, expected: str 
     }
     if !result && name == "filter" {
         let item = types[0]
-        if recv.native_record_option || p.record_option_view(ty) || recv.cell_owned ||
+        if recv.native_record_option || p.aggregate_option_view(ty) || recv.cell_owned ||
             arc_owner(ty) || p.needs_drop(item, true)? || p.owns_files(item) {
             fail error_at(at, "filter needs an option with supported owned storage")
         }
@@ -774,7 +776,7 @@ fn Parser.option_method(mut p: Parser, recv: Expr, at: lex.Token, expected: str 
         if !recv.writable && !recv.ty.starts_with("&mut ") { fail error_at(at, "take requires a mutable option") }
         p.expect(")")?
         let value = expr("$code.take()", ty)
-        if option_slice(ty) || native_option_view(ty) || p.record_option_view(ty) || recv.native_record_option {
+        if option_slice(ty) || native_option_view(ty) || p.aggregate_option_view(ty) || recv.native_record_option {
             value.roots = borrow_roots(recv)
             value.native_record_option = recv.native_record_option
         }

@@ -806,6 +806,13 @@ fn Parser.member(mut p: Parser, recv: Expr, hint: str) -> Expr fails { Diagnosti
         }
     }
     if byte_slot_pointer(recv.ty) { return p.byte_slot_pointer_method(recv, at)? }
+    // This shared cast provides an address for subtraction only. It cannot
+    // read an uninitialized byte or acquire a writable cursor.
+    if hint == "#ByteSlotBase" && recv.ty == "#BoundConst<#MaybeUninit<u8>>" && name == "cast" &&
+        sequence_at(p.tokens, p.pos, ["::", "<", "u8", ">", "(", ")"]) {
+        p.pos += 6
+        return Expr { code: recv.code.clone(), ty: "#ByteSlotBase", slice_origin: recv.slice_origin.clone() }
+    }
     if wide_ptr(recv.ty) {
         if name == "cast" && p.eat("::") {
             let args = p.type_list()?

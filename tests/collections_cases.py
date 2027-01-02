@@ -775,7 +775,29 @@ fn main() {
 }
 """
 
-ACCEPT = [ordered_set, wrapped_map_entries, enum_map_entries, enum_slot_forwarding, owned_and_mutable_map_iterators, typed_btree_iterators, btree_method_borrow_predicate, borrowed_key_index_mut, opaque_ordered_range, ordered_range_forward_return, ordered_map, ordered_map_borrow, ordered_map_lookup, nested_reborrow, disjoint_update, heap, temporary_conditions, mutable_callbacks, callback_context, nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
+enum_map_lookup = """
+use std::collections::BTreeMap;
+enum Item { Number(u8), Text(String) }
+fn lookup(map: &BTreeMap<u8, Item>, key: u8) -> Option<&Item> { map.get(&key) }
+fn show(item: Option<&Item>) {
+    match item {
+        Some(Item::Number(number)) => println!("{}", number),
+        Some(Item::Text(text)) => println!("{}", text),
+        None => println!("missing"),
+    }
+}
+fn main() {
+    let mut map: BTreeMap<u8, Item> = BTreeMap::new();
+    map.insert(1, Item::Number(42));
+    map.insert(2, Item::Text(String::from("text")));
+    let number = lookup(&map, 1);
+    show(number);
+    show(lookup(&map, 2));
+    show(lookup(&map, 9));
+}
+"""
+
+ACCEPT = [enum_map_lookup, ordered_set, wrapped_map_entries, enum_map_entries, enum_slot_forwarding, owned_and_mutable_map_iterators, typed_btree_iterators, btree_method_borrow_predicate, borrowed_key_index_mut, opaque_ordered_range, ordered_range_forward_return, ordered_map, ordered_map_borrow, ordered_map_lookup, nested_reborrow, disjoint_update, heap, temporary_conditions, mutable_callbacks, callback_context, nested_patterns, sorted_keys, boxed_loans, boxed_index, key_search, nested_slices, borrowed_strings, words, lazy, buckets, mutate, owned, fields, conditional, debug, vectors, strings,
           reassign, wrappers, sharing, typed, array_keys, large_keys]
 
 REJECT = {
@@ -796,6 +818,9 @@ REJECT = {
 }
 
 REJECT = {name: "use std::collections::HashMap; fn main() { " + body + " }" for name, body in REJECT.items()}
+REJECT["borrowed_enum_in_map"] = enum_map_lookup.replace(
+    "show(number);", "map.insert(1, Item::Number(9)); show(number);"
+)
 
 REJECT["btree_iterator_type_mismatch"] = """
 use std::collections::{btree_map, BTreeMap};

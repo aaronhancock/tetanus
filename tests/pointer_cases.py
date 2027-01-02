@@ -1133,6 +1133,38 @@ fn main() {
 }
 """
 
+VALID["byte_cursor_in_record"] = """
+use std::mem::MaybeUninit;
+struct Buffer { bytes: [MaybeUninit<u8>; 8] }
+
+unsafe fn write(dst: *mut u8) -> *mut u8 {
+    unsafe {
+        *dst = 65;
+        dst.add(1).cast::<u16>().write_unaligned(0x4342);
+        dst.add(3)
+    }
+}
+
+impl Buffer {
+    fn fill(&mut self) -> usize {
+        unsafe {
+            let end = write(self.bytes.as_mut_ptr().cast::<u8>());
+            end.offset_from(self.bytes.as_ptr().cast::<u8>()) as usize
+        }
+    }
+}
+
+fn main() {
+    let mut buffer = Buffer { bytes: [MaybeUninit::<u8>::uninit(); 8] };
+    assert_eq!(buffer.fill(), 3);
+    unsafe {
+        assert_eq!(buffer.bytes[0].assume_init(), 65);
+        assert_eq!(buffer.bytes[1].assume_init(), 66);
+        assert_eq!(buffer.bytes[2].assume_init(), 67);
+    }
+}
+"""
+
 GUARDS["byte_cursor_scalar_store_cannot_cross_window"] = """
 let mut slots = [std::mem::MaybeUninit::<u8>::uninit(); 1];
 unsafe { *slots.as_mut_ptr().cast::<u8>().add(1) = 42; }

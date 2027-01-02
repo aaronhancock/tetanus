@@ -574,6 +574,16 @@ fn Parser.byte_slot_pointer_method(mut p: Parser, recv: Expr, at: lex.Token) -> 
         fail error_at(at, "unsupported byte-slot pointer cast to '$target'")
     }
     p.expect("(")?
+    if recv.ty == "#ByteSlotWritePtr" && name == "offset_from" {
+        if p.unsafe_depth == 0 { fail error_at(at, "pointer arithmetic requires unsafe") }
+        let other = p.expression(0, "#ByteSlotBase")?
+        p.finish_args()?
+        if (other.ty != "#ByteSlotBase" && other.ty != "#ByteSlotWritePtr") ||
+            recv.slice_origin == "" || other.slice_origin != recv.slice_origin {
+            fail error_at(at, "offset_from requires byte pointers to the same allocation")
+        }
+        return expr("((${recv.code}).start.to_i64() - (${other.code}).start.to_i64())", "isize")
+    }
     if recv.ty == "#ByteSlotWritePtr" && (name == "copy_from" || name == "copy_from_nonoverlapping") {
         return p.ptr_copy(recv, at, true)?
     }

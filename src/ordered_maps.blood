@@ -299,7 +299,9 @@ fn Parser.ordered_map_member(mut p: Parser, recv: Expr, at: lex.Token) -> Expr f
         if name == "contains_key" { return expr("tt_btree_contains($code, $key)", "bool") }
         if name == "get" {
             let result = "Option<&${args[1]}>"
-            if !native_option_view(result) { fail error_at(at, "unsupported borrowed BTreeMap option") }
+            if !native_option_view(result) && !p.aggregate_option_view(result) {
+                fail error_at(at, "unsupported borrowed BTreeMap option")
+            }
             return Expr { code: "tt_btree_get($code, $key)", ty: result, roots: borrow_roots(recv) }
         }
         if set { return expr("(tt_btree_remove(mut $code, $key) is .Some(_))","bool") }

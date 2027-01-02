@@ -684,6 +684,12 @@ fn Parser.byte_record_backing(p: Parser, value: Expr, at: lex.Token) -> ByteBack
             return ByteBacking { bytes: "", slots: root.clone(), initialized: "false", legacy: "true" }
         }
     }
+    // A fixed field stores its initialization state in the slots themselves.
+    // Keep the original field place for both writes and returned cursors.
+    if value.ty.starts_with("[#MaybeUninit<u8>; ") && value.code.contains(".f_") {
+        p.check_backing(value.code, at)?
+        return ByteBacking { bytes: "", slots: value.code.clone(), initialized: "false", legacy: "true" }
+    }
     fail error_at(at, "missing byte slice record backing")
 }
 
