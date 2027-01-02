@@ -36,9 +36,9 @@ priv fn source_builtin(name: str) -> bool {
     }
 }
 
-priv fn file_tokens(path: str, mut features: Vec<str>, text: str) -> Vec<lex.Token>
+priv fn file_tokens(path: str, mut features: Vec<str>, text: str, edition: str) -> Vec<lex.Token>
     needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Diagnostic, std.sys.IoError } {
-    let tokens = lex.tokenize(text)
+    let tokens = lex.tokenize(text, edition == "2015" || edition == "2018")
     let cfg = false
     for t in tokens {
         if t.kind == "error" { fail error_at(t, "$path: ${t.text}") }
@@ -90,7 +90,7 @@ fn Sources.load(mut tree: Sources, path: str, dir: str, mut features: Vec<str>, 
         }
     }
     let text = if tree.root.take() is .Some(content) { move content } else { read_source(path)? }
-    let tokens = file_tokens(path, mut features, text)?
+    let tokens = file_tokens(path, mut features, text, tree.edition)?
     tree.inputs.push(resolved.clone())
     tree.active.push(SourceFile { path: path.clone(), resolved, id })
     let i = 0u64
@@ -294,7 +294,7 @@ fn translate_file(path: str, edition: str, mut inputs: Vec<str>) -> str needs { 
     if !text.contains("mod") && !text.contains("include") && !text.contains("concat") &&
         !text.contains("env!") && !(text.contains("cfg") && text.contains("target_")) {
         if edition == "2021" { return translate(text)? }
-        let tokens = lex.tokenize(text)
+        let tokens = lex.tokenize(text, edition == "2015" || edition == "2018")
         apply_edition(mut tokens, edition)
         return translate_tokens(move tokens)?
     }

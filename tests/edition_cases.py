@@ -19,9 +19,21 @@ DISJOINT = """
     }
 """
 
+JOINED_PREFIXES = """
+    macro_rules! tokens { ($($_:tt)*) => {} }
+    fn main() {
+        tokens!(a#tag);
+        tokens!(continue'label);
+        tokens!(match"text" {});
+        tokens!('prefix#name);
+        println!("accepted");
+    }
+"""
+
 PROGRAMS = [
     ("2015", 'fn main(){let async=1;let await=2;let dyn=3;let try=4;println!("{}",r#async+await+dyn+try);}'),
     ("2018", 'fn main(){let r#async=4;println!("{}",r#async);}'),
+    ("2018", JOINED_PREFIXES),
     ("2021", 'fn main(){let gen=3;println!("{}",r#gen);}'),
     ("2024", 'fn main(){let r#gen=4;println!("{}",r#gen);}'),
     ("2024", """use core::mem::{self,size_of as width,align_of,MaybeUninit as Slot};
@@ -53,6 +65,7 @@ INVALID = [
         fn main() { let t = (Foo(1), Foo(2)); let c = move || drop(t.0); c(); }
     """),
     ("2018", "fn main(){let async=3;}"),
+    ("2021", JOINED_PREFIXES),
     ("2024", "fn main(){let gen=1;}"),
     ("2024", "fn gen(){} fn main(){}"),
     ("2021", "fn main(){let _=core::mem::size_of::<MaybeUninit<u8>>();}"),

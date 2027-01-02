@@ -136,7 +136,7 @@ priv fn invalid_raw_name(name: str) -> bool {
 
 // A leading apostrophe can introduce either a lifetime or a character.
 // Rust characters contain one Unicode scalar or one escape sequence.
-priv fn Cursor.apostrophe(mut c: Cursor, mut kind: str) -> str {
+priv fn Cursor.apostrophe(mut c: Cursor, mut kind: str, pre2021: bool) -> str {
     let byte = kind == "byte"
     c.bump()
     if !byte && ident_start(c.peek(0)) {
@@ -146,6 +146,7 @@ priv fn Cursor.apostrophe(mut c: Cursor, mut kind: str) -> str {
         c.word()
         if raw && invalid_raw_name(c.source[begin+2..c.pos]) { return "invalid raw lifetime" }
         if c.peek(0) != '\'' {
+            if !pre2021 && !raw && (c.peek(0) == '#' || c.peek(0) == '"') { return "unsupported lifetime prefix" }
             kind = "lifetime"
             return ""
         }
@@ -270,7 +271,7 @@ priv fn Cursor.starts_inner_attribute(cursor: Cursor) -> bool {
 }
 
 /// Return all tokens through the first diagnostic, always followed by EOF.
-pub fn tokenize(source: str) -> Vec<Token> {
+pub fn tokenize(source: str, pre2021: bool = false) -> Vec<Token> {
     let c = Cursor { source }
     // A leading UTF-8 byte order mark is removed before lexing.
     if source.starts_with("\u{feff}") { c.pos = 3 }
@@ -316,7 +317,7 @@ pub fn tokenize(source: str) -> Vec<Token> {
         } else if b == '\'' || (b == 'b' && c.peek(1) == '\'') {
             kind = if b == 'b' { "byte" } else { "char" }
             if b == 'b' { c.bump() }
-            error = c.apostrophe(mut kind)
+            error = c.apostrophe(mut kind, pre2021)
         } else if b == 'b' && (c.peek(1) == '"' ||
                   (c.peek(1) == 'r' && (c.peek(2) == '#' || c.peek(2) == '"'))) {
             c.bump()
@@ -326,7 +327,7 @@ pub fn tokenize(source: str) -> Vec<Token> {
             kind = "id"
             c.word()
             if source[start..c.pos].starts_with("__tt_raw_") { error = "reserved raw identifier prefix" }
-            if c.peek(0) == '"' || c.peek(0) == '#' {
+            if !pre2021 && (c.peek(0) == '"' || c.peek(0) == '#' || c.peek(0) == '\'') {
                 error = "unsupported literal prefix"
             }
         } else if std.text.is_ascii_digit(b) {
